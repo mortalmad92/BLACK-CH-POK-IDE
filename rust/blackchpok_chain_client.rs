@@ -46,6 +46,150 @@ fn owner_session_requires_same_live_login_and_denies_revoked_or_expired_work() {
 }
 pub fn blackchpok_owner_development_grant() -> Option<OwnerDevelopmentGrant> { None }
 
+// Read-only mounted-vault discovery. A found folder is not an authenticated
+// wallet, proof of synchronization, or a cloud account credential.
+use std::{collections::BTreeSet,ffi::OsStr,path::{Path,PathBuf}};
+
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum BlackchpokVaultStatus {
+    Located, InitializationRequired, Unavailable, Ambiguous, InvalidConfiguration, InspectionIncomplete,
+}
+
+// Deliberately no Debug: the selected local path is private metadata.
+pub enum BlackchpokVaultDiscovery {
+    Existing(PathBuf),
+    Status(BlackchpokVaultStatus),
+}
+impl BlackchpokVaultDiscovery {
+    pub fn blackchpok_status(&self)->BlackchpokVaultStatus{
+        match self{Self::Existing(_)=>BlackchpokVaultStatus::Located,Self::Status(s)=>*s}
+    }
+}
+
+pub fn blackchpok_chain_directory()->Option<PathBuf>{
+    let home=std::env::home_dir()?;
+    Some(home.join(if cfg!(windows){"AppData/Roaming/BlackChpokIDE/chain"}else{".local/share/BlackChpokIDE/chain"}))
+}
+
+fn blackchpok_path_contains(parent:&Path,child:&Path)->bool{
+    #[cfg(windows)]{
+        // Conservative case-folded component comparison for Windows aliases.
+        child.components().map(|c|c.as_os_str().to_string_lossy().to_lowercase())
+            .zip(parent.components().map(|c|c.as_os_str().to_string_lossy().to_lowercase()))
+            .all(|(a,b)|a==b) && child.components().count()>=parent.components().count()
+    }
+    #[cfg(not(windows))]{child.starts_with(parent)}
+}
+fn blackchpok_paths_overlap(a:&Path,b:&Path)->bool{
+    blackchpok_path_contains(a,b)||blackchpok_path_contains(b,a)
+}
+fn blackchpok_directory(path:&Path)->std::io::Result<Option<PathBuf>>{
+    match std::fs::symlink_metadata(path){
+        Ok(info) if info.is_dir()&&!info.file_type().is_symlink()=>std::fs::canonicalize(path).map(Some),
+        Ok(_)=>Ok(None),
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>Ok(None),
+        #[cfg(windows)]
+        Err(e) if matches!(e.raw_os_error(),Some(15|21))=>Ok(None), // missing drive / not ready
+        Err(e)=>Err(e),
+    }
+}
+fn blackchpok_configured_path(value:&OsStr,home:&Path)->Option<PathBuf>{
+    let text=value.to_str()?.trim();
+    if text.is_empty(){return None;}
+    let path=Path::new(text);
+    if text=="~"{Some(home.to_owned())}
+    else if let Ok(rest)=path.strip_prefix("~"){Some(home.join(rest))}
+    else{Some(path.to_owned())}
+}
+
+fn blackchpok_select_vault(local:&Path,home:&Path,configured:Option<&OsStr>,roots:&[PathBuf])->BlackchpokVaultDiscovery{
+    use BlackchpokVaultDiscovery as D;
+    use BlackchpokVaultStatus as S;
+    let local=match std::fs::canonicalize(local){Ok(p)=>p,Err(_)=>return D::Status(S::InspectionIncomplete)};
+    if let Some(value)=configured{
+        let Some(path)=blackchpok_configured_path(value,home) else{return D::Status(S::InvalidConfiguration)};
+        if !path.is_absolute(){return D::Status(S::InvalidConfiguration);}
+        return match blackchpok_directory(&path){
+            Ok(Some(resolved)) if !blackchpok_paths_overlap(&local,&resolved)=>D::Existing(resolved),
+            _=>D::Status(S::InvalidConfiguration),
+        };
+    }
+    let mut existing=BTreeSet::new();
+    let mut empty=BTreeSet::new();
+    for root in roots{
+        let resolved_root=match blackchpok_directory(root){
+            Ok(Some(path))=>path,Ok(None)=>continue,Err(_)=>return D::Status(S::InspectionIncomplete),
+        };
+        let vault=root.join("BlackChpokIDE_Vault");
+        match blackchpok_directory(&vault){
+            Ok(Some(path)) if !blackchpok_paths_overlap(&local,&path)=>{existing.insert(path);},
+            Ok(Some(_))=>(),
+            Ok(None)=>{
+                // A symlink or non-directory is not a missing destination.
+                match std::fs::symlink_metadata(&vault){
+                    Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{
+                        let recognized=root.file_name().and_then(OsStr::to_str)
+                            .is_some_and(|n|matches!(n,"My Drive"|"Мій диск"|"Мой диск"|"Google Drive"));
+                        if recognized&&!blackchpok_paths_overlap(&local,&resolved_root.join("BlackChpokIDE_Vault")){
+                            empty.insert(resolved_root);
+                        }
+                    },
+                    Err(_)=>return D::Status(S::InspectionIncomplete),
+                    Ok(_)=>(),
+                }
+            },
+            Err(_)=>return D::Status(S::InspectionIncomplete),
+        }
+    }
+    // Never select by ordering or by the contents of private key files.
+    if existing.len()==1{return D::Existing(existing.into_iter().next().unwrap());}
+    if existing.len()>1{return D::Status(S::Ambiguous);}
+    let leaves=empty.iter().filter(|p|!empty.iter().any(|other|*p!=other&&blackchpok_path_contains(p,other))).count();
+    D::Status(match leaves{0=>S::Unavailable,1=>S::InitializationRequired,_=>S::Ambiguous})
+}
+
+/// Discover without creating directories, reading wallet bytes or writing keys.
+/// Explicit configuration is authoritative even when invalid or offline.
+pub fn blackchpok_discover_drive()->BlackchpokVaultDiscovery{
+    use BlackchpokVaultDiscovery as D;
+    use BlackchpokVaultStatus as S;
+    let Some(home)=std::env::home_dir() else{return D::Status(S::InspectionIncomplete)};
+    let Some(local)=blackchpok_chain_directory() else{return D::Status(S::InspectionIncomplete)};
+    let configured=std::env::var_os("BLACKCHPOK_VAULT_DIR")
+        .filter(|s|s.to_str().map_or(true,|v|!v.trim().is_empty()));
+    if let Some(value)=configured.as_deref(){
+        return blackchpok_select_vault(&local,&home,Some(value),&[]);
+    }
+    let mut roots=Vec::new();
+    #[cfg(windows)]{
+        match windows::blackchpok_drive_registry_roots(){
+            Ok(paths)=>roots.extend(paths),
+            Err(())=>return D::Status(S::InspectionIncomplete),
+        }
+        for letter in b"GHIJKLMNOPQRSTUVWXYZDEF"{
+            let drive=PathBuf::from(format!("{}:\\",char::from(*letter)));
+            for sub in ["My Drive","Мій диск","Мой диск",""]{roots.push(drive.join(sub));}
+        }
+    }
+    roots.extend([home.join("Google Drive").join("My Drive"),home.join("Google Drive")]);
+    #[cfg(target_os="macos")]{
+        match std::fs::read_dir(home.join("Library").join("CloudStorage")){
+            Ok(entries)=>{
+                for (index,entry) in entries.enumerate(){
+                    if index>=256{return D::Status(S::InspectionIncomplete);}
+                    let entry=match entry{Ok(v)=>v,Err(_)=>return D::Status(S::InspectionIncomplete)};
+                    if entry.file_name().to_string_lossy().starts_with("GoogleDrive-"){
+                        roots.extend([entry.path().join("My Drive"),entry.path()]);
+                    }
+                }
+            },
+            Err(e) if e.kind()==std::io::ErrorKind::NotFound=>(),
+            Err(_)=>return D::Status(S::InspectionIncomplete),
+        }
+    }
+    blackchpok_select_vault(&local,&home,None,&roots)
+}
+
 pub const PORT:u16=39930;
 const HEALTH:&str="blackchpok-chain-health-v1";
 #[cfg(any(windows,test))]
@@ -234,6 +378,64 @@ mod tests{
         let s=HEALTHY.replace("LOCAL_RELAY","HISTORICAL_REVIEW_ONLY").replace("\"PASS\"","\"BLOCKED\"").replace("\"OK\"","\"AUDIT_FAILED\"");
         let h=health(&decode_json(s.as_bytes()).unwrap(),false).unwrap();
         assert_eq!(h.mode,Mode::HistoricalReview);assert!(!h.audit_pass);
+    }
+    struct BlackchpokVaultFixture(PathBuf);
+    impl BlackchpokVaultFixture{
+        fn blackchpok_new()->Self{
+            static NEXT:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(0);
+            let id=NEXT.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
+            let stamp=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+            let root=std::env::temp_dir().join(format!("blackchpok-vault-test-{}-{stamp}-{id}",std::process::id()));
+            std::fs::create_dir(&root).unwrap();Self(root)
+        }
+        fn blackchpok_dir(&self,name:&str)->PathBuf{
+            let p=self.0.join(name);std::fs::create_dir_all(&p).unwrap();p
+        }
+    }
+    impl Drop for BlackchpokVaultFixture{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+    #[test]
+    fn blackchpok_explicit_drive_is_authoritative_and_independent(){
+        let f=BlackchpokVaultFixture::blackchpok_new();
+        let local=f.blackchpok_dir("local");
+        let root=f.blackchpok_dir("Google Drive");
+        let vault=f.blackchpok_dir("Google Drive/BlackChpokIDE_Vault");
+        let roots=[root];
+        let select=|value:&Path|blackchpok_select_vault(&local,&f.0,Some(value.as_os_str()),&roots);
+        assert!(matches!(select(&vault),BlackchpokVaultDiscovery::Existing(p) if p==vault.canonicalize().unwrap()));
+        for path in [local.clone(),f.0.clone(),f.blackchpok_dir("local/cloud"),f.0.join("missing"),PathBuf::from("relative")]{
+            assert_eq!(select(&path).blackchpok_status(),BlackchpokVaultStatus::InvalidConfiguration);
+        }
+        assert!(matches!(select(Path::new("~/Google Drive/BlackChpokIDE_Vault")),BlackchpokVaultDiscovery::Existing(_)));
+        assert_eq!(std::fs::read_dir(&vault).unwrap().count(),0);
+    }
+    #[test]
+    fn blackchpok_drive_discovery_refuses_ambiguity_and_never_initializes(){
+        use BlackchpokVaultStatus as S;
+        let f=BlackchpokVaultFixture::blackchpok_new();
+        let local=f.blackchpok_dir("local");
+        let root=f.blackchpok_dir("Google Drive");
+        let leaf=f.blackchpok_dir("Google Drive/My Drive");
+        let select=|roots:&[PathBuf]|blackchpok_select_vault(&local,&f.0,None,roots);
+        assert_eq!(select(&[root.clone(),leaf.clone()]).blackchpok_status(),S::InitializationRequired);
+        assert!(!leaf.join("BlackChpokIDE_Vault").exists());
+        let first=f.blackchpok_dir("Google Drive/My Drive/BlackChpokIDE_Vault");
+        assert!(matches!(select(&[root.clone(),leaf.clone(),leaf.clone()]),BlackchpokVaultDiscovery::Existing(p) if p==first.canonicalize().unwrap()));
+        let other=f.blackchpok_dir("account2/My Drive");
+        f.blackchpok_dir("account2/My Drive/BlackChpokIDE_Vault");
+        assert_eq!(select(&[leaf,other]).blackchpok_status(),S::Ambiguous);
+        assert_eq!(select(&[f.0.join("missing")]).blackchpok_status(),S::Unavailable);
+    }
+    #[cfg(unix)]
+    #[test]
+    fn blackchpok_drive_discovery_rejects_symlink_vault(){
+        let f=BlackchpokVaultFixture::blackchpok_new();
+        let local=f.blackchpok_dir("local");
+        let root=f.blackchpok_dir("Google Drive");
+        let target=f.blackchpok_dir("other");
+        let alias=root.join("BlackChpokIDE_Vault");
+        std::os::unix::fs::symlink(&target,&alias).unwrap();
+        assert_eq!(blackchpok_select_vault(&local,&f.0,Some(alias.as_os_str()),&[]).blackchpok_status(),BlackchpokVaultStatus::InvalidConfiguration);
+        assert_eq!(blackchpok_select_vault(&local,&f.0,None,&[root]).blackchpok_status(),BlackchpokVaultStatus::Unavailable);
     }
     #[test]
     fn blackchpok_cabinet_requires_owned_authenticated_audited_relay(){

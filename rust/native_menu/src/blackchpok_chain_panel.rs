@@ -67,9 +67,8 @@ fn blackchpok_existing_chain(directory:&std::path::Path)->Result<(),BlackchpokSt
     Ok(())
 }
 fn blackchpok_local_files()->Result<(),BlackchpokStartError>{
-    let home=std::env::home_dir().ok_or(BlackchpokStartError::History)?;
-    let base=if cfg!(windows){"AppData/Roaming/BlackChpokIDE/chain"}else{".local/share/BlackChpokIDE/chain"};
-    blackchpok_existing_chain(&home.join(base))
+    let directory=chain::blackchpok_chain_directory().ok_or(BlackchpokStartError::History)?;
+    blackchpok_existing_chain(&directory)
 }
 
 // Parent stdin is the service lease. Never signal a foreign process, even
@@ -116,14 +115,39 @@ fn blackchpok_should_verify_service(owned:bool, requested:bool, supported:bool)-
 #[derive(Clone,Copy,PartialEq,Eq)]
 enum Job{Probe(bool),Open,Launch}
 enum Reply{Health(Result<Health,Error>,Option<BlackchpokStartError>),Launched(Result<BlackchpokLease,BlackchpokStartError>),Opened(Result<(),Error>)}
+fn blackchpok_vault_label(status:Option<chain::BlackchpokVaultStatus>,uk:bool)->&'static str{
+    use chain::BlackchpokVaultStatus as S;
+    match (status,uk){
+        (Some(S::Located),true)=>"Сховище знайдено · синхронізацію не підтверджено",
+        (Some(S::Located),false)=>"Vault located · sync not verified",
+        (Some(S::InitializationRequired),true)=>"Каталог сховища ще не створено",
+        (Some(S::InitializationRequired),false)=>"Vault folder not initialized",
+        (Some(S::Unavailable),true)=>"Сховище недоступне",
+        (Some(S::Unavailable),false)=>"Vault unavailable",
+        (Some(S::Ambiguous),true)=>"Кілька можливих сховищ · потрібне уточнення",
+        (Some(S::Ambiguous),false)=>"Multiple possible vaults · selection required",
+        (Some(S::InvalidConfiguration),true)=>"Налаштоване сховище недоступне або некоректне",
+        (Some(S::InvalidConfiguration),false)=>"Configured vault unavailable or invalid",
+        (Some(S::InspectionIncomplete),true)=>"Перевірку сховища не завершено",
+        (Some(S::InspectionIncomplete),false)=>"Vault inspection incomplete",
+        (None,true)=>"Стан сховища не підтверджено",
+        (None,false)=>"Vault status not verified",
+    }
+}
+fn blackchpok_fresh_vault(value:Option<(chain::BlackchpokVaultStatus,Instant)>,now:Instant)->Option<chain::BlackchpokVaultStatus>{
+    value.filter(|(_,at)|now.saturating_duration_since(*at)<Duration::from_secs(35)).map(|(status,_)|status)
+}
 pub(super) struct Panel{
     lease:Option<BlackchpokLease>,launch_error:Option<BlackchpokStartError>,
     lookup:Option<BlackchpokLookup>,discovery:BlackchpokDiscovery,
     pub open:bool,authenticated:bool,last:Option<(Result<Health,Error>,Instant)>,
     next:Instant,worker:Option<(Job,Receiver<Reply>)>,opened:Option<Result<(),Error>>,
+    vault_worker:Option<(Receiver<chain::BlackchpokVaultStatus>,Instant,bool)>,
+    vault_result:Option<(chain::BlackchpokVaultStatus,Instant)>,vault_next:Instant,
 }
 impl Default for Panel{
-    fn default()->Self{Self{lease:None,launch_error:None,lookup:None,discovery:BlackchpokDiscovery::Idle,open:false,authenticated:false,last:None,next:Instant::now(),worker:None,opened:None}}
+    fn default()->Self{Self{lease:None,launch_error:None,lookup:None,discovery:BlackchpokDiscovery::Idle,open:false,authenticated:false,last:None,next:Instant::now(),worker:None,opened:None,
+        vault_worker:None,vault_result:None,vault_next:Instant::now()}}
 }
 impl Panel{
     fn blackchpok_lookup(&mut self,ctx:&egui::Context){
@@ -180,8 +204,39 @@ impl Panel{
             let _=tx.send(reply);ctx.request_repaint();
         });
     }
+    fn blackchpok_poll_vault(&mut self,ctx:&egui::Context){
+        if !self.open{
+            if let Some((_,_,valid))=self.vault_worker.as_mut(){*valid=false;}
+        }
+        let event=self.vault_worker.as_ref().map(|(rx,started,valid)|(rx.try_recv(),*started,*valid));
+        match event{
+            Some((Ok(status),started,valid))=>{
+                self.vault_worker=None;
+                if self.open&&valid&&Instant::now().saturating_duration_since(started)<Duration::from_secs(35){
+                    self.vault_result=Some((status,started));
+                }else{self.vault_result=None;}
+                self.vault_next=Instant::now()+Duration::from_secs(10);
+            },
+            Some((Err(TryRecvError::Disconnected),_,_))=>{
+                self.vault_worker=None;self.vault_result=None;
+                self.vault_next=Instant::now()+Duration::from_secs(10);
+            },
+            _=>(),
+        }
+        if !self.open{self.vault_result=None;return;}
+        if self.vault_worker.is_none()&&Instant::now()>=self.vault_next{
+            let (tx,rx)=mpsc::channel();let gui=ctx.clone();let started=Instant::now();
+            if std::thread::Builder::new().name("blackchpok-vault-diagnostic".into()).spawn(move||{
+                // Never send paths, credentials or any private wallet metadata to UI.
+                let _=tx.send(chain::blackchpok_discover_drive().blackchpok_status());
+                gui.request_repaint();
+            }).is_ok(){self.vault_worker=Some((rx,started,true));}
+            else{self.vault_result=None;self.vault_next=Instant::now()+Duration::from_secs(10);}
+        }
+    }
     pub fn poll(&mut self,ctx:&egui::Context){
         self.blackchpok_poll_lookup();
+        self.blackchpok_poll_vault(ctx);
         if let Some(child)=self.lease.as_mut().and_then(|l|l.0.as_mut()){
             if !matches!(child.try_wait(),Ok(None)){
                 self.lease=None;self.last=None;self.authenticated=false;self.opened=None;
@@ -284,6 +339,9 @@ impl Panel{
             });
             ui.small(tr("Read-only public lookup. Candidates are unverified.","Публічна перевірка без публікації вузла. Кандидатів не перевірено."));
             ui.separator();ui.heading(tr("Existing wallet","Наявний гаманець"));
+            ui.label(format!("Google Drive · {}",blackchpok_vault_label(
+                blackchpok_fresh_vault(self.vault_result,Instant::now()),uk)));
+            if self.vault_worker.is_some(){ui.spinner();}
             ui.label(tr("Account access is verified in the existing protected cabinet. This panel does not authenticate users, display a private balance, or grant signing permissions.","Доступ перевіряється в наявному захищеному кабінеті. Ця панель не авторизує користувачів, не показує приватний баланс і не надає дозволу на підпис."));
             let can_open=enabled&&self.blackchpok_can_open();
             if ui.add_enabled(can_open,egui::Button::new(tr("Open existing protected cabinet","Відкрити наявний захищений кабінет"))).clicked(){self.opened=None;self.start(ctx,Job::Open);}
@@ -298,12 +356,36 @@ impl Panel{
         self.open=opened;
         // Only the optional external diagnostic is scoped to the open panel.
         // The owned service keeps automatic verification for its entire lease.
-        if !opened{self.opened=None;if self.authenticated{self.authenticated=false;self.last=None;self.next=Instant::now();ctx.request_repaint();}}
+        if !opened{self.opened=None;self.vault_result=None;self.vault_next=Instant::now();
+            if let Some((_,_,valid))=self.vault_worker.as_mut(){*valid=false;}
+            if self.authenticated{self.authenticated=false;self.last=None;self.next=Instant::now();ctx.request_repaint();}}
     }
 }
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn blackchpok_drive_diagnostic_never_claims_sync_and_expires(){
+        use chain::BlackchpokVaultStatus as S;
+        let now=Instant::now();
+        assert_eq!(blackchpok_fresh_vault(Some((S::Located,now)),now),Some(S::Located));
+        assert_eq!(blackchpok_fresh_vault(Some((S::Located,now-Duration::from_secs(35))),now),None);
+        assert!(blackchpok_vault_label(Some(S::Located),false).contains("sync not verified"));
+        assert!(blackchpok_vault_label(Some(S::Located),true).contains("не підтверджено"));
+        assert!(blackchpok_vault_label(Some(S::Ambiguous),false).contains("selection required"));
+        let mut p=Panel::default();
+        p.vault_result=Some((S::Located,now));
+        p.blackchpok_poll_vault(&egui::Context::default());
+        assert!(p.vault_result.is_none()&&p.vault_worker.is_none()&&!p.blackchpok_can_open());
+        let (tx,rx)=mpsc::channel();
+        p.vault_worker=Some((rx,now,true));
+        p.blackchpok_poll_vault(&egui::Context::default());
+        assert!(p.vault_worker.as_ref().is_some_and(|(_,_,valid)|!*valid));
+        p.open=true;
+        tx.send(S::Located).unwrap();
+        p.blackchpok_poll_vault(&egui::Context::default());
+        assert!(p.vault_result.is_none()&&p.vault_worker.is_none());
+    }
     #[test]
     fn blackchpok_owned_service_verification_is_automatic(){
         for owned in [false,true]{
