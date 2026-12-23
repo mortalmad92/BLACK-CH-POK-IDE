@@ -113,15 +113,22 @@ pub(crate) fn blackchpok_diagnostic_prompt(source:&str,draft:&str,receipt:&Recei
     merged.sort_by_key(|r|(r.2,r.0,r.1));
     let ordered=ranked_locations(receipt);
     let mut view=String::new();
-    for (first,last,rank) in merged{
+    for (first,last,_) in merged{
         let body=lines[first..last].concat();
         let row=format!("\nLines {}..{}: {}",first+1,last,quote(&body));
         if view.len()+row.len()<=8192{view.push_str(&row);continue;}
-        // An oversized neighborhood must not hide a later syntax location.
-        // Keep its exact line if it fits; never truncate a preimage.
-        let line=ordered.get(rank)?.line as usize;
-        let row=format!("\nLines {line}..{line}: {}",quote(lines.get(line.checked_sub(1)?)?));
-        if view.len()+row.len()<=8192{view.push_str(&row);}
+        // An oversized merged neighborhood can contain several independent
+        // verified locations. Keep each exact diagnostic line that fits,
+        // in existing syntax-first order, not only the best-ranked line.
+        // A single long line or repeated columns must not hide the others.
+        let mut seen=std::collections::BTreeSet::new();
+        for loc in &ordered{
+            let line=loc.line as usize;
+            let index=line.checked_sub(1)?;
+            if index<first||index>=last||!seen.insert(line){continue;}
+            let row=format!("\nLines {line}..{line}: {}",quote(lines.get(index)?));
+            if view.len()+row.len()<=8192{view.push_str(&row);}
+        }
     }
     if view.is_empty()||view.len()>=quote(draft).len(){return None;}
     render_prompt(source,draft,receipt,false,Some(&view))
@@ -699,6 +706,26 @@ mod tests{
         assert!(diagnostic_prompt(source,&draft,&r).is_none());
     }
     #[test]
+    fn blackchpok_oversized_merged_neighborhood_preserves_distinct_diagnostic_lines(){
+        use crate::native_migration_compiler::Location;
+        let source="def f(): return 1";
+        let draft=format!("// {}\nfn f()->i32 {{ false }}\n// {}\nfn g()->i32 {{ true }}\n// tail\n","x".repeat(8500),"y".repeat(8500));
+        let mut r=failed(&draft);
+        r.locations=vec![Location{code:"E0308".into(),line:2,column:1},
+            Location{code:"E0308".into(),line:2,column:15},
+            Location{code:"E0308".into(),line:4,column:1}];
+        let before=r.encode();
+        let partial=blackchpok_diagnostic_prompt(source,&draft,&r).unwrap();
+        assert_eq!(partial.matches("Lines 2..2:").count(),1);
+        assert_eq!(partial.matches("Lines 4..4:").count(),1);
+        assert!(partial.contains(&quote("fn f()->i32 { false }\n")));
+        assert!(partial.contains(&quote("fn g()->i32 { true }\n")));
+        assert!(!partial.contains(&"x".repeat(100)));
+        assert!(partial.contains(&quote(source))&&partial.contains(&r.sha256));
+        assert_eq!(r.encode(),before);
+        assert!(blackchpok_diagnostic_prompt(source,&draft.replace("false","true"),&r).is_none());
+    }
+    #[test]
     fn observed_duplicate_and_stub_diagnostics_are_explicit_review_hints(){
         let draft="struct Choice;\nstruct Choice;\nfn same_choice()->bool { /* Placeholder */ true }";
         let mut r=failed(draft);
@@ -711,7 +738,11 @@ mod tests{
     fn blackchpok_full_repair_names_missing_symbols_without_authorizing_unseen_edits(){
         use crate::native_migration_compiler::Location;
         let source="def present(): return 1\ndef missing_operation(): return 2\n";
-        let draft="fn blackchpok_present()->i32 { false }\n// tail\n";
+        // A two-line candidate is smaller than the labeled diagnostic
+        // view and correctly has no partial prompt. Use a genuinely large
+        // candidate to exercise the partial-view rule below.
+        let draft=format!("fn blackchpok_present()->i32 {{ false }}\n{}","// tail\n".repeat(100));
+        let draft=draft.as_str();
         let mut r=failed(draft);
         r.codes=vec!["E0308".into()];
         r.locations=vec![Location{code:"E0308".into(),line:1,column:1}];
