@@ -923,7 +923,14 @@ impl Work{
                     Err(e)=>return Err(e),
                 }
             }else{
-                if round.is_some()&&!compiled_this_round.insert(f.path.clone()){continue;}
+                if round.is_some()&&compiled_this_round.contains(&f.path){continue;}
+                // The shared pure Guardian admission must precede the
+                // dispatch reservation. A denied proposal must not consume
+                // the whole-file compiler slot or create a fake receipt.
+                if crate::native_migration_compiler::blackchpok_metadata_payload(source).is_err(){
+                    out.held+=1;emit(&f.path,State::Blocked);continue;
+                }
+                if round.is_some(){compiled_this_round.insert(f.path.clone());}
                 crate::native_migration_contract::emit_static_review(&f.text,source);
                 match compiler.check(source){
                     Ok(r) if r.state!=State::Blocked=>{
@@ -1310,6 +1317,71 @@ mod tests{
         let w=Work::open(&root,vec![other]).unwrap();
         assert_eq!(w.replay_saved(&||false,|_,_,_,_|panic!("wrong source")).unwrap(),(0,0,0));
         assert!(pending.is_file());
+    }
+    #[test]
+    fn blackchpok_whole_policy_refusal_does_not_consume_dispatch_budget(){
+        use crate::native_migration_compiler::{Receipt,State,Error};
+        use crate::native_local_model::{Completion,Error as ModelError};
+        let (m,s,raw)=fixture();let f=m.admit(&s,&raw).unwrap();
+        let root=std::env::temp_dir().join(format!("bc-public-whole-policy-{}-{}",std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&root).unwrap();
+        struct Clean(PathBuf);impl Drop for Clean{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+        let _clean=Clean(root.clone());
+        let work=Work::open(&root,vec![f.clone()]).unwrap();
+        let endpoint=Endpoint::parse("https://example.org/v1").unwrap();
+        let mut ids=["model-a","model-b","model-c"].map(|model|Work::identity(&f,&endpoint,model));
+        // Match recurring whole-file round ordering, not provider names.
+        ids.sort_by_key(|id|sha256(format!("1\n{}.receipt",sha256(id.as_bytes())).as_bytes()));
+        let denied="fn f()->i32 { let _=include_str!(\"fixture.txt\"); 1 }";
+        let good="fn f()->i32 { 1 }";
+        let later="fn f()->i32 { 1+0 }";
+        assert!(!deny(denied));
+        let mut saved=vec![];
+        for (id,code) in ids.iter().zip([denied,good,later]){
+            let (intent,draft,evidence)=work.paths(id);
+            write_new(&intent,id.as_bytes()).unwrap();
+            write_new(&draft,code.as_bytes()).unwrap();
+            write_new(&evidence,format!("{id}{}\t{}\n",code.len(),sha256(code.as_bytes())).as_bytes()).unwrap();
+            saved.push((draft,code));
+        }
+        struct NoModel;
+        impl crate::native_migration_pipeline::Model for NoModel{
+            fn translate(&self,_:&str)->Result<Completion,ModelError>{panic!("unexpected generation")}
+            fn repair(&self,_:&str,_:&str,_:&Receipt)->Result<Completion,ModelError>{panic!("unexpected repair")}
+        }
+        struct Check{image:String,seen:Vec<String>,incomplete:bool}
+        impl crate::native_migration_pipeline::Compiler for Check{
+            fn image(&self)->&str{&self.image}
+            fn check(&mut self,code:&str)->Result<Receipt,Error>{
+                self.seen.push(code.to_owned());
+                if self.incomplete{return Err(Error::CandidateIncomplete);}
+                Ok(Receipt{sha256:sha256(code.as_bytes()),image:self.image.clone(),state:State::Compiled,
+                    codes:vec![],locations:vec![],suggestions:vec![]})
+            }
+        }
+        let mut checker=Check{image:format!("sha256:{}","a".repeat(64)),seen:vec![],incomplete:true};
+        let held=work.compile_saved_round(&mut checker,&NoModel,1,||false,|_,_|{}).unwrap();
+        assert_eq!((held.held,held.compiled),(2,0));
+        assert_eq!(checker.seen,vec![good.to_owned()]);
+        let receipt_path=|work:&Work,index:usize|work.root.join(format!("{}.compile-{}.receipt",sha256(ids[index].as_bytes()),"a".repeat(64)));
+        assert!((0..3).all(|i|!receipt_path(&work,i).exists()));
+        drop(work);
+        let work=Work::open(&root,vec![f]).unwrap();
+        checker.incomplete=false;
+        let ready=work.compile_saved_round(&mut checker,&NoModel,1,||false,|_,_|{}).unwrap();
+        assert_eq!((ready.held,ready.compiled),(1,1));
+        assert_eq!(checker.seen,vec![good.to_owned(),good.to_owned()]);
+        assert!(receipt_path(&work,1).exists()&&!receipt_path(&work,2).exists());
+        let next=work.compile_saved_round(&mut checker,&NoModel,1,||false,|_,_|{}).unwrap();
+        assert_eq!((next.held,next.compiled),(1,2));
+        assert_eq!(checker.seen,vec![good.to_owned(),good.to_owned(),later.to_owned()]);
+        let reused=work.compile_saved_round(&mut checker,&NoModel,1,||false,|_,_|{}).unwrap();
+        assert_eq!((reused.held,reused.compiled,checker.seen.len()),(1,2,3));
+        assert!(!receipt_path(&work,0).exists());
+        for (path,code) in saved{assert_eq!(fs::read_to_string(path).unwrap(),code);}
+        let stopped=work.compile_saved_round(&mut checker,&NoModel,1,||true,|_,_|panic!("stopped")).unwrap();
+        assert!(stopped.stopped);assert_eq!(checker.seen.len(),3);
     }
     #[test]
     fn blackchpok_cloud_compile_isolates_bad_evidence_and_preserves_healthy_alternatives(){
