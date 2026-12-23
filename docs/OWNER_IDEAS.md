@@ -17,6 +17,7 @@ Owner directive: 2026-12-23. Project scope: BLACK CH·POK IDE and its existing p
 |---|---|---|---|
 | OI-001 | 2026-12-22; reaffirmed 2026-12-23 | ROUTED | Progressive full replacement of replaceable third-party product libraries, dependencies and implementations with original shared first-party development, across all existing and future product components (including websites where applicable). Preserve functionality, Python oracle, accepted Rust, security and independently verified necessary exceptions. Canonical policy: [IP_DEPENDENCY_TRANSITION.md](IP_DEPENDENCY_TRANSITION.md). |
 | OI-002 | 2026-12-23 | OWNER-DIRECTIVE | Maintain this compact project-only idea register from owner conversations, deduplicate without loss, route approved requirements to canonical documents, and propose a separate GitHub repository for new independent projects without one. Maintenance contract above. |
+| OI-003 | 2026-12-23 | ROUTED | Reaffirm the existing execution order: restore original CHPOK history and existing OWNER/MEMBER cabinets first, then connect the verified independent chain to the read-only public explorer at https://blackchpok.pages.dev/. Preserve identity, balances, trust anchors and all activation gates. See [RESILIENT_RECOVERY_POLICY.md](RESILIENT_RECOVERY_POLICY.md) and [PUBLIC_WEBSITE_MAINTENANCE.md](PUBLIC_WEBSITE_MAINTENANCE.md). |
 
 ## Existing canonical scope (do not duplicate)
 
