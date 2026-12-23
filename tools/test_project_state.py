@@ -603,6 +603,64 @@ class ProjectStateTests(unittest.TestCase):
             with self.assertRaises(state_tool.StateError):
                 state_tool.work_overlap(state, identifier)
 
+    def test_duplicate_documents_match_bodies_not_headings(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(state_tool, "ROOT", Path(directory)):
+            root = Path(directory)
+            (root / "docs").mkdir()
+            shared = "A substantial canonical requirement with preserved internal spacing. " * 4
+            first = "# First\n" + shared + "\n## Same\nshort\n"
+            second = "# Different title\n" + shared + "\n## Same\nother\n"
+            files = {"docs/a.md": first, "docs/b.md": second}
+            for path, content in files.items():
+                (root / path).write_text(content, encoding="utf-8")
+            with redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(state_tool.main(["--duplicate-docs", *files]), 0)
+            report = json.loads(output.getvalue())
+            self.assertEqual(report["duplicate_groups"], 1)
+            self.assertEqual(report["duplicate_occurrences"], 2)
+            self.assertEqual(report["sections_scanned"], 4)
+            self.assertEqual(report["eligible_sections"], 2)
+            self.assertEqual([row["heading"] for row in report["groups"][0]["locations"]],
+                             ["First", "Different title"])
+            self.assertNotIn(shared.strip(), output.getvalue())
+            self.assertTrue(report["advisory_only"])
+            self.assertEqual({path: (root / path).read_text(encoding="utf-8") for path in files}, files)
+            with self.assertRaises(state_tool.StateError):
+                state_tool.duplicate_document_bodies(root, ["docs/a.md", "docs/a.md"])
+
+    def test_duplicate_python_functions_preserve_signature_and_body(self):
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(state_tool, "ROOT", Path(directory)):
+            root = Path(directory)
+            subprocess.check_call(["git", "-C", directory, "init", "-q"])
+            body = ("def NAME(value: int = 1):\n"
+                    "    total = value + 2\n"
+                    "    if total > 3:\n"
+                    "        total *= 2\n"
+                    "    return total\n")
+            files = {"a.py": body.replace("NAME", "first"),
+                     "b.py": body.replace("NAME", "second"),
+                     "c.py": body.replace("NAME", "different").replace("value: int = 1", "value: int = 2"),
+                     "invalid.py": "def bad(\n"}
+            for path, content in files.items():
+                (root / path).write_text(content, encoding="utf-8")
+            subprocess.check_call(["git", "-C", directory, "add", "--", *files])
+            (root / "untracked.py").write_text(body.replace("NAME", "untracked"), encoding="utf-8")
+            with redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(state_tool.main(["--duplicate-functions"]), 0)
+            report = json.loads(output.getvalue())
+            self.assertEqual(report["tracked_files"], 4)
+            self.assertEqual(report["parsed_files"], 3)
+            self.assertFalse(report["complete"])
+            self.assertEqual(report["error_count"], 1)
+            self.assertEqual(report["duplicate_groups"], 1)
+            self.assertEqual([row["name"] for row in report["groups"][0]["locations"]],
+                             ["first", "second"])
+            self.assertEqual(report["duplicate_occurrences"], 2)
+            self.assertNotIn("total *= 2", output.getvalue())
+            self.assertEqual({path: (root / path).read_text(encoding="utf-8") for path in files}, files)
+
     def test_rolling_component_exact_candidate_and_conflicts(self):
         import shutil
         import subprocess

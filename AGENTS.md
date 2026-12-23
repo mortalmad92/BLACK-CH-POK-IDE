@@ -47,4 +47,4 @@ later explicit owner decisions supersede conflicting older provisions. Do not tr
 - Rolling component acceptance before permitted MAIN publication; full release requires all gates and owner authorization.
 
 ## Required detailed reading by task
-- Use the [task-specific guide](docs/BLACKCHPOK_AGENT_TASK_GUIDE.md) for binding contracts and immutable original-rule ranges. Expand uncertain scope before acting; read the full archive only if targeted retrieval cannot resolve uncertainty. Carry only applicable constraints into worker prompts.
+- Use the [task-specific guide](docs/BLACKCHPOK_AGENT_TASK_GUIDE.md) for binding contracts, immutable original-rule ranges and on-demand duplicate audits. Expand uncertain scope before acting; read the full archive only if targeted retrieval cannot resolve uncertainty. Carry only applicable constraints into worker prompts.

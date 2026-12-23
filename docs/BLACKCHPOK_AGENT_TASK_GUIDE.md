@@ -69,6 +69,9 @@ The [exact earlier wording](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob
 ### Shared work coordination
 - Before parallel or overlapping work, use `python tools/project_state.py --work-overlap WORK_ITEM_ID` for exact intersections of recorded affected and partial-work paths among unfinished tasks. It flags unknown path scope, separates shared requirements from exact path intersections and supports conditional retrieval. It is advisory: inspect actual current refs, local changes and peer receipts; a review record is not an active worker, a shared file is not duplicate code, and an empty intersection is not permission to overwrite. No new lease registry or scheduled team activation.
 
+### Exact duplicate audit
+- Use `python tools/project_state.py --duplicate-docs docs/MASTER_ROADMAP.md docs/NATIVE_MODULAR_ARCHITECTURE.md` for substantial exact section-body matches (not repeated headings), or `--duplicate-functions` for tracked Python AST candidates with identical signatures, decorators and bodies, ignoring only the declaration name. Results contain locations and fingerprints, not source bodies. Incomplete parsing is reported; Rust function bodies and semantic similarity are not covered. Reuse existing canonical implementations only after checking callers, behavior, provenance, tests and platform contracts. Never delete matching text, source or tests automatically; legal notices, historical pointers and intentionally separate adapters may match.
+
 ## Required detailed reading by task
 Read applicable sections of the preserved full rules (line ranges refer to the immutable original), plus the linked canonical documents:
 - Python/Rust mapping and Supervisor: lines 63–141, 178–271, 455–517; [overnight evidence](NATIVE_MIGRATION_OVERNIGHT.md).

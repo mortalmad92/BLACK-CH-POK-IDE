@@ -1093,8 +1093,8 @@ def select_work_context(state, roadmap, identifier):
     return result
 
 
-def document_context(root, document, selector=None):
-    """Return a heading index or one exact Markdown section, never a full archive."""
+def document_snapshot(root, document):
+    """Read one bounded Markdown snapshot and index its actual headings."""
     repo_path(document, "document")
     require(document == "AGENTS.md" or
             (document.startswith("docs/") and document.endswith(".md")),
@@ -1128,7 +1128,13 @@ def document_context(root, document, selector=None):
                 headings.append({"heading": title, "level": len(match[1]), "start": number})
     for index, heading in enumerate(headings):
         heading["end"] = headings[index + 1]["start"] - 1 if index + 1 < len(headings) else len(lines)
-    result = {"document": document, "sha256": hashlib.sha256(raw).hexdigest()}
+    return hashlib.sha256(raw).hexdigest(), lines, headings
+
+
+def document_context(root, document, selector=None):
+    """Return a heading index or one exact Markdown section, never a full archive."""
+    digest, lines, headings = document_snapshot(root, document)
+    result = {"document": document, "sha256": digest}
     if selector is None:
         result["sections"] = headings
     else:
@@ -1139,6 +1145,111 @@ def document_context(root, document, selector=None):
         result["section"] = section
         result["content"] = "".join(lines[section["start"] - 1:section["end"]])
     return result
+
+
+def duplicate_report(groups, *, kind, counts):
+    """Bound the output; fingerprints describe candidates, not safe deletions."""
+    repeated = [(digest, locations) for digest, locations in groups.items()
+                if len(locations) > 1]
+    repeated.sort(key=lambda pair: (-len(pair[1]), pair[0]))
+    return {**counts, "kind": kind, "advisory_only": True,
+            "duplicate_groups": len(repeated),
+            "duplicate_occurrences": sum(len(locations) for _, locations in repeated),
+            "groups": [{"sha256": digest, "occurrences": len(locations),
+                        "locations": locations[:20]}
+                       for digest, locations in repeated[:30]],
+            "group_limit": 30, "location_limit": 20,
+            "note": ("Exact fingerprints only; different contracts, scopes, callers, "
+                     "legal notices and historical references may intentionally match. "
+                     "No semantic equivalence, deletion or acceptance inferred.")}
+
+
+def duplicate_document_bodies(root, documents):
+    """Reuse the Markdown heading index; exclude short and heading-only matches."""
+    require(1 <= len(documents) <= 16 and len(set(documents)) == len(documents),
+            "duplicate documents: choose 1–16 distinct documents")
+    groups = {}
+    scanned = eligible = total_bytes = 0
+    for document in sorted(documents):
+        digest, lines, headings = document_snapshot(root, document)
+        total_bytes += sum(len(line.encode("utf-8")) for line in lines)
+        require(total_bytes <= 16 * 1024 * 1024, "duplicate documents: byte budget exceeded")
+        for section in headings:
+            scanned += 1
+            body = "".join(lines[section["start"]:section["end"]])
+            body = body.replace("\r\n", "\n").replace("\r", "\n").strip()
+            if len(body) < 160:
+                continue
+            eligible += 1
+            key = hashlib.sha256(body.encode("utf-8")).hexdigest()
+            groups.setdefault(key, []).append({"document": document, "document_sha256": digest,
+                                               **section})
+    return duplicate_report(groups, kind="exact_markdown_section_bodies",
+                            counts={"documents": len(documents), "sections_scanned": scanned,
+                                    "eligible_sections": eligible, "minimum_body_characters": 160})
+
+
+def duplicate_python_functions(root):
+    """Read tracked Python files without importing or executing their code."""
+    import ast
+    from copy import copy
+
+    root = Path(root).resolve()
+    raw_paths = subprocess.check_output(["git", "-C", str(root), "ls-files", "--cached", "-z", "--", "*.py"])
+    paths = sorted(set(part.decode("utf-8") for part in raw_paths.split(b"\0") if part))
+    require(len(paths) <= 2000, "duplicate functions: file-count budget exceeded")
+    groups = {}
+    errors = []
+    scanned = eligible = parsed_files = total_bytes = 0
+    for path in paths:
+        repo_path(path, "duplicate function source")
+        candidate = root / path
+        try:
+            require(candidate.resolve(strict=True) == candidate and candidate.is_file(),
+                    "Nonregular or linked Python source")
+            require(candidate.stat().st_size <= 2 * 1024 * 1024,
+                    "Python source size budget exceeded")
+            raw = candidate.read_bytes()
+            require(len(raw) <= 2 * 1024 * 1024, "Python source size budget exceeded")
+            total_bytes += len(raw)
+            require(total_bytes <= 64 * 1024 * 1024, "Static analysis byte budget exceeded")
+            syntax = ast.parse(raw, filename=path)
+            digest = hashlib.sha256(raw).hexdigest()
+            file_groups = []
+            file_scanned = 0
+            for node in ast.walk(syntax):
+                if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    continue
+                file_scanned += 1
+                if sum(1 for _ in ast.walk(node)) < 30:
+                    continue
+                # Ignore only the declaration name; preserve signatures, decorators,
+                # nested code, async/sync distinction, literals and every AST field.
+                normalized = copy(node)
+                normalized.name = "__duplicate_candidate__"
+                fingerprint = hashlib.sha256(ast.dump(normalized, include_attributes=False)
+                                             .encode("utf-8")).hexdigest()
+                file_groups.append((fingerprint, {"path": path, "source_sha256": digest,
+                                                  "name": node.name, "start": node.lineno,
+                                                  "end": node.end_lineno}))
+            require(eligible + len(file_groups) <= 100000,
+                    "Duplicate function count budget exceeded")
+            for key, location in file_groups:
+                groups.setdefault(key, []).append(location)
+            scanned += file_scanned
+            eligible += len(file_groups)
+            parsed_files += 1
+        except (SyntaxError, ValueError, TypeError, OSError, UnicodeError, RecursionError) as exc:
+            errors.append({"path": path, "error_type": type(exc).__name__})
+            if total_bytes > 64 * 1024 * 1024:
+                break
+    return duplicate_report(groups, kind="python_exact_ast_except_declaration_name",
+                            counts={"tracked_files": len(paths), "parsed_files": parsed_files,
+                                    "complete": parsed_files == len(paths),
+                                    "functions_scanned": scanned, "eligible_functions": eligible,
+                                    "minimum_ast_nodes": 30, "error_count": len(errors),
+                                    "errors": errors[:20],
+                                    "rust_function_analysis": "not_supported"})
 
 
 def find_work(state, query):
@@ -1478,6 +1589,10 @@ def main(argv=None):
     actions.add_argument("--progress", action="store_true")
     actions.add_argument("--test-plan", metavar="BASE_SHA",
                          help="Suggest focused Python tests against a full Git base SHA; never runs tests")
+    actions.add_argument("--duplicate-docs", nargs="+", metavar="DOCUMENT",
+                         help="Report exact substantial section-body matches in selected Markdown documents")
+    actions.add_argument("--duplicate-functions", action="store_true",
+                         help="Report exact AST function matches in tracked Python files; never modifies code")
     parser.add_argument("--if-digest", metavar="INITIAL_OR_SHA256",
                         help="Conditional context retrieval: initial or retained response digest")
     parser.add_argument("--expect-document-sha256", metavar="SHA256",
@@ -1489,12 +1604,17 @@ def main(argv=None):
     try:
         if args.if_digest is not None:
             require(args.record or args.work_context or args.find_work or args.work_overlap
-                    or args.migration_context or args.sections or args.section,
+                    or args.migration_context or args.sections or args.section
+                    or args.duplicate_docs or args.duplicate_functions,
                     "--if-digest requires a context retrieval action")
         if args.expect_document_sha256 is not None:
             require(args.section and re.fullmatch(r"[0-9a-f]{64}", args.expect_document_sha256),
                     "--expect-document-sha256 requires --section and a lowercase SHA-256")
-        if args.test_plan:
+        if args.duplicate_docs:
+            print_context(duplicate_document_bodies(ROOT, args.duplicate_docs), args.if_digest)
+        elif args.duplicate_functions:
+            print_context(duplicate_python_functions(ROOT), args.if_digest)
+        elif args.test_plan:
             print_context(focused_test_plan(ROOT, args.test_plan))
         elif args.progress:
             state, _roadmap = check()
