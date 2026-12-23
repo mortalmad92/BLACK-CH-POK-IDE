@@ -1371,7 +1371,7 @@ mod tests{
         struct NoModel;
         impl crate::native_migration_pipeline::Model for NoModel{
             fn translate(&self,_:&str)->Result<Completion,ModelError>{panic!("unexpected generation")}
-            fn repair(&self,_:&str,_:&Receipt)->Result<Completion,ModelError>{panic!("unexpected repair")}
+            fn repair(&self,_:&str,_:&str,_:&Receipt)->Result<Completion,ModelError>{panic!("unexpected repair")}
         }
         struct Check{image:String,seen:Vec<String>,state:State}
         impl crate::native_migration_pipeline::Compiler for Check{
