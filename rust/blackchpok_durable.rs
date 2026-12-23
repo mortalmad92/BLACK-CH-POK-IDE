@@ -171,18 +171,41 @@ fn blackchpok_recovery_read(file:&mut File,size:usize)->io::Result<BlackchpokRec
     if file.read(&mut bytes.0[size..])?!=0{return Err(blackchpok_read_denied());}
     Ok(bytes)
 }
+// Do not let the cabinet's typed path initiate an arbitrary SMB/UNC or
+// device-namespace open. Explicitly mounted provider drives remain eligible.
+fn blackchpok_selected_local_path(path:&Path)->bool{
+    if !path.is_absolute(){return false;}
+    #[cfg(windows)]{
+        use std::path::{Component,Prefix};
+        matches!(path.components().next(),Some(Component::Prefix(p))
+            if matches!(p.kind(),Prefix::Disk(_)|Prefix::VerbatimDisk(_)))
+    }
+    #[cfg(not(windows))]{true}
+}
+#[cfg(all(test,windows))]
+#[test]
+fn blackchpok_selected_recovery_rejects_unc_and_device_paths(){
+    assert!(blackchpok_selected_local_path(Path::new(r"C:\Vault\history.txt")));
+    assert!(blackchpok_selected_local_path(Path::new(r"\\?\G:\My Drive\history.txt")));
+    for path in [r"\\server\share\history.txt",r"\\?\UNC\server\share\history.txt",
+        r"\\.\C:\Vault\history.txt",r"C:history.txt"]{
+        assert!(!blackchpok_selected_local_path(Path::new(path)));
+    }
+}
+
 /// Explicit selected TXT only; two open handles must agree on bounded
 /// bytes and identity metadata. A zero Windows file index is allowed only
 /// in this lane, not for the generic verified reader or any trusted pin.
 pub(crate) fn blackchpok_read_selected_recovery(path:&Path)->io::Result<BlackchpokRecoveryBytes>{
     let name=path.file_name().ok_or_else(blackchpok_read_denied)?;
-    if !path.is_absolute()||name.to_string_lossy().contains(':')||
+    if !blackchpok_selected_local_path(path)||name.to_string_lossy().contains(':')||
         !path.extension().and_then(|v|v.to_str()).is_some_and(|v|v.eq_ignore_ascii_case("txt")){
         return Err(blackchpok_read_denied());
     }
     let root=path.parent().ok_or_else(blackchpok_read_denied)?;
     let relative=Path::new(name);
     let candidate=blackchpok_checked_read_path(root,relative)?.ok_or_else(blackchpok_read_denied)?;
+    if !blackchpok_selected_local_path(&candidate){return Err(blackchpok_read_denied());}
     #[cfg(unix)]
     let before=blackchpok_unix_identity(&fs::symlink_metadata(&candidate)?)?;
     let mut first=blackchpok_open_verified_read(&candidate)?;
