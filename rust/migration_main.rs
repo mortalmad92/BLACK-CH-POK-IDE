@@ -1424,7 +1424,12 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
                 }){
                     Ok(r)=>r,
                     Err(e) if pipeline::cancelled(&e)&&operator_stop()=>return Ok(stopped_report()),
-                    Err(e)=>return Err(format!("Focused pipeline stopped: {e:?}; evidence retained")),
+                    Err(e)=>{
+                        // Even a failed focus has useful stage observations.
+                        // Emit the fixed projection before the fatal return.
+                        println!("{}",repair_turn.blackchpok_exit(next,&e).blackchpok_encode());
+                        return Err(format!("Focused pipeline stopped: {e:?}; evidence retained"));
+                    },
                 };
                 println!("{}",repair_turn.blackchpok_summary(next,&focused));
                 if focused.stopped||stop(){report.stopped=true;break Ok(report);}

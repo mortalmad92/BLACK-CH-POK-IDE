@@ -306,7 +306,7 @@ fn file_source_ok(s:&str)->bool{
 fn file_hash(s:&str)->bool{s.len()==64&&revision(s)}
 #[derive(Default)]
 struct Snapshot{file_progress:BTreeMap<String,FileProgress>,cloud_points:BTreeMap<(String,String,String),FileDot>,cloud_checks:BTreeMap<String,FileDot>,online_requested:bool,recovery:BTreeMap<String,&'static str>,schedules:BTreeMap<String,(u64,Option<blackchpok_point_edit::native_discovery_state::Hold>)>,gemini_attested:Option<bool>,gemini_policy_blocked:bool,own_stop:Option<OwnedStop>,processed:BTreeMap<usize,String>,draft_slots:BTreeMap<usize,String>,accepted:Option<usize>,activity:VecDeque<(u64,String)>,local:LocalTelemetry,models:BTreeMap<(String,String),ModelRow>,model_overflow:u64,active_file:Option<(String,usize,usize,String)>,guardian_verified:bool,preflight_done:bool,round_counts:Option<(usize,usize)>,pending_drafts:Option<usize>,rows:VecDeque<String>,lines:u64,drafts:u64,point_drafts:u64,calibrations:u64,replies:u64,compiler:u64,failures:u64,knowledge_fresh:Option<usize>,knowledge_available:Option<usize>,
-    import_priority:Option<[usize;3]>,dependency_reviews:u64,interface_reviews:u64,interface_failures:u64,machine_repairs:u64,operator_stopped:bool,inventory:Option<usize>,review:Option<[usize;12]>,imports:Option<[usize;5]>,round:Option<u64>,strategy:Option<String>,last_model_issue:Option<String>,duplicates:u64,retry_wait:Option<u64>,handoff_count:Option<usize>,contract:Option<[usize;4]>,assembly:Option<[usize;5]>,assembly_repair:Option<[usize;3]>,whole:Option<[usize;4]>,idle_watch:bool,handoff_deferred:bool,schedule:Option<(usize,usize,usize,bool)>,metadata_ready:Option<usize>,stage_queued:Option<usize>,compiler_reconnects:u64,compiler_deferred:bool,memory_pressure:Option<String>,cpu_busy:Option<u8>,cpu_paced:bool,gpu_hot:bool,gpu_temp:Option<u8>,gpu_free:Option<u64>,gpu_busy:Option<u8>,gpu_sample_seen:bool,storage_wait:bool,parts_saved:u64,evidence_held:u64,handoff_invalid:Option<usize>,handoff:Option<String>,outcome:Option<String>,elapsed:Option<Duration>,success:bool,process_exited:bool,exit_code:Option<i32>}
+    import_priority:Option<[usize;3]>,dependency_reviews:u64,interface_reviews:u64,interface_failures:u64,machine_repairs:u64,operator_stopped:bool,inventory:Option<usize>,review:Option<[usize;12]>,imports:Option<[usize;5]>,round:Option<u64>,strategy:Option<String>,last_model_issue:Option<String>,focus_exit:Option<blackchpok_point_edit::native_migration_pipeline::BlackchpokFocusExit>,duplicates:u64,retry_wait:Option<u64>,handoff_count:Option<usize>,contract:Option<[usize;4]>,assembly:Option<[usize;5]>,assembly_repair:Option<[usize;3]>,whole:Option<[usize;4]>,idle_watch:bool,handoff_deferred:bool,schedule:Option<(usize,usize,usize,bool)>,metadata_ready:Option<usize>,stage_queued:Option<usize>,compiler_reconnects:u64,compiler_deferred:bool,memory_pressure:Option<String>,cpu_busy:Option<u8>,cpu_paced:bool,gpu_hot:bool,gpu_temp:Option<u8>,gpu_free:Option<u64>,gpu_busy:Option<u8>,gpu_sample_seen:bool,storage_wait:bool,parts_saved:u64,evidence_held:u64,handoff_invalid:Option<usize>,handoff:Option<String>,outcome:Option<String>,elapsed:Option<Duration>,success:bool,process_exited:bool,exit_code:Option<i32>}
 impl Snapshot{
     /// Called only after the process exit was observed and its pipes were
     /// drained. Unfinished work is held, never inferred to be saved,
@@ -387,6 +387,16 @@ impl Snapshot{
                             }
                         }
                         self.schedules.insert(url.to_owned(),(due,hold));
+                    }
+                }
+            }
+            return;
+        }
+        if bytes.starts_with(b"MIGRATION_FOCUS_EXIT\t"){
+            if !stderr&&!truncated{
+                if let Ok(raw)=std::str::from_utf8(bytes){
+                    if let Some(exit)=blackchpok_point_edit::native_migration_pipeline::BlackchpokFocusExit::blackchpok_parse(raw.trim_end_matches('\r')){
+                        if self.focus_exit.is_none_or(|previous|exit.attempt>=previous.attempt){self.focus_exit=Some(exit);}
                     }
                 }
             }
@@ -1308,6 +1318,7 @@ fn diagnostic_snapshot(out:&mut String,s:&Snapshot,elapsed:Duration,running:bool
     use std::fmt::Write as _;
     let l=&s.local;
     let _=writeln!(out,"process_exited={} exit_code={:?} operator_stopped={} process_success={}",s.process_exited,s.exit_code,s.operator_stopped,s.success);
+    if let Some(exit)=s.focus_exit{let _=writeln!(out,"{}",exit.blackchpok_encode());}
     let _=writeln!(out,"running={running} elapsed_s={} inventory={:?} processed={} verified_draft_slots={} drafts={} point_drafts={} saved_chunks={} metadata={:?} accepted={:?} replies={} failures={} round={:?} round_held_failed={:?} pending={:?}",
         elapsed.as_secs(),s.inventory,s.processed.len(),s.draft_slots.len(),s.drafts,s.point_drafts,s.parts_saved,s.metadata_ready,s.accepted,s.replies,s.failures,s.round,s.round_counts,s.pending_drafts);
     let _=writeln!(out,"local state={:?} context={:?} gpu_layers={:?} kv_gpu={:?} replies={} errors={} prompt_tokens={} output_tokens={} last_ms={:?} last_measured_tok_s={:?} cached={:?} prefill={:?} decode={:?} progress_ready_total_generated_budget_ms={:?}",
@@ -3415,6 +3426,22 @@ mod tests{
         let mut t=DrawTiming::default();assert_eq!(t.last_us,None);
         t.record(Duration::from_millis(12));t.record(Duration::from_millis(48));
         assert_eq!(t.samples,2);assert_eq!(t.last_us,Some(48_000));assert_eq!(t.max_us,48_000);assert_eq!(t.slow,1);
+    }
+    #[test]
+    fn blackchpok_focus_exit_copy_preserves_only_valid_typed_observation(){
+        let mut s=Snapshot::default();
+        let good="MIGRATION_FOCUS_EXIT\tattempt=733\treason=compiler_uncertain\tmodel_trial=1\tsaved=1\trepair_compile=1\taccepted=0";
+        s.line(good.as_bytes(),false,false);
+        assert_eq!(s.focus_exit.unwrap().attempt,733);
+        s.line(good.replace("compiler_uncertain","PRIVATE_PATH_OR_TOKEN").as_bytes(),false,false);
+        s.line(good.replace("733","734").as_bytes(),true,false);
+        s.line(good.replace("733","735").as_bytes(),false,true);
+        s.line(good.replace("733","732").as_bytes(),false,false);
+        assert_eq!(s.focus_exit.unwrap().attempt,733);
+        let mut out=String::new();
+        diagnostic_snapshot(&mut out,&s,Duration::ZERO,false);
+        assert!(out.contains(good));
+        assert!(!out.contains("PRIVATE_PATH_OR_TOKEN"));
     }
     #[test]
     fn blackchpok_final_review_is_bound_to_confirmed_exit_and_launch_identity(){

@@ -60,6 +60,63 @@ impl BlackchpokRepairTurn{
             report.metadata_ready,report.repaired,report.failed,report.held,bit(report.stopped))
     }
 }
+/// Fixed, bounded terminal telemetry. Never serialize the underlying
+/// storage error text, model reply, path, or compiler invocation.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct BlackchpokFocusExit{
+    pub attempt:u64,pub reason:&'static str,pub model_trial:bool,pub saved:bool,pub repair_compile:bool,
+}
+const BLACKCHPOK_FOCUS_EXIT_REASONS:&[&str]=&[
+    "storage_invalid_evidence","storage_io","invalid_config",
+    "model_invalid_config","model_unavailable","model_invalid_response","model_wrong_model",
+    "model_context_full","model_cancelled","model_truncated","model_dependency_ready",
+    "compiler_approval","compiler_preflight","compiler_policy","compiler_transport",
+    "compiler_candidate_incomplete","compiler_uncertain","compiler_invalid_receipt","compiler_cancelled",
+];
+impl BlackchpokFocusExit{
+    pub fn blackchpok_encode(&self)->String{
+        format!("MIGRATION_FOCUS_EXIT\tattempt={}\treason={}\tmodel_trial={}\tsaved={}\trepair_compile={}\taccepted=0",
+            self.attempt,self.reason,u8::from(self.model_trial),u8::from(self.saved),u8::from(self.repair_compile))
+    }
+    pub fn blackchpok_parse(line:&str)->Option<Self>{
+        let mut fields=line.split('\t');
+        if fields.next()? !="MIGRATION_FOCUS_EXIT"{return None;}
+        let raw=fields.next()?.strip_prefix("attempt=")?;
+        let attempt=raw.parse::<u64>().ok()?;
+        if attempt==0||attempt.to_string()!=raw{return None;}
+        let raw=fields.next()?.strip_prefix("reason=")?;
+        let reason=BLACKCHPOK_FOCUS_EXIT_REASONS.iter().copied().find(|v|*v==raw)?;
+        let bit=|field:&str,key:&str|match field.strip_prefix(key)?{"0"=>Some(false),"1"=>Some(true),_=>None};
+        let model_trial=bit(fields.next()?,"model_trial=")?;
+        let saved=bit(fields.next()?,"saved=")?;
+        let repair_compile=bit(fields.next()?,"repair_compile=")?;
+        if repair_compile&&!saved{return None;}
+        if fields.next()? !="accepted=0"||fields.next().is_some(){return None;}
+        Some(Self{attempt,reason,model_trial,saved,repair_compile})
+    }
+}
+impl BlackchpokRepairTurn{
+    pub fn blackchpok_exit(&self,attempt:u64,error:&Error)->BlackchpokFocusExit{
+        let reason=match error{
+            Error::Storage(e) if e.kind()==io::ErrorKind::InvalidData=>"storage_invalid_evidence",
+            Error::Storage(_)=>"storage_io",
+            Error::InvalidConfig=>"invalid_config",
+            Error::Model(e)=>match e{
+                ModelError::InvalidConfig=>"model_invalid_config",ModelError::Unavailable=>"model_unavailable",
+                ModelError::InvalidResponse=>"model_invalid_response",ModelError::WrongModel=>"model_wrong_model",
+                ModelError::ContextFull=>"model_context_full",ModelError::Cancelled=>"model_cancelled",
+                ModelError::Truncated=>"model_truncated",ModelError::DependencyReady=>"model_dependency_ready",
+            },
+            Error::Compiler(e)=>match e{
+                CompilerError::Approval=>"compiler_approval",CompilerError::Preflight=>"compiler_preflight",
+                CompilerError::Policy=>"compiler_policy",CompilerError::Transport=>"compiler_transport",
+                CompilerError::CandidateIncomplete=>"compiler_candidate_incomplete",CompilerError::Uncertain=>"compiler_uncertain",
+                CompilerError::InvalidReceipt=>"compiler_invalid_receipt",CompilerError::Cancelled=>"compiler_cancelled",
+            },
+        };
+        BlackchpokFocusExit{attempt,reason,model_trial:self.model_trial,saved:self.saved,repair_compile:self.repair_compile}
+    }
+}
 #[derive(Debug)]
 pub enum Error{Storage(io::Error),Model(ModelError),Compiler(CompilerError),InvalidConfig}
 impl From<io::Error> for Error{fn from(e:io::Error)->Self{Self::Storage(e)}}
@@ -1076,6 +1133,28 @@ mod tests{
     fn sources()->Vec<Source>{vec![Source{path:"a.py".into(),blob:"a".repeat(40)}]}
     fn checker()->Checker{Checker{image:format!("sha256:{}","a".repeat(64)),calls:0}}
     fn read(_: &Source)->io::Result<String>{Ok("def f(): return 1".into())}
+    #[test]
+    fn blackchpok_focus_exit_retains_stage_without_private_error_text(){
+        let mut turn=BlackchpokRepairTurn::default();
+        turn.blackchpok_observe(Phase::Repairing);
+        turn.blackchpok_observe(Phase::RepairDrafted);
+        turn.blackchpok_observe(Phase::Compiling);
+        let e=Error::Compiler(CompilerError::Uncertain);
+        let exit=turn.blackchpok_exit(733,&e);
+        let line=exit.blackchpok_encode();
+        assert_eq!(BlackchpokFocusExit::blackchpok_parse(&line),Some(exit));
+        assert_eq!(exit.reason,"compiler_uncertain");
+        assert!(exit.model_trial&&exit.saved&&exit.repair_compile);
+        let e=Error::Storage(io::Error::other("PRIVATE_PATH_OR_TOKEN"));
+        let line=turn.blackchpok_exit(734,&e).blackchpok_encode();
+        assert!(!line.contains("PRIVATE_PATH_OR_TOKEN"));
+        assert!(line.contains("reason=storage_io"));
+        for altered in [line.replace("storage_io","PRIVATE_PATH_OR_TOKEN"),
+            line.replace("accepted=0","accepted=1"),line.replace("saved=1","saved=0"),
+            line.replace("attempt=734","attempt=0"),format!("{line}\textra=1")]{
+            assert!(BlackchpokFocusExit::blackchpok_parse(&altered).is_none());
+        }
+    }
     #[test]
     fn blackchpok_repair_turn_distinguishes_preparation_saved_and_compiled(){
         let report=Report{held:1,..Default::default()};
