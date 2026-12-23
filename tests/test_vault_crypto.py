@@ -1253,3 +1253,63 @@ class OwnerCheckpointCardTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     card.load_recovery_phrase(path, role)
 
+    def test_selected_recovery_import_all_roles_remain_isolated(self):
+        from blackchpok_ide import owner_checkpoint_card as card, recovery_phrase as phrase
+        roles = ("MEMBER", "OWNER", "HISTORY", "NEW_MEMBER")
+        generated = phrase.encode_entropy(bytes(32))
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "recovery.txt"
+            for source_role in roles:
+                path.write_text(phrase.numbered_text(generated, source_role), encoding="utf-8")
+                for requested_role in roles:
+                    with self.subTest(source_role=source_role, requested_role=requested_role):
+                        if source_role == requested_role:
+                            self.assertEqual(card.load_recovery_phrase(
+                                path, requested_role, user_selected=True), generated)
+                        else:
+                            with self.assertRaises(ValueError):
+                                card.load_recovery_phrase(
+                                    path, requested_role, user_selected=True)
+
+    def test_checkpoint_card_never_uses_virtual_credential_import(self):
+        from blackchpok_ide import owner_checkpoint_card as card, skill_security as sec
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "checkpoint.txt"
+            path.write_text(card.format_card("a"*32, "b"*64), encoding="utf-8")
+            with patch.object(sec, "read_bounded_bytes",
+                              side_effect=PermissionError("skill-not-regular")), \
+                    patch.object(sec, "_read_selected_recovery_bytes") as relaxed:
+                with self.assertRaises(ValueError):
+                    card.load_card(path)
+                with self.assertRaises(ValueError):
+                    card.load_recovery_phrase(path, "OWNER")
+                relaxed.assert_not_called()
+
+    def test_selected_virtual_import_rejects_changed_metadata_even_for_identical_bytes(self):
+        import os
+        from blackchpok_ide import skill_security as sec
+        with TemporaryDirectory() as folder:
+            path = Path(folder).resolve() / "history.txt"
+            path.write_bytes(b"fixture")
+            identity = (1, 0, 0, 7, 0, 1, 0, 0)
+            for changed_identity in ((2, 0, 0, 7, 0, 1, 0, 0),
+                                     (1, 0, 0, 7, 0, 2, 0, 0)):
+                identities = iter((identity, changed_identity))
+
+                def open_virtual(candidate, *, selected_recovery_import=False):
+                    self.assertTrue(selected_recovery_import)
+                    self.assertEqual(candidate, path)
+                    metadata = next(identities)
+                    return os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0)), metadata
+
+                with self.subTest(metadata=changed_identity), \
+                        patch.object(sec, "read_bounded_bytes",
+                                     side_effect=PermissionError("skill-not-regular")), \
+                        patch.object(sec.os, "name", "nt"), \
+                        patch.object(sec, "Path", side_effect=lambda value: value), \
+                        patch.object(sec, "checked_skill_path", return_value=path), \
+                        patch.object(sec, "_windows_read_handle", side_effect=open_virtual) as native:
+                    with self.assertRaisesRegex(PermissionError, "recovery-import-changed"):
+                        sec._read_selected_recovery_bytes(path)
+                    self.assertEqual(native.call_count, 2)
+
