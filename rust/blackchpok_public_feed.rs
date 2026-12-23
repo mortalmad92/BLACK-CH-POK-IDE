@@ -18,7 +18,7 @@ const BLACKCHPOK_SIMULATION_ADDRESSES:[&str;6]=[
     "chpok1f356f04a217a9c0dacdb08e0c60eccc7d55e33",
 ];
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum BlackchpokPublicFeedError{InvalidPin,InvalidArchive,UnsupportedAmount,InvalidClock,InvalidAccounting,InvalidSignature,UnsupportedLegacyBinding}
+pub enum BlackchpokPublicFeedError{InvalidPin,InvalidArchive,UnsupportedAmount,InvalidClock,InvalidAccounting,InvalidSignature,UnsupportedLegacyBinding,InvalidReward,AuditBudgetExceeded}
 type BlackchpokResult<T>=Result<T,BlackchpokPublicFeedError>;
 
 fn blackchpok_hex(s:&str,n:usize)->bool{
@@ -153,25 +153,40 @@ fn blackchpok_signature_hex<const N:usize>(s:&str)->Option<[u8;N]>{
 
 // Only the known legacy governance fields may enter the signature adapter.
 // This verifies shape and basic ranges, not reward-rate application or consensus.
-fn blackchpok_governance_signature_shape(payload:&str)->bool{
-    let Some(body)=payload.strip_prefix("GOV:") else{return false};
-    if body.len()>256{return false;}
+fn blackchpok_governance_rate(payload:&str)->Option<Option<f64>>{
+    let Some(body)=payload.strip_prefix("GOV:") else{return None};
+    if body.len()>256{return None;}
     let mut values=BTreeMap::new();
     for field in body.split(':'){
-        let Some((key,raw))=field.split_once('=') else{return false};
+        let Some((key,raw))=field.split_once('=') else{return None};
         if !matches!(key,"w"|"t"|"b"|"r"|"v"|"cf")||
-            !raw.bytes().all(|b|b.is_ascii_digit()||matches!(b,b'.'|b'+'|b'-'|b'e'|b'E')){return false;}
-        let Ok(value)=raw.parse::<f64>() else{return false};
-        if !value.is_finite()||values.insert(key,value).is_some(){return false;}
+            !raw.bytes().all(|b|b.is_ascii_digit()||matches!(b,b'.'|b'+'|b'-'|b'e'|b'E')){return None;}
+        let Ok(value)=raw.parse::<f64>() else{return None};
+        if !value.is_finite()||values.insert(key,value).is_some(){return None;}
     }
-    let (Some(w),Some(t),Some(b))=(values.get("w"),values.get("t"),values.get("b")) else{return false};
-    [*w,*t,*b].iter().all(|v|(0.0..=100.0).contains(v))&&(*w+*t+*b-100.0).abs()<=0.05
+    let (Some(w),Some(t),Some(b))=(values.get("w"),values.get("t"),values.get("b")) else{return None};
+    if !([*w,*t,*b].iter().all(|v|(0.0..=100.0).contains(v))&&(*w+*t+*b-100.0).abs()<=0.05
         &&values.get("r").is_none_or(|v|(0.0001..=5.0).contains(v))
         &&values.get("v").is_none_or(|v|*v>=6.0)
-        &&values.get("cf").is_none_or(|v|*v>=0.0000001)
+        &&values.get("cf").is_none_or(|v|*v>=0.0000001)){return None;}
+    // Also check the Python governance contract after its fixed-decimal
+    // rounding. The stricter pre-rounding check above remains in force.
+    let rounded=|value:f64,precision:usize|format!("{value:.precision$}").parse::<f64>().ok();
+    let (w,t,b)=(rounded(*w,2)?,rounded(*t,2)?,rounded(*b,2)?);
+    if (w+t+b-100.0).abs()>0.05{return None;}
+    if let Some(v)=values.get("v"){if rounded(*v,1)?<6.0{return None;}}
+    if let Some(v)=values.get("cf"){if rounded(*v,8)?<0.0000001{return None;}}
+    match values.get("r"){
+        Some(v)=>Some(Some(rounded(*v,6)?)),
+        None=>Some(None),
+    }
+}
+fn blackchpok_governance_signature_shape(payload:&str)->bool{
+    blackchpok_governance_rate(payload).is_some()
 }
 
 type BlackchpokLocalSignatureVerifier<'a>=dyn FnMut(&[u8;32],&[u8],&[u8;64])->bool+'a;
+#[derive(Clone,Copy)]
 struct BlackchpokLegacySignature<'a>{
     height:u64,parent:&'a str,sender:&'a str,recipient:&'a str,
     amount:u128,fee:u128,burn:u128,amount_raw:&'a str,tokens:u64,
@@ -263,6 +278,81 @@ impl<'a> BlackchpokLegacySignatureState<'a>{
     }
 }
 
+// Legacy _RewardWindow uses the inclusive subtraction predicate even for
+// out-of-order times. Keep exact micro totals and a logarithmic ordered
+// window; bound the exceptional fallback to avoid quadratic audit work.
+#[derive(Default)]
+struct BlackchpokRewardWindow{
+    rows:Vec<(f64,u128,u128)>,
+    unordered:bool,
+}
+impl BlackchpokRewardWindow{
+    fn blackchpok_previous(&self,now:f64,budget:&mut usize)->BlackchpokResult<u128>{
+        if self.unordered||self.rows.last().is_some_and(|row|now<row.0){
+            *budget=budget.checked_sub(self.rows.len()).ok_or(BlackchpokPublicFeedError::AuditBudgetExceeded)?;
+            return Ok(self.rows.iter().filter(|row|(0.0..=86_400.0).contains(&(now-row.0)))
+                .map(|row|row.1).sum());
+        }
+        let first=self.rows.partition_point(|row|now-row.0>86_400.0);
+        let total=self.rows.last().map_or(0,|row|row.2);
+        let before=if first==0{0}else{self.rows[first-1].2};
+        Ok(total-before)
+    }
+    fn blackchpok_append(&mut self,stamp:f64,amount:u128){
+        if self.rows.last().is_some_and(|row|stamp<row.0){self.unordered=true;}
+        let prefix=self.rows.last().map_or(0,|row|row.2)+amount;
+        self.rows.push((stamp,amount,prefix));
+    }
+}
+struct BlackchpokRewardAudit<'a>{
+    rate:f64,
+    windows:BTreeMap<&'a str,BlackchpokRewardWindow>,
+    fallback_budget:usize,
+}
+impl Default for BlackchpokRewardAudit<'_>{
+    fn default()->Self{
+        Self{rate:0.5,windows:BTreeMap::new(),fallback_budget:4_000_000}
+    }
+}
+// Match the legacy ALLOC marker, rejecting multiple matches rather than
+// letting ambiguous historical evidence silently choose a reward rate.
+fn blackchpok_allocation_percent(fingerprint:&str)->Option<u64>{
+    let mut result=None;
+    for (_,tail) in fingerprint.match_indices("|ALLOC:").map(|(i,m)|(i,&fingerprint[i+m.len()..])){
+        let digits=tail.bytes().take_while(u8::is_ascii_digit).count();
+        if !(1..=3).contains(&digits)||tail.as_bytes().get(digits)!=Some(&b'%'){continue;}
+        let value=tail[..digits].parse::<u64>().ok()?;
+        if !(10..=100).contains(&value)||result.replace(value).is_some(){return None;}
+    }
+    result
+}
+impl<'a> BlackchpokRewardAudit<'a>{
+    // Called only after the row signature and canonical signing identity
+    // have passed. A governance block changes the rate of later blocks only.
+    fn blackchpok_check(&mut self,row:&BlackchpokLegacySignature<'a>,
+        timestamp:f64,minted_before:u128)->BlackchpokResult<()>{
+        use BlackchpokPublicFeedError::InvalidReward as E;
+        if row.recipient=="CHPOK_GOVERNANCE"{
+            if let Some(rate)=blackchpok_governance_rate(row.fingerprint).ok_or(E)?{self.rate=rate;}
+        }
+        if row.sender!="COINBASE_POI"{return Ok(());}
+        if !(1..=60_000).contains(&row.tokens){return Err(E);}
+        let allocation=blackchpok_allocation_percent(row.fingerprint).ok_or(E)?;
+        let epoch=(minted_before.saturating_sub(1_000_000_000_000)/2_000_000_000_000).min(10);
+        // Preserve the original expression ordering and tolerance.
+        let max_gross=(row.tokens as f64/1000.0)*(self.rate*0.08)
+            *0.5f64.powi(epoch as i32)*(allocation as f64/100.0);
+        let gross=row.amount as f64/1_000_000.0+row.fee as f64/1_000_000.0+row.burn as f64/1_000_000.0;
+        if gross>max_gross+0.0001{return Err(E);}
+        let window=self.windows.entry(row.recipient).or_default();
+        // The original 8.0001 CHPOK tolerance is 8,000,100 micro-CHPOK.
+        // Exact arithmetic avoids allowing cumulative float rounding drift.
+        if window.blackchpok_previous(timestamp,&mut self.fallback_budget)?+row.amount>8_000_100{return Err(E);}
+        window.blackchpok_append(timestamp,row.amount);
+        Ok(())
+    }
+}
+
 struct BlackchpokPublicBlock{
     height:u64,hash:String,parent:Option<String>,timestamp_ms:u64,transactions:Vec<String>,
 }
@@ -306,8 +396,9 @@ pub fn blackchpok_prepare_historical_feed_candidate(
 /// Offline signature-checking composition. The provider must be a trusted,
 /// independently audited, local in-process Ed25519 verifier, never a remote
 /// service: exact signed binding messages can contain private commitments.
-/// Output remains unsigned/untrusted for publication. No PoI reward-window
-/// audit, trusted receipt, publication authorization or network finality.
+/// Output remains unsigned/untrusted for publication. Includes candidate PoI
+/// reward and governance-rate checks; no trusted receipt, publication
+/// authorization or network finality.
 pub fn blackchpok_prepare_historical_signature_candidate(
     raw:&[u8],expected_archive:&str,expected_genesis:&str,network:&str,
     sequence:u64,issued_ms:u64,expires_ms:u64,
@@ -336,6 +427,7 @@ fn blackchpok_prepare_historical_inner(
     let mut seen_signatures=BTreeSet::new();
     let mut accounting=BlackchpokHistoricalAccounting::default();
     let mut signatures=BlackchpokLegacySignatureState::default();
+    let mut rewards=BlackchpokRewardAudit::default();
     let mut last="0".repeat(64);
     let mut window=VecDeque::with_capacity(100);
     for (index,row) in rows.iter().enumerate(){
@@ -403,12 +495,15 @@ fn blackchpok_prepare_historical_inner(
         }
         // Apply every block, even private control/chat fees and blocks outside
         // the public 100-block window. Never infer a balance from visible legs.
+        let minted_before=accounting.minted;
         accounting.blackchpok_apply(sender,recipient,amount,fee,burn)?;
         if let Some(verifier)=verify.as_deref_mut(){
-            signatures.blackchpok_check(BlackchpokLegacySignature{
+            let signed=BlackchpokLegacySignature{
                 height,parent,sender,recipient,amount,fee,burn,amount_raw,tokens,
                 fingerprint:fp,signature:sig,
-            },verifier)?;
+            };
+            signatures.blackchpok_check(signed,verifier)?;
+            rewards.blackchpok_check(&signed,timestamp,minted_before)?;
         }
         last=hash.into();
         if window.len()==100{window.pop_front();}
@@ -595,6 +690,65 @@ mod tests{
         for invalid in ["GOV:w=90:t=7:b=3:r=NaN","GOV:w=90:t=7:b=3:w=90","GOV:w=90:t=7:b=3:secret=1"]{
             assert!(!blackchpok_governance_signature_shape(invalid));
         }
+    }
+    #[test]
+    fn blackchpok_reward_window_inclusive_boundary_and_unordered_parity(){
+        let mut window=BlackchpokRewardWindow::default();
+        let mut budget=100;
+        window.blackchpok_append(0.0,10);
+        window.blackchpok_append(86_400.0,20);
+        assert_eq!(window.blackchpok_previous(86_400.0,&mut budget),Ok(30));
+        assert_eq!(window.blackchpok_previous(f64::from_bits(86_400.0f64.to_bits()+1),&mut budget),Ok(20));
+        assert_eq!(window.blackchpok_previous(1.0,&mut budget),Ok(10));
+        window.blackchpok_append(1.0,30);
+        assert_eq!(window.blackchpok_previous(86_401.0,&mut budget),Ok(50));
+        assert_eq!(window.blackchpok_previous(86_401.0,&mut 2),Err(BlackchpokPublicFeedError::AuditBudgetExceeded));
+        let mut long=BlackchpokRewardWindow::default();
+        for index in 0..20_000{long.blackchpok_append(index as f64*86_401.0,1);}
+        assert_eq!(long.blackchpok_previous(20_000.0*86_401.0,&mut 0),Ok(0));
+    }
+    #[test]
+    fn blackchpok_reward_audit_caps_allocation_inflation_halving_and_daily_total(){
+        let mut audit=BlackchpokRewardAudit::default();
+        let mut reward=BlackchpokLegacySignature{
+            height:1,parent:GENESIS,sender:"COINBASE_POI",recipient:"chpok1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            amount:30_000,fee:5_000,burn:5_000,amount_raw:"0.03",tokens:1000,
+            fingerprint:"synthetic-private|ALLOC:100%",signature:"test-only",
+        };
+        assert_eq!(audit.blackchpok_check(&reward,100.0,1_000_000_000_000),Ok(()));
+        reward.burn=5_101;
+        assert_eq!(audit.blackchpok_check(&reward,101.0,1_000_000_000_000),Err(BlackchpokPublicFeedError::InvalidReward));
+        reward.burn=5_000;
+        assert_eq!(audit.blackchpok_check(&reward,101.0,3_000_000_000_000),Err(BlackchpokPublicFeedError::InvalidReward));
+        for invalid in ["fixture","|ALLOC:9%","|ALLOC:101%","|ALLOC:100%|ALLOC:50%"]{
+            reward.fingerprint=invalid;
+            assert_eq!(audit.blackchpok_check(&reward,101.0,1_000_000_000_000),Err(BlackchpokPublicFeedError::InvalidReward));
+        }
+        reward.fingerprint="|ALLOC:100%";
+        reward.tokens=60_001;
+        assert_eq!(audit.blackchpok_check(&reward,101.0,1_000_000_000_000),Err(BlackchpokPublicFeedError::InvalidReward));
+        reward.tokens=60_000;reward.amount=2_000_000;reward.fee=0;reward.burn=0;
+        let mut daily=BlackchpokRewardAudit::default();
+        for stamp in [0.0,1.0,2.0,3.0]{daily.blackchpok_check(&reward,stamp,1_000_000_000_000).unwrap();}
+        reward.amount=101;
+        assert_eq!(daily.blackchpok_check(&reward,86_400.0,1_000_000_000_000),Err(BlackchpokPublicFeedError::InvalidReward));
+        assert_eq!(daily.blackchpok_check(&reward,86_401.0,1_000_000_000_000),Ok(()));
+    }
+    #[test]
+    fn blackchpok_governance_updates_only_later_reward_rate(){
+        let mut audit=BlackchpokRewardAudit::default();
+        let governance=BlackchpokLegacySignature{
+            height:1,parent:GENESIS,sender:BLACKCHPOK_TREASURY,recipient:"CHPOK_GOVERNANCE",
+            amount:0,fee:0,burn:0,amount_raw:"0.0",tokens:0,fingerprint:"GOV:w=90:t=7:b=3:r=1.0000014",signature:"test-only",
+        };
+        assert_eq!(audit.blackchpok_check(&governance,0.0,0),Ok(()));
+        assert_eq!(audit.rate,1.000001);
+        let preserve=BlackchpokLegacySignature{fingerprint:"GOV:w=90:t=7:b=3",..governance};
+        audit.blackchpok_check(&preserve,1.0,0).unwrap();
+        assert_eq!(audit.rate,1.000001);
+        let invalid=BlackchpokLegacySignature{fingerprint:"GOV:w=90:t=7:b=3:r=6",..governance};
+        assert_eq!(audit.blackchpok_check(&invalid,1.0,0),Err(BlackchpokPublicFeedError::InvalidReward));
+        assert_eq!(audit.rate,1.000001);
     }
     #[test]
     fn blackchpok_public_money_is_exact_and_bounded(){
