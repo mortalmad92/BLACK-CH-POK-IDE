@@ -2,6 +2,9 @@
 
 Applies to every developer, AI, agent, Supervisor, IDE and standalone module. Priority: restore existing OWNER and member access, original CHPOK history, authenticated node status and safe payments before unrelated expansion. This is a binding implementation and acceptance contract, not an assertion of deployed functionality.
 
+## Privacy gate
+Follow the canonical [privacy-by-design and leak-prevention gate](SECURITY_ARCHITECTURE.md#mandatory-privacy-by-design-and-leak-prevention-gate--owner-decision-2026-12-23). Recovery must never export raw private material or private ledger metadata; retain independent factors, encrypted off-chain stores and minimal redacted evidence. Historical archive inspection is not activation or permission for publication.
+
 ## One account, portable protected recovery
 - Windows, Linux and macOS must share one Rust implementation with platform adapters, existing wallet identity, OWNER role proof, balances, history, settings and security bindings. Preserve Python as the reference, map existing Rust first, no duplicate vaults or silent reset/genesis/identity changes.
 - Require guided enrollment of at least one user-selected available cloud backup provider before declaring cloud protection ready. Support Google Drive, OneDrive, Dropbox, iCloud Drive, Nextcloud/WebDAV and other documented compatible providers via capability adapters where actually available on the OS. No forced specific provider, credential scraping, fake support, paid fallback or undisclosed upload. If unavailable, preserve encrypted local/offline backups, visibly report degraded protection, retry automatically with bounded backoff.

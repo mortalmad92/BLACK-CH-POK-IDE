@@ -34,6 +34,9 @@ Binding companion to repository-root AGENTS.md. Read the relevant section before
 ## Resilient recovery and independent payment approval — mandatory owner decision 2026-12-23
 - Follow [RESILIENT_RECOVERY_POLICY.md](docs/RESILIENT_RECOVERY_POLICY.md). All platforms and integrated/standalone components must support automated encrypted multi-provider backup and authenticated recovery, preserving existing history and account identity. QR/TOTP and PIN for account access; validator-enforced independent transaction-bound mobile/hardware approval for outgoing funds. No plaintext recovery secrets in cloud, no automatic genesis, no bypass or production activation before acceptance.
 
+## Privacy-by-design and leak prevention — mandatory owner decision 2026-12-23
+- Read and apply the canonical [privacy gate](SECURITY_ARCHITECTURE.md#mandatory-privacy-by-design-and-leak-prevention-gate--owner-decision-2026-12-23) before all applicable tasks. Identify data flows, public/private scope, authorization, key separation, metadata and logs; preserve per-wallet isolation, encrypt private data, exclude private payloads from public chain and explorer, and test actual leak paths with synthetic secrets. No unverified security claims or bypass of release gates.
+
 ## Required detailed reading by task
 Read applicable sections of the preserved full rules (line ranges refer to the immutable original), plus the linked canonical documents:
 - Python/Rust mapping and Supervisor: lines 63–141, 178–271, 455–517; [overnight evidence](docs/NATIVE_MIGRATION_OVERNIGHT.md).

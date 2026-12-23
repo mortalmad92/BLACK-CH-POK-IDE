@@ -2,6 +2,9 @@
 
 Canonical public origin: https://blackchpok.pages.dev/. Applies to every human, AI, agent and Supervisor. The website is a maintained product component, not a one-off marketing page or a consensus dependency.
 
+## Mandatory privacy gate
+Follow the canonical [privacy-by-design and leak-prevention gate](SECURITY_ARCHITECTURE.md#mandatory-privacy-by-design-and-leak-prevention-gate--owner-decision-2026-12-23). Every website/API/export candidate must demonstrate public-field allowlisting, no secret or private metadata exposure, scoped authority and fail-closed validation. Never publish raw historical review data or infer authorization from a signed review receipt.
+
 ## Mandatory maintenance
 - At the start of each applicable task inspect STABLE, accepted product evidence, current site source/release, and existing deployed version. Reuse existing portal, API, styles and canonical modules; preserve all working pages.
 - For each accepted change affecting functionality, installation, security, licensing, roadmap, public chain data or user documentation, update the corresponding Ukrainian and English site content, README links and release notes in the same development slice. If not applicable, record that decision. Do not invent metrics, release dates, capabilities or acceptance.

@@ -16,6 +16,9 @@ later explicit owner decisions supersede conflicting older provisions. Do not tr
 - Continuous autonomous development, hot corrections, real live IDE activity and shared programmatic AI augmentation: follow the binding [task guide](docs/BLACKCHPOK_AGENT_TASK_GUIDE.md) and architecture. No artificial conversational idle barrier; preserve Stop, safety limits and evidence-based completion.
 - Public website/explorer and resilient recovery/independent payment approval: follow the same [task guide](docs/BLACKCHPOK_AGENT_TASK_GUIDE.md) and its canonical policy links when applicable.
 
+## Mandatory privacy and leak prevention — owner decision 2026-12-23
+- Follow the binding privacy-by-design and leak-prevention gate in [SECURITY_ARCHITECTURE.md](docs/SECURITY_ARCHITECTURE.md#mandatory-privacy-by-design-and-leak-prevention-gate--owner-decision-2026-12-23) for every component and development slice. Private data must remain protected and encrypted across software, storage, transport and authorized processing; blockchain enforces cryptographic authorization/integrity, not public storage of private material. Public exports are allowlisted; test for leakage and fail closed before release.
+
 ## Python first — mandatory before every Rust functional change (PYTHON-FIRST-PREFLIGHT-V2)
 - Before starting EVERY slice, actually open and read the relevant pinned Python implementation, callers, tests, state, error/recovery paths and UI. Repeat for follow-ups; file names, summaries or copied hashes are not a substitute.
 - Inspect current Rust and map exact Python/Rust symbols and behavior as equivalent, partial, missing or conflicting. Reuse and extend canonical shared Rust; implement only demonstrated gaps. For new authorized features inspect the nearest Python code/tests and document absence and roadmap authority.
