@@ -917,13 +917,21 @@ impl Store{
     /// equal/incomparable sets, syntax errors, capped codes or compilation.
     /// Latest remains the default unless a strictly better seed is known.
     pub(crate) fn blackchpok_better_failed_seed(&self,index:usize,image:&str,before:u64,
-        latest:&crate::native_migration_compiler::Receipt)
+        python:&str,latest_text:&str,latest:&crate::native_migration_compiler::Receipt)
         ->io::Result<Option<(String,crate::native_migration_compiler::Receipt)>>{
         use crate::native_migration_compiler::{Receipt,State};
         let comparable=|r:&Receipt|r.state==State::Failed&&r.image==image&&
             !r.codes.is_empty()&&r.codes.len()<32&&
             r.locations.len()<16&&!r.locations.iter().any(|v|v.code=="syntax");
         if !comparable(latest){return Ok(None);}
+        Receipt::decode(latest.encode().as_bytes(),latest_text,image).map_err(|_|invalid())?;
+        // Python partial-repair retention is not merely an error-count
+        // ranking. Reject newly introduced static review concerns before
+        // preferring any older seed. This is still lexical triage, not
+        // a functional oracle or acceptance decision.
+        let baseline=crate::native_migration_contract::static_findings(python,latest_text);
+        let retains_review=|text:&str|crate::native_migration_contract::static_findings(python,text)
+            .iter().all(|finding|baseline.contains(finding));
         let improves=|candidate:&Receipt,current:&Receipt|comparable(candidate)&&
             candidate.sha256!=current.sha256&&candidate.codes.len()<current.codes.len()&&
             candidate.codes.iter().all(|code|current.codes.contains(code));
@@ -933,13 +941,13 @@ impl Store{
             let (_,path,_)=self.repair_paths(index,image,attempt)?;
             let text=String::from_utf8(read(&path,MAX_DRAFT)?.ok_or_else(invalid)?).map_err(|_|invalid())?;
             Receipt::decode(r.encode().as_bytes(),&text,image).map_err(|_|invalid())?;
-            best=Some((text,r));
+            if retains_review(&text){best=Some((text,r));}
         }
         if let Some(r)=self.compile_receipt(index,image)?{
             if improves(&r,best.as_ref().map_or(latest,|(_,r)|r)){
                 let text=self.verified_draft(index)?;
                 Receipt::decode(r.encode().as_bytes(),&text,image).map_err(|_|invalid())?;
-                best=Some((text,r));
+                if retains_review(&text){best=Some((text,r));}
             }
         }
         Ok(best)
@@ -1723,11 +1731,21 @@ mod tests{
             s.finish_repair(0,&image,n,&receipt(text,codes)).unwrap();
         }
         let latest=receipt(worse,&["E0308","E0432","E0599"]);
-        assert_eq!(s.blackchpok_better_failed_seed(0,&image,3,&latest).unwrap().unwrap().0,better);
-        assert_eq!(s.blackchpok_better_failed_seed(0,&image,4,&latest).unwrap().unwrap().0,better);
-        assert_eq!(s.blackchpok_better_failed_seed(0,&image,2,&receipt(better,&["E0308"])).unwrap(),None);
+        let python="def f(): return 1";
+        assert_eq!(s.blackchpok_better_failed_seed(0,&image,3,python,worse,&latest).unwrap().unwrap().0,better);
+        assert_eq!(s.blackchpok_better_failed_seed(0,&image,4,python,worse,&latest).unwrap().unwrap().0,better);
+        assert_eq!(s.blackchpok_better_failed_seed(0,&image,2,python,better,&receipt(better,&["E0308"])).unwrap(),None);
         let mut syntax=latest.clone();syntax.locations.push(Location{code:"syntax".into(),line:1,column:1});
-        assert_eq!(s.blackchpok_better_failed_seed(0,&image,4,&syntax).unwrap(),None);
+        assert_eq!(s.blackchpok_better_failed_seed(0,&image,4,python,worse,&syntax).unwrap(),None);
+        assert!(s.blackchpok_better_failed_seed(0,&image,4,python,"changed",&latest).is_err());
+        // A more recent equally reduced seed with a new panic or lost
+        // declaration must not displace an older safer partial seed.
+        for (n,text) in [(4,"fn f()->i32 { None.unwrap() }"),(5,"fn unrelated()->i32 { false }"),
+            (6,"fn f()->i32 { /* placeholder */ false }")]{
+            s.begin_repair(0,&image,n).unwrap();s.save_repair_draft(0,&image,n,&c(text)).unwrap();
+            s.finish_repair(0,&image,n,&receipt(text,&["E0308"])).unwrap();
+        }
+        assert_eq!(s.blackchpok_better_failed_seed(0,&image,7,python,worse,&latest).unwrap().unwrap().0,better);
         assert_eq!(s.verified_draft(0).unwrap(),root);
         assert_eq!(s.compiled_repair(0,&image).unwrap(),None);
     }

@@ -712,8 +712,18 @@ fn run_mode(store:&Store,schedule:&SourceSchedule,model:&impl Model,compiler:&mu
             // Only substitute an exact strictly reduced failed seed for
             // ordinary repair; FreshBase still selects the immutable root.
             let better=if RepairStrategy::for_attempt(attempt).fresh_base(){None}
-                else if let Some((_,meta))=&prior{
-                    evidence!(store.blackchpok_better_failed_seed(i,&image,attempt,meta))
+                else if let Some((text,meta))=&prior{
+                    // Reuse the exact pinned Python bytes for both static
+                    // seed comparison and subsequent generation. A failed
+                    // source read cannot authorize a replacement seed.
+                    if original.is_none(){
+                        match source(s){
+                            Ok(code) if !code.trim().is_empty()&&!code.contains('\0')=>original=Some(code),
+                            _=>{report.held+=1;event(Phase::Held);continue;},
+                        }
+                    }
+                    evidence!(store.blackchpok_better_failed_seed(i,&image,attempt,
+                        original.as_deref().ok_or(Error::InvalidConfig)?,text,meta))
                 }else{None};
             if let Some((text,meta))=better{
                 let mut selected_diagnostics=None;
