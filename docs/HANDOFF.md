@@ -84,3 +84,9 @@
 - Verification: one filesystem synthetic regression added, not executed; no Rust compiler locally. Previous 42f6597 agent/source policy checks passed; builds/provider queued, Point Edit cancelled. Official Microsoft API docs reviewed. See [reference evidence](BLACKCHPOK_REFERENCE_EVIDENCE.jsonl). No live request or native writes.
 - Blockers: actual compile/CI, Windows TLS/timeouts (per-operation, not hard deadline), provider lock admission, authorized fixed PUT and separately scoped token, expired-state reconciliation, key lifecycle/partial enrollment, trusted projection and owner-approved deployment. No ordinary owner-PC update before gates.
 - Next: add authorized immutable-packet PUT path with no automatic resubmission of restored pending requests; retain GET exact readback and complete production gates. Website first, then OWNER/MEMBER login.
+
+## 2026-12-24 — unblock Rust CI and coalesce STABLE push verification
+
+- Base: `155c78c542f0532e8bf864ae7c3666a8d1b46717`. Correct E0597 lifetime in existing public-feed signature test fixture; no product behavior changes or removed assertions. Point Edit, native menu, PyO3, portable security and Ed25519 workflow concurrency now keeps running STABLE checks alive and coalesces superseded pending pushes. Other event and platform coverage retained.
+- Verification: actual prior Point Edit three-OS failures inspected; static fixture and workflow review only. Exact-head CI pending. No hosted runner availability guarantee and no acceptance credit. No private candidate contents or local process changes.
+- Next: allow a complete exact-head CI cycle instead of repeated superseding commits; inspect any real failures. Preserve all evidence and owner overnight process.

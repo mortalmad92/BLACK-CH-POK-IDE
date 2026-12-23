@@ -56,11 +56,12 @@ on:
 permissions:
   contents: read
 
-# Superseded push revisions are not acceptance evidence. Manual and PR
-# runs remain independent; full release verification is unchanged.
+# Keep a running STABLE verification alive; the default single pending
+# slot coalesces superseded pushes. Manual and PR runs are independent.
+# Other branches retain their existing push cancellation behavior.
 concurrency:
-  group: rust-point-edit-${{ github.ref }}-${{ github.event_name }}
-  cancel-in-progress: ${{ github.event_name == 'push' }}
+  group: rust-point-edit-${{ github.ref }}-${{ github.event_name == 'push' && 'push' || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'push' && github.ref != 'refs/heads/STABLE' }}
 
 jobs:
   differential:

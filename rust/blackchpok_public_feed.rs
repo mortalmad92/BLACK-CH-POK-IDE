@@ -1296,6 +1296,7 @@ mod tests{
         let s1=format!("ed25519:{PUBLIC}:{S1}");
         let s2=format!("ed25519:{PUBLIC}:{S2}");
         let s3=format!("ed25519:{PUBLIC}:{S3}|2FA:{PROOF}");
+        let missing_proof=format!("ed25519:{PUBLIC}:{S3}");
         let expected=[
             (format!("POI:1:{GENESIS}:{MEMBER}:0.01:0.001:0.0005:1000"),S1),
             (format!("TX:2:{P1}:{MEMBER}:CHPOK_2FA_BIND:0.0:0.0:0.0:{fingerprint}"),S2),
@@ -1323,10 +1324,10 @@ mod tests{
         },&mut verifier).unwrap();
         assert_eq!(calls,3);
         let mut never=|_:&[u8;32],_:&[u8],_:&[u8;64]|panic!("invalid row reached verifier");
-        for (sender,signature) in [(MEMBER,format!("ed25519:{PUBLIC}:{S3}")),(RECIPIENT,s3.clone())]{
+        for (sender,signature) in [(MEMBER,missing_proof.as_str()),(RECIPIENT,s3.as_str())]{
             assert_eq!(state.blackchpok_check(BlackchpokLegacySignature{
                 height:3,parent:P2,sender,recipient:RECIPIENT,amount:1,fee:100,burn:0,
-                amount_raw:"1e-06",tokens:0,fingerprint:"fixture",signature:&signature,
+                amount_raw:"1e-06",tokens:0,fingerprint:"fixture",signature,
             },&mut never),Err(BlackchpokPublicFeedError::InvalidSignature));
         }
         let legacy=fingerprint.replace("2FA_COMMIT_V2:","2FA_COMMIT:");

@@ -40,6 +40,13 @@ on:
 permissions:
   contents: read
 
+# Coalesce only repeated STABLE push verification. Let a running
+# check finish and keep the newest pending revision. Other events and
+# branches remain independent; every test and platform is unchanged.
+concurrency:
+  group: rust-python-bridge-${{ github.event_name == 'push' && github.ref == 'refs/heads/STABLE' && 'stable-push' || github.run_id }}
+  cancel-in-progress: false
+
 jobs:
   wheel:
     strategy:
