@@ -77,6 +77,21 @@ pub fn blackchpok_prepare_verified_review_candidate(
     )
 }
 
+/// Verify the exact R6 publication envelope with the local Ed25519 provider.
+/// The detached signature and separately selected publication public key are
+/// rehearsal inputs. This does not obtain keys, grant consent or send HTTP.
+pub fn blackchpok_prepare_verified_public_wire_rehearsal(
+    candidate: &BlackchpokUnsignedHistoricalCandidate,
+    network: &str,
+    now_ms: u64,
+    publication_public: &[u8; 32],
+    signature: &[u8; 64],
+) -> Result<blackchpok_point_edit::blackchpok_public_feed::BlackchpokPublicWireRehearsal, BlackchpokPublicFeedError> {
+    blackchpok_point_edit::blackchpok_public_feed::blackchpok_prepare_public_wire_rehearsal(
+        candidate, network, now_ms, publication_public, signature, blackchpok_verify_ed25519,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

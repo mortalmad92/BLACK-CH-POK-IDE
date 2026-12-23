@@ -210,7 +210,7 @@ impl GeminiConfig{
         let cipher=crate::native_durable::protect_user_secret(key.as_bytes())?;
         let mut input=b"gemini-free-migration:".to_vec();input.extend_from_slice(key.as_bytes());
         let hash=crate::native_migration_compiler::sha256(&input);input.fill(0);
-        let raw=format!(r#"{{"cloud":{{"provider":"gemini","api_key_enc":"dpapi:v1:{}","gemini_free_key":"{}"}}}}"#,encode_base64(&cipher),hash);
+        let raw=format!(r#"{{"cloud":{{"provider":"gemini","api_key_enc":"dpapi:v1:{}","gemini_free_key":"{}"}}}}"#,blackchpok_encode_base64(&cipher),hash);
         let checked=Self::parse(raw.as_bytes()).map_err(|_|io::Error::other("Credential encoding failed"))?;
         if !checked.confirms(key){return Err(io::Error::other("Credential confirmation failed"));}
         let stamp=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(io::Error::other)?.as_nanos();
@@ -235,7 +235,7 @@ impl GeminiConfig{
         input.fill(0);matched
     }
 }
-fn encode_base64(bytes:&[u8])->String{
+pub(crate) fn blackchpok_encode_base64(bytes:&[u8])->String{
     const ABC:&[u8]=b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out=String::with_capacity(bytes.len().div_ceil(3)*4);
     for p in bytes.chunks(3){
@@ -1135,7 +1135,7 @@ mod tests{
     #[test]
     fn owner_credential_encoding_and_curated_directory_are_bounded(){
         for data in [b"a".as_slice(),b"ab",b"abc",b"\0\xff\x01\x02"]{
-            assert_eq!(blackchpok_strict_base64(&encode_base64(data)).as_deref(),Some(data));
+            assert_eq!(blackchpok_strict_base64(&blackchpok_encode_base64(data)).as_deref(),Some(data));
         }
         let raw=b"`https://api.groq.com/openai/v1` https://api.groq.com/openai/v1 https://example.org https://example.org/v1?key=secret http://other.example/v1 https://user@other.example/v1";
         let hints=directory_candidates("raw.githubusercontent.com",raw).unwrap();

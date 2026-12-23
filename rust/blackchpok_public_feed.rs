@@ -18,7 +18,7 @@ const BLACKCHPOK_SIMULATION_ADDRESSES:[&str;6]=[
     "chpok1f356f04a217a9c0dacdb08e0c60eccc7d55e33",
 ];
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum BlackchpokPublicFeedError{InvalidPin,InvalidArchive,UnsupportedAmount,InvalidClock,InvalidAccounting,InvalidSignature,UnsupportedLegacyBinding,InvalidReward,AuditBudgetExceeded,InvalidReviewReceipt,UnsupportedReviewHistory}
+pub enum BlackchpokPublicFeedError{InvalidPin,InvalidArchive,UnsupportedAmount,InvalidClock,InvalidAccounting,InvalidSignature,UnsupportedLegacyBinding,InvalidReward,AuditBudgetExceeded,InvalidReviewReceipt,UnsupportedReviewHistory,InvalidPublicationSignature,InvalidWireEnvelope}
 type BlackchpokResult<T>=Result<T,BlackchpokPublicFeedError>;
 
 fn blackchpok_hex(s:&str,n:usize)->bool{
@@ -427,6 +427,91 @@ impl BlackchpokPublicBlock{
 pub struct BlackchpokUnsignedHistoricalCandidate(Vec<u8>);
 impl BlackchpokUnsignedHistoricalCandidate{
     pub fn blackchpok_bytes_for_review(&self)->&[u8]{&self.0}
+}
+
+/// Existing R6 Worker contract. No transport, token, private key, disk
+/// persistence or production publication is performed by this module.
+pub const BLACKCHPOK_PUBLIC_SNAPSHOT_URL:&str="https://blackchpok.pages.dev/api/snapshot.json";
+const BLACKCHPOK_PUBLIC_WIRE_LIMIT:usize=512*1024;
+
+/// A wire-format rehearsal only, including when a real cryptographic
+/// signature verifies. No authority is implied by a caller-provided pin.
+pub struct BlackchpokPublicWireRehearsal{
+    body:Vec<u8>,
+    sequence:u64,
+}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum BlackchpokPublicReply{
+    Accepted,Conflict,Unauthorized,Unavailable,Rejected,InvalidReply,
+}
+impl BlackchpokPublicWireRehearsal{
+    pub fn blackchpok_body_for_rehearsal(&self)->&[u8]{&self.body}
+
+    /// R6 PUT returns exactly {"accepted":true,"sequence":N}. Never
+    /// consider a generic 2xx, wrong sequence, duplicate key or arbitrary
+    /// response successful. No automatic retry, overwrite or sequence bump.
+    pub fn blackchpok_classify_reply(&self,status:u16,raw:&[u8])->BlackchpokPublicReply{
+        use BlackchpokPublicReply as R;
+        match status{
+            401|403=>R::Unauthorized,
+            409=>R::Conflict,
+            429|500..=599=>R::Unavailable,
+            400..=499=>R::Rejected,
+            200=>{
+                if raw.len()>4096{return R::InvalidReply;}
+                let Ok(Json::Object(fields))=decode_json(raw) else{return R::InvalidReply};
+                if fields.len()==2&&matches!(fields.get("accepted"),Some(Json::Bool(true)))&&
+                    matches!(fields.get("sequence"),Some(Json::Number(n)) if n.parse::<u64>().ok()==Some(self.sequence)){
+                    R::Accepted
+                }else{R::InvalidReply}
+            },
+            _=>R::InvalidReply,
+        }
+    }
+}
+
+/// Build the exact R6 wire envelope from an existing typed historical
+/// candidate, not arbitrary user JSON. A detached signature is verified
+/// against the exact immutable payload bytes; no JSON reserialization.
+/// Independent real publication-key pin, native audit/receipt provenance,
+/// consent, durable sequence and authorization remain mandatory external gates.
+/// This function is for offline integration testing, never a production sender.
+pub fn blackchpok_prepare_public_wire_rehearsal(
+    candidate:&BlackchpokUnsignedHistoricalCandidate,network:&str,now_ms:u64,
+    publication_public:&[u8;32],signature:&[u8;64],
+    mut verify:impl FnMut(&[u8;32],&[u8],&[u8;64])->bool,
+)->BlackchpokResult<BlackchpokPublicWireRehearsal>{
+    use crate::blackchpok_chain_client::BLACKCHPOK_OWNER_SIGNING_PUBLIC;
+    use crate::blackchpok_discovery::blackchpok_encode_base64;
+    use BlackchpokPublicFeedError as E;
+    if *publication_public==[0;32]||
+        blackchpok_signature_hex::<32>(BLACKCHPOK_OWNER_SIGNING_PUBLIC).as_ref()==Some(publication_public){
+        return Err(E::InvalidPublicationSignature);
+    }
+    let raw=candidate.blackchpok_bytes_for_review();
+    if raw.is_empty()||raw.len()>BLACKCHPOK_PUBLIC_WIRE_LIMIT*3/4||!blackchpok_hex(network,64){
+        return Err(E::InvalidWireEnvelope);
+    }
+    let payload=decode_json(raw).map_err(|_|E::InvalidWireEnvelope)?;
+    if payload.field("schema").and_then(Json::text)!=Some("blackchpok-public-snapshot-v1")||
+        payload.field("scope").and_then(Json::text)!=Some("historical-audit")||
+        payload.field("network").and_then(Json::text)!=Some(network){
+        return Err(E::InvalidWireEnvelope);
+    }
+    let sequence=blackchpok_uint(&payload,"sequence")?;
+    let issued=blackchpok_uint(&payload,"issued_ms")?;
+    let expires=blackchpok_uint(&payload,"expires_ms")?;
+    if now_ms>BLACKCHPOK_SAFE_INTEGER||sequence==0||sequence>BLACKCHPOK_SAFE_INTEGER||
+        expires>BLACKCHPOK_SAFE_INTEGER||issued>now_ms.saturating_add(5000)||
+        expires<=now_ms||expires<=issued||expires-issued>90_000{
+        return Err(E::InvalidClock);
+    }
+    if !verify(publication_public,raw,signature){return Err(E::InvalidPublicationSignature);}
+    let body=format!(r#"{{"schema":"blackchpok-public-feed-v1","payload":"{}","signature":"{}"}}"#,
+        blackchpok_encode_base64(raw),blackchpok_encode_base64(signature)).into_bytes();
+    // Worker checks the complete request body as well as decoded data.
+    if body.len()>BLACKCHPOK_PUBLIC_WIRE_LIMIT{return Err(E::InvalidWireEnvelope);}
+    Ok(BlackchpokPublicWireRehearsal{body,sequence})
 }
 
 /// Project a digest-pinned historical archive into the existing website
@@ -874,6 +959,60 @@ mod tests{
         // The receipt digest cannot be replaced by a fresh hash of a
         // changed review document to establish the original pin.
         assert!(BlackchpokReviewReceipt::blackchpok_parse(receipt.as_bytes(),&"0".repeat(64)).is_err());
+    }
+    #[test]
+    fn blackchpok_public_wire_preserves_bytes_and_checks_acknowledgment(){
+        use crate::blackchpok_discovery::blackchpok_strict_base64;
+        use BlackchpokPublicReply as R;
+        let candidate=blackchpok_project(ARCHIVE,DIGEST).unwrap();
+        let network="b".repeat(64);
+        let now=1_700_000_010_000;
+        let public=[7;32];let signature=[9;64];
+        let mut calls=0;
+        let wire=blackchpok_prepare_public_wire_rehearsal(&candidate,&network,now,&public,&signature,
+            |pk,message,sig|{
+                calls+=1;
+                pk==&public&&message==candidate.blackchpok_bytes_for_review()&&sig==&signature
+            }).unwrap();
+        assert_eq!(calls,1);
+        let doc=decode_json(wire.blackchpok_body_for_rehearsal()).unwrap();
+        let Json::Object(fields)=doc else{panic!("invalid wire envelope")};
+        assert_eq!(fields.len(),3);
+        assert_eq!(fields.get("schema").and_then(Json::text),Some("blackchpok-public-feed-v1"));
+        assert_eq!(blackchpok_strict_base64(fields.get("payload").unwrap().text().unwrap()).unwrap(),
+            candidate.blackchpok_bytes_for_review());
+        assert_eq!(blackchpok_strict_base64(fields.get("signature").unwrap().text().unwrap()).unwrap(),signature);
+        assert_eq!(wire.blackchpok_classify_reply(200,br#"{"accepted":true,"sequence":1}"#),R::Accepted);
+        for invalid in [
+            br#"{"accepted":true,"sequence":2}"#.as_slice(),
+            br#"{"accepted":true,"sequence":1,"sequence":1}"#,
+            br#"{"accepted":true,"sequence":"1"}"#,
+            br#"{"accepted":true,"sequence":1,"extra":null}"#,
+            br#"{"accepted":false,"sequence":1}"#,
+        ]{assert_eq!(wire.blackchpok_classify_reply(200,invalid),R::InvalidReply);}
+        for (status,expected) in [(409,R::Conflict),(401,R::Unauthorized),(403,R::Unauthorized),
+            (503,R::Unavailable),(429,R::Unavailable),(422,R::Rejected),(302,R::InvalidReply),(204,R::InvalidReply)]{
+            assert_eq!(wire.blackchpok_classify_reply(status,b""),expected);
+        }
+    }
+    #[test]
+    fn blackchpok_public_wire_refuses_expired_network_mismatch_and_owner_key(){
+        let candidate=blackchpok_project(ARCHIVE,DIGEST).unwrap();
+        let network="b".repeat(64);
+        let owner=blackchpok_signature_hex::<32>(crate::blackchpok_chain_client::BLACKCHPOK_OWNER_SIGNING_PUBLIC).unwrap();
+        let never=|_:&[u8;32],_:&[u8],_:&[u8;64]|panic!("invalid envelope reached verifier");
+        for key in [[0;32],owner]{
+            assert!(matches!(blackchpok_prepare_public_wire_rehearsal(&candidate,&network,1_700_000_010_000,&key,&[9;64],never),
+                Err(BlackchpokPublicFeedError::InvalidPublicationSignature)));
+        }
+        assert!(matches!(blackchpok_prepare_public_wire_rehearsal(&candidate,&"c".repeat(64),1_700_000_010_000,&[7;32],&[9;64],never),
+            Err(BlackchpokPublicFeedError::InvalidWireEnvelope)));
+        for now in [1_700_000_004_999,1_700_000_070_000]{
+            assert!(matches!(blackchpok_prepare_public_wire_rehearsal(&candidate,&network,now,&[7;32],&[9;64],never),
+                Err(BlackchpokPublicFeedError::InvalidClock)));
+        }
+        assert!(matches!(blackchpok_prepare_public_wire_rehearsal(&candidate,&network,1_700_000_010_000,&[7;32],&[9;64],|_,_,_|false),
+            Err(BlackchpokPublicFeedError::InvalidPublicationSignature)));
     }
     #[test]
     fn blackchpok_public_money_is_exact_and_bounded(){
