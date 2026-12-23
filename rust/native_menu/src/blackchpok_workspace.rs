@@ -2562,7 +2562,10 @@ impl NativeApp {
                                         let idx=row*cols+column;
                                         let (rect,response)=ui.allocate_exact_size(egui::vec2(w,height),egui::Sense::click());
                                         #[cfg(test)]
-                                        ctx.data_mut(|d|d.insert_temp(egui::Id::new(("workspace-action",idx)),rect));
+                                        ctx.data_mut(|d|{
+                                            d.insert_temp(egui::Id::new(("workspace-action",idx)),rect);
+                                            d.insert_temp(egui::Id::new(("workspace-action-hovered",idx)),response.hovered());
+                                        });
                                         response.widget_info(||egui::WidgetInfo::labeled(egui::WidgetType::Button,!locked,*title));
                                         let hot=response.hovered()||response.has_focus();
                                         let p=ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
@@ -2978,12 +2981,30 @@ mod tests {
             for pressed in [true,false]{
                 frame(vec![egui::Event::PointerMoved(journal),egui::Event::PointerButton{pos:journal,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()}]);
             }
-            let pos=rects[2].center();
+            // A nonmodal window can overlap the original card center.
+            // Refresh layout/hit testing after opening it, and click an
+            // actually hovered card location instead of stale geometry.
+            for _ in 0..5{frame(vec![]);}
+            let rect=ctx.data(|d|d.get_temp::<egui::Rect>(egui::Id::new(("workspace-action",2usize)))).unwrap();
+            assert!(screen.contains_rect(rect));
+            let mut target=None;
+            'hit: for y in [0.5,0.15,0.85,0.3,0.7]{
+                for x in [0.5,0.15,0.85,0.3,0.7]{
+                    let pos=rect.min+egui::vec2(rect.width()*x,rect.height()*y);
+                    frame(vec![egui::Event::PointerMoved(pos)]);
+                    frame(vec![]);
+                    if ctx.data(|d|d.get_temp::<bool>(egui::Id::new(("workspace-action-hovered",2usize)))).unwrap_or(false){
+                        target=Some(pos);
+                        break 'hit;
+                    }
+                }
+            }
+            let pos=target.expect("Command palette card has no exposed interactive point with journal open");
             for pressed in [true,false]{
                 frame(vec![egui::Event::PointerMoved(pos),egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()}]);
             }
             assert!(app.show_journal);
-            assert_eq!(app.picker,Some(2));
+            assert_eq!(app.picker,Some(2),"Exposed palette card click failed at {width}x{height}, point={pos:?}");
         }
     }
 
