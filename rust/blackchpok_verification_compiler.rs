@@ -163,10 +163,38 @@ fn blackchpok_duplicate_import_candidate(source:&str,receipt:&Receipt)->Option<S
 /// retain their exact meaning. For E0252 the formerly unused batch
 /// ordinal denotes one bounded host-generated import correction.
 pub(crate) fn blackchpok_machine_candidate(source:&str,receipt:&Receipt,ordinal:usize)->Option<String>{
-    if receipt.codes.iter().any(|c|c=="E0252"){
-        return if ordinal==receipt.suggestions.len(){blackchpok_duplicate_import_candidate(source,receipt)}else{None};
+    if receipt.codes.iter().any(|c|c=="E0252")&&ordinal==receipt.suggestions.len(){
+        return blackchpok_duplicate_import_candidate(source,receipt);
     }
-    blackchpok_additive_machine_candidate(source,receipt,ordinal)
+    if receipt.codes.as_slice()==["E0384"]{
+        return blackchpok_additive_machine_candidate(source,receipt,ordinal);
+    }
+    // Mixed failures may contain an independent, machine-applicable
+    // binding correction. Do not reinterpret older pure-E0384 batches
+    // or E0252 batch proof ordinals. Without a typed mutability error
+    // location, or with syntax errors, keep the existing model lane.
+    if receipt.state!=State::Failed
+        ||!receipt.codes.iter().any(|c|matches!(c.as_str(),"E0384"|"E0596"))
+        ||!receipt.locations.iter().any(|loc|matches!(loc.code.as_str(),"E0384"|"E0596")&&receipt.codes.contains(&loc.code))
+        ||receipt.locations.iter().any(|loc|loc.code=="syntax")
+        ||Receipt::decode(receipt.encode().as_bytes(),source,&receipt.image).is_err()
+        ||crate::native_migration_contract::oracle_is_appended(source)
+        ||crate::native_migration_contract::has_stub_marker(source){return None;}
+    let group=receipt.suggestions.get(ordinal)?;
+    // Deliberately accept only the exact insertion before a plain
+    // identifier immediately following "let ". No type/reference
+    // rewrites, replacement of expressions, or partial multipart edits.
+    if !group.iter().all(|edit|{
+        if edit.start!=edit.end||edit.replacement!="mut "{return false;}
+        let Some(before)=source.get(..edit.start)else{return false;};
+        let Some(after)=source.get(edit.start..)else{return false;};
+        let Some(prefix)=before.strip_suffix("let ")else{return false;};
+        let boundary=prefix.chars().next_back().is_none_or(|c|!c.is_alphanumeric()&&c!='_');
+        let ident=after.bytes().take_while(|b|b.is_ascii_alphanumeric()||*b==b'_').count();
+        boundary&&ident>0&&after.as_bytes().first().is_some_and(|b|b.is_ascii_alphabetic()||*b==b'_')
+            &&after.get(ident..).is_some_and(|rest|rest.trim_start().starts_with(['=',':']))
+    }){return None;}
+    suggestion_candidate(source,group)
 }
 fn parse_suggestions(value:&Json,source:&str)->Option<Vec<Vec<Suggestion>>>{
     let rows=value.rows()?;
@@ -836,6 +864,36 @@ mod tests{
         r.codes.push("E0433".into());assert!(additive_machine_candidate(source,&r,0).is_none());
         r.codes.pop();r.suggestions[0][0].replacement="pub ".into();
         assert!(additive_machine_candidate(source,&r,0).is_none());
+    }
+    #[test]
+    fn blackchpok_mixed_mutability_trial_preserves_independent_errors(){
+        let source="fn f(){ let x=0; x=1; missing(); }";
+        let at=source.find("x=0").unwrap();
+        let mut receipt=Receipt{sha256:sha256(source.as_bytes()),image:format!("sha256:{}","a".repeat(64)),
+            state:State::Failed,codes:vec!["E0384".into(),"E0425".into()],
+            locations:vec![Location{code:"E0384".into(),line:1,column:18}],
+            suggestions:vec![vec![Suggestion{start:at,end:at,replacement:"mut ".into()}]]};
+        let expected="fn f(){ let mut x=0; x=1; missing(); }";
+        assert_eq!(blackchpok_machine_candidate(source,&receipt,0).as_deref(),Some(expected));
+        assert!(blackchpok_machine_candidate(source,&receipt,1).is_none());
+        assert!(blackchpok_machine_candidate(expected,&receipt,0).is_none());
+        let saved=receipt.clone();
+        receipt.locations.clear();
+        assert!(blackchpok_machine_candidate(source,&receipt,0).is_none());
+        receipt=saved.clone();receipt.locations.push(Location{code:"syntax".into(),line:1,column:1});
+        assert!(blackchpok_machine_candidate(source,&receipt,0).is_none());
+        receipt=saved.clone();receipt.suggestions[0][0].replacement="&mut ".into();
+        assert!(blackchpok_machine_candidate(source,&receipt,0).is_none());
+        receipt=saved.clone();
+        let other=source.find("missing").unwrap();
+        receipt.suggestions[0].push(Suggestion{start:other,end:other,replacement:"mut ".into()});
+        assert!(blackchpok_machine_candidate(source,&receipt,0).is_none());
+        // The E0252 batch remains reserved for the existing duplicate
+        // import proof; independent mutability suggestions retain their
+        // individual indices.
+        receipt=saved;receipt.codes.insert(0,"E0252".into());
+        assert_eq!(blackchpok_machine_candidate(source,&receipt,0).as_deref(),Some(expected));
+        assert!(blackchpok_machine_candidate(source,&receipt,1).is_none());
     }
     #[test]
     fn blackchpok_combined_additive_trial_keeps_groups_atomic(){

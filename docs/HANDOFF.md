@@ -26,3 +26,9 @@
 - Base: `f39650c1390493a5d7c284a08aa3621ed38d4763` (STABLE). Preserve verified linked codes without invented spans; hold nonactionable dependency-side failures before any repair intent. Shared local Rust pipeline and existing exact pinned interface resolver only. No Python or privacy-policy edits.
 - Verification: incremental REVIEW audit found no new unique Rust or receipt content. Two regression additions (one extended test, one new fixture); static review only, Rust toolchain unavailable, CI and real Guardian pending. No acceptance credit.
 - Next: verify exact candidate CI, review dependency-only held cases and extend genuine module ownership mappings; do not restart the running owner overnight build. Existing migration-specific detail and append-only evidence: [NATIVE_MIGRATION_OVERNIGHT.md](NATIVE_MIGRATION_OVERNIGHT.md), [reference evidence](BLACKCHPOK_REFERENCE_EVIDENCE.jsonl).
+
+## 2026-12-24 — native mixed compiler repair
+
+- Base: `805195a884d17be1f36b04f6d8fb5094a414e62a`. Shared compiler dispatcher admits a narrow exact mixed-failure mutability trial, with original receipt and batch proof identities preserved. Rust only.
+- Checks: regression fixture authored, not executed; local compiler unavailable, CI and actual Guardian pending. REVIEW incremental audit has no new unique drafts or receipts. No acceptance credit.
+- Next: verify exact candidate CI and actual repair evidence; retain running owner build.
