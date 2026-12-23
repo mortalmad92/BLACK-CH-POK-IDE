@@ -784,10 +784,14 @@ impl Client{
         // Tokenize the complete evidence before dispatch. If the rich
         // advisory text eats the response reserve, retry preparation only,
         // not inference. Full Python and exact selected Rust bytes stay.
-        let prepare_line=|prompt:&str,budget:u32|{
-            let rich=(!experience.is_empty()).then(||format!("{prompt}{experience}"));
+        let prepare_line=|trial:&crate::native_migration_point::LineRepair,prompt:&str,budget:u32|{
+            let codes=trial.blackchpok_selected_codes();
+            let lesson=crate::native_migration_knowledge::blackchpok_migration_lessons(codes,learned);
+            let card=self.focused_migration_advice(source,codes);
+            let references=blackchpok_line_reference_options(prompt,&lesson,card);
             select_repair_context(self.window,budget,
-                self.prepare_with_reference(&system,prompt,rich.as_deref().map(|p|(system.as_str(),p)),budget,stop),
+                self.blackchpok_prepare_reference_options(&system,prompt,
+                    references.iter().map(|s|(system.as_str(),s.as_str())),budget,stop),
                 ||self.prepare(&required_system,prompt,stop))
         };
         // Python Point Edit starts with a controller-selected small span.
@@ -801,7 +805,7 @@ impl Client{
             }else{None};
             if let Some(cluster)=cluster.as_ref().filter(|c|c.prompt()!=trial.prompt()){
                 let budget=blackchpok_line_budget(requested);
-                match prepare_line(cluster.prompt(),budget){
+                match prepare_line(cluster,cluster.prompt(),budget){
                     Ok(ids)=>{
                         println!("MIGRATION_REPAIR_PROTOCOL\tattempt=1\tmode=diagnostic_cluster_primary");
                         return blackchpok_run_line_trial(draft,receipt,cluster,stop,requested,|_,budget|
@@ -813,7 +817,7 @@ impl Client{
             }
             println!("MIGRATION_REPAIR_PROTOCOL\tattempt=1\tmode=diagnostic_line_primary");
             return blackchpok_run_line_trial(draft,receipt,trial,stop,requested,|prompt,budget|{
-                let ids=prepare_line(prompt,budget)?;
+                let ids=prepare_line(trial,prompt,budget)?;
                 self.generate_tokens_mode(&ids,budget,stop,None)
             });
         }
@@ -826,7 +830,7 @@ impl Client{
                 // Do not apply the incompatible exact-edit JSON grammar.
                 let user=format!("{}\nPrevious exact-edit reply rejected: {reason:?}. Use only the line replacement schema above.",line.prompt());
                 let budget=blackchpok_line_budget(requested);
-                let ids=prepare_line(&user,budget)?;
+                let ids=prepare_line(line,&user,budget)?;
                 println!("MIGRATION_REPAIR_PROTOCOL\tattempt=2\tmode=diagnostic_line");
                 return self.generate_tokens_mode(&ids,budget,stop,None);
             }
@@ -861,7 +865,7 @@ impl Client{
                 let line=line.as_ref().ok_or(Error::ContextFull)?;
                 println!("MIGRATION_REPAIR_PROTOCOL\tattempt=capacity_recovery\tmode=diagnostic_line");
                 blackchpok_run_line_trial(draft,receipt,line,stop,requested,|prompt,budget|{
-                    let ids=prepare_line(prompt,budget)?;
+                    let ids=prepare_line(line,prompt,budget)?;
                     self.generate_tokens_mode(&ids,budget,stop,None)
                 })
             },
@@ -877,6 +881,14 @@ fn blackchpok_prefer_line(strategy:crate::native_migration_point::RepairStrategy
     matches!(strategy,Focused|MinimalAlternative)
 }
 fn blackchpok_line_budget(requested:u32)->u32{requested.min(1024)}
+/// Keep the verified lesson and fixed knowledge card as separate measured
+/// alternatives. Neither changes the exact base, schema or response budget.
+fn blackchpok_line_reference_options(prompt:&str,lesson:&str,card:Option<&str>)->Vec<String>{
+    let mut references=Vec::new();
+    if !lesson.is_empty(){references.push(format!("{prompt}{lesson}"));}
+    if let Some(card)=card{references.push(format!("{prompt}\nReviewed technical reference: {card}"));}
+    references
+}
 fn blackchpok_run_line_trial(draft:&str,receipt:&crate::native_migration_compiler::Receipt,
     line:&crate::native_migration_point::LineRepair,stop:&AtomicBool,requested:u32,
     generate:impl FnOnce(&str,u32)->Result<Completion,Error>)->Result<Completion,Error>{
@@ -1292,6 +1304,24 @@ mod tests{
             calls.set(calls.get()+1);Ok(vec![1])
         })).unwrap(),base);
         assert_eq!(calls.get(),2);
+    }
+    #[test]
+    fn blackchpok_line_reference_uses_smaller_card_when_lesson_cannot_fit(){
+        let prompt="mandatory exact span";
+        let references=blackchpok_line_reference_options(prompt,"\nverified lesson",Some("fixed card"));
+        assert_eq!(references,vec!["mandatory exact span\nverified lesson",
+            "mandatory exact span\nReviewed technical reference: fixed card"]);
+        assert!(blackchpok_line_reference_options(prompt,"",None).is_empty());
+        let base=vec![7;1000];
+        let mut calls=0;
+        let selected=blackchpok_select_reference_options(4096,1024,base,
+            references.iter(),|candidate|{
+                calls+=1;
+                assert!(candidate.starts_with(prompt));
+                if candidate.ends_with("verified lesson"){Ok(vec![8;1129])}
+                else{Ok(vec![9;1128])}
+            }).unwrap();
+        assert_eq!(calls,2);assert_eq!(selected,vec![9;1128]);
     }
     #[test]
     fn blackchpok_reference_options_preserve_budget_and_fallback_priority(){

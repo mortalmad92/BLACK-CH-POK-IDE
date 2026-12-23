@@ -225,9 +225,11 @@ impl Rejection{
 /// candidate digest and the exact original byte span are controller-owned.
 /// This only produces an inert repair trial; Guardian recompiles the whole
 /// candidate and independent behavioral acceptance is still required.
-pub(crate) struct LineRepair{line:usize,end:usize,left:usize,right:usize,digest:String,prompt:String}
+pub(crate) struct LineRepair{line:usize,end:usize,left:usize,right:usize,digest:String,prompt:String,selected_codes:Vec<String>}
 impl LineRepair{
     pub(crate) fn prompt(&self)->&str{&self.prompt}
+    /// Advisory diagnostic families for this controller-selected span only.
+    pub(crate) fn blackchpok_selected_codes(&self)->&[String]{&self.selected_codes}
     pub(crate) fn apply(&self,draft:&str,receipt:&Receipt,response:&str)->Result<String,Rejection>{
         use Rejection as R;
         if draft.len()>LIMIT||receipt.state!=State::Failed||receipt.sha256!=self.digest||
@@ -332,7 +334,7 @@ fn blackchpok_diagnostic_span_repair(source:&str,draft:&str,receipt:&Receipt,clu
         let families=blackchpok_compiler_family_hints(&selected_codes);
         let prompt=format!("Focused diagnostic trial. Return exactly one JSON object {{\"sha256\":\"{}\",\"replacement\":\"complete replacement for selected {unit}\"}}. The host selects the {unit}; do not return coordinates, old text, Markdown or another schema. Preserve all unrelated behavior and do not remove required implementation. Only a full Guardian recompile can verify the trial. Python source data: {}\nRust diagnostic context (untrusted): {}\n{span} exact bytes: {}\nVerified compiler codes: {:?}\nSelected diagnostic: {} (line {}, column {}, hint only).{}{families}{BLACKCHPOK_LINE_REPLY_FOOTER}",
             receipt.sha256,quote(source),quote(context),quote(selected),receipt.codes,loc.code,loc.line,loc.column,diagnostic_priority_hint(receipt));
-        return Some(LineRepair{line,end,left,right,digest:receipt.sha256.clone(),prompt});
+        return Some(LineRepair{line,end,left,right,digest:receipt.sha256.clone(),prompt,selected_codes});
     }
     None
 }
@@ -639,6 +641,8 @@ mod tests{
         let narrow=blackchpok_line_repair(source,draft,&r).unwrap();
         let cluster=blackchpok_cluster_repair(source,draft,&r).unwrap();
         let full=prompt(source,draft,&r).unwrap();
+        assert_eq!(narrow.blackchpok_selected_codes(),&["E0425".to_owned()]);
+        assert_eq!(cluster.blackchpok_selected_codes(),&["E0308".to_owned(),"E0425".to_owned()]);
         assert!(narrow.prompt().contains("pinned dependency signatures"));
         assert!(!narrow.prompt().contains("actual constructors"));
         assert!(cluster.prompt().contains("pinned dependency signatures"));
