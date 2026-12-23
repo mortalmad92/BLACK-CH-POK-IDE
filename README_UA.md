@@ -1,5 +1,7 @@
 # BLACKCHPOK IDE
 
+**Офіційний сайт:** [blackchpok.pages.dev](https://blackchpok.pages.dev/) · [Публічний оглядач блоків та фінансових транзакцій](https://blackchpok.pages.dev/explorer/) · [Встановлення](https://blackchpok.pages.dev/install/) · [Добровільна підтримка](https://blackchpok.pages.dev/support/). Оглядач розгортається як публічний інтерфейс лише для читання; перевірені live-дані, пошук усієї історії та глобальна кількість учасників ще недоступні. Це не гаманець або біржа, сайт не авторизує платежі. Сайт — резервний канал пошуку вузлів, не залежність консенсусу.
+
 **Назви компонентів (перехід):** BlackChpok Memory (NEUROMESH), BlackChpok PieceGrid (CodeMesh), BlackChpok GPU Grid (NeuralMesh), BlackChpok Verification (Guardian), BlackChpok Workbench Live (Live Studio), BlackChpok Models (Model Hub). Це попередньо перевірені робочі назви для публічного опису в STABLE, а не зареєстровані марки. Старі ідентифікатори коду, протоколів і даних залишаються чинними. [Реєстр назв](docs/NAME_REGISTER.md).
 
 **Ліцензія: [BCCL-1.0](LICENSE) — Source-Available.** Безкоштовне особисте, освітнє та некомерційне використання, включно з локальними модифікаціями. Комерційне використання, перепродаж і комерційний хостинг потребують окремої письмової ліцензії. [Український переклад](LICENSE_UA.md) · [Комерційне ліцензування](COMMERCIAL_LICENSE.md) · [Авторські права](COPYRIGHT.md). Сторонні ліцензії залишаються чинними.
