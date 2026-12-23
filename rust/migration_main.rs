@@ -1021,7 +1021,8 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
         use blackchpok_point_edit::native_public_migration::{Manifest,Work};
         Manifest::embedded().ok().and_then(|manifest|{
             let fragments=sources.iter().filter(|s|manifest.eligible(s)).filter_map(|s|
-                git_bytes(&root,&["cat-file","blob",&s.blob],3600).ok().and_then(|raw|manifest.admit(s,&raw))).collect::<Vec<_>>();
+                git_bytes(&root,&["cat-file","blob",&s.blob],blackchpok_point_edit::native_public_migration::BLACKCHPOK_PUBLIC_PARENT_LIMIT)
+                    .ok().and_then(|raw|manifest.blackchpok_admit_parent(s,&raw))).collect::<Vec<_>>();
             if fragments.is_empty(){None}else{match Work::open(&profile,fragments){
                 Ok(w)=>Some(w),Err(e)=>{eprintln!("Cloud assembly unavailable: {e}");None}
             }}
@@ -1655,15 +1656,17 @@ fn public_pass(args:&[std::ffi::OsString])->Result<(),String>{
     let manifest=Manifest::embedded().map_err(|_|"Embedded publication manifest invalid")?;
     let mut fragments=Vec::new();
     for source in sources.iter().filter(|s|manifest.eligible(s)){
-        if let Ok(raw)=git_bytes(&root,&["cat-file","blob",&source.blob],3600){
-            if let Some(f)=manifest.admit(source,&raw){fragments.push(f);}
+        let limit=if continuous||compile{blackchpok_point_edit::native_public_migration::BLACKCHPOK_PUBLIC_PARENT_LIMIT}else{3600};
+        if let Ok(raw)=git_bytes(&root,&["cat-file","blob",&source.blob],limit){
+            let admitted=if continuous||compile{manifest.blackchpok_admit_parent(source,&raw)}else{manifest.admit(source,&raw)};
+            if let Some(f)=admitted{fragments.push(f);}
         }
     }
-    if fragments.is_empty(){return Err("No exact public whole-module source eligible".into());}
+    if fragments.is_empty(){return Err("No exact public source eligible".into());}
     let work=Work::open(&profile,fragments).map_err(|e|format!("Public draft store refused: {e}"))?;
     let work=if continuous{work.with_specialization()}else{work};
-    println!("PUBLIC_ELIGIBLE\t{}\twhole small published modules; private files remain local",work.count());
-    if continuous{println!("PUBLIC_SPECIALIZATION\tpoint_tasks={}\twhole_tasks={}\taccepted=0",work.point_count(),work.count());}
+    println!("PUBLIC_ELIGIBLE\t{}\tverified published source parents; private files remain local",work.count());
+    if continuous{println!("PUBLIC_SPECIALIZATION\tpoint_tasks={}\twhole_tasks={}\taccepted=0",work.point_count(),work.blackchpok_whole_count());}
     let stop=||["STOP-DISCOVERY","STOP-MIGRATION"].iter().any(|name|
         !matches!(std::fs::symlink_metadata(profile.join(name)),Err(e) if e.kind()==std::io::ErrorKind::NotFound));
     if stop(){return Err("Stop marker present".into());}
