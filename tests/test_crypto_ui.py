@@ -1,6 +1,6 @@
 """Presentation-only contracts; no node, wallet or network is created."""
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import ANY, Mock, patch
 from types import SimpleNamespace
 from blackchpok_ide import wallet_dialog
 from blackchpok_ide import crypto_ui, theme
@@ -393,7 +393,10 @@ class WalletEnrollmentDialogTests(unittest.TestCase):
         self.messagebox.askyesno.return_value = True
         self.revision = "a"*32
         self.phrase = "synthetic wallet recovery phrase"
-        self.simpledialog.askstring.side_effect = [self.revision, self.phrase]
+        self.simpledialog.askstring.return_value = self.revision
+        p = patch.object(wallet_dialog, "ask_history_recovery_phrase", return_value=self.phrase)
+        self.recovery_prompt = p.start()
+        self.addCleanup(p.stop)
         self.ask_2fa_numpad_dialog.return_value = "123456"
 
     def invoke(self):
@@ -401,6 +404,7 @@ class WalletEnrollmentDialogTests(unittest.TestCase):
 
     def test_enrollment_verifies_automatic_open(self):
         self.invoke()
+        self.recovery_prompt.assert_called_once_with(self.ui, ANY, role="MEMBER")
         self.chain.enroll_encrypted_wallet_device.assert_called_once_with(
             self.revision, self.phrase, consent=True, totp_code="123456")
         self.chain.verify_encrypted_wallet_startup.assert_called_once_with()
@@ -413,6 +417,13 @@ class WalletEnrollmentDialogTests(unittest.TestCase):
         self.ask_2fa_numpad_dialog.return_value = "REBIND_NEEDED"
         self.invoke()
         self.chain.enroll_encrypted_wallet_device.assert_not_called()
+
+    def test_member_recovery_cancel_does_not_enroll_or_request_2fa(self):
+        self.recovery_prompt.return_value = None
+        self.invoke()
+        self.chain.enroll_encrypted_wallet_device.assert_not_called()
+        self.ask_2fa_numpad_dialog.assert_not_called()
+        self.messagebox.showinfo.assert_not_called()
 
     def test_enrollment_failure_never_claims_success_or_discloses_phrase(self):
         self.chain.verify_encrypted_wallet_startup.side_effect = RuntimeError(self.phrase)
@@ -663,10 +674,13 @@ class OwnerActivationDialogTests(MemberActivationDialogTests):
 
     def test_owner_repair_requires_independent_phrase_and_does_not_grant_role(self):
         self.chain.repair_encrypted_owner_storage.return_value = "ENCRYPTED_OWNER_REPAIRED"
-        self.simpledialog.askstring.side_effect = [None, "synthetic independent phrase"]
-        wallet_dialog.WalletCabinetDialog._repair_active_encrypted_owner(self.ui)
-        self.chain.repair_encrypted_owner_storage.assert_not_called()
-        wallet_dialog.WalletCabinetDialog._repair_active_encrypted_owner(self.ui)
+        with patch.object(wallet_dialog, "ask_history_recovery_phrase",
+                          side_effect=[None, "synthetic independent phrase"]) as prompt:
+            wallet_dialog.WalletCabinetDialog._repair_active_encrypted_owner(self.ui)
+            self.chain.repair_encrypted_owner_storage.assert_not_called()
+            wallet_dialog.WalletCabinetDialog._repair_active_encrypted_owner(self.ui)
+            self.assertEqual(prompt.call_count, 2)
+            self.assertTrue(all(call.kwargs == {"role": "OWNER"} for call in prompt.call_args_list))
         self.chain.repair_encrypted_owner_storage.assert_called_once_with(
             "synthetic independent phrase", consent=True)
         self.assertIsNone(self.ui._encrypted_owner_session)
@@ -1006,6 +1020,89 @@ class OwnerCredentialFileDialogTests(unittest.TestCase):
                 wallet_dialog.simpledialog, "Dialog", Dialog):
             self.assertEqual(wallet_dialog.ask_owner_credentials(ui, "fixture", fixed=pair),
                              (*pair, "synthetic phrase"))
+
+
+class RecoveryImportDialogTests(unittest.TestCase):
+    def test_role_import_failure_clears_old_phrase_cancel_preserves_manual_input(self):
+        from pathlib import Path
+        from blackchpok_ide import owner_checkpoint_card as card
+        for role in ("HISTORY", "NEW_MEMBER", "MEMBER", "OWNER"):
+            with self.subTest(role=role):
+                fake = Mock()
+                def variable(**kwargs):
+                    value = [kwargs.get("value", "")]
+                    var = Mock()
+                    var.get.side_effect = lambda: value[0]
+                    var.set.side_effect = lambda v: value.__setitem__(0, v)
+                    return var
+                fake.StringVar.side_effect = variable
+                test = self
+
+                class Dialog:
+                    def __init__(self, parent, title):
+                        self.result = None
+                        self.body(Mock())
+                        self.phrase.set("synthetic manual phrase")
+                        self.import_file()
+                        test.assertEqual(self.phrase.get(), "synthetic manual phrase")
+                        self.import_file()
+                        test.assertEqual(self.phrase.get(), "synthetic imported phrase")
+                        self.import_file()
+                        test.assertEqual(self.phrase.get(), "")
+                        test.assertFalse(self.validate())
+                        self.phrase.set("synthetic manual phrase")
+                        test.assertTrue(self.validate())
+                        self.apply()
+
+                with patch.object(wallet_dialog, "tk", fake), patch.object(
+                        wallet_dialog.simpledialog, "Dialog", Dialog), patch.object(
+                        wallet_dialog.filedialog, "askopenfilename",
+                        side_effect=["", "valid.txt", "invalid.txt"]), patch.object(
+                        card, "load_recovery_phrase", side_effect=[
+                            "synthetic imported phrase", ValueError("synthetic invalid")
+                        ]) as load:
+                    self.assertEqual(wallet_dialog.ask_history_recovery_phrase(None, "fixture", role=role),
+                                     "synthetic manual phrase")
+                    self.assertEqual(load.call_count, 2)
+                    self.assertEqual(load.call_args_list[0].args, (Path("valid.txt"), role))
+                    self.assertEqual(load.call_args_list[1].args, (Path("invalid.txt"), role))
+                    self.assertTrue(all(call.kwargs == {"user_selected": True}
+                                        for call in load.call_args_list))
+
+    def test_owner_failed_import_clears_only_rejected_fields(self):
+        from blackchpok_ide import owner_checkpoint_card as card
+        fake = Mock()
+        def variable(**kwargs):
+            value = [kwargs.get("value", "")]
+            var = Mock()
+            var.get.side_effect = lambda: value[0]
+            var.set.side_effect = lambda v: value.__setitem__(0, v)
+            return var
+        fake.StringVar.side_effect = variable
+        pair = ("a"*32, "b"*64)
+        test = self
+
+        class Dialog:
+            def __init__(self, parent, title):
+                self.result = None
+                self.body(Mock())
+                self.phrase.set("synthetic manual phrase")
+                self.import_phrase()
+                test.assertEqual(self.phrase.get(), "")
+                test.assertEqual((self.revision.get(), self.digest.get()), pair)
+                test.assertFalse(self.validate())
+                self.phrase.set("synthetic manual phrase")
+                self.import_card()
+                test.assertEqual((self.revision.get(), self.digest.get()), ("", ""))
+                test.assertFalse(self.validate())
+
+        parent = SimpleNamespace(_last_owner_backup_checkpoint=pair)
+        with patch.object(wallet_dialog, "tk", fake), patch.object(
+                wallet_dialog.simpledialog, "Dialog", Dialog), patch.object(
+                wallet_dialog.filedialog, "askopenfilename", return_value="invalid.txt"), patch.object(
+                card, "load_owner_phrase", side_effect=ValueError("synthetic invalid")), patch.object(
+                card, "load_card", side_effect=ValueError("synthetic invalid")):
+            self.assertIsNone(wallet_dialog.ask_owner_credentials(parent, "fixture"))
 
 
 class EncryptedHistoryCabinetTests(unittest.TestCase):

@@ -152,6 +152,8 @@ def ask_owner_credentials(parent, title: str, *, fixed=None):
                     self.digest.set(digest)
                     self.status.configure(text="Контрольні дані завантажено.", fg=theme.ACCENT)
                 except (OSError, ValueError):
+                    self.revision.set("")
+                    self.digest.set("")
                     self.status.configure(text="Неправильний контрольний файл OWNER.", fg=theme.ERROR)
 
         def import_phrase(self):
@@ -162,6 +164,7 @@ def ask_owner_credentials(parent, title: str, *, fixed=None):
                     self.phrase.set(card.load_owner_phrase(Path(filename), user_selected=True))
                     self.status.configure(text="24 слова OWNER завантажено.", fg=theme.ACCENT)
                 except (OSError, ValueError):
+                    self.phrase.set("")
                     self.status.configure(text="Не вдалося прочитати пронумеровані 24 слова OWNER.",
                                           fg=theme.ERROR)
 
@@ -209,7 +212,9 @@ def offer_owner_checkpoint_export(parent, revision: str, digest: str) -> None:
 
 
 def ask_history_recovery_phrase(parent, title: str, *, role: str = "HISTORY") -> str | None:
-    """Explicit import of a separate history phrase; manual legacy input remains available."""
+    """Explicit role-specific recovery TXT import; manual legacy input remains available."""
+    if role not in ("HISTORY", "NEW_MEMBER", "MEMBER", "OWNER"):
+        raise ValueError("Unknown recovery role.")
     from .owner_checkpoint_card import load_recovery_phrase
     class HistoryDialog(simpledialog.Dialog):
         def body(self, master):
@@ -231,10 +236,16 @@ def ask_history_recovery_phrase(parent, title: str, *, role: str = "HISTORY") ->
                     self.phrase.set(load_recovery_phrase(Path(filename), role, user_selected=True))
                     self.status.configure(text=f"24 слова {role} завантажено.")
                 except (OSError, ValueError):
+                    self.phrase.set("")
                     self.status.configure(text=f"Неправильний файл {role}.")
 
         def validate(self):
-            if not 16 <= len(self.phrase.get()) <= 1024:
+            phrase = self.phrase.get()
+            # Keep the original manual-input contracts; authenticated recovery
+            # still validates the credential in the existing backend.
+            valid = (16 <= len(phrase) <= 1024 if role in ("HISTORY", "NEW_MEMBER")
+                     else bool(phrase))
+            if not valid:
                 self.status.configure(text="Потрібна чинна фраза відновлення.")
                 return False
             return True
@@ -686,8 +697,7 @@ def offer_configured_wallet_repair(parent) -> bool:
                     if signer.ciphertext_digest() != cipher:
                         raise PermissionError("Owner ciphertext changed.")
                 except Exception:
-                    phrase = simpledialog.askstring(title, "Незалежна фраза відновлення захищеної копії:",
-                                                     show="*", parent=parent)
+                    phrase = ask_history_recovery_phrase(parent, title, role="OWNER")
                     if not phrase:
                         return True
                     try:
@@ -1543,7 +1553,7 @@ class WalletCabinetDialog(tk.Toplevel):
             if not messagebox.askyesno(title, "Відновити відсутні файли довіреної незалежної версії? "
                     "Це не надає адміністративних прав.", parent=self):
                 return
-            phrase = simpledialog.askstring(title, "Незалежна фраза відновлення:", show="*", parent=self)
+            phrase = ask_history_recovery_phrase(self, title, role="OWNER")
             if not phrase:
                 return
             if self.node.chain.repair_encrypted_owner_storage(phrase, consent=True) != "ENCRYPTED_OWNER_REPAIRED":
@@ -1679,8 +1689,7 @@ class WalletCabinetDialog(tk.Toplevel):
             if not re.fullmatch(r"[0-9a-f]{32}", revision):
                 messagebox.showwarning(title, "Некоректний ідентифікатор версії.", parent=self)
                 return
-            phrase = simpledialog.askstring(title, "Фраза відновлення гаманця:",
-                                             show="*", parent=self)
+            phrase = ask_history_recovery_phrase(self, title, role="MEMBER")
             if not phrase:
                 return
             code = ""
