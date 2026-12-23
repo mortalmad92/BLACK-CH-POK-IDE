@@ -243,8 +243,13 @@ fn oid(s:&str)->bool{
 impl Plan{
     pub fn parse(raw:&[u8])->Result<Self,&'static str>{
         let doc=decode_json(raw).map_err(|_|invalid())?;
-        if number(&doc,"schema_version")?!=1||field(&doc,"record_type")?!="architecture_plan_not_runtime_registry"{return Err(invalid());}
-        let modules=list(&doc,"modules")?;
+        Self::blackchpok_validate_document(&doc)
+    }
+    // Keep decoding and semantic validation separate. Both compact and
+    // formatted documents use exactly the same ownership/graph checks.
+    fn blackchpok_validate_document(doc:&Json)->Result<Self,&'static str>{
+        if number(doc,"schema_version")?!=1||field(doc,"record_type")?!="architecture_plan_not_runtime_registry"{return Err(invalid());}
+        let modules=list(doc,"modules")?;
         if modules.is_empty()||modules.len()>256{return Err(invalid());}
         let mut ids=BTreeMap::new();let mut caps=BTreeMap::new();
         let mut targets=BTreeMap::<String,BTreeSet<String>>::new();
@@ -276,7 +281,7 @@ impl Plan{
         for v in hints.values_mut(){v.sort();}
         let mut reviewed=BTreeMap::<String,Vec<FunctionRoute>>::new();
         let mut keys=BTreeSet::new();
-        for f in list(&doc,"migration_function_routes")?{
+        for f in list(doc,"migration_function_routes")?{
             let route=FunctionRoute{source_path:field(f,"source_path")?.into(),source_blob:field(f,"source_blob")?.into(),
                 source_symbol:field(f,"source_symbol")?.into(),start_line:number(f,"start_line")?,end_line:number(f,"end_line")?,
                 module:field(f,"module")?.into(),capability:field(f,"capability")?.into(),target_path:field(f,"target_path")?.into(),
@@ -799,10 +804,31 @@ mod tests{
     }
     #[test]
     fn invalid_dependency_or_wrong_capability_owner_refused(){
-        let raw=std::str::from_utf8(PLAN).unwrap();
-        let cyclic=raw.replacen(r#""depends_on": []"#,r#""depends_on": ["M01"]"#,1);
-        assert_ne!(cyclic,raw);assert!(Plan::parse(cyclic.as_bytes()).is_err());
-        let wrong=raw.replacen(r#""capability": "context.select""#,r#""capability": "storage.commit""#,1);
-        assert_ne!(wrong,raw);assert!(Plan::parse(wrong.as_bytes()).is_err());
+        // Mutate decoded fields, not whitespace-dependent JSON substrings.
+        // Positive controls prove the same validator accepts the real plan.
+        let valid=Plan::parse(PLAN).unwrap();
+        assert_eq!(valid.owner("context.select"),Some("M11"));
+        assert_eq!(valid.owner("storage.commit"),Some("M03"));
+        let mut cyclic=decode_json(PLAN).unwrap();
+        assert!(Plan::blackchpok_validate_document(&cyclic).is_ok());
+        let Json::Object(root)=&mut cyclic else{panic!("plan object")};
+        let Some(Json::Array(modules))=root.get_mut("modules") else{panic!("modules array")};
+        let module=modules.iter_mut().find(|m|m.field("id").and_then(Json::text)==Some("M01")).unwrap();
+        let Json::Object(module)=module else{panic!("module object")};
+        let Some(Json::Array(deps))=module.get_mut("depends_on") else{panic!("dependencies array")};
+        assert!(deps.is_empty());
+        deps.push(Json::String("M01".into()));
+        assert!(Plan::blackchpok_validate_document(&cyclic).is_err());
+
+        let mut wrong=decode_json(PLAN).unwrap();
+        let Json::Object(root)=&mut wrong else{panic!("plan object")};
+        let Some(Json::Array(routes))=root.get_mut("migration_function_routes") else{panic!("routes array")};
+        let route=routes.iter_mut().find(|r|r.field("capability").and_then(Json::text)==Some("context.select")).unwrap();
+        assert_eq!(route.field("module").and_then(Json::text),Some("M11"));
+        let Json::Object(route)=route else{panic!("route object")};
+        let capability=route.get_mut("capability").unwrap();
+        assert_eq!(capability.text(),Some("context.select"));
+        *capability=Json::String("storage.commit".into());
+        assert!(Plan::blackchpok_validate_document(&wrong).is_err());
     }
 }
