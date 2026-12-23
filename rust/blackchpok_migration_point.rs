@@ -55,12 +55,19 @@ pub(crate) fn blackchpok_prompt_mode(source:&str,draft:&str,receipt:&Receipt,inc
 fn blackchpok_structural_location(code:&str)->bool{
     matches!(code,"E0252"|"E0255"|"E0364"|"E0365"|"E0428"|"E0592"|"E0119")
 }
+/// Resolve structural ownership and missing paths before their cascading
+/// type/symbol diagnostics. Ranking is advisory, not proof of causation.
+fn blackchpok_diagnostic_rank(code:&str)->u8{
+    if code=="syntax"{0}
+    else if blackchpok_structural_location(code){1}
+    else if matches!(code,"E0432"|"E0433"|"E0463"|"E0583"){2}
+    else if matches!(code,"E0412"|"E0425"){3}
+    else{4}
+}
 fn ranked_locations(receipt:&Receipt)->Vec<&crate::native_migration_compiler::Location>{
     let mut locations=receipt.locations.iter().collect::<Vec<_>>();
-    // Syntax first; structural conflicts can invalidate downstream types.
-    let rank=|code:&str|if code=="syntax"{0}else if blackchpok_structural_location(code){1}else{2};
-    locations.sort_by(|a,b|(rank(&a.code),a.line,a.column,&a.code)
-        .cmp(&(rank(&b.code),b.line,b.column,&b.code)));
+    locations.sort_by(|a,b|(blackchpok_diagnostic_rank(&a.code),a.line,a.column,&a.code)
+        .cmp(&(blackchpok_diagnostic_rank(&b.code),b.line,b.column,&b.code)));
     locations
 }
 fn diagnostic_priority_hint(receipt:&Receipt)->String{
@@ -193,11 +200,18 @@ impl Rejection{
 /// candidate digest and the exact original byte span are controller-owned.
 /// This only produces an inert repair trial; Guardian recompiles the whole
 /// candidate and independent behavioral acceptance is still required.
-pub(crate) struct LineRepair{line:usize,left:usize,right:usize,digest:String,prompt:String,reference:Option<&'static str>}
+pub(crate) struct LineRepair{line:usize,left:usize,right:usize,digest:String,prompt:String,reference:Option<&'static str>,priority:u8}
 impl LineRepair{
     pub(crate) fn prompt(&self)->&str{&self.prompt}
     /// Only the selected, typed diagnostic may add optional line guidance.
     pub(crate) fn blackchpok_reference(&self)->Option<&'static str>{self.reference}
+    /// A fallback line must not displace an earlier-ranked error for which
+    /// a safe local span is absent. Keep it available after the exact trial.
+    pub(crate) fn blackchpok_primary_allowed(&self,receipt:&Receipt)->bool{
+        self.digest==receipt.sha256&&
+            receipt.codes.iter().chain(receipt.locations.iter().map(|loc|&loc.code))
+                .all(|code|blackchpok_diagnostic_rank(code)>=self.priority)
+    }
     pub(crate) fn apply(&self,draft:&str,receipt:&Receipt,response:&str)->Result<String,Rejection>{
         use Rejection as R;
         if draft.len()>LIMIT||receipt.state!=State::Failed||receipt.sha256!=self.digest||
@@ -261,7 +275,7 @@ pub(crate) fn blackchpok_line_repair(source:&str,draft:&str,receipt:&Receipt)->O
         let reference=if has_syntax{None}else{
             crate::native_migration_knowledge::blackchpok_focused_compiler_advice(std::slice::from_ref(&loc.code))
         };
-        return Some(LineRepair{line,left,right,digest:receipt.sha256.clone(),prompt,reference});
+        return Some(LineRepair{line,left,right,digest:receipt.sha256.clone(),prompt,reference,priority:blackchpok_diagnostic_rank(&loc.code)});
     }
     None
 }
@@ -395,6 +409,40 @@ mod tests{
             assert!(line_repair(source,draft,&r).is_none());
             assert!(prompt(source,draft,&r).is_some());
         }
+    }
+    #[test]
+    fn blackchpok_root_diagnostics_precede_downstream_line_trials(){
+        use crate::native_migration_compiler::Location;
+        let source="def f(): return 1";
+        let draft="fn f()->i32 { false }\nuse missing::Value;\nstruct Choice;\nstruct Choice;\n";
+        let loc=|code:&str,line|Location{code:code.into(),line,column:1};
+        let mut r=failed(draft);
+        r.codes=vec!["E0308".into(),"E0432".into()];
+        r.locations=vec![loc("E0308",1),loc("E0432",2)];r.locations.sort();
+        let before=r.encode();
+        let trial=line_repair(source,draft,&r).unwrap();
+        assert_eq!(trial.line,2);
+        assert!(trial.blackchpok_primary_allowed(&r));
+        let full=prompt(source,draft,&r).unwrap();
+        assert!(full.find("E0432 line 2").unwrap()<full.find("E0308 line 1").unwrap());
+        assert_eq!(r.encode(),before);
+        // A missing root location is not permission to prioritize a
+        // downstream error. The independent line remains a fallback.
+        r.locations=vec![loc("E0308",1)];
+        let trial=line_repair(source,draft,&r).unwrap();
+        assert_eq!(trial.line,1);
+        assert!(!trial.blackchpok_primary_allowed(&r));
+        r.codes.push("E0428".into());r.codes.sort();
+        r.locations.push(loc("E0428",4));r.locations.sort();
+        let trial=line_repair(source,draft,&r).unwrap();
+        assert!(!trial.blackchpok_primary_allowed(&r));
+        r.locations.push(loc("syntax",2));r.locations.sort();
+        let trial=line_repair(source,draft,&r).unwrap();
+        assert_eq!(trial.line,2);
+        assert!(trial.blackchpok_primary_allowed(&r));
+        let mut other=r.clone();other.sha256="0".repeat(64);
+        assert!(!trial.blackchpok_primary_allowed(&other));
+        assert!(line_repair(source,&draft.replace("false","true"),&r).is_none());
     }
     #[test]
     fn blackchpok_line_reference_matches_selected_diagnostic_not_other_errors(){
