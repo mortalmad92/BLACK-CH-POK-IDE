@@ -23,7 +23,7 @@ fn blackchpok_verify_machine_proof(source:&str,receipt:&crate::native_migration_
     let fields:Vec<_>=rest.split('\t').collect();
     if fields.len()!=3||fields[1]!=sha256(receipt.encode().as_bytes())||!hex(fields[2],64){return Err(invalid());}
     let ordinal=fields[0].parse::<usize>().map_err(|_|invalid())?;
-    let code=crate::native_migration_compiler::additive_machine_candidate(source,receipt,ordinal).ok_or_else(invalid)?;
+    let code=crate::native_migration_compiler::blackchpok_machine_candidate(source,receipt,ordinal).ok_or_else(invalid)?;
     if blackchpok_machine_proof(ordinal,receipt,&code)!=proof{return Err(invalid());}
     Ok(code)
 }
@@ -773,7 +773,7 @@ impl Work{
             let mut machine=None;
             for ordinal in std::iter::once(receipt.suggestions.len()).chain(0..receipt.suggestions.len()){
                 if stop(){return Ok(State::Blocked);}
-                let Some(code)=crate::native_migration_compiler::additive_machine_candidate(original,receipt,ordinal)else{continue;};
+                let Some(code)=crate::native_migration_compiler::blackchpok_machine_candidate(original,receipt,ordinal)else{continue;};
                 let digest=sha256(code.as_bytes());
                 let checked=self.root.join(format!("{prefix}-repair-{digest}.checked"));
                 if plain_file(&checked)?{
@@ -1033,7 +1033,7 @@ impl Work{
                 }
                 let machine=std::iter::once(previous.suggestions.len()).chain(0..previous.suggestions.len())
                     .find_map(|ordinal|{
-                        let code=crate::native_migration_compiler::additive_machine_candidate(&draft,&previous,ordinal)?;
+                        let code=crate::native_migration_compiler::blackchpok_machine_candidate(&draft,&previous,ordinal)?;
                         (!seen.contains(&sha256(code.as_bytes()))).then_some((ordinal,code))
                     });
                 if stop(){return Ok((State::Blocked,false));}

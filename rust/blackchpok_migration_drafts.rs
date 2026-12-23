@@ -817,7 +817,7 @@ impl Store{
             if ordinal.to_string()!=value{return Ok(None);}
             let original=self.verified_draft(index)?;
             let meta=self.compile_receipt(index,image)?.ok_or_else(invalid)?;
-            let expected=crate::native_migration_compiler::additive_machine_candidate(&original,&meta,ordinal);
+            let expected=crate::native_migration_compiler::blackchpok_machine_candidate(&original,&meta,ordinal);
             return Ok(expected.filter(|s|s.as_bytes()==raw.as_slice()));
         }
         // New proofs bind the exact earlier failed attempt and its complete
@@ -832,7 +832,7 @@ impl Store{
                 Ok(v)=>v,Err(e) if e.kind()==io::ErrorKind::InvalidData=>return Ok(None),Err(e)=>return Err(e),
             };
             if crate::native_migration_compiler::sha256(meta.encode().as_bytes())!=parts[1]{return Ok(None);}
-            let expected=crate::native_migration_compiler::additive_machine_candidate(&source,&meta,ordinal);
+            let expected=crate::native_migration_compiler::blackchpok_machine_candidate(&source,&meta,ordinal);
             return Ok(expected.filter(|s|s.as_bytes()==raw.as_slice()));
         }
         let prefix=format!("BC-REPAIR-GENERATED-1\n{identity}{}\t{}\t",raw.len(),crate::native_migration_compiler::sha256(&raw));
@@ -857,7 +857,7 @@ impl Store{
         let (intent,draft,evidence)=self.repair_paths(index,image,attempt)?;
         let identity=self.repair_identity(index,image,attempt)?;
         let (source,meta)=self.blackchpok_machine_seed(index,image,attempt,seed)?;
-        let text=crate::native_migration_compiler::additive_machine_candidate(&source,&meta,ordinal).ok_or_else(invalid)?;
+        let text=crate::native_migration_compiler::blackchpok_machine_candidate(&source,&meta,ordinal).ok_or_else(invalid)?;
         let proof_path=self.generated_path(index,image,attempt)?;
         if read(&intent,65536)?.as_deref()!=Some(identity.as_bytes())||
             plain_file(&draft)?||plain_file(&evidence)?||plain_file(&proof_path)?{return Err(invalid());}
@@ -1316,6 +1316,36 @@ mod tests{
         assert!(!s.retryable_intent(0).unwrap());assert!(!s.retryable_intent(1).unwrap());
         assert_eq!(fs::read(&draft).unwrap(),b"partial");
         assert!(!receipt.exists());assert!(!s.paths(0).unwrap().1.exists());
+    }
+    #[test]
+    fn blackchpok_duplicate_import_machine_proof_recovers_without_model_tokens(){
+        use crate::native_migration_compiler::{Receipt,State,Location,sha256};
+        let p=Temp::new();let src=sources();let rev="c".repeat(40);
+        let original="use std::io::Read;\nuse std::io::Read;\nfn f() {}\n";
+        let fixed="use std::io::Read;\n\nfn f() {}\n";
+        let image=format!("sha256:{}","a".repeat(64));
+        let store=Store::open(&p.0,&rev,&src).unwrap();
+        store.begin(0).unwrap();store.finish(0,&Completion{text:original.into(),prompt_tokens:10,generated_tokens:10,output_budget:20}).unwrap();
+        let failed=Receipt{sha256:sha256(original.as_bytes()),image:image.clone(),state:State::Failed,
+            codes:vec!["E0252".into()],locations:vec![Location{code:"E0252".into(),line:2,column:14}],suggestions:vec![]};
+        store.save_compile_receipt(0,&failed).unwrap();
+        store.begin_repair(0,&image,1).unwrap();
+        assert_eq!(store.save_machine_repair_draft(0,&image,1,0).unwrap(),fixed);
+        let proof=store.generated_path(0,&image,1).unwrap();
+        let bytes=fs::read(&proof).unwrap();assert!(bytes.starts_with(b"BC-REPAIR-MACHINE-1\n"));
+        drop(store);
+        let store=Store::open(&p.0,&rev,&src).unwrap();
+        assert_eq!(store.recoverable_repair(0,&image,1).unwrap().as_deref(),Some(fixed));
+        assert_eq!(store.verified_draft(0).unwrap(),original);
+        assert_eq!(store.compiled_repair(0,&image).unwrap(),None);
+        fs::write(&proof,String::from_utf8(bytes.clone()).unwrap().strip_suffix("0\n").unwrap().to_owned()+"1\n").unwrap();
+        assert!(store.recoverable_repair(0,&image,1).unwrap().is_none());
+        fs::write(&proof,bytes).unwrap();
+        let checked=Receipt{sha256:sha256(fixed.as_bytes()),image:image.clone(),state:State::Compiled,
+            codes:vec![],locations:vec![],suggestions:vec![]};
+        store.finish_repair(0,&image,1,&checked).unwrap();
+        assert_eq!(store.compiled_repair(0,&image).unwrap(),Some(1));
+        assert_eq!(store.verified_draft(0).unwrap(),original);
     }
     #[test]
     fn machine_repair_has_distinct_reconstructible_proof_and_preserves_original(){

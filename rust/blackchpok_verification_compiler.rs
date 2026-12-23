@@ -105,6 +105,69 @@ pub(crate) fn blackchpok_additive_machine_candidate(source:&str,receipt:&Receipt
     if groups<2{return None;}
     suggestion_candidate(source,&combined)
 }
+/// Accept only a plain private single-path import, without an alias,
+/// glob, group, attribute, macro or comment. The caller restricts this
+/// to the initial unconditional import preamble; this is not a parser.
+fn blackchpok_plain_import(line:&str)->Option<&str>{
+    let path=line.trim_matches([' ','\t']).strip_prefix("use ")?.strip_suffix(';')?;
+    let mut names=path.split("::");
+    let ident=|name:&str|!name.is_empty()&&name.bytes().next().is_some_and(|b|b.is_ascii_alphabetic()||b==b'_')
+        &&name.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_');
+    let root=names.next()?;
+    // Keep this first deterministic scope to reviewed language roots.
+    if !matches!(root,"std"|"core"|"alloc"|"crate"|"self"|"super"){return None;}
+    let mut count=0;
+    for name in names{if !ident(name){return None;}count+=1;}
+    (count>0).then_some(path)
+}
+/// Exact repeated imports in the initial plain preamble only. A typed
+/// E0252 primary location must identify the later copy. Never infer
+/// scope across a declaration, attribute, macro, string or comment.
+/// Preserve line terminators and all non-import bytes. The immutable
+/// original, failed receipt and new candidate still require Guardian.
+fn blackchpok_duplicate_import_candidate(source:&str,receipt:&Receipt)->Option<String>{
+    if source.len()>LIMIT||source.contains('\0')||source.as_bytes().windows(2).any(|w|w[0]==b'\r'&&w[1]!=b'\n')
+        ||source.ends_with('\r')||receipt.state!=State::Failed||!receipt.codes.iter().any(|c|c=="E0252")
+        ||receipt.locations.iter().any(|l|l.code=="syntax")
+        ||Receipt::decode(receipt.encode().as_bytes(),source,&receipt.image).is_err()
+        ||crate::native_migration_contract::oracle_is_appended(source)
+        ||crate::native_migration_contract::has_stub_marker(source){return None;}
+    let mut seen=BTreeSet::new();
+    let mut edits=Vec::new();
+    let mut offset=0;
+    let mut started=false;
+    for (index,raw) in source.split_inclusive('\n').enumerate(){
+        let line=raw.strip_suffix('\n').unwrap_or(raw);
+        let line=line.strip_suffix('\r').unwrap_or(line);
+        let trimmed=line.trim_matches([' ','\t']);
+        // Ordinary leading line comments are safe; outer doc comments
+        // and all comments after the first import end this narrow scan.
+        if trimmed.is_empty()||(!started&&trimmed.starts_with("//")&&!trimmed.starts_with("///")&&!trimmed.starts_with("//!")){
+            offset+=raw.len();continue;
+        }
+        let Some(path)=blackchpok_plain_import(line)else{break;};
+        started=true;
+        let first=seen.insert(path);
+        let leading=line.len()-line.trim_start_matches([' ','\t']).len();
+        if !first&&receipt.locations.iter().any(|loc|loc.code=="E0252"
+            &&loc.line as usize==index+1&&loc.column as usize>leading
+            &&loc.column as usize<=leading+trimmed.len()){
+            edits.push(Suggestion{start:offset,end:offset+line.len(),replacement:String::new()});
+            if edits.len()==8{break;}
+        }
+        offset+=raw.len();
+    }
+    blackchpok_suggestion_candidate(source,&edits)
+}
+/// Shared deterministic trial dispatcher. The previous E0384 ordinals
+/// retain their exact meaning. For E0252 the formerly unused batch
+/// ordinal denotes one bounded host-generated import correction.
+pub(crate) fn blackchpok_machine_candidate(source:&str,receipt:&Receipt,ordinal:usize)->Option<String>{
+    if receipt.codes.iter().any(|c|c=="E0252"){
+        return if ordinal==receipt.suggestions.len(){blackchpok_duplicate_import_candidate(source,receipt)}else{None};
+    }
+    blackchpok_additive_machine_candidate(source,receipt,ordinal)
+}
 fn parse_suggestions(value:&Json,source:&str)->Option<Vec<Vec<Suggestion>>>{
     let rows=value.rows()?;
     if rows.len()>4{return None;}
@@ -501,7 +564,7 @@ fn after_confirmed_cleanup<T>(result:Result<T,Error>)->Result<T,Error>{
 pub use self::blackchpok_sha256 as sha256;
 pub use self::blackchpok_needs_dependency_trial as needs_dependency_trial;
 pub(crate) use self::blackchpok_suggestion_candidate as suggestion_candidate;
-pub(crate) use self::blackchpok_additive_machine_candidate as additive_machine_candidate;
+pub(crate) use self::blackchpok_machine_candidate as additive_machine_candidate;
 pub(crate) use self::blackchpok_current_dependency_trial as current_dependency_trial;
 pub(crate) use self::blackchpok_dependency_diagnostic_view as dependency_diagnostic_view;
 
@@ -726,6 +789,39 @@ mod tests{
         let old=receipt(raw("failed","[]").as_bytes(),source,&image).unwrap();
         assert!(old.encode().starts_with("BC-RUST-METADATA-1\n"));
         assert_eq!(Receipt::decode(old.encode().as_bytes(),source,&image),Ok(old));
+    }
+    #[test]
+    fn blackchpok_duplicate_import_trial_requires_exact_scope_and_diagnostic(){
+        let source="// ї\r\nuse std::io::Read;\r\nuse std::io::Write;\r\n\r\nuse std::io::Read;\r\nfn f() {}\r\n";
+        let failed=|code:&str,line:u32,column:u32|Receipt{
+            sha256:sha256(code.as_bytes()),image:format!("sha256:{}","a".repeat(64)),
+            state:State::Failed,codes:vec!["E0252".into(),"E0433".into()],
+            locations:vec![Location{code:"E0252".into(),line,column}],suggestions:vec![]
+        };
+        let receipt=failed(source,5,14);
+        let expected=source.replacen("\r\nuse std::io::Read;\r\nfn","\r\n\r\nfn",1);
+        assert_eq!(blackchpok_machine_candidate(source,&receipt,0).as_deref(),Some(expected.as_str()));
+        assert!(blackchpok_machine_candidate(source,&receipt,1).is_none());
+        assert!(blackchpok_machine_candidate("changed",&receipt,0).is_none());
+        assert!(blackchpok_machine_candidate(source,&failed(source,2,14),0).is_none());
+        assert!(blackchpok_machine_candidate(source,&failed(source,5,100),0).is_none());
+        for (code,line) in [
+            ("#[cfg(unix)]\nuse std::io::Read;\nuse std::io::Read;\n",3),
+            ("use std::io::Read;\n#[cfg(unix)]\nuse std::io::Read;\n",3),
+            ("use std::io::Read;\nfn f() {\nuse std::io::Read;\n}\n",3),
+            ("use std::io::Read;\nuse std::fs::Read;\n",2),
+            ("use std::io::Read as X;\nuse std::io::Read as X;\n",2),
+            ("use std::io::{Read,Write};\nuse std::io::{Read,Write};\n",2),
+            ("use std::io::Read;\n/// docs\nuse std::io::Read;\n",3),
+            ("const S:&str=r#\"\nuse std::io::Read;\nuse std::io::Read;\n\"#;\n",3),
+            ("use fake::Read;\nuse fake::Read;\n",2),
+        ]{assert!(blackchpok_machine_candidate(code,&failed(code,line,14),0).is_none(),"{code}");}
+        let mut syntax=receipt.clone();syntax.locations.push(Location{code:"syntax".into(),line:6,column:1});
+        assert!(blackchpok_machine_candidate(source,&syntax,0).is_none());
+        let mut unlocated=receipt.clone();unlocated.locations.clear();
+        assert!(blackchpok_machine_candidate(source,&unlocated,0).is_none());
+        let mut wrong=receipt.clone();wrong.codes=vec!["E0433".into()];
+        assert!(blackchpok_machine_candidate(source,&wrong,0).is_none());
     }
     #[test]
     fn additive_machine_trial_requires_exact_failed_e0384_evidence(){

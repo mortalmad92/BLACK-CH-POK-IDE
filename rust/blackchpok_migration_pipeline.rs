@@ -497,7 +497,7 @@ fn fresh_machine_trial(store:&Store,index:usize,image:&str,draft:&str,receipt:&R
     // Prefer one verified compatible batch; if it failed previously,
     // retain the original individual trial order before asking the model.
     for ordinal in std::iter::once(receipt.suggestions.len()).chain(0..receipt.suggestions.len()){
-        let Some(candidate)=crate::native_migration_compiler::additive_machine_candidate(draft,receipt,ordinal)else{continue;};
+        let Some(candidate)=crate::native_migration_compiler::blackchpok_machine_candidate(draft,receipt,ordinal)else{continue;};
         if store.known_failure(index,image,&candidate)?.is_none(){return Ok(Some(ordinal));}
     }
     Ok(None)
