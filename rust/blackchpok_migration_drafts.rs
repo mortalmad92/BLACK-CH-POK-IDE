@@ -787,6 +787,23 @@ impl Store{
         Receipt::decode(receipt.encode().as_bytes(),&text,image).map_err(|_|invalid())?;
         Ok(Some((text,receipt,Some(attempt))))
     }
+    /// Read-only projection of verified durable evidence for the live map.
+    /// No compilation, inference, acceptance or change to stored bytes.
+    pub fn blackchpok_saved_file_stages(&self,index:usize,image:&str)
+        ->io::Result<(Option<crate::native_migration_compiler::State>,Option<Screen>)>{
+        use crate::native_migration_compiler::State;
+        if self.status(index)?!=Status::VerifiedDraft{return Ok((None,None));}
+        let Some(original)=self.compile_receipt(index,image)?else{return Ok((None,None));};
+        let Some((mut code,_,_))=self.compiled_candidate(index,image)?else{return Ok((Some(original.state),None));};
+        let source=self.sources.get(index).ok_or_else(invalid)?;
+        if screen_probe(source,&code).is_some(){
+            if let Some((fixed,_,_))=crate::native_migration_contract::winner(&self.root,image,&source.path,&source.blob,&code)?{
+                code=fixed;
+            }
+        }
+        let (screen,_)=self.screen_evidence(source,&code,image)?;
+        Ok((Some(State::Compiled),Some(screen)))
+    }
     fn screen_path(&self,image:&str,probe:&str)->io::Result<PathBuf>{
         use crate::native_migration_compiler::sha256;
         let image=image.strip_prefix("sha256:").filter(|s|s.len()==64&&oid(s)).ok_or_else(invalid)?;
@@ -1734,8 +1751,12 @@ mod tests{
             s.finish_repair(0,&image,2,&Receipt{sha256:sha256(fixed.as_bytes()),image:image.clone(),state:State::Compiled,
                 codes:vec![],locations:vec![],suggestions:vec![]}).unwrap();
             assert!(s.blackchpok_repair_experience(1,&image).unwrap().is_empty());
+            assert_eq!(s.blackchpok_saved_file_stages(0,&image).unwrap(),(Some(State::Compiled),Some(Screen::Pending)));
+            assert_eq!(s.blackchpok_saved_file_stages(0,&other).unwrap(),(None,None));
             let mut compiler=Check{image:image.clone(),state};
             s.screen_compiled(0,&mut compiler).unwrap();
+            assert_eq!(s.blackchpok_saved_file_stages(0,&image).unwrap(),
+                (Some(State::Compiled),Some(if state==State::Compiled{Screen::Passed}else{Screen::Failed})));
             let expected=if state==State::Compiled{vec!["E0308".to_owned()]}else{vec![]};
             assert_eq!(s.blackchpok_repair_experience(1,&image).unwrap(),expected);
             let reader=BlackchpokReviewReader::blackchpok_open(&p.0,&rev,&src).unwrap();
@@ -1769,6 +1790,7 @@ mod tests{
                 assert!(s.blackchpok_repair_experience(1,&image).unwrap().is_empty());
             }
             fs::write(s.screen_path(&image,&probe).unwrap(),b"tampered").unwrap();
+            assert!(s.blackchpok_saved_file_stages(0,&image).is_err());
             assert!(s.blackchpok_repair_experience(1,&image).unwrap().is_empty());
             assert!(reader.blackchpok_agent_repair_experience(&p.0,&image).unwrap().is_empty());
             assert_eq!(s.verified_draft(0).unwrap(),original);

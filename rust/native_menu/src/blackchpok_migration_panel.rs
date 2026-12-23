@@ -276,11 +276,16 @@ impl FileProgress{
             "Generating"|"Chunking"=>{if self.stages[0]!=Passed{self.stages[0]=Active;}},
             "Drafted"|"DraftRecovered"=>{self.stages[0]=Passed;},
             "Compiling"|"Repairing"=>{self.stages[1]=Active;},
+            "RepairDrafted"=>{if self.stages[1]!=Passed{self.stages[1]=Saved;}},
+            "DependencyReview"|"InterfaceReview"=>{if self.stages[1]!=Passed{self.stages[1]=Held;}},
             "MetadataReady"=>{self.stages[0]=Passed;self.stages[1]=Passed;},
             "Failed"|"InterfaceFailed"|"DuplicateRepair"=>{self.stages[1]=Failed;},
             "ModelInvalidResponse"|"ModelContextFull"|"ModelTruncated"=>{if self.stages[0]!=Passed{self.stages[0]=Failed;}else if self.stages[1]!=Passed{self.stages[1]=Failed;}},
             "CompilerIncomplete"|"EvidenceHeld"=>{if self.stages[1]!=Passed{self.stages[1]=Held;}},
-            "Held"=>{if self.stages[0]!=Passed&&self.stages[0]!=Failed{self.stages[0]=Held;}},
+            "Held"=>{
+                if self.stages[0]!=Passed&&self.stages[0]!=Failed{self.stages[0]=Held;}
+                else if self.stages[0]==Passed&&matches!(self.stages[1],Active|Saved|Waiting){self.stages[1]=Held;}
+            },
             _=>()
         }
     }
@@ -307,6 +312,19 @@ impl Snapshot{
                 let Ok(index)=index.parse::<usize>()else{return;};
                 if index==0||!self.inventory.is_some_and(|n|index<=n)||self.file_progress.len()>=10000{return;}
                 self.file_progress.entry((*path).to_owned()).or_insert_with(||FileProgress{index,blob:(*blob).to_owned(),..Default::default()});
+            },
+            ["UI_FILE_RESTORED",index,path,blob,metadata,contract]=>{
+                let Ok(index)=index.parse::<usize>()else{return;};
+                let metadata=match *metadata{"compiled"=>FileDot::Passed,"failed"=>FileDot::Failed,
+                    "held"=>FileDot::Held,"unchecked"=>FileDot::Waiting,_=>return};
+                let contract=match *contract{"passed" if metadata==FileDot::Passed=>FileDot::Passed,
+                    "failed" if metadata==FileDot::Passed=>FileDot::Failed,"waiting"=>FileDot::Waiting,_=>return};
+                if let Some(file)=self.file_progress.get_mut(*path).filter(|f|f.index==index&&f.blob==*blob){
+                    file.stages[0]=FileDot::Passed;file.stages[1]=metadata;file.stages[2]=contract;
+                    if matches!(metadata,FileDot::Passed|FileDot::Failed){
+                        self.processed.entry(index).or_insert_with(||(*path).to_owned());
+                    }
+                }
             },
             ["UI_FILE_CHUNK",path,ordinal,total,state]=>{
                 let (Ok(ordinal),Ok(total),Some(state))=(ordinal.parse::<usize>(),total.parse::<usize>(),FileDot::parse(state))else{return;};
@@ -507,7 +525,7 @@ impl Snapshot{
                 if let (Some(phase),Some(pos),Some(path))=(parts.next(),parts.next(),parts.next()){
                     if let Some((index,total))=pos.split_once('/').and_then(|(a,b)|Some((a.parse::<usize>().ok()?,b.parse::<usize>().ok()?))){
                         if index>0&&index<=total&&!path.is_empty(){
-                            if phase!="AwaitingDraft"{self.active_file=Some((phase.to_owned(),index,total,path.to_owned()));}
+                            if !matches!(phase,"AwaitingDraft"|"DraftRecovered"){self.active_file=Some((phase.to_owned(),index,total,path.to_owned()));}
                             if self.inventory==Some(total){
                                 if let Some(file)=self.file_progress.get_mut(path).filter(|f|f.index==index){file.phase(phase);}
                                 if phase=="InterfaceFailed"{self.interface_failures=self.interface_failures.saturating_add(1);}
@@ -3290,6 +3308,33 @@ mod tests{
         assert_eq!(heat_card_layout(650.),(2,312.));
         assert_eq!(heat_card_layout(950.),(3,312.));
         assert_eq!(heat_card_layout(1300.),(4,312.));
+    }
+    #[test]
+    fn blackchpok_live_map_restores_verified_stages_without_fake_active_work(){
+        let mut s=Snapshot::default();
+        let blob="a".repeat(40);
+        s.line(b"Eligible Python source files: 2",false,false);
+        s.line(format!("UI_FILE_INVENTORY\t1\ta.py\t{blob}").as_bytes(),false,false);
+        s.line(b"PIPELINE\tDraftRecovered\t1/2\ta.py",false,false);
+        assert!(s.active_file.is_none());
+        s.line(format!("UI_FILE_RESTORED\t2\ta.py\t{blob}\tcompiled\tpassed").as_bytes(),false,false);
+        s.line(format!("UI_FILE_RESTORED\t1\ta.py\t{}\tcompiled\tpassed","b".repeat(40)).as_bytes(),false,false);
+        assert_eq!(s.file_progress["a.py"].percent(),25);
+        s.line(format!("UI_FILE_RESTORED\t1\ta.py\t{blob}\tfailed\tpassed").as_bytes(),false,false);
+        assert_eq!(s.file_progress["a.py"].percent(),25);
+        s.line(format!("UI_FILE_RESTORED\t1\ta.py\t{blob}\tfailed\twaiting").as_bytes(),false,false);
+        assert_eq!(s.file_progress["a.py"].stages[1],FileDot::Failed);
+        s.line(b"PIPELINE\tRepairing\t1/2\ta.py",false,false);
+        assert_eq!(s.file_progress["a.py"].stages[1],FileDot::Active);
+        s.line(b"PIPELINE\tRepairDrafted\t1/2\ta.py",false,false);
+        assert_eq!(s.file_progress["a.py"].stages[1],FileDot::Saved);
+        s.line(b"PIPELINE\tCompiling\t1/2\ta.py",false,false);
+        s.line(b"PIPELINE\tHeld\t1/2\ta.py",false,false);
+        assert_eq!(s.file_progress["a.py"].stages[1],FileDot::Held);
+        s.line(format!("UI_FILE_RESTORED\t1\ta.py\t{blob}\tcompiled\tpassed").as_bytes(),false,false);
+        assert_eq!(s.file_progress["a.py"].percent(),75);
+        assert_eq!(s.file_progress["a.py"].stages[3],FileDot::Waiting);
+        assert_eq!(s.processed.len(),1);
     }
     #[test]
     fn file_map_tracks_exact_slots_and_never_promotes_drafts_or_cloud_to_acceptance(){

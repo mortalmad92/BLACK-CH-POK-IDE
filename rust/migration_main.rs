@@ -1213,6 +1213,20 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
         println!("UI_FILE_INVENTORY\t{}\t{}\t{}",index+1,s.path,s.blob);
         if store.status(index).ok()==Some(blackchpok_point_edit::native_migration_drafts::Status::VerifiedDraft){
             println!("PIPELINE\tDraftRecovered\t{}/{}\t{}",index+1,sources.len(),s.path);
+            if let Some(image)=image.as_deref(){
+                use blackchpok_point_edit::{native_migration_drafts::Screen,native_migration_compiler::State};
+                let (metadata,contract)=match store.blackchpok_saved_file_stages(index,image){
+                    Ok((state,screen))=>{
+                        let metadata=match state{Some(State::Compiled)=>"compiled",Some(State::Failed)=>"failed",
+                            Some(State::Blocked)=>"held",None=>"unchecked"};
+                        let contract=match screen{Some(Screen::Passed)=>"passed",Some(Screen::Failed)=>"failed",
+                            _=>"waiting"};
+                        (metadata,contract)
+                    },
+                    Err(_)=>("held","waiting"),
+                };
+                println!("UI_FILE_RESTORED\t{}\t{}\t{}\t{metadata}\t{contract}",index+1,s.path,s.blob);
+            }
         }
         if planning_stop(){break;}
         // Project existing chunk evidence before the scheduler reaches this file.
