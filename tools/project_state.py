@@ -1077,6 +1077,76 @@ def select_record(state, roadmap, collection, identifier):
     return result
 
 
+
+def select_work_context(state, roadmap, identifier):
+    """Exact scoped handoff: no unrelated work or historical evidence payloads."""
+    result = select_record(state, roadmap, "work_items", identifier)
+    scope = set(result["record"]["scope"])
+    result["scope_digest"] = roadmap.scope_digest
+    result["criteria"] = {
+        key: {item: value for item, value in getattr(roadmap, key).items() if item in scope}
+        for key in ("requirements", "stages", "gates")
+    }
+    result["unmapped_scope"] = sorted(scope - set().union(*(set(v) for v in result["criteria"].values())))
+    result["production_authorization"] = state["production_authorization"]["status"]
+    result["release_acceptance"] = state["release_acceptance"]["status"]
+    return result
+
+
+def document_context(root, document, selector=None):
+    """Return a heading index or one exact Markdown section, never a full archive."""
+    repo_path(document, "document")
+    require(document == "AGENTS.md" or
+            (document.startswith("docs/") and document.endswith(".md")),
+            "document: expected AGENTS.md or docs Markdown")
+    root = Path(root).resolve()
+    candidate = root / document
+    resolved = candidate.resolve(strict=True)
+    require(resolved == candidate and resolved.is_file(),
+            "document: symlinks and nonregular files are not allowed")
+    require(resolved.stat().st_size <= 2 * 1024 * 1024, "document: exceeds 2 MiB")
+    raw = resolved.read_bytes()
+    require(len(raw) <= 2 * 1024 * 1024, "document: exceeds 2 MiB")
+    lines = raw.decode("utf-8").splitlines(keepends=True)
+    headings = []
+    fence = None
+    for number, line in enumerate(lines, 1):
+        value = line.rstrip("\r\n")
+        opening = re.match(r"^ {0,3}(\x60{3,}|~{3,})(.*)$", value)
+        if fence:
+            if (opening and opening[1][0] == fence[0]
+                    and len(opening[1]) >= len(fence) and not opening[2].strip()):
+                fence = None
+            continue
+        if opening:
+            fence = opening[1]
+            continue
+        match = re.match(r"^ {0,3}(#{1,6})[ \t]+(.+)$", value)
+        if match:
+            title = re.sub(r"[ \t]+#+[ \t]*$", "", match[2]).strip()
+            if title:
+                headings.append({"heading": title, "level": len(match[1]), "start": number})
+    for index, heading in enumerate(headings):
+        heading["end"] = headings[index + 1]["start"] - 1 if index + 1 < len(headings) else len(lines)
+    result = {"document": document, "sha256": hashlib.sha256(raw).hexdigest()}
+    if selector is None:
+        result["sections"] = headings
+    else:
+        matches = [row for row in headings if row["heading"] == selector
+                   or str(row["start"]) == selector]
+        require(len(matches) == 1, "document: unknown or ambiguous heading; use --sections and exact line")
+        section = matches[0]
+        result["section"] = section
+        result["content"] = "".join(lines[section["start"] - 1:section["end"]])
+    return result
+
+
+def print_context(value):
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+    print(json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")))
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_mutually_exclusive_group(required=True)
@@ -1086,6 +1156,10 @@ def main(argv=None):
     actions.add_argument("--record", nargs=2, metavar=("COLLECTION", "ID"),
                          help="Print one exact work_items/evidence/requirements/stages/gates/rust_puzzles record")
     actions.add_argument("--resume", action="store_true")
+    actions.add_argument("--work-context", metavar="ID", help="Print one work item and its scoped canonical criteria")
+    actions.add_argument("--sections", metavar="DOCUMENT", help="List Markdown headings and exact line ranges")
+    actions.add_argument("--section", nargs=2, metavar=("DOCUMENT", "HEADING_OR_LINE"),
+                         help="Print one exact Markdown section with content digest")
     actions.add_argument("--check-public-release", action="store_true")
     actions.add_argument("--check-component", action="store_true")
     actions.add_argument("--check-component-ci", action="store_true")
@@ -1100,8 +1174,14 @@ def main(argv=None):
             print(json.dumps(release_progress(state), ensure_ascii=True, sort_keys=True))
         elif args.record:
             state, roadmap = check()
-            print(json.dumps(select_record(state, roadmap, *args.record),
-                             ensure_ascii=True, sort_keys=True, separators=(",", ":")))
+            print_context(select_record(state, roadmap, *args.record))
+        elif args.work_context:
+            state, roadmap = check()
+            print_context(select_work_context(state, roadmap, args.work_context))
+        elif args.sections:
+            print_context(document_context(ROOT, args.sections))
+        elif args.section:
+            print_context(document_context(ROOT, *args.section))
         elif args.details:
             state, roadmap = check()
             if hasattr(sys.stdout, "reconfigure"):

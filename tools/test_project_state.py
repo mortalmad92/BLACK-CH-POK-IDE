@@ -345,6 +345,50 @@ class ProjectStateTests(unittest.TestCase):
                 self.assertEqual(output.getvalue(), "")
             self.assertEqual(before, {path.name: path.read_bytes() for path in (root / "docs").iterdir()})
 
+    def test_scoped_work_context_excludes_unrelated_history(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(state_tool, "ROOT", Path(directory)):
+            root = Path(directory)
+            fixture = self.fixture()
+            fixture["work_items"][0]["scope"] = ["S1", "IDE-01", "P0", "FIXTURE"]
+            self.write_checkpoint(root, fixture)
+            before = {path.name: path.read_bytes() for path in (root / "docs").iterdir()}
+            with redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(state_tool.main(["--work-context", "FIXTURE"]), 0)
+            selected = json.loads(output.getvalue())
+            self.assertEqual(selected["record"], fixture["work_items"][0])
+            self.assertEqual(set(selected["criteria"]["requirements"]), {"IDE-01"})
+            self.assertEqual(set(selected["criteria"]["stages"]), {"S1"})
+            self.assertEqual(set(selected["criteria"]["gates"]), {"P0"})
+            self.assertEqual(selected["unmapped_scope"], ["FIXTURE"])
+            self.assertEqual(selected["scope_digest"], self.roadmap.scope_digest)
+            self.assertNotIn("Synthetic full-scope proof", output.getvalue())
+            self.assertEqual(before, {path.name: path.read_bytes() for path in (root / "docs").iterdir()})
+
+    def test_document_context_exact_heading_and_fenced_code(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(state_tool, "ROOT", Path(directory)):
+            root = Path(directory)
+            (root / "docs").mkdir()
+            path = root / "docs/example.md"
+            content = "# Заголовок\n\n## Same\nfirst\n~~~python\n# Not a heading\n~~~\n## Same\nsecond\n"
+            path.write_bytes(content.encode("utf-8"))
+            with redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(state_tool.main(["--sections", "docs/example.md"]), 0)
+            index = json.loads(output.getvalue())
+            self.assertEqual([row["heading"] for row in index["sections"]], ["Заголовок", "Same", "Same"])
+            self.assertIn("Заголовок", output.getvalue())
+            with redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(state_tool.main(["--section", "docs/example.md", "3"]), 0)
+            selected = json.loads(output.getvalue())
+            self.assertEqual(selected["content"], "## Same\nfirst\n~~~python\n# Not a heading\n~~~\n")
+            self.assertEqual(selected["sha256"], index["sha256"])
+            for document, selector in (("docs/example.md", "Same"), ("docs/example.md", "missing"),
+                                       ("../secret.md", "1"), ("docs/../secret.md", "1"),
+                                       ("docs/project_state.json", "1")):
+                with redirect_stdout(io.StringIO()) as output, redirect_stderr(io.StringIO()):
+                    self.assertEqual(state_tool.main(["--section", document, selector]), 1)
+                self.assertEqual(output.getvalue(), "")
+            self.assertEqual(path.read_bytes(), content.encode("utf-8"))
+
     def test_rolling_component_exact_candidate_and_conflicts(self):
         import shutil
         import subprocess

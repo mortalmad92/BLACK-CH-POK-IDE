@@ -1303,44 +1303,23 @@ Performance comparisons are invalid if one run skips signature checks, disk flus
 
 ### Докази на момент зрізу
 
-- Інтегрована версія: коміт e6c947d, 536 tests OK, Windows запуск та завантаження локальної моделі підтверджено користувачем.
-- HISTORY/NEW_MEMBER/opening rehearsal: успішні фактичні звіти користувача, по дві перевірені копії; `activation_authorized: false`. Це не підтверджує повний пізніший suite.
-- v2 transfer replay: 82bb81e, in-memory rehearsal; немає фінальності та production settlement.
-- Light Node 0.1: 194c476, окремий CLI, DHT scan, singleton, encrypted wallet draft, benchmark; нові тести не підтверджені запуском, WAN reachability і реальна винагорода відсутні.
-- Поточні архітектурні обмеження: [SECURITY_ARCHITECTURE.md](SECURITY_ARCHITECTURE.md), [TEST_SUITES.md](TEST_SUITES.md), [Light Node README](../light_node/README.md).
+[Full original evidence and retained obligations](MASTER_ROADMAP_HISTORY.md#blackchpok-roadmap-checkpoint-001).
 
 ### Windows, кандидат інтеграції 2026-12-13
 
-Ревізія `ce03425c6436800d3ce088db0f3da6e65c1f2a7b`, Python 3.12.14, ізольований профіль.
-
-- CHAIN-01, NET-02. Спільний ліміт читання запиту для review та локального relay. Перевірки `test_local_input_deadline_covers_line_headers_and_body` і `test_local_close_interrupts_readers_but_drains_admitted_work` охоплюють повільне читання, вісім слотів та завершення прийнятої операції. Потрібна перевірка під тривалим навантаженням на трьох ОС.
-- IDE-06, IDE-08. Виправлено запуск Tk на Windows, розрахунок ширини карток чату й доступ до сторінок результатів. `tools/ide_startup_smoke.py --windows-isolated` підтвердив відкриття та штатне закриття. Потрібні тривалі завдання зі справжньою моделлю та перевірка інтерфейсу на інших ОС.
-- QA-01, LIGHT-01. `run_tests.py all -v` виявив 999 тестів, пройшли 998, пропущено одну перевірку POSIX. Окремо пройшли 15 тестів Light Node. Залишаються WAN, дві незалежні мережі, 24 години безперервної роботи, аудит і підписаний реліз.
-
-Оцінки готовності без змін. Це локальні докази кандидата, інтеграція та виробнича активація не підтверджені.
+[Full original evidence and retained obligations](MASTER_ROADMAP_HISTORY.md#blackchpok-roadmap-checkpoint-002).
 
 ### IDE-03, IDE-08, GPU-17 — 2026-12-13
 
-Кандидат `4d1496edcacbe9d452aa9224146dc8803380d43b` (PR #30). На Windows пройшли 16 тестів реєстру, 8 тестів стану Studio, 5 тестів каталогу, `test_code_studio_is_read_only_and_chat_scoped` та запуск і закриття IDE.
-
-- Резерв для пошуку інструментів враховано перед добором додаткових схем. Завелика схема більше не блокує наступні. Потрібна перевірка з реальними моделями на 16k та 32k.
-- Для підключеної сесії коду Studio показує лише перевірені числові лічильники в межах активного чату. Даних про граф, приймання, доставку чи оплату ці лічильники не дають. Потрібні міжплатформні випробування з реальною віддаленою сесією. Оцінки готовності без змін.
+[Full original evidence and retained obligations](MASTER_ROADMAP_HISTORY.md#blackchpok-roadmap-checkpoint-003).
 
 ### IDE-04, IDE-05, QA-01 — пошук у давній історії локального чату, 2026-12-13
 
-Код [c2b0d70](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/c2b0d7067f860a7669b0b7ff6d8ff07550a681e1). У вкладці агента мають бути ввімкнені «Пам’ять» і «Нескінченний чат». Обидві опції ввімкнено за замовчуванням. Хроніка доповнюється пошуком за словами з поточного запиту у збереженому чаті. Пошуковий індекс відбудовується в оперативній пам’яті після відкриття. Видалення повідомлень прибирає їх із джерела пошуку.
-
-До п’яти цитат із поточного чату та проєкту потрапляють у копію запиту до локальної моделі. Бюджет цитат становить до 10% робочого вікна, максимум 1 024 оцінені токени. Для приватного режиму, незалежних завдань, зображень і зовнішніх адрес цей пошук вимкнений. Фільтр чутливих рядків евристичний. Наявне сховище чатів має власні правила зберігання. Ця зміна не додає шифрування історії.
-
-Перевірено на Windows CPU із Qwen2.5-0.5B-Instruct Q4_K_M та llama-cpp-python 0.3.18. Після повторного читання з диска і 1 200 проміжних повідомлень модель відтворила порт 48173 для українського запиту з увімкненим пошуком у всіх трьох конфігураціях. У контрольних запусках без пошуку правильного числа не було. Для повторення з довіреним локальним ChatML GGUF запустіть `python -m tools.long_chat_smoke --model PATH --window 8192`, потім 16384 та 32768. Шість тестів у `tests/test_transcript_recall.py` перевіряють обрізання історії, відновлення, очищення, вибір чату, межі запиту та відправлення через клієнт.
-
-Оцінки готовності без змін. Це один синтетичний сценарій із різними налаштуваннями вікна. Залишаються складні перефразування, якість пошуку суперечливих фактів, продуктивність на великих архівах, заповнені вікна, інші моделі й ОС.
+[Full original evidence and retained obligations](MASTER_ROADMAP_HISTORY.md#blackchpok-roadmap-checkpoint-004).
 
 ### CHAIN-01, QA-01 — вибір вільного порту, 2026-12-13
 
-У PR #31 перевірка Windows не змогла запустити перший локальний listener. У `226ada6` для нульового порту локального relay вибір передано ОС. Явно запитаний зайнятий порт відхиляється до створення сеансу керування. Пройшли 5 тестів relay і 25 повторів `test_relay_bind_conflict_does_not_rotate_native_credentials`. Повторна перевірка CI потрібна для нового коміту. Оцінки без змін.
-
-**Stable follow-up 2026-12-16 — financial recovery and CI corrections.** Commits e4c526e/54cb107 fix damaged chat flush and update independent cabinet tests to the cached supervisor contract. Prior head 7af70f2 had successful Blockchain and CodeMesh runtime jobs but failed handoff, runtime/UI/all and Windows Desktop Smoke; actual AMSI scan HRESULT 0x80070015 blocks input, preserve fail-closed policy. 5b431d8/9b9ce61/db15dd3/b56936d integrate existing OperationJournal optionally into explicit isolated transfer control, with full SHA-256 intent commitment scoped to genesis and frozen quote, split into existing 128-bit ID/binding fields; durable claim precedes signing, duplicate/reopened pending or uncertain cannot retry, confirmed receipt is checked against the audited ledger. Existing non-journal fixture review remains available, never production. No new code modules, live execution, global consensus transaction identity, automatic retry or live funds changed. New CI pending. Local checkout DNS unavailable.
+[Full original evidence and retained obligations](MASTER_ROADMAP_HISTORY.md#blackchpok-roadmap-checkpoint-005).
 
 ## 10. POST-STABLE — мультиплатформна екосистема BLACK CH·POK (рішення власника 2026-12-16)
 
@@ -1401,13 +1380,11 @@ Android: власний встановлюваний підписаний APK, A
 
 ### GitHub review implementation checkpoint (2026-12-17)
 
-- Public read-only branch and Actions review implemented in `63ebf02` / `c07eff9`. Configure the exact approved workspace and repository before IDE startup via `BLACKCHPOK_GITHUB_REVIEW_ROOT` and `BLACKCHPOK_GITHUB_REVIEW_REPO`. No credentials, redirects or arbitrary endpoints are accepted. No release acceptance, branch mutation or private repository access is claimed. Exact-head CI and physical acceptance remain pending. This is implementation history, not a change to normative acceptance criteria.
+[Full original evidence and retained obligations](MASTER_ROADMAP_HISTORY.md#blackchpok-roadmap-checkpoint-006).
 
 ### Selected Git commit / publication implementation checkpoint (2026-12-17)
 
-- `git_prepare_commit` binds an existing tracked UTF-8 file selection to the exact current local branch and HEAD; `git_create_commit` writes a verified unreferenced commit using a private index. No local refs or user staging are modified. Startup grant: `BLACKCHPOK_GIT_COMMIT_ROOT`, `BLACKCHPOK_GIT_COMMIT_BRANCH` (full refs/heads/... spelling), `BLACKCHPOK_GIT_COMMIT_AUTHOR_NAME`, `BLACKCHPOK_GIT_COMMIT_AUTHOR_EMAIL`. The durable task receipt rechecks the existing object rather than repeating a write.
-- Independent external publication grant: `BLACKCHPOK_GITHUB_PUBLISH_ROOT`, `BLACKCHPOK_GITHUB_PUBLISH_REPO`, `BLACKCHPOK_GITHUB_PUBLISH_BRANCH` (full ref), `BLACKCHPOK_GITHUB_PUBLISH_PATHS` (semicolon-separated exact paths or directory prefixes ending in /). The configured GitHub fine-grained token is read by the host from the existing Git settings, never model arguments; token format is not proof of permission scope. No grant is enabled by default. Do not use broad credentials. Only tracked regular non-hidden files under approved paths, exact contiguous task-owned edit chains from the base blob, and fresh isolated tests covering every changed file are admitted. Direct generic registry calls cannot bypass journalled Git writes. No automatic publication of user pre-existing dirty bytes, new branches, deletions, workflow files, force push or local index/ref movement.
-- Fixed GitHub GraphQL createCommitOnBranch uses expectedHeadOid; remote SHA may differ from the local candidate because GitHub determines authorship/signing. Parent/tree/current remote branch must be verified after the mutation. An uncertain mutation is not replayed. API references: https://docs.github.com/en/graphql/reference/commits and https://docs.github.com/en/graphql/reference/git . Real authenticated publication, secure credential-store acceptance across platforms, local branch synchronization, PR/branch management and physical isolated-test execution remain unaccepted; no live external write by the new agent was performed in this development pass.
+[Full original evidence and retained obligations](MASTER_ROADMAP_HISTORY.md#blackchpok-roadmap-checkpoint-007).
 
 ### Owner requirement — economical full-capability agent and unlimited-duration chats (2026-12-17)
 
@@ -1421,40 +1398,11 @@ Android: власний встановлюваний підписаний APK, A
 
 ### Context runtime checkpoint (2026-12-17)
 
-- Active tool schemas now rotate in a 12-entry recency window, reset per new turn; exact-name lookup takes precedence and search results are bounded. The entire admitted registry stays reachable. Older completed tool batches may leave the live model context only after archive acknowledgement, without removing the current user goal or latest tool batch. Persisted context does not silently truncate a long current turn at the previous 120-message soft limit, and suffix cuts do not begin inside a tool batch.
-- Existing monolithic ChatStore still has a 64 MiB history payload limit and transcript recall has a bounded in-memory index. These are open IDE-04 acceptance blockers for truly unlimited-duration chat histories; implement durable encrypted segmented transcript/checkpoint storage and bounded paging/retention, with migration/recovery and deletion tests, before claiming unlimited chat durability. Summaries are not a lossless replacement for full history. Physical RAM/VRAM/KV and long-running model tests remain pending.
+[Full original evidence and retained obligations](MASTER_ROADMAP_HISTORY.md#blackchpok-roadmap-checkpoint-008).
 
 ### Context storage checkpoint (2026-12-17)
 
-- Wallet-authorized ChatStore now supports an atomically published v2 segmented encrypted snapshot. Bounded frames are authenticated by wallet, generation and ordinal; an authenticated final frame is required. Existing v1 wallet histories remain readable and migrate on save; plaintext migration still requires explicit consent. No aggregate 64 MiB limit in the wallet v2 path; individual records remain bounded. The legacy no-wallet path retains its existing limit and protection policy.
-- Remaining IDE-04 blockers: MainWindow currently constructs ChatStore without a verified wallet session; wire authorized lifecycle before enabling protected history in normal UI, without bypassing identity or consent. V2 is a streaming full snapshot, not incremental storage or lazy transcript paging; all ChatMessage objects still reside in memory and all frames are rewritten on save. Implement bounded paging, incremental persistence, exact file revision references, rollback/recovery policy, and physical long-running benchmarks. Do not claim unlimited chats or production acceptance before tests and UI integration.
-
-- Context follow-up: bounded tool discovery now pages via offset (up to 24 results) without reducing the admitted catalog; exact-name lookup and current-goal pin remain required. ChatStore exposes bounded in-memory history pages, chat rendering avoids whole-list copies, and legacy context reconstruction reads only the latest 40 eligible messages. Disk-backed lazy loading and incremental writes remain unimplemented. CI regression fixes require a fresh runtime result; AMSI denial remains intentional.
-
-- Chat history UI follow-up: /history and /історія open a read-only bounded page viewer, separate from live agent state; export streams Markdown to an atomically published file rather than duplicating the entire transcript. These improvements do not yet implement disk-backed message eviction or incremental encrypted persistence.
-
-- File revision recall: bounded structured local file-tool observations retain eligible SHA-256 revision references when optional metadata is clipped; NEUROMESH/RAG archival can preserve those historical references without raw protocol JSON, subject to existing private/Guardian and credential gates. References never authorize edits, publication, or attest current file state. Full historical file contents, encrypted per-chat revision storage, and measured real-model performance remain open.
-
-- Incremental encrypted history v3: opt-in wallet-authorized SQLite store with authenticated ordered manifest and independently encrypted metadata/message pages (up to 128 rows, target 4 MiB); only changed pages are encrypted and written. Transactions retain the previous committed version on failure; stale database writers are rejected. V2 remains default for newly created wallet stores until acceptance; existing v3 is detected automatically. Migration stages a complete database before atomic publication. No plaintext SQLite records or additional wallet credentials. Remaining limitations: full message lists in RAM, complete page serialization/hashing and ciphertext verification on save, bounded manifest, no independent external rollback anchor, no MainWindow wallet lifecycle integration. Physical SSD/RAM benchmarks and CI are required before default activation.
-
-- Incremental v3 follow-up: single committed-page read API authenticates only the selected record plus manifest; snapshot migration refuses a changed on-disk revision and stale v2 writers refuse to overwrite v3. Changed/deleted records are verified before removal. Snapshot revision checks are best-effort, not a cross-process migration lock; hot rollback-journal recovery and external rollback protection remain open. The new page API is not yet a lazy message-list integration.
-
-- Optional cold inactive transcripts: V3 wallet stores with cold_history=True validate all records at startup but retain only page references/counts for inactive chats, plus at most one accessed page per chat. A committed inactive list can be released after exact page-hash comparison; uncommitted changes stay in memory. Saving a cold transcript verifies/reuses ciphertext without deserializing it. Activation materializes the selected chat to preserve existing runner/list semantics. Remaining: active-chat cold paging, global shared cache budget, wallet lifecycle activation in MainWindow, background scheduling and physical RAM/SSD benchmarks. No claim of unlimited active chats.
-
-- Cold-page cache is now shared per ChatStore (one decoded page across all inactive chats), not proportional to chat count. Cold reads return detached copies to avoid accidental mutation; compaction failures retain the original list. Active lists and the model runner remain unchanged. The cache is cleared on activation, release, and replacement of its committed record.
-
-- Windows CI at 586a760: six distinct regressions in All (five failures and one error) after introduction of mixed path-stat/handle-fstat snapshot fencing. Replace that fence with streaming content fingerprints using a single handle; retain stale-writer and format-migration checks. V3 uses its existing transactional manifest fence. Full-snapshot I/O increases; this is deliberately correctness-first, not a substitute for a cross-process migration lock. Re-run Windows suites before claiming recovery.
-
-- Optional active cold paging: active_cold_history=True with a verified wallet and cold_history=True retains committed prefix references plus a mutable tail. Startup retains only the last active page; idle compaction moves exact committed prefix pages out of RAM and never waits behind a writer. Transcript recall uses stable record identities, and UI rendering takes a bounded slice. Existing default behavior is unchanged. Inactive formerly active paged chats can retain their hot tails; global cache still holds one cold page. UI activation of wallet-backed history, sustained workload acceptance, and CI for this new mode remain outstanding.
-
-- S1 idle compaction follow-up: active prefix release is capped at eight pages per call (configurable up to 32); formerly active paged chats can release their committed hot tails without hydrating their cold prefixes. Both release paths skip a busy save lock. Existing idle timer retries after a debounced write when the agent and plan are idle. CI for 81c1fca confirmed all six earlier snapshot regressions resolved; WindowsDesktopSmoke remains AMSI-blocked. The new paging changes still require CI and wallet-bound GUI startup acceptance.
-
-- Desktop startup now opens wallet-backed history using the verified native startup selection and an independent local profile-data session, not a second chain writer or an RPC. A new verified profile uses V3/active paging; existing legacy history requires explicit user confirmation of ownership before migration. Declining keeps the existing legacy format; unavailable or invalid protected wallet selection fences history access and prevents chat dispatch instead of silently overwriting data. Audit mode retains the previous constructor path. Live wallet checkpoint rotation/reopening, cloud history replication, platform acceptance, and real-user migration validation remain pending.
-
-- S1 wallet lifecycle: desktop history revalidates native selection and checkpoint on disk I/O. On same-wallet checkpoint advancement, the replacement local session must authenticate the exact committed V3 manifest before adoption; pending messages remain intact. A mismatched selection, vault or manifest fences writes; the existing idle timer schedules a debounced retry only for a wallet-access fault. Final close revokes recovery and cancels the timer. Encrypted V1/V2 session changes still require restart; native key-store access and startup/rotation need physical acceptance. CI for b38b293: All 1872 (11 skipped), Runtime 958 (8 skipped), Blockchain 412 and UI/CodeMesh passed; separate AMSI smoke remains blocked.
-
-- Local history write/migration now shares a stable OS-managed process lock for all cooperating writers (legacy, V2 and V3); protected export cannot overwrite lock or SQLite sidecars. Startup with a verified wallet can recover an interrupted SQLite DELETE journal under that lock; unexpected WAL or linked database components are rejected. Added disposable subprocess crash/rollback and writer-contention regression fixtures; results pending CI. This is a local filesystem protocol, not distributed locking or independent rollback protection; older binaries without the lock remain a compatibility risk.
-
+[Full original evidence and retained obligations](MASTER_ROADMAP_HISTORY.md#blackchpok-roadmap-checkpoint-009).
 
 ### Dream external AI and Guardian ingress (2026-12-17)
 

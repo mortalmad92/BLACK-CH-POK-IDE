@@ -48,6 +48,11 @@ The [exact earlier wording](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob
 - No acceptance credits or fabricated speedups from document edits. Compare actual task input tokens, elapsed time and quality before/after when measuring the optimization. Keep every unique future idea, requirement, original evidence and legal notice.
 - Existing migration history moved from the active overnight plan remains binding where applicable; follow its exact retained section links rather than loading all checkpoints. Read current plan and applicable frozen SR/SM criteria before functional work.
 
+### Bounded local context retrieval
+- Use `python tools/project_state.py --work-context WORK_ITEM_ID` for one work item, applicable canonical criteria and partial work, without unrelated evidence payloads. Retrieve referenced evidence individually with `--record evidence ID`; retain the existing full JSON schema and evidence ledger.
+- Use `python tools/project_state.py --sections docs/MASTER_ROADMAP.md` to discover exact headings/line ranges, then `--section docs/MASTER_ROADMAP.md "exact heading"` (or the start line from the same document digest). The output contains one heading body, not nested sections; retrieve applicable children separately, and follow historical/contract links when needed. This is a read-only local view, not a policy filter or proof of review.
+- Reuse retrieved content only when the verified document digest and applicable scope remain unchanged; do not reuse a line number against a different digest. These commands complement existing `--resume`, `--record`, `--details` and CI. No requirement, evidence or acceptance is modified by retrieval.
+
 ## Required detailed reading by task
 Read applicable sections of the preserved full rules (line ranges refer to the immutable original), plus the linked canonical documents:
 - Python/Rust mapping and Supervisor: lines 63–141, 178–271, 455–517; [overnight evidence](NATIVE_MIGRATION_OVERNIGHT.md).
