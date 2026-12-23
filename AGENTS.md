@@ -22,6 +22,9 @@ later explicit owner decisions supersede conflicting older provisions. Do not tr
 ## Public website and explorer — mandatory owner decision 2026-12-23
 - Read and follow [PUBLIC_WEBSITE_MAINTENANCE.md](docs/PUBLIC_WEBSITE_MAINTENANCE.md) for every applicable product, network, documentation or security change. Maintain both languages, verify actual public data, review at least weekly during active development, urgently address confirmed security issues, version a single tested ZIP and retain source/evidence in STABLE. Never expose secrets or bypass deployment/acceptance gates.
 
+## Resilient recovery and independent payment approval — mandatory owner decision 2026-12-23
+- Follow [RESILIENT_RECOVERY_POLICY.md](docs/RESILIENT_RECOVERY_POLICY.md). All platforms and integrated/standalone components must support automated encrypted multi-provider backup and authenticated recovery, preserving existing history and account identity. QR/TOTP and PIN for account access; validator-enforced independent transaction-bound mobile/hardware approval for outgoing funds. No plaintext recovery secrets in cloud, no automatic genesis, no bypass or production activation before acceptance.
+
 ## Python first — mandatory before any Rust implementation or repair
 - Read the entire relevant pinned Python implementation, callers, tests, contracts, error/recovery paths and UI.
 - Compare with existing Rust first; map Python symbols to Rust as equivalent, partial, missing or conflicting.
