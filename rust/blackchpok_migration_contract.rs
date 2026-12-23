@@ -27,6 +27,13 @@ pub(crate) fn blackchpok_has_stub_marker(draft:&str)->bool{
         })
 }
 pub(crate) fn blackchpok_static_findings(source:&str,draft:&str)->Vec<ReviewFinding>{
+    blackchpok_static_review_details(source,draft).0
+}
+/// Reuse the same lexical scan for review and bounded repair guidance.
+/// These names are observations, not proof of a missing implementation.
+/// Never emit them in aggregate telemetry; an incomplete source scan
+/// does not authorize a named repair suggestion.
+pub(crate) fn blackchpok_static_review_details(source:&str,draft:&str)->(Vec<ReviewFinding>,Vec<String>){
     use ReviewFinding::*;
     let mut out=Vec::new();
     if has_stub_marker(draft){out.push(Stub);}
@@ -45,14 +52,26 @@ pub(crate) fn blackchpok_static_findings(source:&str,draft:&str)->Vec<ReviewFind
     let outline=crate::native_migration_parts::planning_outline(source);
     if !outline.lexical_scan_finished{out.push(IncompleteSource);}
     let names=words(draft).collect::<std::collections::BTreeSet<_>>();
-    if draft.trim().is_empty()||outline.declarations.iter().any(|d|{
+    let mut missing=draft.trim().is_empty();
+    let mut hints=Vec::<String>::new();
+    let mut hint_bytes=0usize;
+    for d in &outline.declarations{
         let name=d.name.rsplit('.').next().unwrap_or(&d.name);
         // The naming rule permits a prefixed first-party Rust definition.
         // This lexical name match remains advisory, not parity evidence.
-        !name.starts_with("__")&&!names.contains(name)&&
-            !names.contains(format!("blackchpok_{name}").as_str())
-    }){out.push(Missing);}
-    out
+        if name.starts_with("__")||names.contains(name)||
+            names.contains(format!("blackchpok_{name}").as_str()){continue;}
+        missing=true;
+        if outline.lexical_scan_finished&&hints.len()<8&&name.len()<=64&&
+            name.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_')&&
+            hint_bytes.saturating_add(name.len()+2)<=256&&
+            !hints.iter().any(|v|v==name){
+            hint_bytes+=name.len()+2;
+            hints.push(name.to_owned());
+        }
+    }
+    if missing{out.push(Missing);}
+    (out,hints)
 }
 /// Privacy-safe, digest-bound review telemetry. No source, model text, names
 /// or paths are emitted. A clean result does not certify parity.
@@ -493,6 +512,23 @@ mod tests{
         assert!(static_findings("value = '''","fn f() {}").contains(&IncompleteSource));
         assert!(!has_stub_marker("fn stub_name() {}"));
         assert!(has_stub_marker("// FIXME"));
+    }
+    #[test]
+    fn blackchpok_missing_symbol_hints_are_bounded_and_preserve_lexical_findings(){
+        let source="class Failure:\n    def read_output(self):\n        return 1\n    def write_input(self):\n        return 2\n";
+        let draft="struct Failure;\nfn blackchpok_read_output()->i32 { 1 }";
+        let (findings,names)=blackchpok_static_review_details(source,draft);
+        assert_eq!(findings,vec![ReviewFinding::Missing]);
+        assert_eq!(findings,blackchpok_static_findings(source,draft));
+        assert_eq!(names,vec!["write_input"]);
+        let source=(0..30).map(|i|format!("def function_{i}(): return {i}\n")).collect::<String>();
+        let (findings,names)=blackchpok_static_review_details(&source,"fn unrelated() {}");
+        assert_eq!(findings,vec![ReviewFinding::Missing]);
+        assert_eq!(names.len(),8);
+        assert!(names.iter().map(|s|s.len()+2).sum::<usize>()<=256);
+        let (findings,names)=blackchpok_static_review_details("def absent(): return 1\nvalue = '''","fn other() {}");
+        assert!(findings.contains(&ReviewFinding::IncompleteSource));
+        assert!(names.is_empty());
     }
     #[test]
     fn blackchpok_review_detects_deferred_logic_and_accepts_prefixed_name_hint(){
