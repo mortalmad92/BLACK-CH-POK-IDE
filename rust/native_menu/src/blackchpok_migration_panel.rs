@@ -300,6 +300,20 @@ fn file_hash(s:&str)->bool{s.len()==64&&revision(s)}
 struct Snapshot{file_progress:BTreeMap<String,FileProgress>,cloud_points:BTreeMap<(String,String,String),FileDot>,cloud_checks:BTreeMap<String,FileDot>,online_requested:bool,recovery:BTreeMap<String,&'static str>,schedules:BTreeMap<String,(u64,Option<blackchpok_point_edit::native_discovery_state::Hold>)>,gemini_attested:Option<bool>,gemini_policy_blocked:bool,own_stop:Option<OwnedStop>,processed:BTreeMap<usize,String>,draft_slots:BTreeMap<usize,String>,accepted:Option<usize>,activity:VecDeque<(u64,String)>,local:LocalTelemetry,models:BTreeMap<(String,String),ModelRow>,model_overflow:u64,active_file:Option<(String,usize,usize,String)>,guardian_verified:bool,preflight_done:bool,round_counts:Option<(usize,usize)>,pending_drafts:Option<usize>,rows:VecDeque<String>,lines:u64,drafts:u64,point_drafts:u64,calibrations:u64,replies:u64,compiler:u64,failures:u64,knowledge_fresh:Option<usize>,knowledge_available:Option<usize>,
     import_priority:Option<[usize;3]>,dependency_reviews:u64,interface_reviews:u64,interface_failures:u64,machine_repairs:u64,operator_stopped:bool,inventory:Option<usize>,review:Option<[usize;12]>,imports:Option<[usize;5]>,round:Option<u64>,strategy:Option<String>,last_model_issue:Option<String>,duplicates:u64,retry_wait:Option<u64>,handoff_count:Option<usize>,contract:Option<[usize;4]>,assembly:Option<[usize;5]>,assembly_repair:Option<[usize;3]>,whole:Option<[usize;4]>,idle_watch:bool,handoff_deferred:bool,schedule:Option<(usize,usize,usize,bool)>,metadata_ready:Option<usize>,stage_queued:Option<usize>,compiler_reconnects:u64,compiler_deferred:bool,memory_pressure:Option<String>,cpu_busy:Option<u8>,cpu_paced:bool,gpu_hot:bool,gpu_temp:Option<u8>,gpu_free:Option<u64>,gpu_busy:Option<u8>,gpu_sample_seen:bool,storage_wait:bool,parts_saved:u64,evidence_held:u64,handoff_invalid:Option<usize>,handoff:Option<String>,outcome:Option<String>,elapsed:Option<Duration>,success:bool,process_exited:bool,exit_code:Option<i32>}
 impl Snapshot{
+    /// Called only after the process exit was observed and its pipes were
+    /// drained. Unfinished work is held, never inferred to be saved,
+    /// failed, verified or accepted. The other lane owns its own snapshot.
+    fn blackchpok_finish_file_activity(&mut self){
+        if !self.process_exited{return;}
+        for file in self.file_progress.values_mut(){
+            for dot in file.stages.iter_mut().chain(file.chunks.values_mut()){
+                if *dot==FileDot::Active{*dot=FileDot::Held;}
+            }
+        }
+        for dot in self.cloud_points.values_mut().chain(self.cloud_checks.values_mut()){
+            if *dot==FileDot::Active{*dot=FileDot::Held;}
+        }
+    }
     fn fresh_cloud_reply(&self,endpoint:&str,row:&ModelRow,running:bool,now:Instant)->bool{
         running&&!self.recovery.contains_key(endpoint)
             &&!self.schedules.get(endpoint).is_some_and(|(_,hold)|hold.is_some())
@@ -545,7 +559,7 @@ impl Snapshot{
             }
             if let ["MIGRATION_CONTRACT",path,state,_, "accepted=0"]=text.split('\t').collect::<Vec<_>>().as_slice(){
                 if let Some(file)=self.file_progress.get_mut(*path){
-                    file.stages[2]=match *state{"Passed"=>FileDot::Passed,"Failed"=>FileDot::Failed,"Pending"=>FileDot::Active,_=>FileDot::Held};
+                    file.stages[2]=match *state{"Passed"=>FileDot::Passed,"Failed"=>FileDot::Failed,"Pending"=>FileDot::Held,_=>FileDot::Held};
                 }
             }
             if let [kind,path,state,"accepted=0"]=text.split('\t').collect::<Vec<_>>().as_slice(){
@@ -921,6 +935,7 @@ fn launch(plan:Plan,ctx:&egui::Context)->io::Result<Job>{
             })
         };
         let result=run();let mut s=lock(&shared);if result.is_err(){s.own_stop=None;}s.success=matches!(&result,Ok(true));s.elapsed=Some(started.elapsed());
+        s.blackchpok_finish_file_activity();
         s.outcome=Some(match result{Ok(true) if s.operator_stopped=>"Stopped by operator; evidence retained (not migration acceptance).".into(),
             Ok(true)=>"Process finished (not migration acceptance).".into(),
             Ok(false)=>"Process incomplete or stopped; review evidence.".into(),Err(e)=>format!("Process error: {e}")});
@@ -1594,7 +1609,9 @@ fn progress_panel(ui:&mut egui::Ui,s:Option<&Snapshot>,elapsed:Option<Duration>,
         if fraction>0.{ui.painter().rect_filled(egui::Rect::from_min_size(rect.min,egui::vec2(rect.width()*fraction,rect.height())),0.,p.success);}
         response.on_hover_text(tr("Unique source slots with a terminal event in this session, including held or failed. Not integration.","Унікальні файли з кінцевою подією сеансу, включно з помилками та відкладеними. Не інтеграція."));
         if let Some((phase,index,total,path))=s.and_then(|s|s.active_file.as_ref()){
-            ui.label(egui::RichText::new(format!("{index}/{total} · {phase} · {path}")).size(14.).color(p.accent));
+            let ended=s.is_some_and(|v|v.process_exited);
+            let prefix=if ended{tr("Last event · ","Остання подія · ")}else{""};
+            ui.label(egui::RichText::new(format!("{prefix}{index}/{total} · {phase} · {path}")).size(14.).color(if ended{p.dim}else{p.accent}));
         }else if s.is_some_and(|v|v.outcome.is_none()){ui.label(egui::RichText::new(tr("Waiting for file data","Очікування даних про файли")).size(14.).color(p.accent));}
         let metrics=[
             (tr("Drafts","Чернетки"),number(s.map(|s|s.draft_slots.len())),p.accent),
@@ -3359,6 +3376,37 @@ mod tests{
         let mut t=DrawTiming::default();assert_eq!(t.last_us,None);
         t.record(Duration::from_millis(12));t.record(Duration::from_millis(48));
         assert_eq!(t.samples,2);assert_eq!(t.last_us,Some(48_000));assert_eq!(t.max_us,48_000);assert_eq!(t.slow,1);
+    }
+    #[test]
+    fn blackchpok_confirmed_exit_holds_only_unfinished_file_activity(){
+        use FileDot::*;
+        let mut local=Snapshot::default();
+        let mut file=FileProgress{stages:[Passed,Active,Waiting,Waiting],..Default::default()};
+        file.chunks.extend([(1,Saved),(2,Active),(3,Failed)]);
+        local.file_progress.insert("a.py".into(),file);
+        local.active_file=Some(("Compiling".into(),1,1,"a.py".into()));
+        local.accepted=Some(0);
+        let mut cloud=Snapshot::default();
+        let key=("a.py".into(),"a".repeat(40),"fixture".into());
+        cloud.cloud_points.insert(key.clone(),Active);
+        local.blackchpok_finish_file_activity();
+        assert_eq!(local.file_progress["a.py"].stages[1],Active);
+        local.process_exited=true;
+        local.blackchpok_finish_file_activity();
+        let file=&local.file_progress["a.py"];
+        assert_eq!(file.stages,[Passed,Held,Waiting,Waiting]);
+        assert_eq!(file.chunks[&1],Saved);
+        assert_eq!(file.chunks[&2],Held);
+        assert_eq!(file.chunks[&3],Failed);
+        assert_eq!(local.accepted,Some(0));
+        assert_eq!(local.active_file.as_ref().unwrap().0,"Compiling");
+        assert_eq!(cloud.cloud_points[&key],Active);
+        cloud.process_exited=true;
+        cloud.blackchpok_finish_file_activity();
+        assert_eq!(cloud.cloud_points[&key],Held);
+        // Idempotent finalization; no durable storage or new work.
+        local.blackchpok_finish_file_activity();
+        assert_eq!(local.file_progress["a.py"].stages,[Passed,Held,Waiting,Waiting]);
     }
     #[test]
     fn blackchpok_monitor_distinguishes_local_exit_from_cloud_activity(){
