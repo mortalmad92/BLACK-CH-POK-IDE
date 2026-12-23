@@ -181,6 +181,18 @@ pub fn blackchpok_publish_verified_native_history_candidate(
         blackchpok_publisher_sign,blackchpok_verify_ed25519)
 }
 
+/// A single explicit host-driven cycle with automatically selected
+/// native sequence and recovery route; fixed local provider, no scheduler
+/// or production invocation in this isolated candidate.
+#[cfg(windows)]
+pub fn blackchpok_run_verified_native_publisher_cycle_candidate(
+    network:&str,archive:Option<(&[u8],&str)>,token:Option<&str>,consent:bool,
+)->Result<blackchpok_point_edit::blackchpok_chain_client::BlackchpokPublisherCycle,
+    blackchpok_point_edit::blackchpok_chain_client::Error>{
+    blackchpok_point_edit::blackchpok_chain_client::blackchpok_run_native_publisher_cycle_candidate(
+        network,archive,token,consent,blackchpok_publisher_sign,blackchpok_verify_ed25519)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

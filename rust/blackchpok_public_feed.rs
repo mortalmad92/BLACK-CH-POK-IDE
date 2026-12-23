@@ -693,15 +693,43 @@ fn blackchpok_verify_pinned_pending(
 #[cfg(any(windows,test))]
 pub(crate) fn blackchpok_restore_native_pinned_publication(
     root:&std::path::Path,network:&str,
+    load:impl FnMut()->BlackchpokResult<Vec<u8>>,
+    verify:impl FnMut(&[u8;32],&[u8],&[u8;64])->bool,
+)->BlackchpokResult<BlackchpokStoredPublicationRehearsal>{
+    blackchpok_load_native_publication_selection(root,network,load,verify).map(|(_,stored)|stored)
+}
+
+#[cfg(any(windows,test))]
+fn blackchpok_load_native_publication_selection(
+    root:&std::path::Path,network:&str,
     mut load:impl FnMut()->BlackchpokResult<Vec<u8>>,
     mut verify:impl FnMut(&[u8;32],&[u8],&[u8;64])->bool,
-)->BlackchpokResult<BlackchpokStoredPublicationRehearsal>{
+)->BlackchpokResult<(BlackchpokPublicationPin,BlackchpokStoredPublicationRehearsal)>{
     let raw=load()?;
     let pin=BlackchpokPublicationPin::blackchpok_parse(&raw,network)?;
     let stored=BlackchpokPublicationJournal::blackchpok_restore_saved_rehearsal(root,&pin.bundle_sha256,network)?;
     blackchpok_verify_pinned_pending(&stored,&pin,&mut verify)?;
     if load()?!=raw{return Err(BlackchpokPublicFeedError::PublicationUnresolved);}
-    Ok(stored)
+    Ok((pin,stored))
+}
+
+/// A redacted local scheduling decision, never a grant to publish.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum BlackchpokPublicationNext{
+    Publish(u64),Reconcile(u64),ExpiredPending(u64),SequenceExhausted,
+}
+
+/// Each decision is based on the native pin, not a guessed sequence
+/// or a directory scan. The executing operation must still reacquire
+/// the lease and compare this exact bundle before any side effects.
+#[cfg(any(windows,test))]
+pub(crate) fn blackchpok_plan_native_publication(
+    root:&std::path::Path,network:&str,now_ms:u64,
+    load:impl FnMut()->BlackchpokResult<Vec<u8>>,
+    verify:impl FnMut(&[u8;32],&[u8],&[u8;64])->bool,
+)->BlackchpokResult<(String,BlackchpokPublicationNext)>{
+    let (pin,stored)=blackchpok_load_native_publication_selection(root,network,load,verify)?;
+    Ok((pin.bundle_sha256,stored.journal.blackchpok_next_publication(now_ms)?))
 }
 
 /// Reserve only one new packet against an existing independently selected
@@ -975,6 +1003,28 @@ impl BlackchpokPublicationJournal{
             _=>return Err(E::InvalidPublicationJournal),
         };
         Ok(BlackchpokStoredPublicationRehearsal{journal:state,pending_body})
+    }
+    /// Derive the next operation without allocating a sequence or modifying
+    /// storage. Fresh pending requests are GET-only, expired ones blocked.
+    /// Refuse clocks before the last issued timestamp. Durable time high-water
+    /// tracking against rollback after a previously observed expiry is separate.
+    pub fn blackchpok_next_publication(&self,now_ms:u64)->BlackchpokResult<BlackchpokPublicationNext>{
+        use BlackchpokPublicationNext as N;
+        use BlackchpokPublicFeedError as E;
+        if now_ms>BLACKCHPOK_SAFE_INTEGER{return Err(E::InvalidClock);}
+        if let Some(pending)=self.pending.as_ref(){
+            if now_ms<pending.issued_ms{return Err(E::InvalidClock);}
+            return Ok(if now_ms>=pending.expires_ms{
+                N::ExpiredPending(pending.sequence)
+            }else{N::Reconcile(pending.sequence)});
+        }
+        if let Some(old)=self.committed.as_ref(){
+            if now_ms<old.issued_ms{return Err(E::InvalidClock);}
+        }
+        let last=self.committed.as_ref().map_or(0,|p|p.sequence);
+        if last>=BLACKCHPOK_SAFE_INTEGER{return Ok(N::SequenceExhausted);}
+        if now_ms>BLACKCHPOK_SAFE_INTEGER-90_000{return Err(E::InvalidClock);}
+        Ok(N::Publish(last+1))
     }
     pub fn blackchpok_pending_sequence(&self)->Option<u64>{self.pending.as_ref().map(|p|p.sequence)}
     pub fn blackchpok_committed_sequence(&self)->Option<u64>{self.committed.as_ref().map(|p|p.sequence)}
@@ -1914,6 +1964,31 @@ mod tests{
         assert!(matches!(blackchpok_send_new_pinned_publication(&root.0,&network,&pending.bundle_sha256,&second,
             ||Ok(now),lost,load,advance,verify),Err(E::PublicationUnresolved)));
         assert_eq!(attempts.get(),2);
+    }
+
+    #[test]
+    fn blackchpok_publication_next_never_resends_pending_or_reopens_sequence(){
+        use BlackchpokPublicationNext as N;
+        use BlackchpokPublicFeedError as E;
+        let now=1_700_000_010_000;
+        let network="b".repeat(64);
+        let wire=blackchpok_journal_fixture(1);
+        let mut journal=BlackchpokPublicationJournal::blackchpok_new_rehearsal(&network).unwrap();
+        assert_eq!(journal.blackchpok_next_publication(now),Ok(N::Publish(1)));
+        journal.blackchpok_reserve_rehearsal(&wire,now).unwrap();
+        assert_eq!(journal.blackchpok_next_publication(now),Ok(N::Reconcile(1)));
+        assert_eq!(journal.blackchpok_next_publication(now-1),Err(E::InvalidClock));
+        assert_eq!(journal.blackchpok_next_publication(1_700_000_070_000),Ok(N::ExpiredPending(1)));
+        let saved=journal.blackchpok_checkpoint_bytes();
+        let mut restored=BlackchpokPublicationJournal::blackchpok_restore_rehearsal(&saved,&blackchpok_sha256(&saved),&network).unwrap();
+        assert_eq!(restored.blackchpok_next_publication(now),Ok(N::Reconcile(1)));
+        restored.blackchpok_reconcile_rehearsal(&wire,200,&wire.body,now).unwrap();
+        assert_eq!(restored.blackchpok_next_publication(now),Ok(N::Publish(2)));
+        assert_eq!(restored.blackchpok_next_publication(now-1),Err(E::InvalidClock));
+        assert_eq!(restored.blackchpok_next_publication(BLACKCHPOK_SAFE_INTEGER),Err(E::InvalidClock));
+        restored.committed.as_mut().unwrap().sequence=BLACKCHPOK_SAFE_INTEGER;
+        assert_eq!(restored.blackchpok_next_publication(now),Ok(N::SequenceExhausted));
+        assert_eq!(restored.blackchpok_committed_sequence(),Some(BLACKCHPOK_SAFE_INTEGER));
     }
 
     #[test]

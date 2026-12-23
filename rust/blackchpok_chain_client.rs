@@ -845,6 +845,64 @@ pub fn blackchpok_publish_native_history_candidate(
         &mut verify).map_err(|_|Error::ControlUnavailable)
 }
 
+/// A cycle returns only redacted operation state, not the underlying
+/// archive, native pin, key, token, or private account data.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum BlackchpokPublisherCycle{
+    NeedsArchive,NeedsToken,ExpiredPending(u64),SequenceExhausted,
+    Reconciled(u64),
+    AwaitingReadback{sequence:u64,reply:crate::blackchpok_public_feed::BlackchpokPublicReply},
+}
+
+/// One host-driven synchronization cycle, not an autonomous timer.
+/// Automatically select the existing native bundle and next sequence.
+/// On restart, an existing pending packet can ONLY take the GET route.
+/// No enrollment, configuration, retry loop, production grant or
+/// fallback. Explicit consent remains required on every invocation.
+/// Caller provides the already authorized local archive and genesis
+/// only for a new packet. No archive or token is needed for GET.
+#[cfg(windows)]
+pub fn blackchpok_run_native_publisher_cycle_candidate(
+    network:&str,archive:Option<(&[u8],&str)>,token:Option<&str>,consent:bool,
+    sign:impl FnOnce(&[u8;32],&[u8;32],&[u8])->Option<[u8;64]>,
+    mut verify:impl FnMut(&[u8;32],&[u8],&[u8;64])->bool,
+)->Result<BlackchpokPublisherCycle,Error>{
+    use crate::blackchpok_public_feed::{self as feed,BlackchpokPublicFeedError as E,BlackchpokPublicationNext as N,BlackchpokPublicReply as R};
+    use BlackchpokPublisherCycle as C;
+    if !consent||!blackchpok_is_hex(network,64){return Err(Error::ControlUnavailable);}
+    let root=blackchpok_chain_directory().ok_or(Error::ControlUnavailable)?.join("public_publisher");
+    let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_|Error::InvalidResponse)?.as_millis();
+    let now=u64::try_from(now).map_err(|_|Error::InvalidResponse)?;
+    // No lock retained here: the existing action-specific methods each
+    // acquire the same lease and compare the selected immutable digest.
+    let (bundle,action)=feed::blackchpok_plan_native_publication(&root,network,now,
+        ||windows::blackchpok_read_publication_pin(network).map_err(|_|E::PublicationStorageUnavailable)?
+            .ok_or(E::PublicationStorageUnavailable),&mut verify).map_err(|_|Error::ControlUnavailable)?;
+    match action{
+        N::ExpiredPending(sequence)=>Ok(C::ExpiredPending(sequence)),
+        N::SequenceExhausted=>Ok(C::SequenceExhausted),
+        N::Reconcile(sequence)=>{
+            blackchpok_reconcile_native_publisher_candidate(network,&bundle,consent,&mut verify)?;
+            Ok(C::Reconciled(sequence))
+        },
+        N::Publish(sequence)=>{
+            let Some((raw,genesis))=archive else{return Ok(C::NeedsArchive)};
+            let Some(token)=token else{return Ok(C::NeedsToken)};
+            let (pending,reply)=blackchpok_publish_native_history_candidate(raw,genesis,network,&bundle,
+                sequence,consent,token,sign,&mut verify)?;
+            if reply==R::Accepted{
+                // Do not wait for the next periodic host tick and risk
+                // expiring a valid ACK. GET is safe; it never resubmits.
+                blackchpok_reconcile_native_publisher_candidate(network,&pending,consent,&mut verify)?;
+                Ok(C::Reconciled(sequence))
+            }else{
+                Ok(C::AwaitingReadback{sequence,reply})
+            }
+        }
+    }
+}
+
 /// Redacted local observation. The native pin is sampled again afterwards.
 /// Never grants rights or proves remote durability or successful decryption.
 pub fn blackchpok_inspect_drive_replicas()->BlackchpokVaultStatus{
