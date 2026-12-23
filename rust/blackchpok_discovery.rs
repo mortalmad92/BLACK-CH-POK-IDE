@@ -772,6 +772,11 @@ pub(crate) fn blackchpok_route_audit_recovering(route:&Route,transport:&impl Tra
     }
     let independent=model_clock(route);
     let shared=endpoint==KILO_FREE_BASE&&route.rule==CatalogRule::FreeSuffix;
+    // All admitted work-first routes must reserve shared provider pacing
+    // at actual request start, not while inspecting exhausted/cached work.
+    // Keep the Kilo-specific timeout recovery rule separate: this is only
+    // pacing, not a grant of provider or model authority.
+    let shared_pacing=shared||(work_first&&!independent);
     let session=Mutex::new(ModelRecovery::default());
     let clocks=health.unwrap_or(&session);
     // SM-11: only a model request may rotate on timeout. Catalog, auth,
@@ -798,16 +803,16 @@ pub(crate) fn blackchpok_route_audit_recovering(route:&Route,transport:&impl Tra
                             let (guard,_)=wake.wait_timeout(s,Duration::from_millis(100)).map_err(|_|AuditError::Worker)?;
                             s=guard;continue;
                         }
-                    }else if !shared&&now<s.next{
+                    }else if !shared_pacing&&now<s.next{
                         let delay=(s.next-now).min(Duration::from_millis(200));
                         let (guard,_)=wake.wait_timeout(s,delay).map_err(|_|AuditError::Worker)?;
                         s=guard;continue;
                     }
                     let (key,translate)=s.pending.pop_front().ok_or(AuditError::Worker)?;
-                    // Kilo already reserves its shared clock at the actual
-                    // network boundary. A second queue clock delayed even
-                    // exhausted/cached jobs that never made a request.
-                    if !independent&&!shared{
+                    // Work-first shared routes and Kilo reserve their
+                    // clock at the actual network boundary. Do not delay
+                    // exhausted/cached jobs that never make a request.
+                    if !independent&&!shared_pacing{
                         s.next=now.checked_add(Duration::from_millis(route.spacing_ms)).ok_or(AuditError::Worker)?;
                     }
                     let lease=if translate{None}else{
@@ -820,8 +825,8 @@ pub(crate) fn blackchpok_route_audit_recovering(route:&Route,transport:&impl Tra
             // Reserve at the actual network boundary, not when preparing a
             // candidate. No queue/health lock is held while waiting or doing I/O.
             let permit=||{
-                if !independent&&!shared{return Ok(());}
-                let slot=if shared{""}else{key.model.as_str()};
+                if !independent&&!shared_pacing{return Ok(());}
+                let slot=if shared_pacing{""}else{key.model.as_str()};
                 loop{
                     if stop()||(public&&!work.allowed(&route.endpoint))||state.lock().map_err(|_|Failure::Worker)?.summary.fenced.is_some(){
                         return Err(Failure::CatalogStopped);
@@ -1157,6 +1162,51 @@ mod tests{
             ProbeKind::Health,&W(Mutex::new(BTreeSet::new())),true,Some(0),Some(&h)).unwrap();
         assert_eq!((out.attempted,out.verified),(1,1));
         assert_eq!(t.0.into_inner().unwrap(),["c:free"]);
+        assert!(start.elapsed()<Duration::from_secs(2));
+    }
+    #[test]
+    fn blackchpok_configured_work_first_only_paces_actual_requests(){
+        struct T(Mutex<Vec<String>>);
+        impl Transport for T{
+            fn configured_public_route(&self,e:&Endpoint)->bool{e.url()==GEMINI_BASE}
+            fn catalog(&self,_:&Endpoint)->Result<Vec<u8>,Failure>{
+                Ok(br#"{"data":[{"id":"a"},{"id":"b"},{"id":"c"}]}"#.to_vec())
+            }
+            fn probe(&self,_:&Endpoint,model:&str)->Result<Vec<u8>,Failure>{
+                self.0.lock().unwrap().push(model.into());Ok(vec![])
+            }
+        }
+        struct W(Mutex<BTreeSet<String>>);
+        impl PublicWork for W{
+            fn allowed(&self,_:&Endpoint)->bool{true}
+            fn work_first(&self,_:&Endpoint)->bool{true}
+            fn run(&self,e:&Endpoint,m:&str,t:&impl Transport,_:&(impl Fn()->bool+Sync))->Result<bool,Failure>{
+                if m!="c"||!self.0.lock().unwrap().insert(m.to_owned()){return Ok(false);}
+                t.probe(e,m)?;Ok(true)
+            }
+        }
+        // A deterministic configured-provider adapter, not a live key,
+        // provider admission change or permission to use paid models.
+        let r=Route{endpoint:Endpoint::parse(GEMINI_BASE).unwrap(),
+            rule:CatalogRule::AnonymousSynthetic,parallel:1,spacing_ms:60000};
+        let t=T(Mutex::new(vec![]));let h=Mutex::new(ModelRecovery::default());
+        let w=W(Mutex::new(BTreeSet::new()));
+        let start=Instant::now();
+        let out=route_audit_recovering(&r,&t,&|_|{},&||start.elapsed()>Duration::from_secs(2),
+            ProbeKind::Health,&w,true,Some(0),Some(&h)).unwrap();
+        assert_eq!((out.attempted,out.verified),(1,1));
+        assert_eq!(t.0.lock().unwrap().as_slice(),["c"]);
+        assert!(start.elapsed()<Duration::from_secs(2));
+        let clock=h.lock().unwrap().next_request.get("").copied().unwrap();
+        assert!(clock>Instant::now());
+        // A new cycle with no useful work must not wait for, consume, or
+        // advance the existing provider clock. It must not probe either.
+        let start=Instant::now();
+        let out=route_audit_recovering(&r,&t,&|_|{},&||start.elapsed()>Duration::from_secs(2),
+            ProbeKind::Health,&w,true,Some(1),Some(&h)).unwrap();
+        assert_eq!((out.attempted,out.verified),(0,0));
+        assert_eq!(t.0.lock().unwrap().as_slice(),["c"]);
+        assert_eq!(h.lock().unwrap().next_request.get("").copied(),Some(clock));
         assert!(start.elapsed()<Duration::from_secs(2));
     }
     #[test]
