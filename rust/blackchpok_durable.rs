@@ -72,8 +72,17 @@ fn blackchpok_open_verified_read(path:&Path)->io::Result<File>{
     #[allow(unreachable_code)]
     options.open(path)
 }
+#[cfg(any(windows,test))]
+fn blackchpok_windows_read_identity_allowed(attributes:u32,links:u32,index:u64,selected_recovery:bool)->bool{
+    attributes&(0x10|0x400)==0 &&
+        (if index==0{selected_recovery&&links<=1}else{links==1})
+}
 #[cfg(windows)]
 fn blackchpok_read_identity(file:&File)->io::Result<BlackchpokFileIdentity>{
+    blackchpok_windows_read_identity(file,false)
+}
+#[cfg(windows)]
+fn blackchpok_windows_read_identity(file:&File,selected_recovery:bool)->io::Result<BlackchpokFileIdentity>{
     use std::{ffi::c_void,os::windows::io::AsRawHandle};
     #[repr(C)]
     struct Info{attributes:u32,created:[u32;2],accessed:[u32;2],written:[u32;2],
@@ -92,7 +101,9 @@ fn blackchpok_read_identity(file:&File)->io::Result<BlackchpokFileIdentity>{
     let info=unsafe{info.assume_init()};
     let join=|hi:u32,lo:u32|(u64::from(hi)<<32)|u64::from(lo);
     let index=join(info.index_hi,info.index_lo);
-    if info.attributes&(0x10|0x400)!=0||info.links!=1||index==0{return Err(blackchpok_read_denied());}
+    if !blackchpok_windows_read_identity_allowed(info.attributes,info.links,index,selected_recovery){
+        return Err(blackchpok_read_denied());
+    }
     Ok(BlackchpokFileIdentity([u64::from(info.volume),index,join(info.size_hi,info.size_lo),
         join(info.written[1],info.written[0]),u64::from(info.links),u64::from(info.attributes),
         join(info.created[1],info.created[0]),0]))
@@ -136,6 +147,79 @@ pub(crate) fn blackchpok_read_verified_file(root:&Path,relative:&Path,limit:usiz
     Ok(Some(BlackchpokVerifiedRead{bytes,identity}))
 }
 
+
+// Recovery input is untrusted credential material, never a trust anchor.
+// Best-effort wipe of owned bytes on every exit.
+pub(crate) struct BlackchpokRecoveryBytes(Vec<u8>);
+impl BlackchpokRecoveryBytes{
+    pub(crate) fn blackchpok_bytes(&self)->&[u8]{&self.0[..self.0.len()-1]}
+}
+impl Drop for BlackchpokRecoveryBytes{
+    fn drop(&mut self){
+        for byte in &mut self.0{unsafe{std::ptr::write_volatile(byte,0);}}
+        std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+    }
+}
+fn blackchpok_selected_recovery_identity(file:&File)->io::Result<BlackchpokFileIdentity>{
+    #[cfg(windows)]{blackchpok_windows_read_identity(file,true)}
+    #[cfg(not(windows))]{blackchpok_read_identity(file)}
+}
+fn blackchpok_recovery_read(file:&mut File,size:usize)->io::Result<BlackchpokRecoveryBytes>{
+    use std::io::Read;
+    let mut bytes=BlackchpokRecoveryBytes(vec![0;size+1]);
+    file.read_exact(&mut bytes.0[..size])?;
+    if file.read(&mut bytes.0[size..])?!=0{return Err(blackchpok_read_denied());}
+    Ok(bytes)
+}
+/// Explicit selected TXT only; two open handles must agree on bounded
+/// bytes and identity metadata. A zero Windows file index is allowed only
+/// in this lane, not for the generic verified reader or any trusted pin.
+pub(crate) fn blackchpok_read_selected_recovery(path:&Path)->io::Result<BlackchpokRecoveryBytes>{
+    let name=path.file_name().ok_or_else(blackchpok_read_denied)?;
+    if !path.is_absolute()||name.to_string_lossy().contains(':')||
+        !path.extension().and_then(|v|v.to_str()).is_some_and(|v|v.eq_ignore_ascii_case("txt")){
+        return Err(blackchpok_read_denied());
+    }
+    let root=path.parent().ok_or_else(blackchpok_read_denied)?;
+    let relative=Path::new(name);
+    let candidate=blackchpok_checked_read_path(root,relative)?.ok_or_else(blackchpok_read_denied)?;
+    #[cfg(unix)]
+    let before=blackchpok_unix_identity(&fs::symlink_metadata(&candidate)?)?;
+    let mut first=blackchpok_open_verified_read(&candidate)?;
+    let identity=blackchpok_selected_recovery_identity(&first)?;
+    #[cfg(unix)]
+    if before!=identity{return Err(blackchpok_read_denied());}
+    let size=identity.0[2];
+    if size==0||size>8192{return Err(blackchpok_read_denied());}
+    let mut second=blackchpok_open_verified_read(&candidate)?;
+    if blackchpok_selected_recovery_identity(&second)?!=identity{return Err(blackchpok_read_denied());}
+    let raw=blackchpok_recovery_read(&mut first,size as usize)?;
+    let check=blackchpok_recovery_read(&mut second,size as usize)?;
+    if raw.blackchpok_bytes()!=check.blackchpok_bytes()||
+        blackchpok_selected_recovery_identity(&first)?!=identity||
+        blackchpok_selected_recovery_identity(&second)?!=identity||
+        blackchpok_checked_read_path(root,relative)?.as_ref()!=Some(&candidate){
+        return Err(blackchpok_read_denied());
+    }
+    let current=blackchpok_open_verified_read(&candidate)?;
+    if blackchpok_selected_recovery_identity(&current)?!=identity{return Err(blackchpok_read_denied());}
+    Ok(raw)
+}
+#[cfg(test)]
+#[test]
+fn blackchpok_virtual_recovery_identity_never_weakens_generic_reads(){
+    assert!(blackchpok_windows_read_identity_allowed(0,1,7,false));
+    for links in [0,1]{
+        assert!(!blackchpok_windows_read_identity_allowed(0,links,0,false));
+        assert!(blackchpok_windows_read_identity_allowed(0,links,0,true));
+    }
+    for attrs in [0x10,0x400]{
+        assert!(!blackchpok_windows_read_identity_allowed(attrs,1,0,true));
+        assert!(!blackchpok_windows_read_identity_allowed(attrs,1,7,true));
+    }
+    assert!(!blackchpok_windows_read_identity_allowed(0,2,0,true));
+    assert!(!blackchpok_windows_read_identity_allowed(0,0,7,true));
+}
 
 /// Open read/write with an exclusive Windows share mode. On Unix acquire
 /// a nonblocking advisory flock separately, using the lifetime of the File.

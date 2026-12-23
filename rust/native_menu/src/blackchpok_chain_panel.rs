@@ -1,5 +1,6 @@
 //! Native CHPOK account entry and truthful local node indicator.
 use blackchpok_point_edit::native_chain::{self as chain,Health,Mode,Error};
+use chain::blackchpok_recovery_phrase::{self as recovery,BlackchpokRecoveryRole,BlackchpokRecoveryError};
 use eframe::egui;
 #[path="blackchpok_dht.rs"]
 mod blackchpok_dht;
@@ -149,10 +150,15 @@ pub(super) struct Panel{
     vault_worker:Option<(Receiver<chain::BlackchpokVaultStatus>,Instant,bool)>,
     vault_result:Option<(chain::BlackchpokVaultStatus,Instant)>,vault_next:Instant,
     auto_launch_attempted:bool,
+    recovery_role:BlackchpokRecoveryRole,
+    recovery_path:String,
+    recovery_worker:Option<(Receiver<Result<(),BlackchpokRecoveryError>>,bool)>,
+    recovery_result:Option<Result<(),BlackchpokRecoveryError>>,
 }
 impl Default for Panel{
     fn default()->Self{Self{lease:None,launch_error:None,lookup:None,discovery:BlackchpokDiscovery::Idle,open:false,authenticated:false,last:None,next:Instant::now(),worker:None,opened:None,
-        vault_worker:None,vault_result:None,vault_next:Instant::now(),auto_launch_attempted:false}}
+        vault_worker:None,vault_result:None,vault_next:Instant::now(),auto_launch_attempted:false,
+        recovery_role:BlackchpokRecoveryRole::History,recovery_path:String::new(),recovery_worker:None,recovery_result:None}}
 }
 impl Panel{
     fn blackchpok_lookup(&mut self,ctx:&egui::Context){
@@ -248,7 +254,68 @@ impl Panel{
             else{self.vault_result=None;self.vault_next=Instant::now()+Duration::from_secs(10);}
         }
     }
+    fn blackchpok_poll_recovery(&mut self){
+        if !self.open{
+            self.recovery_path.clear();self.recovery_result=None;
+            if let Some((_,valid))=self.recovery_worker.as_mut(){*valid=false;}
+        }
+        let event=self.recovery_worker.as_ref().map(|(rx,valid)|(rx.try_recv(),*valid));
+        match event{
+            Some((Ok(result),valid))=>{
+                self.recovery_worker=None;
+                self.recovery_result=if self.open&&valid{Some(result)}else{None};
+            },
+            Some((Err(TryRecvError::Disconnected),valid))=>{
+                self.recovery_worker=None;
+                self.recovery_result=if self.open&&valid{Some(Err(BlackchpokRecoveryError::FileUnavailable))}else{None};
+            },
+            _=>(),
+        }
+    }
+    fn blackchpok_check_recovery(&mut self,ctx:&egui::Context){
+        if !self.open||self.recovery_worker.is_some()||self.recovery_path.trim().is_empty(){return;}
+        let path=std::path::PathBuf::from(std::mem::take(&mut self.recovery_path));
+        let role=self.recovery_role;
+        self.recovery_result=None;
+        let (tx,rx)=mpsc::channel();let gui=ctx.clone();
+        if std::thread::Builder::new().name("blackchpok-recovery-txt".into()).spawn(move||{
+            let _=tx.send(recovery::blackchpok_validate_recovery_file(&path,role));gui.request_repaint();
+        }).is_ok(){self.recovery_worker=Some((rx,true));}
+        else{self.recovery_result=Some(Err(BlackchpokRecoveryError::FileUnavailable));}
+    }
+    fn blackchpok_draw_recovery(&mut self,ui:&mut egui::Ui,ctx:&egui::Context,uk:bool,enabled:bool){
+        let tr=|en,ua|if uk{ua}else{en};
+        ui.collapsing(tr("Recovery TXT · native validation","TXT відновлення · нативна перевірка"),|ui|{
+            ui.small(tr("Enter the absolute local TXT path, not recovery words. This does not unlock a wallet.",
+                "Введіть абсолютний локальний шлях до TXT, не слова відновлення. Гаманець не розблоковується."));
+            let idle=enabled&&self.recovery_worker.is_none();
+            ui.add_enabled_ui(idle,|ui|{
+                let previous=self.recovery_role;
+                egui::ComboBox::from_id_salt("blackchpok-recovery-role").selected_text(self.recovery_role.blackchpok_label()).show_ui(ui,|ui|{
+                    for role in [BlackchpokRecoveryRole::History,BlackchpokRecoveryRole::Member,BlackchpokRecoveryRole::Owner,BlackchpokRecoveryRole::NewMember]{
+                        ui.selectable_value(&mut self.recovery_role,role,role.blackchpok_label());
+                    }
+                });
+                if previous!=self.recovery_role{self.recovery_result=None;}
+                if ui.add(egui::TextEdit::singleline(&mut self.recovery_path).hint_text(tr("Local TXT path","Локальний шлях до TXT"))).changed(){
+                    self.recovery_result=None;
+                }
+                if ui.add_enabled(!self.recovery_path.trim().is_empty(),egui::Button::new(tr("Validate TXT","Перевірити TXT"))).clicked(){
+                    self.blackchpok_check_recovery(ctx);
+                }
+            });
+            if self.recovery_worker.is_some(){ui.spinner();}
+            match self.recovery_result{
+                Some(Ok(()))=>{ui.label(tr("Role, format and checksum match. Recovery authentication is still required.",
+                    "Роль, формат і контрольна сума збігаються. Автентифікація відновлення ще потрібна."));},
+                Some(Err(_))=>{ui.colored_label(ui.visuals().error_fg_color,tr("Recovery TXT unavailable or invalid for the selected role.",
+                    "TXT недоступний або неправильний для вибраної ролі."));},
+                None=>(),
+            }
+        });
+    }
     pub fn poll(&mut self,ctx:&egui::Context){
+        self.blackchpok_poll_recovery();
         self.blackchpok_poll_lookup();
         self.blackchpok_poll_vault(ctx);
         if let Some(child)=self.lease.as_mut().and_then(|l|l.0.as_mut()){
@@ -367,6 +434,7 @@ impl Panel{
             ui.label(format!("Google Drive · {}",blackchpok_vault_label(
                 blackchpok_fresh_vault(self.vault_result,Instant::now()),uk)));
             if self.vault_worker.is_some(){ui.spinner();}
+            self.blackchpok_draw_recovery(ui,ctx,uk,enabled);
             ui.label(tr("Account access is verified in the existing protected cabinet. This panel does not authenticate users, display a private balance, or grant signing permissions.","Доступ перевіряється в наявному захищеному кабінеті. Ця панель не авторизує користувачів, не показує приватний баланс і не надає дозволу на підпис."));
             let can_open=enabled&&self.blackchpok_can_open();
             if ui.add_enabled(can_open,egui::Button::new(tr("Open existing protected cabinet","Відкрити наявний захищений кабінет"))).clicked(){self.opened=None;self.start(ctx,Job::Open);}
@@ -382,6 +450,8 @@ impl Panel{
         // Only the optional external diagnostic is scoped to the open panel.
         // The owned service keeps automatic verification for its entire lease.
         if !opened{self.opened=None;self.vault_result=None;self.vault_next=Instant::now();
+            self.recovery_path.clear();self.recovery_result=None;
+            if let Some((_,valid))=self.recovery_worker.as_mut(){*valid=false;}
             if let Some((_,_,valid))=self.vault_worker.as_mut(){*valid=false;}
             if self.authenticated{self.authenticated=false;self.last=None;self.next=Instant::now();ctx.request_repaint();}}
     }
@@ -389,6 +459,19 @@ impl Panel{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn blackchpok_native_recovery_result_is_not_a_login_and_expires_on_close(){
+        let mut p=Panel::default();p.open=true;
+        let (tx,rx)=mpsc::channel();p.recovery_worker=Some((rx,true));
+        tx.send(Ok(())).unwrap();p.blackchpok_poll_recovery();
+        assert_eq!(p.recovery_result,Some(Ok(())));
+        assert!(!p.blackchpok_can_open()&&chain::blackchpok_owner_development_grant().is_none());
+        p.open=false;p.recovery_path="synthetic-path".into();p.blackchpok_poll_recovery();
+        assert!(p.recovery_result.is_none()&&p.recovery_path.is_empty());
+        let (tx,rx)=mpsc::channel();p.recovery_worker=Some((rx,true));p.blackchpok_poll_recovery();
+        p.open=true;tx.send(Ok(())).unwrap();p.blackchpok_poll_recovery();
+        assert!(p.recovery_result.is_none()&&p.recovery_worker.is_none());
+    }
     #[test]
     fn blackchpok_drive_diagnostic_never_claims_sync_and_expires(){
         use chain::BlackchpokVaultStatus as S;
