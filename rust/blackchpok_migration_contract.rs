@@ -27,13 +27,33 @@ pub(crate) fn blackchpok_has_stub_marker(draft:&str)->bool{
         })
 }
 pub(crate) fn blackchpok_static_findings(source:&str,draft:&str)->Vec<ReviewFinding>{
-    blackchpok_static_review_details(source,draft).0
+    blackchpok_static_review_snapshot(source,draft).0
 }
 /// Reuse the same lexical scan for review and bounded repair guidance.
 /// These names are observations, not proof of a missing implementation.
 /// Never emit them in aggregate telemetry; an incomplete source scan
 /// does not authorize a named repair suggestion.
 pub(crate) fn blackchpok_static_review_details(source:&str,draft:&str)->(Vec<ReviewFinding>,Vec<String>){
+    let (findings,names)=blackchpok_static_review_snapshot(source,draft);
+    let mut hints=Vec::new();
+    let mut hint_bytes=0usize;
+    if !findings.contains(&ReviewFinding::IncompleteSource){
+        for name in names{
+            if hints.len()>=8{break;}
+            if name.len()<=64&&name.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_')&&
+                hint_bytes.saturating_add(name.len()+2)<=256{
+                hint_bytes+=name.len()+2;
+                hints.push(name);
+            }
+        }
+    }
+    (findings,hints)
+}
+/// Internal, complete lexical name observations for seed comparison.
+/// Do not confuse the bounded eight-name prompt with the review set.
+/// A name can occur in a comment or a different scope, so neither
+/// presence nor a clean comparison establishes functional equivalence.
+pub(crate) fn blackchpok_static_review_snapshot(source:&str,draft:&str)->(Vec<ReviewFinding>,Vec<String>){
     use ReviewFinding::*;
     let mut out=Vec::new();
     if has_stub_marker(draft){out.push(Stub);}
@@ -53,8 +73,8 @@ pub(crate) fn blackchpok_static_review_details(source:&str,draft:&str)->(Vec<Rev
     if !outline.lexical_scan_finished{out.push(IncompleteSource);}
     let names=words(draft).collect::<std::collections::BTreeSet<_>>();
     let mut missing=draft.trim().is_empty();
-    let mut hints=Vec::<String>::new();
-    let mut hint_bytes=0usize;
+    let mut absent=Vec::<String>::new();
+    let mut seen=std::collections::BTreeSet::new();
     for d in &outline.declarations{
         let name=d.name.rsplit('.').next().unwrap_or(&d.name);
         // The naming rule permits a prefixed first-party Rust definition.
@@ -62,16 +82,10 @@ pub(crate) fn blackchpok_static_review_details(source:&str,draft:&str)->(Vec<Rev
         if name.starts_with("__")||names.contains(name)||
             names.contains(format!("blackchpok_{name}").as_str()){continue;}
         missing=true;
-        if outline.lexical_scan_finished&&hints.len()<8&&name.len()<=64&&
-            name.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_')&&
-            hint_bytes.saturating_add(name.len()+2)<=256&&
-            !hints.iter().any(|v|v==name){
-            hint_bytes+=name.len()+2;
-            hints.push(name.to_owned());
-        }
+        if seen.insert(name){absent.push(name.to_owned());}
     }
     if missing{out.push(Missing);}
-    (out,hints)
+    (out,absent)
 }
 /// Privacy-safe, digest-bound review telemetry. No source, model text, names
 /// or paths are emitted. A clean result does not certify parity.
@@ -526,6 +540,10 @@ mod tests{
         assert_eq!(findings,vec![ReviewFinding::Missing]);
         assert_eq!(names.len(),8);
         assert!(names.iter().map(|s|s.len()+2).sum::<usize>()<=256);
+        let (all_findings,all_names)=blackchpok_static_review_snapshot(&source,"fn unrelated() {}");
+        assert_eq!(all_findings,findings);
+        assert_eq!(all_names.len(),30);
+        assert!(all_names.iter().any(|name|name=="function_29"));
         let (findings,names)=blackchpok_static_review_details("def absent(): return 1\nvalue = '''","fn other() {}");
         assert!(findings.contains(&ReviewFinding::IncompleteSource));
         assert!(names.is_empty());

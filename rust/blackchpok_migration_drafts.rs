@@ -929,9 +929,13 @@ impl Store{
         // ranking. Reject newly introduced static review concerns before
         // preferring any older seed. This is still lexical triage, not
         // a functional oracle or acceptance decision.
-        let baseline=crate::native_migration_contract::static_findings(python,latest_text);
-        let retains_review=|text:&str|crate::native_migration_contract::static_findings(python,text)
-            .iter().all(|finding|baseline.contains(finding));
+        let (baseline,absent)=crate::native_migration_contract::blackchpok_static_review_snapshot(python,latest_text);
+        let absent=absent.iter().map(String::as_str).collect::<std::collections::BTreeSet<_>>();
+        let retains_review=|text:&str|{
+            let (findings,names)=crate::native_migration_contract::blackchpok_static_review_snapshot(python,text);
+            findings.iter().all(|finding|baseline.contains(finding))&&
+                names.iter().all(|name|absent.contains(name.as_str()))
+        };
         let improves=|candidate:&Receipt,current:&Receipt|comparable(candidate)&&
             candidate.sha256!=current.sha256&&candidate.codes.len()<current.codes.len()&&
             candidate.codes.iter().all(|code|current.codes.contains(code));
@@ -1747,6 +1751,31 @@ mod tests{
         }
         assert_eq!(s.blackchpok_better_failed_seed(0,&image,7,python,worse,&latest).unwrap().unwrap().0,better);
         assert_eq!(s.verified_draft(0).unwrap(),root);
+        assert_eq!(s.compiled_repair(0,&image).unwrap(),None);
+    }
+    #[test]
+    fn blackchpok_partial_seed_cannot_trade_one_missing_symbol_for_another(){
+        use crate::native_migration_compiler::{Receipt,State,sha256};
+        let p=Temp::new();let s=Store::open(&p.0,&"c".repeat(40),&sources()).unwrap();
+        let image=format!("sha256:{}","a".repeat(64));
+        let python="def keep(): return 1\ndef absent(): return 2\n";
+        let original="fn keep()->i32 { false }";
+        let safer="fn blackchpok_keep()->i32 { true }";
+        let traded="fn absent()->i32 { false }";
+        let completion=|text:&str|Completion{text:text.into(),prompt_tokens:10,generated_tokens:10,output_budget:20};
+        let receipt=|text:&str,codes:&[&str]|Receipt{sha256:sha256(text.as_bytes()),image:image.clone(),state:State::Failed,
+            codes:codes.iter().map(|v|(*v).to_owned()).collect(),locations:vec![],suggestions:vec![]};
+        let latest=receipt(original,&["E0308","E0432"]);
+        s.begin(0).unwrap();s.finish(0,&completion(original)).unwrap();
+        s.save_compile_receipt(0,&latest).unwrap();
+        for (n,text) in [(1,safer),(2,traded)]{
+            s.begin_repair(0,&image,n).unwrap();s.save_repair_draft(0,&image,n,&completion(text)).unwrap();
+            s.finish_repair(0,&image,n,&receipt(text,&["E0308"])).unwrap();
+        }
+        let findings=crate::native_migration_contract::static_findings(python,original);
+        assert_eq!(findings,crate::native_migration_contract::static_findings(python,traded));
+        assert_eq!(s.blackchpok_better_failed_seed(0,&image,3,python,original,&latest).unwrap().unwrap().0,safer);
+        assert_eq!(s.verified_draft(0).unwrap(),original);
         assert_eq!(s.compiled_repair(0,&image).unwrap(),None);
     }
     #[test]
