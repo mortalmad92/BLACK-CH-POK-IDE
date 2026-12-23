@@ -623,8 +623,18 @@ fn run_mode(store:&Store,schedule:&SourceSchedule,model:&impl Model,compiler:&mu
             // checks. An earlier seed is advisory and must pass the same
             // exact interface review as the latest failed candidate.
             let better=if RepairStrategy::for_attempt(attempt).fresh_base(){None}
-                else if let Some((_,meta))=&prior{
-                    evidence!(store.blackchpok_better_failed_seed(i,&image,attempt,meta))
+                else if let Some((text,meta))=&prior{
+                    // Read the same pinned Python reference used for
+                    // generation/repair once, before choosing a seed.
+                    if original.is_none(){
+                        original=match source(s){
+                            Ok(code) if !code.trim().is_empty()&&!code.contains('\0')=>Some(code),
+                            _=>{report.held+=1;event(Phase::Held);continue;},
+                        };
+                    }
+                    if stop(){report.stopped=true;break;}
+                    evidence!(store.blackchpok_better_failed_seed(i,&image,attempt,
+                        original.as_deref().expect("validated source"),text,meta))
                 }else{None};
             if let Some((text,meta))=better{
                 let mut selected_diagnostics=None;

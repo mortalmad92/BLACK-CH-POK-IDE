@@ -714,13 +714,24 @@ impl Store{
     /// lineage. This is repair guidance, not functional acceptance.
     /// Do not compare capped diagnostics or syntax-failed candidates.
     pub(crate) fn blackchpok_better_failed_seed(&self,index:usize,image:&str,before:u64,
-        latest:&crate::native_migration_compiler::Receipt)
+        python:&str,latest_text:&str,latest:&crate::native_migration_compiler::Receipt)
         ->io::Result<Option<(String,crate::native_migration_compiler::Receipt)>>{
         use crate::native_migration_compiler::{Receipt,State};
         let comparable=|r:&Receipt|r.state==State::Failed&&r.image==image&&
             !r.codes.is_empty()&&r.codes.len()<32&&r.locations.len()<16&&
             !r.locations.iter().any(|v|v.code=="syntax");
         if !comparable(latest){return Ok(None);}
+        Receipt::decode(latest.encode().as_bytes(),latest_text,image).map_err(|_|invalid())?;
+        let (baseline,absent)=crate::native_migration_contract::blackchpok_static_review_snapshot(python,latest_text);
+        if baseline.contains(&crate::native_migration_contract::ReviewFinding::IncompleteSource){
+            return Ok(None);
+        }
+        let absent=absent.iter().map(String::as_str).collect::<std::collections::BTreeSet<_>>();
+        let retains_review=|text:&str|{
+            let (findings,names)=crate::native_migration_contract::blackchpok_static_review_snapshot(python,text);
+            findings.iter().all(|finding|baseline.contains(finding))&&
+                names.iter().all(|name|absent.contains(name.as_str()))
+        };
         let improves=|candidate:&Receipt|comparable(candidate)&&
             candidate.sha256!=latest.sha256&&candidate.codes.len()<latest.codes.len()&&
             candidate.codes.iter().all(|code|latest.codes.contains(code));
@@ -734,13 +745,13 @@ impl Store{
             let (_,path,_)=self.repair_paths(index,image,attempt)?;
             let text=String::from_utf8(read(&path,MAX_DRAFT)?.ok_or_else(invalid)?).map_err(|_|invalid())?;
             Receipt::decode(r.encode().as_bytes(),&text,image).map_err(|_|invalid())?;
-            best=Some((text,r));
+            if retains_review(&text){best=Some((text,r));}
         }
         if let Some(r)=self.compile_receipt(index,image)?{
             if improves(&r)&&best.as_ref().is_none_or(|(_,v)|r.codes.len()<v.codes.len()){
                 let text=self.verified_draft(index)?;
                 Receipt::decode(r.encode().as_bytes(),&text,image).map_err(|_|invalid())?;
-                best=Some((text,r));
+                if retains_review(&text){best=Some((text,r));}
             }
         }
         Ok(best)
@@ -1493,14 +1504,52 @@ mod tests{
             s.finish_repair(0,&image,n,&receipt(text,codes)).unwrap();
         }
         let last=receipt(latest,&["E0308","E0432","E0599"]);
-        assert_eq!(s.blackchpok_better_failed_seed(0,&image,5,&last).unwrap().unwrap().0,better);
-        assert_eq!(s.blackchpok_better_failed_seed(0,&image,2,&receipt(better,&["E0308"])).unwrap(),None);
+        let python="def f(): return 1\n";
+        assert_eq!(s.blackchpok_better_failed_seed(0,&image,5,python,latest,&last).unwrap().unwrap().0,better);
+        assert_eq!(s.blackchpok_better_failed_seed(0,&image,2,python,better,&receipt(better,&["E0308"])).unwrap(),None);
         let mut syntax=last.clone();syntax.locations.push(Location{code:"syntax".into(),line:1,column:1});
-        assert_eq!(s.blackchpok_better_failed_seed(0,&image,5,&syntax).unwrap(),None);
+        assert_eq!(s.blackchpok_better_failed_seed(0,&image,5,python,latest,&syntax).unwrap(),None);
         let other_image=format!("sha256:{}","b".repeat(64));
-        assert_eq!(s.blackchpok_better_failed_seed(0,&other_image,5,&last).unwrap(),None);
+        assert_eq!(s.blackchpok_better_failed_seed(0,&other_image,5,python,latest,&last).unwrap(),None);
+        assert!(s.blackchpok_better_failed_seed(0,&image,5,python,"changed",&last).is_err());
+        for (n,text) in [(5,"fn f()->i32 { None.unwrap() }"),(6,"fn unrelated()->i32 { false }"),
+            (7,"fn f()->i32 { /* placeholder */ false }"),(8,"fn f()->i32 {\n// Implement behavior here\nfalse\n}")]{
+            s.begin_repair(0,&image,n).unwrap();s.save_repair_draft(0,&image,n,&c(text)).unwrap();
+            s.finish_repair(0,&image,n,&receipt(text,&["E0308"])).unwrap();
+        }
+        assert_eq!(s.blackchpok_better_failed_seed(0,&image,9,python,latest,&last).unwrap().unwrap().0,better);
+        assert_eq!(s.blackchpok_better_failed_seed(0,&image,9,"value = '''",latest,&last).unwrap(),None);
         assert_eq!(s.verified_draft(0).unwrap(),root);
         assert_eq!(s.repair_receipt(0,&image,4).unwrap(),last);
+        assert_eq!(s.compiled_repair(0,&image).unwrap(),None);
+    }
+    #[test]
+    fn blackchpok_partial_seed_cannot_trade_one_missing_symbol_for_another(){
+        use crate::native_migration_compiler::{Receipt,State,sha256};
+        let p=Temp::new();let rev="c".repeat(40);let src=sources();
+        let s=Store::open(&p.0,&rev,&src).unwrap();
+        let image=format!("sha256:{}","a".repeat(64));
+        let python="def keep(): return 1\ndef absent(): return 2\n";
+        let original="fn keep()->i32 { false }";
+        let safer="fn blackchpok_keep()->i32 { true }";
+        let traded="fn absent()->i32 { false }";
+        let completion=|text:&str|Completion{text:text.into(),prompt_tokens:10,generated_tokens:10,output_budget:20};
+        let receipt=|text:&str,codes:&[&str]|Receipt{sha256:sha256(text.as_bytes()),image:image.clone(),state:State::Failed,
+            codes:codes.iter().map(|v|(*v).to_owned()).collect(),locations:vec![],suggestions:vec![]};
+        let latest=receipt(original,&["E0308","E0432"]);
+        s.begin(0).unwrap();s.finish(0,&completion(original)).unwrap();
+        s.save_compile_receipt(0,&latest).unwrap();
+        for (n,text) in [(1,safer),(2,traded)]{
+            s.begin_repair(0,&image,n).unwrap();s.save_repair_draft(0,&image,n,&completion(text)).unwrap();
+            s.finish_repair(0,&image,n,&receipt(text,&["E0308"])).unwrap();
+        }
+        drop(s);
+        let s=Store::open(&p.0,&rev,&src).unwrap();
+        assert_eq!(crate::native_migration_contract::static_findings(python,original),
+            crate::native_migration_contract::static_findings(python,traded));
+        assert_eq!(s.blackchpok_better_failed_seed(0,&image,3,python,original,&latest).unwrap().unwrap().0,safer);
+        assert_eq!(s.verified_draft(0).unwrap(),original);
+        assert_eq!(s.repair_receipt(0,&image,2).unwrap(),receipt(traded,&["E0308"]));
         assert_eq!(s.compiled_repair(0,&image).unwrap(),None);
     }
     #[test]
