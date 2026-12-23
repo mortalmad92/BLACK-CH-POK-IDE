@@ -46,6 +46,7 @@ Binding companion to repository-root AGENTS.md. Read the relevant section before
 ## Required detailed reading by task
 Read applicable sections of the preserved full rules (line ranges refer to the immutable original), plus the linked canonical documents:
 - Python/Rust mapping and Supervisor: lines 63–141, 178–271, 455–517; [overnight evidence](docs/NATIVE_MIGRATION_OVERNIGHT.md).
+- Before every Supervisor continuation, read the [current migration execution plan](docs/NATIVE_MIGRATION_OVERNIGHT.md#current-migration-execution-plan--owner-replanning-2026-12-23), select the highest dependency-ready package, preserve earlier ideas/evidence and report exact quality, tests and owner-update gate. Do not substitute draft volume for accepted parity.
 - Naming and rights: lines 3–26, 434–454, 476–480; [name register](docs/NAME_REGISTER.md), [IP transition](docs/IP_DEPENDENCY_TRANSITION.md), [LICENSE](LICENSE).
 - Architecture, model/runtime, modular lifecycle: lines 84–95, 193–262, 279–312, 416–433, 455–495; [architecture](docs/NATIVE_MODULAR_ARCHITECTURE.md).
 - Verification, continuity, metrics and publication: lines 37–62, 96–145, 166–177, 263–337; [roadmap](docs/MASTER_ROADMAP.md).
