@@ -617,7 +617,35 @@ fn run_mode(store:&Store,schedule:&SourceSchedule,model:&impl Model,compiler:&mu
                 },
                 Err(e)=>return Err(Error::Compiler(e)),
             }
-            prior
+            // Preserve fresh-base rotation and all existing dependency
+            // checks. An earlier seed is advisory and must pass the same
+            // exact interface review as the latest failed candidate.
+            let better=if RepairStrategy::for_attempt(attempt).fresh_base(){None}
+                else if let Some((_,meta))=&prior{
+                    evidence!(store.blackchpok_better_failed_seed(i,&image,attempt,meta))
+                }else{None};
+            if let Some((text,meta))=better{
+                let mut selected_diagnostics=None;
+                // The immutable root was checked above; reuse its linked
+                // evidence instead of invoking the compiler twice.
+                if meta.sha256!=receipt.sha256{
+                    let decision=(||{
+                        if dependency_review_required(compiler,&text,&meta)?{return Ok(true);}
+                        interface_review(store,i,compiler,&text,&meta,&mut event,&mut selected_diagnostics)
+                    })();
+                    match decision{
+                        Ok(true)=>{report.held+=1;event(Phase::DependencyReview);event(Phase::Held);continue;},
+                        Ok(false)=>(),
+                        Err(CompilerError::InvalidReceipt|CompilerError::CandidateIncomplete|CompilerError::Policy)=>{
+                            report.held+=1;event(Phase::EvidenceHeld);continue;
+                        },
+                        Err(e)=>return Err(Error::Compiler(e)),
+                    }
+                }
+                prior_diagnostics=selected_diagnostics;
+                println!("MIGRATION_REPAIR_SEED\tstate=strict_subset\taccepted=0");
+                Some((text,meta))
+            }else{prior}
         }else{None};
         let repaired=if let Some(text)=saved{
             event(Phase::RepairDrafted);
@@ -1741,6 +1769,38 @@ mod tests{
         assert!(phases.contains(&Phase::DuplicateRepair));assert_eq!(compiler.calls,3);
         assert_eq!(RepairStrategy::for_attempt(6),RepairStrategy::Focused);
         assert_eq!(store.verified_draft(0).unwrap(),"fn f()->i32 { false }");
+    }
+    #[test]
+    fn blackchpok_repair_uses_verified_earlier_seed_without_rewriting_original(){
+        struct Seed{seen:Cell<usize>}
+        impl Model for Seed{
+            fn translate(&self,_:&str)->Result<Completion,ModelError>{panic!("saved original")}
+            fn repair(&self,_:&str,draft:&str,receipt:&Receipt)->Result<Completion,ModelError>{
+                assert_eq!(draft,"fn f()->i32 { true }");
+                assert_eq!(receipt.sha256,sha256(draft.as_bytes()));
+                assert_eq!(receipt.codes,vec!["E0308"]);
+                self.seen.set(self.seen.get()+1);
+                Ok(completion("fn f()->i32 { 1 }"))
+            }
+        }
+        let p=Temp::new();let src=sources();let store=Store::open(&p.0,&"c".repeat(40),&src).unwrap();
+        let schedule=SourceSchedule::inventory(&src);
+        let mut compiler=checker();let image=compiler.image.clone();
+        let receipt=|text:&str,codes:&[&str]|Receipt{sha256:sha256(text.as_bytes()),image:image.clone(),
+            state:State::Failed,codes:codes.iter().map(|c|(*c).to_owned()).collect(),locations:vec![],suggestions:vec![]};
+        let original="fn f()->i32 { false }";
+        store.begin(0).unwrap();store.finish(0,&completion(original)).unwrap();
+        store.save_compile_receipt(0,&receipt(original,&["E0277","E0308"])).unwrap();
+        for (n,text,codes) in [(1,"fn f()->i32 { true }",&["E0308"][..]),
+            (2,"fn f()->i32 { None }",&["E0277","E0308","E0599"][..])]{
+            store.begin_repair(0,&image,n).unwrap();store.save_repair_draft(0,&image,n,&completion(text)).unwrap();
+            store.finish_repair(0,&image,n,&receipt(text,codes)).unwrap();
+        }
+        let model=Seed{seen:Cell::new(0)};
+        let report=run_ready_round_ordered(&store,&schedule,&model,&mut compiler,4,read,||false,|_|{}).unwrap();
+        assert_eq!((model.seen.get(),compiler.calls,report.repaired,report.metadata_ready),(1,1,1,1));
+        assert_eq!(store.verified_draft(0).unwrap(),original);
+        assert_eq!(store.compiled_repair(0,&image).unwrap(),Some(4));
     }
     #[test]
     fn repeating_identical_failed_bytes_reuses_evidence_and_does_not_spin(){
