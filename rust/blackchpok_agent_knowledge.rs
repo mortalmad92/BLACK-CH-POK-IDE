@@ -78,11 +78,31 @@ pub fn blackchpok_visual_parity_advice(source:&str)->&'static str{
         "Menu(","Checkbutton(","Scrollbar(","Combobox(","Entry("]
         .iter().any(|hint|source.contains(*hint)){VISUAL_PARITY_RULES}else{""}
 }
+/// Compact Rust-specific compiler guidance for diagnostic families not
+/// covered by the general reasoning cards. The shared knowledge service
+/// offers a single optional reference, never an expanded mandatory prompt.
+/// Priority favors safety and declaration/root causes over downstream types.
+/// Only exact diagnostic identifiers are matched; no source or raw messages.
+pub fn blackchpok_focused_compiler_advice(codes:&[String])->Option<&'static str>{
+    const FAMILIES:&[(&[&str],&str)]=&[
+        (&["E0133"],"Safety: keep reviewed safe interfaces and privileged boundaries; never add unsafe or weaken Guardian to satisfy a compiler error."),
+        (&["E0658"],"Stable Rust: use stable equivalents supported by the pinned Guardian compiler; preserve behavior, do not enable unstable features."),
+        (&["E0015","E0493"],"Initialization: use immutable const tables or safe runtime initialization for dynamic collections and owned strings; preserve initialization order."),
+        (&["E0063","E0560","E0609"],"Fields: match actual reviewed struct fields and constructors; do not omit required fields or invent attributes."),
+        (&["E0107"],"Generics: match actual type or method parameter counts and bounds; do not invent generic parameters."),
+    ];
+    // Syntax must remain the immediate priority; existing syntax guidance
+    // in the diagnostic protocol remains authoritative.
+    if codes.iter().any(|c|c=="syntax"){return None;}
+    FAMILIES.iter().find(|(family,_)|codes.iter().any(|c|family.contains(&c.as_str())))
+        .map(|(_,text)|*text)
+}
 /// One relevant English reference, or none. A reviewed exact source contract
 /// already supplies specific guidance; do not stack generic cards onto it.
 pub fn blackchpok_focused_advice(source:&str,codes:&[String],knowledge:Option<KnowledgeScore>)->Option<&'static str>{
     if codes.is_empty()&&!crate::native_migration_contract::hint(source).is_empty(){return None;}
-    ranked_cards(source,codes,knowledge).first().map(|c|c.text)
+    blackchpok_focused_compiler_advice(codes)
+        .or_else(||ranked_cards(source,codes,knowledge).first().map(|c|c.text))
 }
 /// Curated map of actual existing native interfaces, local migration only.
     /// These are integration hints, not available dependencies in the isolated
@@ -644,6 +664,30 @@ mod tests{
         let pinned=include_str!("../blackchpok_ide/context_policy.py").replace("\r\n","\n");
         assert_eq!(focused_advice(&pinned,&[],None),None);
         assert!(MIGRATION_RULES.contains("Compilation alone")&&!MIGRATION_RULES.contains(CORE));
+    }
+    #[test]
+    fn blackchpok_compiler_reference_selects_one_exact_uncovered_family(){
+        let cases=[
+            ("E0133","Safety:"),("E0658","Stable Rust:"),
+            ("E0015","Initialization:"),("E0493","Initialization:"),
+            ("E0063","Fields:"),("E0560","Fields:"),("E0609","Fields:"),
+            ("E0107","Generics:"),
+        ];
+        for (code,prefix) in cases{
+            let codes=vec![code.to_owned()];
+            let advice=focused_advice("private-marker\nimport os",&codes,None).unwrap();
+            assert!(advice.starts_with(prefix)&&advice.len()<=180);
+            assert!(!advice.contains("private-marker"));
+        }
+        let a=vec!["E0308".into(),"E0063".into(),"E0133".into()];
+        let b=vec!["E0133".into(),"E0308".into(),"E0063".into(),"E0133".into()];
+        assert_eq!(blackchpok_focused_compiler_advice(&a),blackchpok_focused_compiler_advice(&b));
+        assert!(blackchpok_focused_compiler_advice(&a).unwrap().starts_with("Safety:"));
+        assert!(blackchpok_focused_compiler_advice(&["syntax".into(),"E0015".into()]).is_none());
+        assert!(blackchpok_focused_compiler_advice(&["E0015 fake".into()]).is_none());
+        assert!(blackchpok_focused_compiler_advice(&[]).is_none());
+        assert!(focused_advice("",&["E0382".into()],None).unwrap().starts_with("Ownership:"));
+        assert!(focused_advice("",&["E0308".into()],None).unwrap().starts_with("Types:"));
     }
     #[test]
     fn compiler_codes_prioritize_relevant_cards_and_never_copy_source(){
