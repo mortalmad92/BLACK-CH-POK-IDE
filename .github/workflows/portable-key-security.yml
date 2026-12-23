@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+      - STABLE
       - 'redesign/**'
       - 'refactor/**'
       - 'fix/**'
@@ -66,3 +67,5 @@ jobs:
         run: python -m unittest discover -s tests -p test_device_key_store.py -v
       - name: Audit historical ledger compatibility (synthetic history only)
         run: python -m unittest discover -s tests -p test_ledger_audit.py -v
+      - name: Verify cabinet recovery and vault isolation (synthetic credentials only)
+        run: python -m unittest discover -s tests -p test_vault_crypto.py -v
