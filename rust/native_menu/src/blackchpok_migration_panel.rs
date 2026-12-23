@@ -298,7 +298,7 @@ fn file_source_ok(s:&str)->bool{
 fn file_hash(s:&str)->bool{s.len()==64&&revision(s)}
 #[derive(Default)]
 struct Snapshot{file_progress:BTreeMap<String,FileProgress>,cloud_points:BTreeMap<(String,String,String),FileDot>,cloud_checks:BTreeMap<String,FileDot>,online_requested:bool,recovery:BTreeMap<String,&'static str>,schedules:BTreeMap<String,(u64,Option<blackchpok_point_edit::native_discovery_state::Hold>)>,gemini_attested:Option<bool>,gemini_policy_blocked:bool,own_stop:Option<OwnedStop>,processed:BTreeMap<usize,String>,draft_slots:BTreeMap<usize,String>,accepted:Option<usize>,activity:VecDeque<(u64,String)>,local:LocalTelemetry,models:BTreeMap<(String,String),ModelRow>,model_overflow:u64,active_file:Option<(String,usize,usize,String)>,guardian_verified:bool,preflight_done:bool,round_counts:Option<(usize,usize)>,pending_drafts:Option<usize>,rows:VecDeque<String>,lines:u64,drafts:u64,point_drafts:u64,calibrations:u64,replies:u64,compiler:u64,failures:u64,knowledge_fresh:Option<usize>,knowledge_available:Option<usize>,
-    import_priority:Option<[usize;3]>,dependency_reviews:u64,interface_reviews:u64,interface_failures:u64,machine_repairs:u64,operator_stopped:bool,inventory:Option<usize>,review:Option<[usize;12]>,imports:Option<[usize;5]>,round:Option<u64>,strategy:Option<String>,last_model_issue:Option<String>,duplicates:u64,retry_wait:Option<u64>,handoff_count:Option<usize>,contract:Option<[usize;4]>,assembly:Option<[usize;5]>,assembly_repair:Option<[usize;3]>,whole:Option<[usize;4]>,idle_watch:bool,handoff_deferred:bool,schedule:Option<(usize,usize,usize,bool)>,metadata_ready:Option<usize>,stage_queued:Option<usize>,compiler_reconnects:u64,compiler_deferred:bool,memory_pressure:Option<String>,cpu_busy:Option<u8>,cpu_paced:bool,gpu_hot:bool,gpu_temp:Option<u8>,gpu_free:Option<u64>,gpu_busy:Option<u8>,gpu_sample_seen:bool,storage_wait:bool,parts_saved:u64,evidence_held:u64,handoff_invalid:Option<usize>,handoff:Option<String>,outcome:Option<String>,elapsed:Option<Duration>,success:bool}
+    import_priority:Option<[usize;3]>,dependency_reviews:u64,interface_reviews:u64,interface_failures:u64,machine_repairs:u64,operator_stopped:bool,inventory:Option<usize>,review:Option<[usize;12]>,imports:Option<[usize;5]>,round:Option<u64>,strategy:Option<String>,last_model_issue:Option<String>,duplicates:u64,retry_wait:Option<u64>,handoff_count:Option<usize>,contract:Option<[usize;4]>,assembly:Option<[usize;5]>,assembly_repair:Option<[usize;3]>,whole:Option<[usize;4]>,idle_watch:bool,handoff_deferred:bool,schedule:Option<(usize,usize,usize,bool)>,metadata_ready:Option<usize>,stage_queued:Option<usize>,compiler_reconnects:u64,compiler_deferred:bool,memory_pressure:Option<String>,cpu_busy:Option<u8>,cpu_paced:bool,gpu_hot:bool,gpu_temp:Option<u8>,gpu_free:Option<u64>,gpu_busy:Option<u8>,gpu_sample_seen:bool,storage_wait:bool,parts_saved:u64,evidence_held:u64,handoff_invalid:Option<usize>,handoff:Option<String>,outcome:Option<String>,elapsed:Option<Duration>,success:bool,process_exited:bool,exit_code:Option<i32>}
 impl Snapshot{
     fn fresh_cloud_reply(&self,endpoint:&str,row:&ModelRow,running:bool,now:Instant)->bool{
         running&&!self.recovery.contains_key(endpoint)
@@ -907,7 +907,14 @@ fn launch(plan:Plan,ctx:&egui::Context)->io::Result<Job>{
                             lock(&shared).line(note.as_bytes(),false,false);gui.request_repaint();
                         }
                     }
-                    match child.try_wait(){Ok(Some(s))=>break Ok(s.success()),
+                    match child.try_wait(){Ok(Some(status))=>{
+                        // Retain only fixed process-exit facts, not raw OS
+                        // diagnostic text or arguments in copied telemetry.
+                        let mut snapshot=lock(&shared);
+                        snapshot.process_exited=true;
+                        snapshot.exit_code=status.code();
+                        break Ok(status.success());
+                    },
                         Ok(None)=>thread::sleep(Duration::from_millis(100)),Err(e)=>break Err(e)}
                 };
                 let _=a.join();let _=b.join();result
@@ -986,6 +993,36 @@ fn monitor_dock_frame(background:egui::Color32)->egui::Frame{
     egui::Frame::NONE.fill(background)
 }
 fn monitor_green(ui:&egui::Ui)->egui::Color32{monitor_palette(ui).success}
+/// Keep local migration and cloud-only activity distinguishable. This is
+/// a presentation projection, not a change to worker ownership or Stop.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+enum BlackchpokMonitorState{Cancelling,Preparing,Stopping,Local,CloudOnly,Stopped}
+fn blackchpok_monitor_state(preparing:bool,cancelling:bool,stopping:bool,local:bool,cloud:bool)->BlackchpokMonitorState{
+    use BlackchpokMonitorState::*;
+    if preparing&&cancelling{Cancelling}else if preparing{Preparing}else if stopping{Stopping}
+    else if local{Local}else if cloud{CloudOnly}else{Stopped}
+}
+impl BlackchpokMonitorState{
+    fn blackchpok_label(self,uk:bool)->&'static str{
+        use BlackchpokMonitorState::*;
+        match (self,uk){
+            (Cancelling,true)=>"Скасування підготовки",(Cancelling,false)=>"Cancelling preparation",
+            (Preparing,true)=>"Підготовка",(Preparing,false)=>"Preparing",
+            (Stopping,true)=>"Зупинка",(Stopping,false)=>"Stopping",
+            (Local,true)=>"Локальне перенесення працює",(Local,false)=>"Local migration running",
+            (CloudOnly,true)=>"Локальне перенесення зупинено · хмарний процес активний",
+            (CloudOnly,false)=>"Local migration stopped · cloud worker active",
+            (Stopped,true)=>"Зупинено",(Stopped,false)=>"Stopped",
+        }
+    }
+    fn blackchpok_color(self,ui:&egui::Ui)->egui::Color32{
+        match self{
+            Self::Local=>monitor_green(ui),
+            Self::Stopped=>monitor_palette(ui).dim,
+            _=>ui.visuals().warn_fg_color,
+        }
+    }
+}
 fn monitor_card(ui:&mut egui::Ui,bordered:bool,body:impl FnOnce(&mut egui::Ui)){
     let p=monitor_palette(ui);
     egui::Frame::new().fill(p.card).stroke(if bordered{egui::Stroke::new(1.,p.border)}else{egui::Stroke::NONE})
@@ -1230,6 +1267,7 @@ fn diagnostic_provider(endpoint:&str)->&'static str{
 fn diagnostic_snapshot(out:&mut String,s:&Snapshot,elapsed:Duration,running:bool){
     use std::fmt::Write as _;
     let l=&s.local;
+    let _=writeln!(out,"process_exited={} exit_code={:?} operator_stopped={} process_success={}",s.process_exited,s.exit_code,s.operator_stopped,s.success);
     let _=writeln!(out,"running={running} elapsed_s={} inventory={:?} processed={} verified_draft_slots={} drafts={} point_drafts={} saved_chunks={} metadata={:?} accepted={:?} replies={} failures={} round={:?} round_held_failed={:?} pending={:?}",
         elapsed.as_secs(),s.inventory,s.processed.len(),s.draft_slots.len(),s.drafts,s.point_drafts,s.parts_saved,s.metadata_ready,s.accepted,s.replies,s.failures,s.round,s.round_counts,s.pending_drafts);
     let _=writeln!(out,"local state={:?} context={:?} gpu_layers={:?} kv_gpu={:?} replies={} errors={} prompt_tokens={} output_tokens={} last_ms={:?} last_measured_tok_s={:?} cached={:?} prefill={:?} decode={:?} progress_ready_total_generated_budget_ms={:?}",
@@ -2317,13 +2355,17 @@ impl Panel{
             match self.view{
                 SupervisorView::Monitor=>{
                     ui.spacing_mut().item_spacing.y=4.;
+                    let monitor_state=blackchpok_monitor_state(self.setup.is_some(),
+                        self.setup.as_ref().is_some_and(|s|s.stop.load(Ordering::Acquire)),
+                        [&self.local,&self.discovery].into_iter().flatten().any(|j|j.running()&&j.stop.load(Ordering::Acquire)),
+                        self.lane_running(Mode::Local),self.lane_running(Mode::Watch));
                     ui.horizontal(|ui|{
                         monitor_section(ui,tr("AUTONOMOUS MODE","АВТОНОМНИЙ РЕЖИМ"));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
                             let elapsed=self.setup.as_ref().map(|s|clock(s.started.elapsed())).or_else(||self.local.as_ref().map(|j|clock(lock(&j.state).elapsed.unwrap_or_else(||j.started.elapsed()))));
-                            let stopping=[&self.local,&self.discovery].into_iter().flatten().any(|j|j.running()&&j.stop.load(Ordering::Acquire));
-                            let state=if self.setup.as_ref().is_some_and(|s|s.stop.load(Ordering::Acquire)){tr("● cancelling","● скасування")}else if self.setup.is_some(){tr("● preparing","● підготовка")}else if stopping{tr("● stopping","● зупинка")}else if running{tr("● running","● працює")}else{tr("● stopped","● зупинено")};
-                            ui.colored_label(if running{monitor_green(ui)}else{monitor_palette(ui).dim},format!("{state}{}",elapsed.map(|v|format!(" · {v}")).unwrap_or_default()));
+                            let state=monitor_state.blackchpok_label(uk);
+                            ui.colored_label(monitor_state.blackchpok_color(ui),format!("● {state}{}",elapsed.map(|v|format!(" · {v}")).unwrap_or_default()))
+                                .on_hover_text(tr("Clock: local migration session, not cloud uptime","Час: сеанс локального перенесення, не час роботи хмари"));
                         });
                     });
                     let project=root.file_name().and_then(|s|s.to_str()).unwrap_or("BlackChpokIDE");
@@ -2343,7 +2385,17 @@ impl Panel{
                         let s=lock(&job.state);
                         let mode=format!("{}: {} · {}",tr("Now","Зараз"),job.mode.title(uk),if job.running(){tr("running","працює")}else{tr("stopped","зупинено")});
                         progress_panel(ui,Some(&s),Some(s.elapsed.unwrap_or_else(||job.started.elapsed())),uk,project,&mode,buttons);
-                        if let Some(note)=&s.outcome{ui.label(note);}
+                        if let Some(note)=&s.outcome{
+                            ui.horizontal_wrapped(|ui|{
+                                ui.label(note);
+                                if s.process_exited{
+                                    match s.exit_code{
+                                        Some(code)=>{ui.small(format!("{}: {code}",tr("Exit code","Код завершення")));},
+                                        None=>{ui.small(tr("Exit code unavailable","Код завершення недоступний"));},
+                                    }
+                                }
+                            });
+                        }
                     }else{progress_panel(ui,None,None,uk,project,readiness.err().unwrap_or(if preparation==Preparation::Bootstrap{tr("Start · auto-prepare embedded engine","Старт · автоматична підготовка вбудованого рушія")}else{tr("Ready","Готовий до запуску")}),buttons);}
                     if let Some(job)=&self.local{
                         let s=lock(&job.state);
@@ -2576,7 +2628,7 @@ impl Panel{
                     });
                     ui.separator();
                     ui.horizontal_wrapped(|ui|{
-                        ui.small(if running{tr("Autonomous mode is running","Автономний режим уже працює")}else{tr("Autonomous mode stopped","Автономний режим зупинено")});
+                        ui.small(monitor_state.blackchpok_label(uk));
 
                     });
                 },
@@ -3307,6 +3359,33 @@ mod tests{
         let mut t=DrawTiming::default();assert_eq!(t.last_us,None);
         t.record(Duration::from_millis(12));t.record(Duration::from_millis(48));
         assert_eq!(t.samples,2);assert_eq!(t.last_us,Some(48_000));assert_eq!(t.max_us,48_000);assert_eq!(t.slow,1);
+    }
+    #[test]
+    fn blackchpok_monitor_distinguishes_local_exit_from_cloud_activity(){
+        use BlackchpokMonitorState::*;
+        for (preparing,cancelling,stopping,local,cloud,expected) in [
+            (false,false,false,true,true,Local),
+            (false,false,false,true,false,Local),
+            (false,false,false,false,true,CloudOnly),
+            (false,false,false,false,false,Stopped),
+            (true,false,false,false,false,Preparing),
+            (true,true,false,false,true,Cancelling),
+            (false,false,true,false,true,Stopping),
+        ]{
+            let state=blackchpok_monitor_state(preparing,cancelling,stopping,local,cloud);
+            assert_eq!(state,expected);
+            assert!(!state.blackchpok_label(true).is_empty());
+            assert_ne!(state.blackchpok_label(true),state.blackchpok_label(false));
+        }
+        assert!(CloudOnly.blackchpok_label(true).contains("зупинено"));
+        assert!(CloudOnly.blackchpok_label(false).contains("cloud worker active"));
+        let mut report=String::new();
+        let snapshot=Snapshot{process_exited:true,exit_code:Some(1),..Default::default()};
+        diagnostic_snapshot(&mut report,&snapshot,Duration::from_secs(10),false);
+        assert!(report.contains("process_exited=true exit_code=Some(1) operator_stopped=false process_success=false"));
+        let mut report=String::new();
+        diagnostic_snapshot(&mut report,&Snapshot::default(),Duration::ZERO,false);
+        assert!(report.contains("process_exited=false exit_code=None"));
     }
     #[test]
     fn blackchpok_live_map_legend_covers_every_color_in_both_languages(){
