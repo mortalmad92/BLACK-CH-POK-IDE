@@ -754,7 +754,11 @@ impl Client{
         // advisory text eats the response reserve, retry preparation only,
         // not inference. Full Python and exact selected Rust bytes stay.
         let prepare_line=|prompt:&str,budget:u32|{
-            select_repair_context(self.window,budget,self.prepare(&system,prompt,stop),
+            let optional=line.as_ref().and_then(|trial|trial.blackchpok_reference())
+                .map(|hint|format!("{prompt}\nReviewed technical reference: {hint}"));
+            let primary=self.prepare_with_reference(&system,prompt,
+                optional.as_deref().map(|rich|(system.as_str(),rich)),budget,stop);
+            select_repair_context(self.window,budget,primary,
                 ||self.prepare(&required_system,prompt,stop))
         };
         // Python Point Edit starts with a controller-selected small span.

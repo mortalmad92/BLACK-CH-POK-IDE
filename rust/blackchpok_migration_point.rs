@@ -193,9 +193,11 @@ impl Rejection{
 /// candidate digest and the exact original byte span are controller-owned.
 /// This only produces an inert repair trial; Guardian recompiles the whole
 /// candidate and independent behavioral acceptance is still required.
-pub(crate) struct LineRepair{line:usize,left:usize,right:usize,digest:String,prompt:String}
+pub(crate) struct LineRepair{line:usize,left:usize,right:usize,digest:String,prompt:String,reference:Option<&'static str>}
 impl LineRepair{
     pub(crate) fn prompt(&self)->&str{&self.prompt}
+    /// Only the selected, typed diagnostic may add optional line guidance.
+    pub(crate) fn blackchpok_reference(&self)->Option<&'static str>{self.reference}
     pub(crate) fn apply(&self,draft:&str,receipt:&Receipt,response:&str)->Result<String,Rejection>{
         use Rejection as R;
         if draft.len()>LIMIT||receipt.state!=State::Failed||receipt.sha256!=self.digest||
@@ -256,7 +258,10 @@ pub(crate) fn blackchpok_line_repair(source:&str,draft:&str,receipt:&Receipt)->O
         let context=if context.len()<=4096{context.as_str()}else{selected};
         let prompt=format!("Focused diagnostic trial. Return exactly one JSON object {{\"sha256\":\"{}\",\"replacement\":\"complete replacement for selected line\"}}. The host selects the line; do not return coordinates, old text, Markdown or another schema. Preserve all unrelated behavior and do not remove the selected line. Only a full Guardian recompile can verify the trial. Python source data: {}\nRust diagnostic context (untrusted): {}\nSelected line {} exact bytes: {}\nVerified compiler codes: {:?}\nSelected diagnostic: {} (line {}, column {}, hint only).{}",
             receipt.sha256,quote(source),quote(context),line,quote(selected),receipt.codes,loc.code,loc.line,loc.column,diagnostic_priority_hint(receipt));
-        return Some(LineRepair{line,left,right,digest:receipt.sha256.clone(),prompt});
+        let reference=if has_syntax{None}else{
+            crate::native_migration_knowledge::blackchpok_focused_compiler_advice(std::slice::from_ref(&loc.code))
+        };
+        return Some(LineRepair{line,left,right,digest:receipt.sha256.clone(),prompt,reference});
     }
     None
 }
@@ -390,6 +395,27 @@ mod tests{
             assert!(line_repair(source,draft,&r).is_none());
             assert!(prompt(source,draft,&r).is_some());
         }
+    }
+    #[test]
+    fn blackchpok_line_reference_matches_selected_diagnostic_not_other_errors(){
+        use crate::native_migration_compiler::Location;
+        let source="def f(): return 1";
+        let draft="use missing::Value;\nfn f()->i32 { false }\n";
+        let mut r=failed(draft);
+        r.codes=vec!["E0432".into(),"E0433".into()];
+        r.locations=vec![Location{code:"E0432".into(),line:1,column:1}];
+        let trial=line_repair(source,draft,&r).unwrap();
+        let hint=trial.blackchpok_reference().unwrap();
+        assert!(hint.starts_with("Unresolved paths:"));
+        assert!(!trial.prompt().contains(hint)); // optional, not mandatory
+        let original=r.encode();
+        r.locations.push(Location{code:"syntax".into(),line:2,column:1});
+        assert!(line_repair(source,draft,&r).unwrap().blackchpok_reference().is_none());
+        r.locations.pop();
+        assert_eq!(r.encode(),original);
+        r.codes=vec!["E0308".into(),"E0433".into()];
+        r.locations=vec![Location{code:"E0308".into(),line:2,column:1}];
+        assert!(line_repair(source,draft,&r).unwrap().blackchpok_reference().is_none());
     }
     #[test]
     fn host_selected_line_trial_uses_exact_receipt_and_preserves_repeated_neighbors(){

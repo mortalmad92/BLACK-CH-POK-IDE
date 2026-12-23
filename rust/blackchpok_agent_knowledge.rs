@@ -78,8 +78,8 @@ pub fn blackchpok_visual_parity_advice(source:&str)->&'static str{
         "Menu(","Checkbutton(","Scrollbar(","Combobox(","Entry("]
         .iter().any(|hint|source.contains(*hint)){VISUAL_PARITY_RULES}else{""}
 }
-/// Compact Rust-specific compiler guidance for diagnostic families not
-/// covered by the general reasoning cards. The shared knowledge service
+/// Compact Rust-specific compiler guidance for diagnostic families that
+/// need more specific advice than general reasoning cards. The shared knowledge service
 /// offers a single optional reference, never an expanded mandatory prompt.
 /// Priority favors safety and declaration/root causes over downstream types.
 /// Only exact diagnostic identifiers are matched; no source or raw messages.
@@ -87,6 +87,11 @@ pub fn blackchpok_focused_compiler_advice(codes:&[String])->Option<&'static str>
     const FAMILIES:&[(&[&str],&str)]=&[
         (&["E0133"],"Safety: keep reviewed safe interfaces and privileged boundaries; never add unsafe or weaken Guardian to satisfy a compiler error."),
         (&["E0658"],"Stable Rust: use stable equivalents supported by the pinned Guardian compiler; preserve behavior, do not enable unstable features."),
+        (&["E0252","E0255","E0428","E0592"],"Ownership of declarations: reconcile duplicate imports or definitions across assembled parts. Keep one owner; qualify distinct names. Preserve all behavior."),
+        (&["E0119"],"Trait coherence: reconcile overlapping implementations using actual type bounds and contracts. Preserve required behavior; do not delete an implementation just to compile."),
+        (&["E0463","E0583"],"Missing module or crate: check the pinned dependency graph and actual files. Do not invent sibling modules, crates, or placeholder interfaces."),
+        (&["E0432","E0433"],"Unresolved paths: check actual names, scope and imports. Standalone metadata may lack real dependencies; use reviewed linkage or explicit typed inputs, not invented APIs."),
+        (&["E0412","E0425"],"Missing symbols: resolve types and values from actual pinned signatures, scope and explicit inputs. Never invent placeholder definitions."),
         (&["E0015","E0493"],"Initialization: use immutable const tables or safe runtime initialization for dynamic collections and owned strings; preserve initialization order."),
         (&["E0063","E0560","E0609"],"Fields: match actual reviewed struct fields and constructors; do not omit required fields or invent attributes."),
         (&["E0107"],"Generics: match actual type or method parameter counts and bounds; do not invent generic parameters."),
@@ -688,6 +693,26 @@ mod tests{
         assert!(blackchpok_focused_compiler_advice(&[]).is_none());
         assert!(focused_advice("",&["E0382".into()],None).unwrap().starts_with("Ownership:"));
         assert!(focused_advice("",&["E0308".into()],None).unwrap().starts_with("Types:"));
+    }
+    #[test]
+    fn blackchpok_compiler_reference_prioritizes_resolution_and_declarations(){
+        for (code,prefix) in [
+            ("E0252","Ownership of declarations:"),("E0255","Ownership of declarations:"),
+            ("E0428","Ownership of declarations:"),("E0592","Ownership of declarations:"),
+            ("E0119","Trait coherence:"),("E0463","Missing module or crate:"),
+            ("E0583","Missing module or crate:"),("E0432","Unresolved paths:"),
+            ("E0433","Unresolved paths:"),("E0412","Missing symbols:"),("E0425","Missing symbols:"),
+        ]{
+            let hint=focused_advice("private-marker",&[code.to_owned()],None).unwrap();
+            assert!(hint.starts_with(prefix)&&hint.len()<=180&&!hint.contains("private-marker"));
+        }
+        let a=vec!["E0433".into(),"E0428".into(),"E0308".into()];
+        let b=vec!["E0308".into(),"E0428".into(),"E0433".into(),"E0428".into()];
+        assert_eq!(blackchpok_focused_compiler_advice(&a),blackchpok_focused_compiler_advice(&b));
+        assert!(blackchpok_focused_compiler_advice(&a).unwrap().starts_with("Ownership of declarations:"));
+        assert!(blackchpok_focused_compiler_advice(&["syntax".into(),"E0432".into()]).is_none());
+        assert!(blackchpok_focused_compiler_advice(&["E0432 untrusted".into()]).is_none());
+        assert!(blackchpok_focused_compiler_advice(&["E0433".into(),"E0463".into()]).unwrap().starts_with("Missing module or crate:"));
     }
     #[test]
     fn compiler_codes_prioritize_relevant_cards_and_never_copy_source(){
