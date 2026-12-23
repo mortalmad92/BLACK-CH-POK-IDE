@@ -584,11 +584,25 @@ impl Work{
         let strategy=RepairStrategy::for_attempt(round);
         let identity=format!("BC-ASSEMBLY-REPAIR-1\n{base}\n{}\n{}\n{image}\n{round}\n{}\n{strategy:?}\n",f.blob,f.digest,receipt.sha256);
         let request=self.root.join(format!("{prefix}-round-{round}.repair-evidence"));
+        let mut machine_preimage=None;
+        let receipt_digest=sha256(receipt.encode().as_bytes());
         let digest=if plain_file(&request)?{
             let record=String::from_utf8(read(&request,8192)?).map_err(|_|invalid())?;
-            let digest=record.strip_prefix(&identity).ok_or_else(invalid)?;
-            if !hex(digest,64){return Err(invalid());}
-            digest.to_owned()
+            let tail=record.strip_prefix(&identity).ok_or_else(invalid)?;
+            if let Some(rest)=tail.strip_prefix("machine-v1\t"){
+                let fields:Vec<_>=rest.split('\t').collect();
+                if fields.len()!=3||fields[1]!=receipt_digest||!hex(fields[2],64){return Err(invalid());}
+                let ordinal=fields[0].parse::<usize>().map_err(|_|invalid())?;
+                if ordinal.to_string()!=fields[0]{return Err(invalid());}
+                let code=crate::native_migration_compiler::additive_machine_candidate(original,receipt,ordinal).ok_or_else(invalid)?;
+                if sha256(code.as_bytes())!=fields[2]{return Err(invalid());}
+                machine_preimage=Some(code);
+                fields[2].to_owned()
+            }else{
+                // Legacy model-generated evidence remains byte-compatible.
+                if !hex(tail,64){return Err(invalid());}
+                tail.to_owned()
+            }
         }else{
             match crate::native_migration_pipeline::dependency_review_required(compiler,original,receipt){
                 Ok(true)=>return Ok(State::Blocked),
@@ -596,29 +610,57 @@ impl Work{
                 Err(Error::InvalidReceipt|Error::Policy|Error::CandidateIncomplete)=>return Ok(State::Blocked),
                 Err(e)=>return Err(io::Error::other(format!("Dependency review stopped: {e:?}"))),
             }
-            let c=match model.repair_with_strategy(&f.text,original,receipt,strategy){
-                Ok(c)=>c,
-                Err(ModelError::Unavailable|ModelError::WrongModel|ModelError::InvalidConfig|ModelError::Cancelled)=>return Ok(State::Blocked),
-                Err(_)=>return Ok(State::Blocked),
+            // Reuse the same conservative additive compiler policy as the
+            // local pipeline. Try a compatible batch first; skip exact
+            // failed candidates already checked under this compiler image.
+            let mut machine=None;
+            for ordinal in std::iter::once(receipt.suggestions.len()).chain(0..receipt.suggestions.len()){
+                if stop(){return Ok(State::Blocked);}
+                let Some(code)=crate::native_migration_compiler::additive_machine_candidate(original,receipt,ordinal)else{continue;};
+                let digest=sha256(code.as_bytes());
+                let checked=self.root.join(format!("{prefix}-repair-{digest}.checked"));
+                if plain_file(&checked)?{
+                    let (saved,r)=check_candidate(&digest)?;
+                    if saved!=code{return Err(invalid());}
+                    if r.state!=State::Compiled{continue;}
+                }
+                machine=Some((ordinal,code));break;
+            }
+            let (text,machine_ordinal)=if let Some((ordinal,code))=machine{
+                (code,Some(ordinal))
+            }else{
+                let c=match model.repair_with_strategy(&f.text,original,receipt,strategy){
+                    Ok(c)=>c,
+                    Err(ModelError::Unavailable|ModelError::WrongModel|ModelError::InvalidConfig|ModelError::Cancelled)=>return Ok(State::Blocked),
+                    Err(_)=>return Ok(State::Blocked),
+                };
+                if c.prompt_tokens==0||c.generated_tokens==0||c.generated_tokens>c.output_budget{return Ok(State::Blocked);}
+                (c.text,None)
             };
-            if c.text.trim().is_empty()||c.text.contains('\0')||c.text.len()>65536||
-                c.prompt_tokens==0||c.generated_tokens==0||c.generated_tokens>c.output_budget{return Ok(State::Blocked);}
-            let digest=sha256(c.text.as_bytes());
+            if text.trim().is_empty()||text.contains('\0')||text.len()>65536{return Ok(State::Blocked);}
+            if stop(){return Ok(State::Blocked);}
+            let digest=sha256(text.as_bytes());
             if digest==receipt.sha256{
                 write_new(&request,format!("{identity}{digest}").as_bytes())?;
                 return Ok(State::Failed);
             }
             let path=self.root.join(format!("{prefix}-repair-{digest}.rs"));
             if plain_file(&path)?{
-                if read(&path,65536)?!=c.text.as_bytes(){return Err(invalid());}
-            }else{write_new(&path,c.text.as_bytes())?;}
-            write_new(&request,format!("{identity}{digest}").as_bytes())?;
+                if read(&path,65536)?!=text.as_bytes(){return Err(invalid());}
+            }else{write_new(&path,text.as_bytes())?;}
+            let record=if let Some(ordinal)=machine_ordinal{
+                machine_preimage=Some(text);
+                format!("{identity}machine-v1\t{ordinal}\t{receipt_digest}\t{digest}")
+            }else{format!("{identity}{digest}")};
+            write_new(&request,record.as_bytes())?;
             digest
         };
         if digest==receipt.sha256{return Ok(State::Failed);}
         let path=self.root.join(format!("{prefix}-repair-{digest}.rs"));
         let code=String::from_utf8(read(&path,65536)?).map_err(|_|invalid())?;
-        if sha256(code.as_bytes())!=digest||code.trim().is_empty()||code.contains('\0'){return Err(invalid());}
+        if sha256(code.as_bytes())!=digest||code.trim().is_empty()||code.contains('\0')||
+            machine_preimage.as_ref().is_some_and(|expected|expected!=&code){return Err(invalid());}
+        if machine_preimage.is_some(){println!("PUBLIC_MACHINE_REPAIR\tstate=trial\taccepted=0");}
         if stop(){return Ok(State::Blocked);}
         let checked=self.root.join(format!("{prefix}-repair-{digest}.checked"));
         let result=if plain_file(&checked)?{check_candidate(&digest)?.1}else{
@@ -1097,6 +1139,67 @@ mod tests{
         }
         let r=w.compile_saved(&mut checker,||true,|_,_|panic!("stopped")).unwrap();
         assert!(r.stopped);assert_eq!(checker.calls,1);
+    }
+    #[test]
+    fn blackchpok_cloud_round_machine_trial_resumes_and_skips_known_failures(){
+        use crate::native_migration_compiler::{Receipt,State,Error,Suggestion};
+        use crate::native_local_model::{Completion,Error as ModelError};
+        use std::cell::Cell;
+        let (m,s,raw)=fixture();let f=m.admit(&s,&raw).unwrap();
+        let root=std::env::temp_dir().join(format!("bc-public-machine-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&root).unwrap();
+        struct Clean(PathBuf);impl Drop for Clean{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+        let _clean=Clean(root.clone());
+        let image=format!("sha256:{}","a".repeat(64));
+        let original="fn f()->i32 { let x=0; x=1; x }";
+        let fixed="fn f()->i32 { let mut x=0; x=1; x }";
+        let at=original.find("x=0").unwrap();
+        let receipt=Receipt{sha256:sha256(original.as_bytes()),image:image.clone(),state:State::Failed,
+            codes:vec!["E0384".into()],locations:vec![],suggestions:vec![vec![Suggestion{start:at,end:at,replacement:"mut ".into()}]]};
+        struct Model(Cell<usize>);
+        impl crate::native_migration_pipeline::Model for Model{
+            fn translate(&self,_:&str)->Result<Completion,ModelError>{unreachable!()}
+            fn repair(&self,_:&str,draft:&str,_:&Receipt)->Result<Completion,ModelError>{
+                self.0.set(self.0.get()+1);
+                Ok(Completion{text:draft.into(),prompt_tokens:10,generated_tokens:10,output_budget:20})
+            }
+        }
+        struct Checker{image:String,calls:usize,state:State}
+        impl crate::native_migration_pipeline::Compiler for Checker{
+            fn image(&self)->&str{&self.image}
+            fn check(&mut self,code:&str)->Result<Receipt,Error>{
+                self.calls+=1;assert_eq!(code,"fn f()->i32 { let mut x=0; x=1; x }");
+                Ok(Receipt{sha256:sha256(code.as_bytes()),image:self.image.clone(),state:self.state,
+                    codes:if self.state==State::Failed{vec!["E0308".into()]}else{vec![]},locations:vec![],suggestions:vec![]})
+            }
+        }
+        let base="b".repeat(64);
+        for kind in ["whole","assembly"]{
+            let model=Model(Cell::new(0));
+            let mut checker=Checker{image:image.clone(),calls:0,state:State::Blocked};
+            let w=Work::open(&root,vec![f.clone()]).unwrap();
+            assert_eq!(w.repair_candidate_round(kind,&base,&f,original,&receipt,&mut checker,&model,1,&||false).unwrap(),State::Blocked);
+            assert_eq!((checker.calls,model.0.get()),(1,0));
+            let prefix=format!("{kind}-{base}-{}","a".repeat(64));
+            let request=w.root.join(format!("{prefix}-round-1.repair-evidence"));
+            let record=fs::read_to_string(&request).unwrap();
+            assert!(record.contains("machine-v1\t0\t"));
+            let path=w.root.join(format!("{prefix}-repair-{}.rs",sha256(fixed.as_bytes())));
+            assert_eq!(fs::read_to_string(&path).unwrap(),fixed);
+            drop(w);
+            let w=Work::open(&root,vec![f.clone()]).unwrap();
+            fs::write(&request,record.replace("machine-v1\t0\t","machine-v1\t9\t")).unwrap();
+            assert!(w.repair_candidate_round(kind,&base,&f,original,&receipt,&mut checker,&model,1,&||false).is_err());
+            assert_eq!((checker.calls,model.0.get()),(1,0));
+            fs::write(&request,&record).unwrap();
+            checker.state=if kind=="whole"{State::Failed}else{State::Compiled};
+            assert_eq!(w.repair_candidate_round(kind,&base,&f,original,&receipt,&mut checker,&model,1,&||false).unwrap(),checker.state);
+            assert_eq!((checker.calls,model.0.get()),(2,0));
+            assert_eq!(w.repair_candidate_round(kind,&base,&f,original,&receipt,&mut checker,&model,2,&||false).unwrap(),checker.state);
+            assert_eq!((checker.calls,model.0.get()),(2,if kind=="whole"{1}else{0}));
+            assert_eq!(fs::read_to_string(&request).unwrap(),record);
+            assert_eq!(fs::read_to_string(&path).unwrap(),fixed);
+        }
     }
     #[test]
     fn local_repair_of_cloud_candidate_is_resumable_and_never_resubmitted(){
