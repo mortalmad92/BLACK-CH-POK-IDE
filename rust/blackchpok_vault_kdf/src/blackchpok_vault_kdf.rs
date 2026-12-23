@@ -186,6 +186,21 @@ pub fn blackchpok_authenticate_revision_candidate(
     })
 }
 
+/// Current revision composition, isolated from the product login.
+#[cfg(windows)]
+pub fn blackchpok_authenticate_current_revision_candidate(
+    role:blackchpok_point_edit::blackchpok_chain_client::BlackchpokRevisionRole,
+    passphrase:&str,
+)->Result<(),blackchpok_point_edit::blackchpok_chain_client::Error>{
+    use blackchpok_point_edit::blackchpok_chain_client::{blackchpok_authenticate_current_revision_envelopes,Error};
+    blackchpok_authenticate_current_revision_envelopes(role,|salt,output|{
+        let key=blackchpok_derive_vault_key(passphrase.as_bytes(),salt)
+            .map_err(|_|Error::ControlUnavailable)?;
+        output.copy_from_slice(key.blackchpok_bytes());
+        Ok(())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
