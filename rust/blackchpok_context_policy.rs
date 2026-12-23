@@ -22,7 +22,7 @@ pub struct TaskFacts {
 }
 
 /// Explicit user mode wins; incomplete work always retains deep context in Auto.
-pub fn select_retention(mode: RetentionMode, facts: TaskFacts) -> Retention {
+pub const fn select_retention(mode: RetentionMode, facts: TaskFacts) -> Retention {
     match mode {
         RetentionMode::Fresh => return Retention::Shallow,
         RetentionMode::Full => return Retention::Deep,
@@ -38,7 +38,7 @@ pub fn select_retention(mode: RetentionMode, facts: TaskFacts) -> Retention {
 }
 
 /// Keep the existing ABI contract, including its invalid-wire sentinel.
-pub fn retention(mode: u32, intent: u32, steps: i32, flags: u32) -> u32 {
+pub const fn retention(mode: u32, intent: u32, steps: i32, flags: u32) -> u32 {
     let mode = match mode {
         0 => RetentionMode::Auto,
         1 => RetentionMode::Fresh,

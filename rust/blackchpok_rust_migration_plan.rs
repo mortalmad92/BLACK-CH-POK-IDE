@@ -432,11 +432,39 @@ impl Plan{
 }
 // Reviewed exact canonical context implementation: optional budget and
 // exact passage projection additions at 57ff35d, with unchanged required
-// retention/budget API. Never derive this pin from the runtime input.
-pub(crate) const BLACKCHPOK_REVIEWED_CONTEXT_SHA256:&str="5fdfbb13d58c1434ebd06a478843f91929c643332efe962c7b728c499c9309e7";
+// retention/budget API; both retention functions are now const so the
+// same implementation can satisfy the isolated normalized oracle.
+// Never derive this pin from the runtime input.
+pub(crate) const BLACKCHPOK_REVIEWED_CONTEXT_SHA256:&str="1f0fdd213b8ada0c098e427932b9f8194369b52d1f31800a5e91a342da9d02a2";
 fn blackchpok_reviewed_context_source(raw:&str)->Option<String>{
     let target=raw.replace("\r\n","\n");
     (crate::native_migration_compiler::sha256(target.as_bytes())==BLACKCHPOK_REVIEWED_CONTEXT_SHA256).then_some(target)
+}
+/// Narrow reviewed-reuse candidate for a real missing native ABI module
+/// failure on the exact pinned context-policy source. This is a new
+/// candidate, not a linked receipt for the failed model bytes. The
+/// existing normalized Rust ABI is re-exported for the oracle; no
+/// new implementation or generated module is fabricated.
+pub(crate) fn blackchpok_reviewed_reuse_candidate(consumer:&Source,draft:&str,
+    meta:&crate::native_migration_compiler::Receipt)->Option<String>{
+    use crate::native_migration_compiler::{Receipt,State};
+    use crate::native_migration_contract::{PATH,BLOB};
+    if consumer.path!=PATH||consumer.blob!=BLOB||meta.state!=State::Failed||
+        !meta.codes.iter().any(|code|code=="E0583")||
+        !draft.lines().any(|line|line.trim()=="mod point_edit;")||
+        Receipt::decode(meta.encode().as_bytes(),draft,&meta.image).is_err(){return None;}
+    let plan=Plan::shared().ok()?;
+    plan.mapped_source(consumer)?;
+    let route=plan.route(consumer);
+    if plan.owner("context.select")!=Some("M11")||route.functions.len()!=1||
+        !route.functions.iter().any(|f|f.source_symbol=="retention"&&f.target_symbol=="select_retention"&&
+            f.capability=="context.select"&&f.module=="M11"&&f.action=="reuse_review"&&
+            f.target_path=="rust/blackchpok_context_policy.rs"){return None;}
+    let target=blackchpok_reviewed_context_source(include_str!("blackchpok_context_policy.rs"))?;
+    let candidate=format!("// BC-REVIEWED-REUSE-1 {} {}\n{target}\npub use self::retention as migration_retention;\n",consumer.blob,BLACKCHPOK_REVIEWED_CONTEXT_SHA256);
+    crate::native_migration_compiler::blackchpok_metadata_payload(&candidate).ok()?;
+    crate::native_migration_contract::probe_source(PATH,BLOB,&candidate)?;
+    Some(candidate)
 }
 /// Bounded SR-09 trial. Only ship the compiled-in, reviewed implementation
 /// to local Guardian. No target path from a draft or workspace is opened.
@@ -624,7 +652,7 @@ mod tests{
         assert!(snapshot.contains(crate::native_migration_contract::BUDGET_BLOB));
         assert!(snapshot.contains("select_retention as blackchpok_select_retention"));
         assert!(snapshot.contains("bounded_output_tokens as blackchpok_bounded_output_tokens"));
-        assert_eq!(snapshot.matches("pub fn select_retention(").count(),1);
+        assert_eq!(snapshot.matches("pub const fn select_retention(").count(),1);
         assert_eq!(snapshot.matches("pub fn bounded_output_tokens(").count(),1);
         assert!(snapshot.ends_with(&format!("{draft}\n}}\n")));
         assert!(!snapshot.contains("estimate_kv as blackchpok_estimate_kv"));
@@ -728,7 +756,7 @@ mod tests{
         let both=interface_snapshot(&src,&format!("{code} use crate::context_policy::Retention;")).unwrap();
         assert!(both.contains(crate::native_migration_contract::BLOB));
         assert!(both.contains(crate::native_migration_contract::BUDGET_BLOB));
-        assert_eq!(both.matches("pub fn select_retention(").count(),1);
+        assert_eq!(both.matches("pub const fn select_retention(").count(),1);
         assert_eq!(linked.matches("pub fn bounded_output_tokens(").count(),1);
         assert!(interface_snapshot(&src,"use crate::context_budget_other::plan;").is_none());
         assert!(interface_snapshot(&src,"use crate::context_policy_extra::Retention;").is_none());

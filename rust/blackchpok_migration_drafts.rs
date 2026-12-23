@@ -837,6 +837,15 @@ impl Store{
             let expected=crate::native_migration_compiler::blackchpok_machine_candidate(&source,&meta,ordinal);
             return Ok(expected.filter(|s|s.as_bytes()==raw.as_slice()).map(|text|(text,false)));
         }
+        let item=self.sources.get(index).ok_or_else(invalid)?;
+        let reuse=format!("BC-REPAIR-REUSE-1\n{identity}{}{}\t{}\n",
+            blackchpok_original_identity(item),raw.len(),crate::native_migration_compiler::sha256(&raw));
+        if proof==reuse.as_bytes(){
+            let original=self.verified_draft(index)?;
+            let meta=self.compile_receipt(index,image)?.ok_or_else(invalid)?;
+            let expected=crate::blackchpok_rust_migration_plan::blackchpok_reviewed_reuse_candidate(item,&original,&meta);
+            return Ok(expected.filter(|s|s.as_bytes()==raw.as_slice()).map(|text|(text,false)));
+        }
         let prefix=format!("BC-REPAIR-GENERATED-1\n{identity}{}\t{}\t",raw.len(),crate::native_migration_compiler::sha256(&raw));
         let Some(tail)=std::str::from_utf8(&proof).ok().and_then(|s|s.strip_prefix(&prefix)).and_then(|s|s.strip_suffix('\n'))else{return Ok(None);};
         let numbers=tail.split('\t').map(str::parse::<u32>).collect::<Result<Vec<_>,_>>();
@@ -872,6 +881,26 @@ impl Store{
             let receipt_digest=crate::native_migration_compiler::sha256(meta.encode().as_bytes());
             format!("BC-REPAIR-MACHINE-2\n{identity}{}\t{digest}\t{seed}\t{receipt_digest}\t{ordinal}\n",text.len())
         };
+        write_new(&proof_path,proof.as_bytes())?;
+        if self.recoverable_repair(index,image,attempt)?.as_deref()!=Some(text.as_str()){return Err(invalid());}
+        Ok(text)
+    }
+    /// Reconstruct a reviewed canonical alternative from the exact
+    /// inventory and failed original. No artificial model token proof.
+    pub(crate) fn blackchpok_save_reviewed_reuse_draft(&self,index:usize,image:&str,attempt:u64)->io::Result<String>{
+        let (intent,draft,evidence)=self.repair_paths(index,image,attempt)?;
+        let identity=self.repair_identity(index,image,attempt)?;
+        let item=self.sources.get(index).ok_or_else(invalid)?;
+        let original=self.verified_draft(index)?;
+        let meta=self.compile_receipt(index,image)?.ok_or_else(invalid)?;
+        let text=crate::blackchpok_rust_migration_plan::blackchpok_reviewed_reuse_candidate(item,&original,&meta).ok_or_else(invalid)?;
+        let proof_path=self.generated_path(index,image,attempt)?;
+        if read(&intent,65536)?.as_deref()!=Some(identity.as_bytes())||
+            plain_file(&draft)?||plain_file(&evidence)?||plain_file(&proof_path)?{return Err(invalid());}
+        write_new(&draft,text.as_bytes())?;
+        if read(&draft,MAX_DRAFT)?.as_deref()!=Some(text.as_bytes()){return Err(invalid());}
+        let proof=format!("BC-REPAIR-REUSE-1\n{identity}{}{}\t{}\n",blackchpok_original_identity(item),
+            text.len(),crate::native_migration_compiler::sha256(text.as_bytes()));
         write_new(&proof_path,proof.as_bytes())?;
         if self.recoverable_repair(index,image,attempt)?.as_deref()!=Some(text.as_str()){return Err(invalid());}
         Ok(text)

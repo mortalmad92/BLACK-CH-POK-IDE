@@ -708,8 +708,24 @@ fn run_mode(store:&Store,schedule:&SourceSchedule,model:&impl Model,compiler:&mu
                     }
                 }
             }
+            // Exact reviewed reuse is only available for a pinned source
+            // and a demonstrated missing-module failure. Preserve normal
+            // compiler-suggestion priority and avoid repeating known failures.
+            let reuse=if machine.is_none()&&crate::native_public_migration::git_blob(code.as_bytes())==s.blob{
+                crate::blackchpok_rust_migration_plan::blackchpok_reviewed_reuse_candidate(s,&draft,&receipt)
+            }else{None};
+            let reuse=if let Some(text)=reuse{
+                if evidence!(store.known_failure(i,&image,&text)).is_none(){Some(text)}else{None}
+            }else{None};
             if !resume{evidence!(store.begin_repair(i,&image,attempt));}
-            if let Some((seed,ordinal))=machine{
+            if let Some(expected)=reuse{
+                let text=evidence!(store.blackchpok_save_reviewed_reuse_draft(i,&image,attempt));
+                if text!=expected{report.held+=1;event(Phase::EvidenceHeld);continue;}
+                println!("MIGRATION_REVIEWED_REUSE\tmodule=M11\taccepted=0");
+                crate::native_migration_contract::emit_static_review(code,&text);
+                event(Phase::MachineRepairDrafted);event(Phase::RepairDrafted);
+                (text,false)
+            }else if let Some((seed,ordinal))=machine{
                 let text=if seed==0{evidence!(store.save_machine_repair_draft(i,&image,attempt,ordinal))}
                     else{evidence!(store.blackchpok_save_seed_machine_repair(i,&image,attempt,seed,ordinal))};
                 crate::native_migration_contract::emit_static_review(&code,&text);
@@ -913,6 +929,78 @@ mod tests{
     fn sources()->Vec<Source>{vec![Source{path:"a.py".into(),blob:"a".repeat(40)}]}
     fn checker()->Checker{Checker{image:format!("sha256:{}","a".repeat(64)),calls:0}}
     fn read(_: &Source)->io::Result<String>{Ok("def f(): return 1".into())}
+    #[test]
+    fn blackchpok_reviewed_context_reuse_uses_real_compiler_and_oracle_after_restart(){
+        use crate::native_migration_contract::{PATH,BLOB};
+        use crate::native_migration_compiler::Location;
+        use crate::native_migration_drafts::Screen;
+        const OLD:&str="mod point_edit;\n// Placeholder implementation\nfn retention() {}";
+        struct NoModel;
+        impl Model for NoModel{
+            fn translate(&self,_:&str)->Result<Completion,ModelError>{panic!("saved original")}
+            fn repair(&self,_:&str,_:&str,_:&Receipt)->Result<Completion,ModelError>{panic!("reviewed reuse must not request inference")}
+        }
+        // Only reconstructed checked-in canonical code and its fixed
+        // oracle are compiled by host rustc in this test. The old
+        // synthetic receipt and returned image are test fixtures.
+        struct RealCheck{image:String,folder:std::path::PathBuf,candidate:String,probe:String,calls:usize}
+        impl Compiler for RealCheck{
+            fn image(&self)->&str{&self.image}
+            fn check(&mut self,text:&str)->Result<Receipt,CompilerError>{
+                assert!(text==self.candidate||text==self.probe);
+                self.calls+=1;
+                let input=self.folder.join(format!("reviewed_{}.rs",self.calls));
+                fs::write(&input,text).unwrap();
+                let output=std::process::Command::new(std::env::var_os("RUSTC").unwrap_or_else(||"rustc".into()))
+                    .args(["--edition=2021","--crate-type=lib","--emit=metadata","-F","unsafe_code","-o"])
+                    .arg(self.folder.join(format!("reviewed_{}.rmeta",self.calls))).arg(&input).output().unwrap();
+                assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stderr));
+                Ok(Receipt{sha256:sha256(text.as_bytes()),image:self.image.clone(),state:State::Compiled,
+                    codes:vec![],locations:vec![],suggestions:vec![]})
+            }
+        }
+        let temp=Temp::new();let rev="c".repeat(40);
+        let src=[Source{path:PATH.into(),blob:BLOB.into()}];
+        let python=include_str!("../blackchpok_ide/context_policy.py").replace("\r\n","\n");
+        assert_eq!(crate::native_public_migration::git_blob(python.as_bytes()),BLOB);
+        let schedule=SourceSchedule::inventory(&src);
+        let image=format!("sha256:{}","a".repeat(64));
+        let root=Receipt{sha256:sha256(OLD.as_bytes()),image:image.clone(),state:State::Failed,
+            codes:vec!["E0583".into()],locations:vec![Location{code:"E0583".into(),line:1,column:1}],suggestions:vec![]};
+        let candidate=crate::blackchpok_rust_migration_plan::blackchpok_reviewed_reuse_candidate(&src[0],OLD,&root).unwrap();
+        assert!(candidate.contains("pub use self::retention as migration_retention;"));
+        assert!(crate::blackchpok_rust_migration_plan::blackchpok_reviewed_reuse_candidate(
+            &Source{blob:"b".repeat(40),..src[0].clone()},OLD,&root).is_none());
+        assert!(crate::blackchpok_rust_migration_plan::blackchpok_reviewed_reuse_candidate(&src[0],"changed",&root).is_none());
+        let probe=crate::native_migration_contract::probe_source(PATH,BLOB,&candidate).unwrap();
+        let mut compiler=RealCheck{image:image.clone(),folder:temp.0.clone(),candidate:candidate.clone(),probe,calls:0};
+        let store=Store::open(&temp.0,&rev,&src).unwrap();
+        store.begin(0).unwrap();store.finish(0,&completion(OLD)).unwrap();
+        store.save_compile_receipt(0,&root).unwrap();
+        let stop=Cell::new(false);
+        let interrupted=run_ready_round_ordered(&store,&schedule,&NoModel,&mut compiler,1,
+            |_|Ok(python.clone()),||stop.get(),|e|if e.phase==Phase::RepairDrafted{stop.set(true)}).unwrap();
+        assert!(interrupted.stopped);assert_eq!(compiler.calls,0);
+        assert_eq!(store.blackchpok_recoverable_repair_with_origin(0,&image,1).unwrap(),Some((candidate.clone(),false)));
+        drop(store);
+        let store=Store::open(&temp.0,&rev,&src).unwrap();
+        let result=run_ready_round_ordered(&store,&schedule,&NoModel,&mut compiler,1,
+            |_|Ok(python.clone()),||false,|_|{}).unwrap();
+        assert_eq!((result.metadata_ready,result.repaired,compiler.calls),(1,1,1));
+        assert_eq!(store.verified_draft(0).unwrap(),OLD);
+        assert_eq!(store.compile_receipt(0,&image).unwrap(),Some(root));
+        assert_eq!(store.compiled_candidate(0,&image).unwrap().unwrap().0,candidate);
+        assert_eq!(store.screen_compiled(0,&mut compiler).unwrap(),Some(Screen::Passed));
+        assert_eq!(crate::native_migration_contract::cases(PATH,BLOB),Some(768));
+        assert_eq!(compiler.calls,2);
+        drop(store);
+        let store=Store::open(&temp.0,&rev,&src).unwrap();
+        let replay=run_ready_round_ordered(&store,&schedule,&NoModel,&mut compiler,2,
+            |_|Ok(python.clone()),||false,|_|{}).unwrap();
+        assert_eq!(replay.metadata_ready,1);
+        assert_eq!(store.screen_compiled(0,&mut compiler).unwrap(),Some(Screen::Passed));
+        assert_eq!(compiler.calls,2);
+    }
     #[test]
     fn stop_marker_and_backoff_are_bounded_and_fail_closed(){
         let p=Temp::new();let marker=p.0.join("STOP-MIGRATION");let fence=p.0.join("native-compiler.inflight");
