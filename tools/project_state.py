@@ -875,7 +875,7 @@ def release_progress(state):
     }
 
 
-def render(state, roadmap):
+def render(state, roadmap, *, detailed=False):
     count = sum(row["acceptance"] == "accepted" for row in state["requirements"])
     complete = state["release_acceptance"]["status"] == "accepted"
     lines = ["# Стан проєкту / Project status", "",
@@ -955,7 +955,9 @@ def render(state, roadmap):
               "| Work item | Стан | Scope | Наступна дія | Блокер |", "|---|---|---|---|---|"]
     for row in state["work_items"]:
         marker = " **active**" if row["id"] == state["active_work_item"] else ""
-        lines.append(f"| {cell(row['id'])}{marker} | {row['status']} | {cell(', '.join(row['scope']))} | {cell(row['next_action'])} | {cell(row['blocker'] or '—')} |")
+        action = row["next_action"] if detailed or marker else "See work_items in project_state.json"
+        blocker = (row["blocker"] or "—") if detailed or marker else ("Recorded; see work_items" if row["blocker"] else "—")
+        lines.append(f"| {cell(row['id'])}{marker} | {row['status']} | {cell(', '.join(row['scope']))} | {cell(action)} | {cell(blocker)} |")
     component = state.get("rolling_component")
     if component is not None:
         lines += ["", "### Rolling main candidate (not accepted)", "",
@@ -965,7 +967,10 @@ def render(state, roadmap):
                   "- Candidate verification and independent functional acceptance required before any main update."]
     lines += ["", "### Часткова / ще не опублікована робота", ""]
     for row in state["partial_work"]:
-        lines.append(f"- `{row['work_item']}` — `{row['state']}`: {', '.join('`'+p+'`' for p in row['paths'])}. {row['note']}")
+        if detailed or row["work_item"] == state["active_work_item"]:
+            lines.append(f"- `{row['work_item']}` — `{row['state']}`: {', '.join('`'+p+'`' for p in row['paths'])}. {row['note']}")
+        else:
+            lines.append(f"- `{row['work_item']}` — `{row['state']}`: {len(row['paths'])} paths; see partial_work in project_state.json.")
     if not state["partial_work"]:
         lines.append("Не записана. Це не замінює перевірку `git status` у поточному checkout.")
     lines += ["", "## 47 вимог — стан і приблизна оцінка", "",
@@ -989,11 +994,14 @@ def render(state, roadmap):
     lines += ["", "Історичні пакети roadmap (не додаються до знаменника вимог): " + ", ".join(f"`{item}`" for item in roadmap.packages) + ".", "",
               "## Докази та їхні межі", "",
               "`skips=null` означає, що точне число тут не зафіксоване; це не нуль. Успішний CI не є повним прийманням вимоги.", "",
-              "| Evidence | Subject SHA | Scope / platforms | Outcome / skips | Запис |", "|---|---|---|---|---|"]
-    for row in state["evidence"]:
-        lines.append(f"| [{row['id']}]({row['url']}) | `{row['subject_sha']}` | {cell(', '.join(row['scope']))}; {cell(', '.join(row['platforms']))} | {row['outcome']}; skips={row['skips'] if row['skips'] is not None else 'unknown'} | {cell(row['summary'])} |")
-        for check in row.get("checks", []):
-            lines.append(f"| ↳ {cell(check['name'])} | | {cell(check['platform'])} | tests={check.get('tests') if check.get('tests') is not None else 'unknown'}; skips={check.get('skips') if check.get('skips') is not None else 'unknown'} | |")
+              f"Повний журнал: {len(state['evidence'])} записів у [project_state.json](project_state.json). "
+              "Детальний звіт без втрат: `python tools/project_state.py --details`.", ""]
+    if detailed:
+        lines += ["| Evidence | Subject SHA | Scope / platforms | Outcome / skips | Запис |", "|---|---|---|---|---|"]
+        for row in state["evidence"]:
+            lines.append(f"| [{row['id']}]({row['url']}) | `{row['subject_sha']}` | {cell(', '.join(row['scope']))}; {cell(', '.join(row['platforms']))} | {row['outcome']}; skips={row['skips'] if row['skips'] is not None else 'unknown'} | {cell(row['summary'])} |")
+            for check in row.get("checks", []):
+                lines.append(f"| ↳ {cell(check['name'])} | | {cell(check['platform'])} | tests={check.get('tests') if check.get('tests') is not None else 'unknown'}; skips={check.get('skips') if check.get('skips') is not None else 'unknown'} | |")
     claim = state["coordination"]["claim"]
     lines += ["", "## Спільна робота та захист від застарілого запису", "",
               "Claim: `docs/project_state.json#/coordination/claim`. Claim є advisory, не lock і не дозвіл на force push.",
@@ -1054,6 +1062,7 @@ def main(argv=None):
     actions = parser.add_mutually_exclusive_group(required=True)
     actions.add_argument("--check", action="store_true")
     actions.add_argument("--render", action="store_true")
+    actions.add_argument("--details", action="store_true", help="Print the complete historical dashboard without writing files")
     actions.add_argument("--resume", action="store_true")
     actions.add_argument("--check-public-release", action="store_true")
     actions.add_argument("--check-component", action="store_true")
@@ -1067,6 +1076,11 @@ def main(argv=None):
         if args.progress:
             state, _roadmap = check()
             print(json.dumps(release_progress(state), ensure_ascii=True, sort_keys=True))
+        elif args.details:
+            state, roadmap = check()
+            if hasattr(sys.stdout, "reconfigure"):
+                sys.stdout.reconfigure(encoding="utf-8")
+            print(render(state, roadmap, detailed=True), end="")
         elif args.check_component_ci:
             state, _roadmap = check()
             print(json.dumps(check_live_component_ci(ROOT, state.get("rolling_component"),

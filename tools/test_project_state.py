@@ -100,6 +100,11 @@ class ProjectStateTests(unittest.TestCase):
         original = deepcopy(state)
         state_tool.validate(state, self.roadmap)
         rendered = state_tool.render(state, self.roadmap)
+        detailed = state_tool.render(state, self.roadmap, detailed=True)
+        self.assertIn("| Evidence | Subject SHA |", detailed)
+        self.assertNotIn("| Evidence | Subject SHA |", rendered)
+        self.assertIn("--details", rendered)
+        self.assertIn(state["work_items"][0]["next_action"], detailed)
         self.assertIn("0/47 (0.0%)", rendered)
         self.assertIn("не означає нуль реалізації", rendered)
         for identifier in state_tool.REQUIREMENTS:
