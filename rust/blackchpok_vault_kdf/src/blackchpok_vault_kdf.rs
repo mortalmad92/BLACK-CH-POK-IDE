@@ -169,9 +169,51 @@ pub fn blackchpok_verify_password_pin(
     Ok(bool::from(derived.blackchpok_bytes().as_slice().ct_eq(expected.blackchpok_bytes().as_slice())))
 }
 
+/// Windows-only candidate composition: derive each envelope key using its
+/// own salt, authenticate the pinned manifest and ciphertext via existing CNG.
+/// This deliberately cannot issue login or OWNER rights.
+#[cfg(windows)]
+pub fn blackchpok_authenticate_revision_candidate(
+    pin:&blackchpok_point_edit::blackchpok_chain_client::BlackchpokRevisionPin,
+    manifest:&[u8],cipher:&[u8],passphrase:&str,
+)->Result<(),blackchpok_point_edit::blackchpok_chain_client::Error>{
+    use blackchpok_point_edit::blackchpok_chain_client::{blackchpok_authenticate_revision_envelopes,Error};
+    blackchpok_authenticate_revision_envelopes(pin,manifest,cipher,|salt,output|{
+        let key=blackchpok_derive_vault_key(passphrase.as_bytes(),salt)
+            .map_err(|_|Error::ControlUnavailable)?;
+        output.copy_from_slice(key.blackchpok_bytes());
+        Ok(())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    fn blackchpok_check_composed_revision_fixtures(){
+        use blackchpok_point_edit::blackchpok_chain_client::{BlackchpokRevisionPin,BlackchpokRevisionRole as Role};
+        // Python Argon2id/AESGCM synthetic wrappers, NOT usable wallet/OWNER keys.
+        const MEMBER_KEY:&[u8]=b"eyJ2IjogMiwgInNhbHQiOiAiQUFFQ0F3UUZCZ2NJQ1FvTERBME9Edz09IiwgIm5vbmNlIjogIklDRWlJeVFsSmljb0tTb3IiLCAiY2lwaGVyIjogInhEb1loS1pVakMvZkRMMEF2dUVPbWg3WGhGZjFrM0tVQXJQYUh2SEF4ZTNubEliZ3BjVmFwcTRVbEltMk5GK0haUWtiamFpcWZLL0V1eXRwdkxmOFFkdVo5ZVJEMDlSbVpnSWdqbFBacTVscGNQbk5HRStJRDQ0c2ZXR1MzMWthaTRyOGt3PT0ifQ==";
+        const MEMBER_MANIFEST:&[u8]=b"eyJ2IjogMiwgInNhbHQiOiAiRUJFU0V4UVZGaGNZR1JvYkhCMGVIdz09IiwgIm5vbmNlIjogIk1ERXlNelExTmpjNE9UbzciLCAiY2lwaGVyIjogIjZuTkRnR2FvK09xR0N3dUVweXFiSWNEUWNXcG5YbDIvMWxQVXd4aFNldFVEd0dUY2lFVldVek16alBrWEJ2NjFqN1gzbUs3VW53eWppYWxNU0pXbll5QWdIQ05kUk9VRjVheWpvUmtlb2JldStvZTBnWlJZK2ZnclJRSEtRYlMzbWJMbTFXdytETVk3N1kxY1k5Y1Q4MWpBbVFJdUJxcm41b0lXN0RmSHVMSzVYQ1dCMk0ydzVidzZtZ1gvdEJ4TVg0TkVlekdCMUZieHN5ZnZ3Und2TkhzelFSYzRyeWhza3NtbVRQc3BFMG80bmxPcXBTZjZ5QytsUjk0PSJ9";
+        const OWNER_KEY:&[u8]=b"eyJ2IjogMiwgInNhbHQiOiAiUUVGQ1EwUkZSa2RJU1VwTFRFMU9Udz09IiwgIm5vbmNlIjogIllHRmlZMlJsWm1kb2FXcHIiLCAiY2lwaGVyIjogIjc3RU9TL0lOMGkwZG9wMERXSkpRSDVXc3RrQnZRcTNwWXRTVUNMZUhXeEtQdmNwdXlJZy9mZVdPcU5XRXROSWhYOGh2QlRsYmtGWDlObi9tWkVvTGV0RmxRQTM0cC95Q1U0d3ozWEVKWXZVMVliQUhxNUNyRGgzbnQwWmZDY21LNXJhaSJ9";
+        const OWNER_MANIFEST:&[u8]=b"eyJ2IjogMiwgInNhbHQiOiAiVUZGU1UxUlZWbGRZV1ZwYlhGMWVYdz09IiwgIm5vbmNlIjogImNIRnljM1IxZG5kNGVYcDciLCAiY2lwaGVyIjogImNlbkJ1N1Q1VWhibmVzT21VWGNrWmRRN3hjV3FVVnRzdGJEN01NeVBVVEFwU3JGREdmQnNxV2hObDRWZDYxeVB3djBkMjJmd3JHNjhSWFBTSWJFRDFyS1hvRCt0S0F0VlltZTNwcjlOS3E0TDRwRktpMTFLUWZvWEVMSDlYZWdSLzVmTWg4NG1PQ0UwNFAyeUdaMDZFcHd3a3F0TW4xNEwyNHo1MWp4elVOZktXNndkOHl1cElqaWRwQ21aQnM1VG8zdXhjaTh2U3NITXNlb2RxOUFKdDFieHZIaXFteUxoaVNndTVFMGIrODRFOUo5RXdzUUVSdW1kb0VWR0JkS3E5Rk05alNKclM4Y0ZSaU5YaEJMcldvSTRya0d3VVNzQXRZYTJucERRdmVVNjgzeWthR3hiZjc0SDR6T2VXRUs1Q1JnK0lmamFsWFVjWjlLKzNndUo2Q3JadC9tQngzZlhyak5lNzlpS2VYST0ifQ==";
+        let member=BlackchpokRevisionPin::blackchpok_new(Role::Member,&"a".repeat(32),
+            "69fb810f2be0eccece6e9a8fe58f3d0e54d2f019fcc4465f72f8b3e6d9078723",None).unwrap();
+        let owner=BlackchpokRevisionPin::blackchpok_new(Role::Owner,&"b".repeat(32),
+            "5c9b9691cca7e6cc79613f309e9da30cb1f7f1d0ea2b84b7bca5a56ec6989b44",
+            Some("36f8957db6ff34de4c34d85290bc77caadb2df8f84acfee4ae06d9670e5bed57")).unwrap();
+        let phrase="blackchpok synthetic test phrase";
+        let owner_phrase="blackchpok synthetic owner phrase";
+        assert_eq!(blackchpok_authenticate_revision_candidate(&member,MEMBER_MANIFEST,MEMBER_KEY,phrase),Ok(()));
+        assert_eq!(blackchpok_authenticate_revision_candidate(&owner,OWNER_MANIFEST,OWNER_KEY,owner_phrase),Ok(()));
+        assert!(blackchpok_authenticate_revision_candidate(&member,MEMBER_MANIFEST,MEMBER_KEY,"wrong synthetic phrase").is_err());
+        assert!(blackchpok_authenticate_revision_candidate(&owner,OWNER_MANIFEST,OWNER_KEY,phrase).is_err());
+        assert!(blackchpok_authenticate_revision_candidate(&member,MEMBER_MANIFEST,OWNER_KEY,phrase).is_err());
+        assert!(blackchpok_authenticate_revision_candidate(&owner,OWNER_MANIFEST,MEMBER_KEY,owner_phrase).is_err());
+        let mut corrupt=MEMBER_MANIFEST.to_vec();corrupt[0]^=1;
+        assert!(blackchpok_authenticate_revision_candidate(&member,&corrupt,MEMBER_KEY,phrase).is_err());
+    }
 
     fn blackchpok_fixture_hex(input: &str) -> [u8; 32] {
         assert_eq!(input.len(), 64);
@@ -218,6 +260,8 @@ mod tests {
         }
         assert!(matches!(blackchpok_password_pin_input(&"\0".repeat(3000), "1234"),
             Err(BlackchpokKdfError::InvalidInput)));
+        #[cfg(windows)]
+        blackchpok_check_composed_revision_fixtures();
         let _busy = BLACKCHPOK_DERIVATION_SLOT.lock().unwrap();
         assert!(matches!(blackchpok_derive_vault_key(b"synthetic", &salt), Err(BlackchpokKdfError::Busy)));
     }

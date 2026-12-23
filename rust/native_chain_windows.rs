@@ -135,6 +135,24 @@ impl Drop for BlackchpokAesKey{
 }
 // Plaintext remains in memory, never printable. Best-effort wipe on all exits.
 pub(super) struct BlackchpokVaultPlaintext(Vec<u8>);
+impl BlackchpokVaultPlaintext{
+    pub(super) fn blackchpok_bytes(&self)->&[u8]{&self.0}
+}
+struct BlackchpokDerivedBuffer([u8;32]);
+impl Drop for BlackchpokDerivedBuffer{
+    fn drop(&mut self){
+        for byte in &mut self.0{unsafe{ptr::write_volatile(byte,0);}}
+        std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+    }
+}
+pub(super) fn blackchpok_open_v2_with_derivation(
+    envelope:&super::BlackchpokVaultEnvelope,
+    derive:&mut impl FnMut(&[u8;16],&mut [u8;32])->Result<(),Error>,
+)->Result<BlackchpokVaultPlaintext,Error>{
+    let mut key=BlackchpokDerivedBuffer([0;32]);
+    derive(&envelope.salt,&mut key.0)?;
+    blackchpok_open_v2_with_derived_key(&key.0,envelope)
+}
 impl Drop for BlackchpokVaultPlaintext{
     fn drop(&mut self){
         for byte in &mut self.0{unsafe{ptr::write_volatile(byte,0);}}

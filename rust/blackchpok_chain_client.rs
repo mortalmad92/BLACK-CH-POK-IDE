@@ -307,6 +307,57 @@ impl BlackchpokRevisionPin{
         Some(Self{revision:revision.into(),manifest:manifest.into(),cipher:cipher.map(str::to_owned),role})
     }
 }
+// Authenticate the existing role-specific manifest, not the identity of
+// the person who supplied the pin. OWNER's public key is the canonical
+// Python network identity, not an input selected by the UI.
+#[cfg(any(windows,test))]
+fn blackchpok_manifest_binds_cipher(pin:&BlackchpokRevisionPin,raw:&[u8],cipher_digest:&str)->bool{
+    if !blackchpok_is_hex(cipher_digest,64)||
+        pin.cipher.as_ref().is_some_and(|expected|expected!=cipher_digest){return false;}
+    let Ok(Json::Object(fields))=decode_json(raw) else{return false};
+    if fields.get("revision").and_then(Json::text)!=Some(pin.revision.as_str()){return false;}
+    match pin.role{
+        BlackchpokRevisionRole::Member=>{
+            fields.len()==3&&fields.get("format").and_then(Json::text)==Some("blackchpok-revision-v1")&&
+                matches!(fields.get("keys"),Some(Json::Object(keys)) if keys.len()==1&&
+                    keys.get("wallet").and_then(Json::text)==Some(cipher_digest))
+        },
+        BlackchpokRevisionRole::Owner=>{
+            fields.len()==4&&fields.get("format").and_then(Json::text)==Some("blackchpok-owner-revision-v1")&&
+                fields.get("owner_public").and_then(Json::text)==Some("7eb67c2b757f40cf1a918a135a776b8e8a166868607d06ab803154c30a788146")&&
+                fields.get("key_sha256").and_then(Json::text)==Some(cipher_digest)
+        },
+    }
+}
+
+/// Candidate-only composition boundary. The caller supplies an independent
+/// revision pin, ciphertext snapshots and the exact fixed-cost KDF.
+/// Success authenticates two envelopes and their manifest binding ONLY.
+/// It does not validate the embedded key identity, local/cloud file pair,
+/// ledger anchor, native checkpoint freshness, PIN, TOTP or any session.
+/// No decrypted key bytes are returned or passed to a callback.
+#[cfg(windows)]
+pub fn blackchpok_authenticate_revision_envelopes(
+    pin:&BlackchpokRevisionPin,manifest:&[u8],cipher:&[u8],
+    mut derive:impl FnMut(&[u8;16],&mut [u8;32])->Result<(),Error>,
+)->Result<(),Error>{
+    use crate::blackchpok_verification_compiler::blackchpok_sha256;
+    if manifest.len()>BLACKCHPOK_ENVELOPE_LIMIT||cipher.len()>BLACKCHPOK_ENVELOPE_LIMIT||
+        blackchpok_sha256(manifest)!=pin.manifest{return Err(Error::InvalidResponse);}
+    let digest=blackchpok_sha256(cipher);
+    if pin.cipher.as_ref().is_some_and(|expected|expected!=&digest){return Err(Error::InvalidResponse);}
+    let manifest_envelope=blackchpok_parse_vault_envelope(manifest).ok_or(Error::InvalidResponse)?;
+    let key_envelope=blackchpok_parse_vault_envelope(cipher).ok_or(Error::InvalidResponse)?;
+    {
+        let plain=windows::blackchpok_open_v2_with_derivation(&manifest_envelope,&mut derive)?;
+        if !blackchpok_manifest_binds_cipher(pin,plain.blackchpok_bytes(),&digest){return Err(Error::InvalidResponse);}
+    }
+    // Do not parse the embedded private key with the general JSON decoder:
+    // its strings are not yet secret-aware. Authenticate the tag and wipe.
+    let _plain=windows::blackchpok_open_v2_with_derivation(&key_envelope,&mut derive)?;
+    Ok(())
+}
+
 fn blackchpok_check_replica_pair(local:&Path,cloud:&Path,relative:&Path,expected:Option<&str>,strict_v2:bool)->std::io::Result<BlackchpokReplicaCheck>{
     use crate::native_durable::blackchpok_read_verified_file;
     use crate::blackchpok_verification_compiler::blackchpok_sha256;
@@ -746,6 +797,25 @@ mod tests{
         let mut seen=Vec::new();
         assert_eq!(blackchpok_match_totp("000000",0,|step|{seen.push(step);Ok([0u8;20])}),Ok(true));
         assert_eq!(seen,vec![0,1,2,3,4]);
+    }
+    #[test]
+    fn blackchpok_manifest_binding_rejects_cross_role_and_unpinned_cipher(){
+        let revision="a".repeat(32);
+        let digest="b".repeat(64);
+        let manifest_pin="c".repeat(64);
+        let member=BlackchpokRevisionPin::blackchpok_new(BlackchpokRevisionRole::Member,&revision,&manifest_pin,None).unwrap();
+        let owner=BlackchpokRevisionPin::blackchpok_new(BlackchpokRevisionRole::Owner,&revision,&manifest_pin,Some(&digest)).unwrap();
+        let raw=format!(r#"{{"format":"blackchpok-revision-v1","revision":"{revision}","keys":{{"wallet":"{digest}"}}}}"#);
+        assert!(blackchpok_manifest_binds_cipher(&member,raw.as_bytes(),&digest));
+        assert!(!blackchpok_manifest_binds_cipher(&owner,raw.as_bytes(),&digest));
+        assert!(!blackchpok_manifest_binds_cipher(&member,raw.as_bytes(),&"d".repeat(64)));
+        let mixed=raw.replace(&format!("\"wallet\":\"{digest}\""),&format!("\"wallet\":\"{digest}\",\"owner\":\"{digest}\""));
+        assert!(!blackchpok_manifest_binds_cipher(&member,mixed.as_bytes(),&digest));
+        assert!(!blackchpok_manifest_binds_cipher(&member,raw.replace(&revision,&"d".repeat(32)).as_bytes(),&digest));
+        let raw=format!(r#"{{"format":"blackchpok-owner-revision-v1","revision":"{revision}","owner_public":"7eb67c2b757f40cf1a918a135a776b8e8a166868607d06ab803154c30a788146","key_sha256":"{digest}"}}"#);
+        assert!(blackchpok_manifest_binds_cipher(&owner,raw.as_bytes(),&digest));
+        assert!(!blackchpok_manifest_binds_cipher(&member,raw.as_bytes(),&digest));
+        assert!(!blackchpok_manifest_binds_cipher(&owner,raw.replace("7eb67c2b","00000000").as_bytes(),&digest));
     }
     #[test]
     fn blackchpok_v2_envelope_rejects_malformed_and_downgraded_input(){

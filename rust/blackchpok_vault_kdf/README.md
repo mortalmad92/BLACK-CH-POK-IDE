@@ -39,3 +39,5 @@ Integration gates: verify serialization, encrypted manifest and existing
 identity, cross-provider AES-GCM negative vectors, measure resource/latency,
 Guardian, role, CI, Windows physical acceptance, rollback and dependency
 admission. No actual wallet or production use yet.
+
+Windows composition now uses the existing root CNG implementation through a one-way candidate dependency. It verifies the encrypted manifest's role, revision and ciphertext digest (OWNER also requires the fixed public identity and independent cipher pin), authenticates both GCM tags using separate salts, and wipes derived keys and plaintext buffers. The synthetic key wrappers intentionally do not contain usable identities. Success proves envelope authentication only, not key identity, replica consistency, native checkpoint freshness, ledger audit, login, PIN/TOTP, or rights. The root still has no registry dependencies; no product crate links this candidate.
