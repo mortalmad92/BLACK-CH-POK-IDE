@@ -20,3 +20,9 @@
 - Implemented local immutable journal + pending wire bundle save/restore and exact fresh readback after restart in shared Rust public feed, reusing canonical durable helpers. No Python, dependency or site source changes. One new filesystem test, not executed. Prior 527f748 agent/source policy CI passed; compiler/provider queued, no local Rust toolchain.
 - Blockers: independent monotonic pin/enrollment, exclusive ownership, retention/crash recovery, expired-request reconciliation, signer and HTTPS, native/physical and exact CI/Guardian gates. No real history, key/credential changes, deployment or payment activation. OI-007 optional Web-node remains a design candidate.
 - Next: inspect actual CI; connect independently scoped publisher pin and key custody, then authenticated expired-state reconciliation and HTTPS. No ordinary owner-PC update until pre-PC gates pass.
+
+## 2026-12-24 — native migration dependency diagnostics
+
+- Base: `f39650c1390493a5d7c284a08aa3621ed38d4763` (STABLE). Preserve verified linked codes without invented spans; hold nonactionable dependency-side failures before any repair intent. Shared local Rust pipeline and existing exact pinned interface resolver only. No Python or privacy-policy edits.
+- Verification: incremental REVIEW audit found no new unique Rust or receipt content. Two regression additions (one extended test, one new fixture); static review only, Rust toolchain unavailable, CI and real Guardian pending. No acceptance credit.
+- Next: verify exact candidate CI, review dependency-only held cases and extend genuine module ownership mappings; do not restart the running owner overnight build. Existing migration-specific detail and append-only evidence: [NATIVE_MIGRATION_OVERNIGHT.md](NATIVE_MIGRATION_OVERNIGHT.md), [reference evidence](BLACKCHPOK_REFERENCE_EVIDENCE.jsonl).

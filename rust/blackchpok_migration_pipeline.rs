@@ -119,7 +119,13 @@ fn interface_review(store:&Store,index:usize,compiler:&mut impl Compiler,draft:&
         State::Compiled=>{event(Phase::InterfaceReview);Ok(true)}
         State::Failed=>{
             *diagnostics=crate::native_module_migration::interface_diagnostics(&store.sources()[index],draft,meta,&linked);
-            event(Phase::InterfaceFailed);Ok(false)
+            event(Phase::InterfaceFailed);
+            // If all reported positions belong to the linked dependency,
+            // wrapper, or an invalid candidate coordinate, do not ask the
+            // model to rewrite a valid import using standalone diagnostics.
+            // Keep the exact evidence held for interface review instead.
+            if diagnostics.is_none(){return Err(CompilerError::CandidateIncomplete);}
+            Ok(false)
         }
         State::Blocked=>Err(CompilerError::Policy),
     }
@@ -1125,6 +1131,56 @@ mod tests{
         assert!(guardian.seen.contains(&sha256(ALT.as_bytes())));
         assert_eq!(store.verified_draft(0).unwrap(),OLD);
         assert_eq!(store.compile_receipt(0,&guardian.image).unwrap().unwrap().state,State::Failed);
+    }
+    #[test]
+    fn blackchpok_dependency_side_failure_holds_only_affected_candidate(){
+        use crate::native_migration_compiler::Location;
+        const DRAFT:&str="use crate::context_budget;\nfn f(){let _=context_budget::bounded_output_tokens(1,2,3,None);}";
+        const HEALTHY:&str="fn healthy() {}";
+        struct NoModel;
+        impl Model for NoModel{
+            fn translate(&self,_:&str)->Result<Completion,ModelError>{panic!("saved original")}
+            fn repair(&self,_:&str,_:&str,_:&Receipt)->Result<Completion,ModelError>{panic!("dependency-side failure must not trigger candidate rewrite")}
+        }
+        struct Guardian{image:String,calls:usize}
+        impl Compiler for Guardian{
+            fn image(&self)->&str{&self.image}
+            fn check(&mut self,code:&str)->Result<Receipt,CompilerError>{
+                self.calls+=1;
+                assert!(code.starts_with("// SR09 ")&&code.ends_with(&format!("{DRAFT}\n}}\n")));
+                Ok(Receipt{sha256:sha256(code.as_bytes()),image:self.image.clone(),
+                    state:State::Failed,codes:vec!["E0425".into()],
+                    locations:vec![Location{code:"E0425".into(),line:2,column:1}],suggestions:vec![]})
+            }
+        }
+        let tmp=Temp::new();let rev="c".repeat(40);
+        let src=[
+            Source{path:"blackchpok_ide/agent.py".into(),blob:"e15bd5e1740aa76d4fb0380f5523af20367ed7ab".into()},
+            Source{path:"blackchpok_ide/healthy.py".into(),blob:"b".repeat(40)}
+        ];
+        let schedule=SourceSchedule::inventory(&src);
+        let mut guardian=Guardian{image:format!("sha256:{}","a".repeat(64)),calls:0};
+        let root=Receipt{sha256:sha256(DRAFT.as_bytes()),image:guardian.image.clone(),state:State::Failed,
+            codes:vec!["E0432".into()],locations:vec![],suggestions:vec![]};
+        let store=Store::open(&tmp.0,&rev,&src).unwrap();
+        for (index,draft,meta) in [(0,DRAFT,root.clone()),(1,HEALTHY,Receipt{
+            sha256:sha256(HEALTHY.as_bytes()),image:guardian.image.clone(),state:State::Compiled,
+            codes:vec![],locations:vec![],suggestions:vec![]})]{
+            store.begin(index).unwrap();store.finish(index,&completion(draft)).unwrap();
+            store.save_compile_receipt(index,&meta).unwrap();
+        }
+        drop(store);
+        for round in 1..=2{
+            let store=Store::open(&tmp.0,&rev,&src).unwrap();
+            let mut events=vec![];
+            let report=run_ready_round_ordered(&store,&schedule,&NoModel,&mut guardian,round,read,||false,|e|events.push(e.phase)).unwrap();
+            assert_eq!((report.held,report.metadata_ready,report.repaired),(1,1,0));
+            assert!(events.contains(&Phase::InterfaceFailed)&&events.contains(&Phase::EvidenceHeld));
+            assert_eq!(guardian.calls,1);
+            assert_eq!(store.repair_status(0,&guardian.image,round).unwrap(),Status::Pending);
+            assert_eq!(store.verified_draft(0).unwrap(),DRAFT);
+            assert_eq!(store.compile_receipt(0,&guardian.image).unwrap(),Some(root.clone()));
+        }
     }
     #[test]
     fn linked_failure_reaches_local_repair_without_replacing_original_receipt(){

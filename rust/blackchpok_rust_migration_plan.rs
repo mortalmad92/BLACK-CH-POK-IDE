@@ -531,6 +531,16 @@ pub(crate) fn blackchpok_interface_diagnostics(consumer:&Source,draft:&str,
     let snapshot=interface_snapshot(consumer,draft)?;
     if linked.image!=meta.image{return None;}
     let verified=Receipt::decode(linked.encode().as_bytes(),&snapshot,&meta.image).ok()?;
+    // A verified linked failure may contain typed codes but no primary
+    // spans. Retain those codes as a whole-candidate advisory view rather
+    // than falling back to the obsolete standalone missing-module error.
+    // No location or machine suggestion is invented.
+    if verified.locations.is_empty(){
+        if verified.codes.is_empty(){return None;}
+        return Some(InterfaceDiagnostics{view:Receipt{
+            codes:verified.codes,locations:vec![],suggestions:vec![],..meta.clone()
+        }});
+    }
     // The snapshot builder appends the exact unchanged draft as its final
     // sibling module. Project only positions inside that byte range.
     let suffix=format!("{draft}\n}}\n");
@@ -685,6 +695,14 @@ mod tests{
         assert!(view.suggestions.is_empty());
         assert_eq!(meta.codes,vec!["E0433"]);
         assert!(interface_diagnostics(&src,&format!("{draft} "),&meta,&linked).is_none());
+        let mut unlocated=linked.clone();unlocated.locations.clear();
+        let code_only=interface_diagnostics(&src,draft,&meta,&unlocated).unwrap();
+        let code_only=code_only.view(&meta).unwrap();
+        assert_eq!(code_only.codes,linked.codes);
+        assert!(code_only.locations.is_empty()&&code_only.suggestions.is_empty());
+        assert!(crate::native_migration_point::line_repair("def f(): return 1",draft,code_only).is_none());
+        unlocated.codes.clear();
+        assert!(interface_diagnostics(&src,draft,&meta,&unlocated).is_none());
         let mut wrong=linked.clone();wrong.image=format!("sha256:{}","b".repeat(64));
         assert!(interface_diagnostics(&src,draft,&meta,&wrong).is_none());
         wrong=linked.clone();wrong.locations.retain(|loc|loc.code=="E0425");
