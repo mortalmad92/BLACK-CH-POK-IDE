@@ -96,9 +96,14 @@ def status(local: Path, address: str) -> dict:
             "MISMATCH" if receipt else "MISSING")
         matches = pin is not None and manifest["archive_sha256"] == pin["archive_sha256"]
         audit_code = audit["code"]
+        ledger_status = "PRESENT_REVIEWED"
+    except FileNotFoundError:
+        review, matches, audit_code = "LEDGER_UNAVAILABLE_OR_INVALID", False, "LEDGER_UNAVAILABLE_OR_INVALID"
+        ledger_status = "MISSING_RECOVERY_REQUIRED"
     except (OSError, ValueError, OverflowError, RecursionError):
         review, matches, audit_code = "LEDGER_UNAVAILABLE_OR_INVALID", False, "LEDGER_UNAVAILABLE_OR_INVALID"
-    return {"status": "REVIEW_ONLY", "receipt_status": review,
+        ledger_status = "UNAVAILABLE_OR_INVALID"
+    return {"status": "REVIEW_ONLY", "receipt_status": review, "ledger_status": ledger_status,
             "backup_selected": pin is not None,
             "selected_archive_matches_live": matches,
             "rotation_selected": pin is not None and pin["rotation"] is not None,

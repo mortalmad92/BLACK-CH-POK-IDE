@@ -440,6 +440,26 @@ class LedgerAuditTests(unittest.TestCase):
         self.assertEqual(self.path.read_bytes(), raw)
         self.assertEqual(list(self.path.parent.iterdir()), [self.path])
 
+    def test_archive_review_uses_verified_reader_and_refuses_changed_input(self):
+        from blackchpok_ide import ledger_disk
+        chain = self._review_chain([self.genesis])
+        raw = self.path.read_bytes()
+        with patch.object(ledger_disk, "read_bytes", wraps=ledger_disk.read_bytes) as reader:
+            self.assertEqual(migration.review_file(self.path)["status"], "REVIEW_REQUIRED")
+            self.assertEqual(migration._live_archive(chain), raw)
+            self.assertEqual(reader.call_count, 2)
+        with patch.object(ledger_disk, "read_bytes",
+                          side_effect=PermissionError("synthetic changed archive")):
+            report = migration.review_file(self.path)
+            self.assertEqual(report["code"], "ARCHIVE_UNAVAILABLE")
+            self.assertFalse(report["activation_authorized"])
+            self.assertNotIn("synthetic changed archive", json.dumps(report))
+            with self.assertRaises(PermissionError):
+                migration.prepare_live_review(chain)
+        chain._sign_authorized_owner_operation.assert_not_called()
+        chain._save_chain.assert_not_called()
+        self.assertEqual(self.path.read_bytes(), raw)
+
     def test_archive_attestation_is_exact_and_canonical(self):
         self.write([self.genesis])
         raw = self.path.read_bytes()
@@ -1846,6 +1866,27 @@ class LedgerAuditTests(unittest.TestCase):
                 init.assert_not_called()
                 self.assertFalse((local / "chpok_ledger.json").exists())
             self.assertEqual(self.path.read_bytes(), raw)
+
+    def test_offline_status_distinguishes_missing_ledger_from_unreadable_ledger(self):
+        from blackchpok_ide import migration_recovery as cli, device_key_store as device
+        from blackchpok_ide import migration_checkpoint as checkpoint, ledger_disk
+        pin = {"archive_sha256": "a"*64, "rotation": None}
+        with patch.object(device, "load_review_receipt", return_value=None), patch.object(
+                checkpoint, "load", return_value=pin), patch.object(
+                ledger_disk, "read_bytes", side_effect=FileNotFoundError):
+            result = cli.status(self.path.parent, self.address)
+            self.assertEqual(result["ledger_status"], "MISSING_RECOVERY_REQUIRED")
+            self.assertTrue(result["backup_selected"])
+            self.assertFalse(result["selected_archive_matches_live"])
+            self.assertFalse(result["activation_authorized"])
+        with patch.object(device, "load_review_receipt", return_value=None), patch.object(
+                checkpoint, "load", return_value=pin), patch.object(
+                ledger_disk, "read_bytes", side_effect=PermissionError("synthetic denied")):
+            result = cli.status(self.path.parent, self.address)
+            self.assertEqual(result["ledger_status"], "UNAVAILABLE_OR_INVALID")
+            self.assertFalse(result["activation_authorized"])
+            self.assertNotIn("synthetic denied", json.dumps(result))
+        self.assertFalse(self.path.exists())
 
     def test_migration_recovery_requires_explicit_consent_before_access(self):
         from blackchpok_ide import migration_recovery as cli

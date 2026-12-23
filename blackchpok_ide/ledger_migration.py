@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 
 from . import ledger_audit as audit
+from . import ledger_disk
 from . import swarm_mesh as mesh
 
 DOMAIN = "BLACKCHPOK:LEGACY-ARCHIVE-ATTESTATION:v1"
@@ -300,14 +301,24 @@ def verify_state_proposal_attestation(raw: bytes, proposal: dict, signature: str
 
 
 
+def _read_archive(path: Path) -> bytes:
+    """Use the canonical bounded, identity-checked ledger reader for reviews."""
+    path = Path(path)
+    if path.name != "chpok_ledger.json":
+        raise PermissionError("Invalid archive path.")
+    try:
+        return ledger_disk.read_bytes(path)
+    except ValueError:
+        raise ValueError("ARCHIVE_SIZE_INVALID") from None
+
+
 def _live_archive(chain) -> bytes:
-    path = Path(chain.chain_path)
-    if path.name != "chpok_ledger.json" or path.is_symlink() or not path.is_file():
-        raise PermissionError("Live ledger unavailable.")
-    with path.open("rb") as stream:
-        raw = stream.read(audit.MAX_LEDGER_BYTES + 1)
+    try:
+        raw = _read_archive(chain.chain_path)
+    except OSError:
+        raise PermissionError("Live ledger unavailable or changed.") from None
     prepare_archive(raw)
-    if [mesh.ChpokBlock(**row) for row in json.loads(raw)] != chain.blocks:
+    if [mesh.ChpokBlock(**row) for row in ledger_disk.decode_rows(raw)] != chain.blocks:
         raise PermissionError("Live ledger differs from disk.")
     return raw
 
@@ -576,10 +587,7 @@ def review_file(path: Path, *, state_review: bool = False, proposal_review: bool
               "activation_authorized": False, "attestation_created": False}
     path = Path(path)
     try:
-        if path.name != "chpok_ledger.json" or path.is_symlink() or not path.is_file():
-            raise OSError("Invalid archive path")
-        with path.open("rb") as stream:
-            raw = stream.read(audit.MAX_LEDGER_BYTES + 1)
+        raw = _read_archive(path)
         manifest, report = prepare_archive(raw)
         state = review_historical_state(raw) if state_review or proposal_review else None
         proposal = prepare_state_proposal(raw) if proposal_review else None
