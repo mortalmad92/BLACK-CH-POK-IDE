@@ -1558,6 +1558,47 @@ def context_delta(value, known_digest):
     return result
 
 
+def context_metrics(root, state, roadmap, identifier):
+    """Measure actual serialized context bytes, not estimated model tokens.
+
+    Compare different scopes explicitly. The repeated retrieval comparison
+    includes the full JSON envelope and one logical LF per response.
+    No persistent cache, telemetry transmission or acceptance is created.
+    """
+    value = select_work_context(state, roadmap, identifier)
+    initial = context_delta(value, "initial")
+    hit = context_delta(value, initial["context_sha256"])
+
+    def output_bytes(item):
+        return len(context_json(item).encode("utf-8")) + 1
+
+    plain_bytes = output_bytes(value)
+    initial_bytes = output_bytes(initial)
+    hit_bytes = output_bytes(hit)
+    raw_state = (Path(root) / STATE_PATH).stat().st_size
+    raw_roadmap = (Path(root) / ROADMAP_PATH).stat().st_size
+    return {
+        "work_item": identifier, "checkpoint": state["updated_at"],
+        "scope_digest": roadmap.scope_digest,
+        "context_sha256": initial["context_sha256"],
+        "unit": "UTF-8 bytes (JSON responses include one LF)",
+        "full_state_file_bytes": raw_state,
+        "full_roadmap_file_bytes": raw_roadmap,
+        "full_files_total_bytes": raw_state + raw_roadmap,
+        "scoped_response_bytes": plain_bytes,
+        "initial_conditional_response_bytes": initial_bytes,
+        "unchanged_conditional_response_bytes": hit_bytes,
+        "repeat_net_bytes_saved": plain_bytes - hit_bytes,
+        "two_reads_plain_bytes": 2 * plain_bytes,
+        "two_reads_conditional_bytes": initial_bytes + hit_bytes,
+        "two_reads_net_bytes_saved": 2 * plain_bytes - initial_bytes - hit_bytes,
+        "note": ("Full files and scoped context contain different information; their size "
+                 "comparison is not equivalent coverage. Repeat savings require actually retained "
+                 "unchanged context. Negative savings are possible for small responses. "
+                 "No token, wall-clock, API cost or product performance claim."),
+    }
+
+
 def print_context(value, known_digest=None):
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
@@ -1576,6 +1617,7 @@ def main(argv=None):
                          help="Print one exact work_items/evidence/requirements/stages/gates/rust_puzzles record")
     actions.add_argument("--resume", action="store_true")
     actions.add_argument("--work-context", metavar="ID", help="Print one work item and its scoped canonical criteria")
+    actions.add_argument("--context-metrics", metavar="ID", help="Measure exact context and repeat-response bytes")
     actions.add_argument("--find-work", metavar="QUERY", help="Find up to 20 task IDs by text or scope")
     actions.add_argument("--work-overlap", metavar="ID", help="Report recorded shared paths among unfinished work")
     actions.add_argument("--migration-context", metavar="PYTHON_PATH",
@@ -1622,6 +1664,9 @@ def main(argv=None):
         elif args.record:
             state, roadmap = check()
             print_context(select_record(state, roadmap, *args.record), args.if_digest)
+        elif args.context_metrics:
+            state, roadmap = check()
+            print_context(context_metrics(ROOT, state, roadmap, args.context_metrics))
         elif args.work_context:
             state, roadmap = check()
             print_context(select_work_context(state, roadmap, args.work_context), args.if_digest)

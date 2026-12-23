@@ -661,6 +661,30 @@ class ProjectStateTests(unittest.TestCase):
             self.assertNotIn("total *= 2", output.getvalue())
             self.assertEqual({path: (root / path).read_text(encoding="utf-8") for path in files}, files)
 
+    def test_context_metrics_counts_envelopes_and_keeps_state_unchanged(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(state_tool, "ROOT", Path(directory)):
+            root = Path(directory)
+            fixture = self.fixture()
+            self.write_checkpoint(root, fixture)
+            before = {path.name: path.read_bytes() for path in (root / "docs").iterdir()}
+            value = state_tool.select_work_context(fixture, self.roadmap, "FIXTURE")
+            initial = state_tool.context_delta(value, "initial")
+            hit = state_tool.context_delta(value, initial["context_sha256"])
+            def size(response):
+                return len((state_tool.context_json(response) + "\n").encode("utf-8"))
+            with redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(state_tool.main(["--context-metrics", "FIXTURE"]), 0)
+            report = json.loads(output.getvalue())
+            self.assertEqual(report["scoped_response_bytes"], size(value))
+            self.assertEqual(report["initial_conditional_response_bytes"], size(initial))
+            self.assertEqual(report["unchanged_conditional_response_bytes"], size(hit))
+            self.assertEqual(report["repeat_net_bytes_saved"], size(value) - size(hit))
+            self.assertEqual(report["two_reads_net_bytes_saved"], 2 * size(value) - size(initial) - size(hit))
+            self.assertEqual(report["full_files_total_bytes"],
+                             len(before["project_state.json"]) + len(before["MASTER_ROADMAP.md"]))
+            self.assertNotIn("tokens_saved", report)
+            self.assertEqual(before, {path.name: path.read_bytes() for path in (root / "docs").iterdir()})
+
     def test_rolling_component_exact_candidate_and_conflicts(self):
         import shutil
         import subprocess
