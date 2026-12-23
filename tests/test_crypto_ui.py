@@ -1173,7 +1173,7 @@ class EncryptedHistoryCabinetTests(unittest.TestCase):
 
     def test_missing_copy_is_reported_and_repair_requires_explicit_consent(self):
         self.load.return_value = self.pin
-        self.copies[1].is_file.return_value = False
+        self.copies[1].lstat.side_effect = FileNotFoundError()
         self.invoke("verify")
         self.assertIn("BACKUP_COPY_MISSING", self.ui._show_copyable_sim_dialog.call_args.args[1])
         self.assertFalse(self.recover.call_args.kwargs["repair"])
@@ -1184,6 +1184,15 @@ class EncryptedHistoryCabinetTests(unittest.TestCase):
         self.messages.askyesno.return_value = True
         self.invoke("repair")
         self.assertTrue(self.recover.call_args.kwargs["repair"])
+        self.messages.showwarning.assert_called_once()
+
+    def test_conflicting_replica_is_not_reported_as_merely_missing(self):
+        from blackchpok_ide import history_backup as history
+        self.load.return_value = self.pin
+        with patch.object(history, "_id", return_value="b"*64):
+            self.invoke("verify")
+        self.ui._show_copyable_sim_dialog.assert_not_called()
+        self.messages.showwarning.assert_called_once()
 
     def test_existing_archive_selection_requires_exact_live_bytes(self):
         self.files.askopenfilename.return_value = self.backup_id + ".chpok-history.enc"

@@ -1647,7 +1647,9 @@ class LedgerAuditTests(unittest.TestCase):
             left, right = backup._paths(local, cloud, backup_id)
             original = left.read_bytes()
             self.assertEqual(original, right.read_bytes())
+            self.assertEqual(backup.verified_copy_count(local, cloud, backup_id), 2)
             right.unlink()
+            self.assertEqual(backup.verified_copy_count(local, cloud, backup_id), 1)
             self.assertEqual(backup.recover_backup(backup_id, phrase, local, cloud,
                 expected_receipt=receipt), (raw, receipt))
             self.assertFalse(right.exists())
@@ -1658,6 +1660,8 @@ class LedgerAuditTests(unittest.TestCase):
             backup.recover_backup(backup_id, phrase, local, cloud, expected_receipt=receipt, repair=True)
             self.assertEqual(right.read_bytes(), original)
             right.write_bytes(b"conflicting ciphertext")
+            with self.assertRaises(PermissionError):
+                backup.verified_copy_count(local, cloud, backup_id)
             with self.assertRaises(PermissionError):
                 backup.recover_backup(backup_id, phrase, local, cloud, expected_receipt=receipt, repair=True)
             self.assertEqual(right.read_bytes(), b"conflicting ciphertext")
@@ -1795,6 +1799,52 @@ class LedgerAuditTests(unittest.TestCase):
                 self.assertNotIn(chain.address, output.getvalue())
                 prompt.assert_not_called()
                 open_wallet.assert_not_called()
+            self.assertEqual(self.path.read_bytes(), raw)
+
+    def test_offline_verify_reports_degraded_replicas_without_live_ledger(self):
+        from blackchpok_ide import migration_recovery as cli, device_key_store as device
+        from blackchpok_ide import migration_checkpoint as checkpoint, history_backup as history
+        with patch.object(mesh, "OWNER_PUBLIC_KEY_HEX", self.public):
+            _, receipt, _, _, _ = self._transition_fixture()
+            raw = self.path.read_bytes()
+            local, cloud = (self.path.parent / p for p in ("offline-local", "offline-cloud"))
+            local.mkdir()
+            cloud.mkdir()
+            phrase = "synthetic history recovery phrase"
+            backup_id = history.create_backup(raw, receipt, phrase, local, cloud, consent=True)
+            left, right = history._paths(local, cloud, backup_id)
+            pin = {"backup_id": backup_id}
+            with patch.object(mesh, "default_chain_dir", return_value=local), patch.object(
+                    mesh, "find_desktop_gdrive_vault", return_value=cloud), patch.object(
+                    cli, "_prompt", return_value=phrase), patch.object(
+                    checkpoint, "load", return_value=pin) as load, patch.object(
+                    device, "load_review_receipt", return_value=receipt), patch.object(
+                    checkpoint, "recover_pinned", return_value=(raw, receipt, pin)), patch.object(
+                    mesh.BlackChpokChain, "__init__", side_effect=AssertionError("No live wallet")) as init:
+                def invoke(mode, expected_code):
+                    with contextlib.redirect_stdout(io.StringIO()) as output:
+                        args = [mode, "--wallet", self.address]
+                        if mode == "repair":
+                            args.append("--consent")
+                        self.assertEqual(cli.main(args), expected_code)
+                    result = json.loads(output.getvalue())
+                    self.assertFalse(result["activation_authorized"])
+                    self.assertNotIn(phrase, output.getvalue())
+                    return result
+                self.assertEqual(invoke("verify", 0)["verified_copies"], 2)
+                right.unlink()
+                degraded = invoke("verify", 0)
+                self.assertEqual(degraded["status"], "BACKUP_COPY_MISSING")
+                self.assertEqual(degraded["verified_copies"], 1)
+                self.assertEqual(invoke("repair", 2)["status"], "BLOCKED")
+                right.write_bytes(b"conflict")
+                self.assertEqual(invoke("verify", 2)["status"], "BLOCKED")
+                self.assertEqual(right.read_bytes(), b"conflict")
+                right.write_bytes(left.read_bytes())
+                load.return_value = dict(pin, backup_id="f"*64)
+                self.assertEqual(invoke("verify", 2)["status"], "BLOCKED")
+                init.assert_not_called()
+                self.assertFalse((local / "chpok_ledger.json").exists())
             self.assertEqual(self.path.read_bytes(), raw)
 
     def test_migration_recovery_requires_explicit_consent_before_access(self):

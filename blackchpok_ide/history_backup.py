@@ -100,6 +100,24 @@ def _read(path: Path) -> bytes:
     return blob
 
 
+def verified_copy_count(local: Path, cloud: Path, backup_id: str) -> int:
+    """Count readable exact ciphertext replicas, not remote durability or trust.
+
+    Call only after authenticated archive recovery. A missing path is degraded;
+    a present but unreadable, aliased or conflicting path is an error.
+    """
+    count = 0
+    for path in _paths(local, cloud, backup_id):
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            continue
+        if not hmac.compare_digest(_id(_read(path)), backup_id):
+            raise PermissionError("Backup differs from trusted identifier.")
+        count += 1
+    return count
+
+
 def _publish(path: Path, blob: bytes) -> None:
     # Exclusive creation works on virtual cloud drives lacking hard links.
     # A partial copy after a crash is a conflict, never silently overwritten.

@@ -1253,9 +1253,9 @@ class WalletCabinetDialog(tk.Toplevel):
             if restored != raw or migration._live_archive(chain) != raw or pinned != selected:
                 raise PermissionError("Recovery review changed.")
             # A successful read from one surviving copy is not a two-copy verification.
-            copies = history._paths(local, cloud, pinned["backup_id"])
-            valid = sum(path.is_file() and history._id(history._read(path)) == pinned["backup_id"]
-                        for path in copies)
+            valid = history.verified_copy_count(local, cloud, pinned["backup_id"])
+            if valid == 0 or (action == "repair" and valid != 2):
+                raise PermissionError("Recovery copies changed.")
             self._show_copyable_sim_dialog(title,
                 json.dumps({"status": "BACKUP_VERIFIED" if valid == 2 else "BACKUP_COPY_MISSING",
                             "backup_id": pinned["backup_id"], "verified_copies": valid,

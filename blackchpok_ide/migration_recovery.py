@@ -174,9 +174,16 @@ def main(argv=None) -> int:
                     raise PermissionError("Recovery selection changed.")
                 result = {"status": "BACKUP_COPIES_VERIFIED", "selection_changed": False}
             elif args.mode in ("verify", "repair"):
-                raw, _, _ = checkpoint.recover_pinned(address, phrase, local, cloud,
+                raw, receipt, pin = checkpoint.recover_pinned(address, phrase, local, cloud,
                                                         repair=args.mode == "repair")
-                result = {"status": "BACKUP_VERIFIED", "block_count": len(ledger_disk.decode_rows(raw))}
+                copies = history.verified_copy_count(local, cloud, pin["backup_id"])
+                if (copies == 0 or (args.mode == "repair" and copies != 2)
+                        or checkpoint.load(address) != pin
+                        or device.load_review_receipt(address) != receipt):
+                    raise PermissionError("Recovery copies or selection changed.")
+                result = {"status": "BACKUP_VERIFIED" if copies == 2 else "BACKUP_COPY_MISSING",
+                          "block_count": len(ledger_disk.decode_rows(raw)),
+                          "verified_copies": copies, "native_checkpoint_verified": True}
             elif args.mode == "extract":
                 _,receipt,pin=checkpoint.recover_pinned(address,phrase,local,cloud)
                 if checkpoint.load(address)!=pin or device.load_review_receipt(address)!=receipt:
