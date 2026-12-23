@@ -125,6 +125,8 @@ pub mod blackchpok_context_policy {
 #[path = "blackchpok_chain_client.rs"]
 pub mod native_chain;
 pub use native_chain as blackchpok_chain_client;
+#[path = "blackchpok_public_feed.rs"]
+pub mod blackchpok_public_feed;
 
 #[cfg(feature = "local-formulas")]
 #[no_mangle]
