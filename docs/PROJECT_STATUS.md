@@ -14,7 +14,7 @@ Production authorization: **not_granted**. Owner decision 2026-12-16 sets produc
 
 ## Контрольна точка
 
-- Оновлено: `2026-12-23T14:24:00Z`.
+- Оновлено: `2026-12-23T15:13:13Z`.
 - Гілка роботи: `STABLE`; канонічна інтеграція: `STABLE`.
 - Остання база коду продукту: `5d4357c8d33dae3dc441e453bf7e081a57a57656`; інтегрована база: `02f3b65771822571e99e8c041333c700c3879331`. Пізніші checkpoint-коміти документації та інструментів передачі стану не змінюють цю базу.
 - Перевірений вихідний кандидат: `0acd9ef6eac499012846d8e4b2d25705362420ec`.
@@ -139,9 +139,9 @@ CI snapshot `22bbe41244ba`: 3 successful, 0 failed, 0 cancelled, 0 pending. Obse
 
 ### Rolling main candidate (not accepted)
 
-- ID: `point-edit-copy-optimization`; main base: `0f3948d67a2a97407d7a022afe612aeef6ac412c`.
-- Candidate: `77f5d625d4db8374b508a718da38706ccf4af019`; tree: `54dc3e3041810012c17d9eb7c196d6a1cff99f56`.
-- Scope: Exact original Rust matching and ABI copy optimization only; existing optional backend and Python remain unchanged. Prior workspace-authoritative-settings recipe retained in history at ed06c62 (its source is an ancestor of main, later file versions differ; no retrospective acceptance). Isolated CI, applicable physical/adapter and benchmark acceptance pending.
+- ID: `runtime-suite-manifest-repair`; main base: `19dfca54be557c25c65c669796d47e27960c6555`.
+- Candidate: `5fc816e4fc3fa0d39b25bbeed4102b1f7a71698b`; tree: `0919db1a8887d0974ad472054b996b49f7cd6839`.
+- Scope: Register the existing native queue selection parity test in the runtime suite; retain strict complete-manifest validation. Both pinned trees contain exactly 74 test modules, no duplicates, missing or unclassified entries after the fix. Prior Point Edit recipe has stale preimages; preserved in migration history; current canonical core already contains its matching optimization and newer direct-output ABI. No retrospective acceptance. Exact isolated CI and independent acceptance still required.
 - Candidate verification and independent functional acceptance required before any main update.
 
 ### Часткова / ще не опублікована робота
@@ -247,7 +247,7 @@ CI snapshot `22bbe41244ba`: 3 successful, 0 failed, 0 cancelled, 0 pending. Obse
 
 `skips=null` означає, що точне число тут не зафіксоване; це не нуль. Успішний CI не є повним прийманням вимоги.
 
-Повний журнал: 241 записів у [project_state.json](project_state.json). Детальний звіт без втрат: `python tools/project_state.py --details`.
+Повний журнал: 242 записів у [project_state.json](project_state.json). Детальний звіт без втрат: `python tools/project_state.py --details`.
 
 
 ## Спільна робота та захист від застарілого запису

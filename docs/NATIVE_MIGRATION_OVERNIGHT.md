@@ -6,6 +6,31 @@
 
 ### Evidence baseline and immediate blockers
 
+- 2026-12-23 publication repair: the six SR-09 failures in run 51357935756 were traced to the reviewed context source pin; independent agent committed exact pin and tamper/CRLF checks in 9e8a6c4, fresh CI pending. MAIN runtime run 51331325795 stopped before tests due to missing queue parity suite registration. Candidate 5fc816e4fc3fa0d39b25bbeed4102b1f7a71698b is a one-line manifest repair against exact MAIN 19dfca54be557c25c65c669796d47e27960c6555, with all 74 modules statically matched on both trees. No skipped validation, no Python behavior or test changes. Old Point Edit publication recipe is stale and not accepted; canonical matching optimization and subsequent direct-output implementation already exist in MAIN. Preserve its full recipe below; re-evaluate only demonstrated remaining gaps. New isolated candidate still requires CI and independent functional acceptance.
+
+<details>
+<summary>Preserved previous Point Edit publication recipe (not accepted)</summary>
+
+~~~json
+{
+  "id": "point-edit-copy-optimization",
+  "base": "0f3948d67a2a97407d7a022afe612aeef6ac412c",
+  "source": "13239f30d765e396965cc6ccbc5dc356f3fb9867",
+  "commits": [
+    "13239f30d765e396965cc6ccbc5dc356f3fb9867"
+  ],
+  "candidate": "77f5d625d4db8374b508a718da38706ccf4af019",
+  "tree": "54dc3e3041810012c17d9eb7c196d6a1cff99f56",
+  "paths": [
+    "rust/point_edit.rs",
+    "rust/point_edit_ffi.rs"
+  ],
+  "scope": "Exact original Rust matching and ABI copy optimization only; existing optional backend and Python remain unchanged. Prior workspace-authoritative-settings recipe retained in history at ed06c62 (its source is an ancestor of main, later file versions differ; no retrospective acceptance). Isolated CI, applicable physical/adapter and benchmark acceptance pending."
+}
+~~~
+
+</details>
+
 - Pinned migration input: `7e374e4c12831a9575ff93c84e4d5037f7379953`, 367 eligible files. Latest observed authorized review aggregate: 166 distinct original drafts (45.23% generation coverage), 159 metadata-failed, 1 metadata-compiled, 6 unchecked, 9 held (overlapping status, not additive), 0 accepted; 110 manifests observed. This is evidence at observation, not a live process heartbeat. Earlier 369-file inventories remain separate historical scopes.
 - Physical candidate `90d38dcc3de588e8f25f60b080d3adab6bc6b7d5`: owner logs reported 334 core + 12 coordinator + 95 IDE tests passed, 9 skipped, CUDA bootstrap successful. Repeated exit at outline_icons.py attempt 734 after 4096-token truncation and model_invalid_config was investigated; blank recursive slices fixed; subsequent snapshots show resumed progress. Do not claim all future failures eliminated.
 - Review PR #64 `69c39662ffb68dd892f47f88231a461c8ee9129f`: Point Edit successful, Windows/Linux menu/PyO3/installer jobs successful, macOS cancellations, DX12 rehearsal skipped. Retain `6b1300b` large-source public fragment admission, `78ed7d5` focus/lookahead and `6f9820f7601aa9962fde87953b11608f7341f8a8` detached minimal-substitution iterator, plus `9edd7640eb2fbba87a6f9a523800d3f90df71fbb` detached durable capacity/fairness fixture. Inspect exact commits and tests; do not treat detached work as integrated. Keep all review history.
