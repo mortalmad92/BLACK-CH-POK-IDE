@@ -683,6 +683,21 @@ pub fn blackchpok_prepare_native_pinned_history_candidate(
     })
 }
 
+/// Restore only a separately enrolled native Publisher selection.
+/// Fixed local directory, separate read-only WinVault namespace, no
+/// arbitrary credential target or caller-selected bundle digest.
+/// No enrollment, signing, sending, wallet access or authority.
+#[cfg(windows)]
+pub fn blackchpok_restore_native_publisher_candidate(
+    network:&str,verify:impl FnMut(&[u8;32],&[u8],&[u8;64])->bool,
+)->Result<crate::blackchpok_public_feed::BlackchpokStoredPublicationRehearsal,Error>{
+    use crate::blackchpok_public_feed::BlackchpokPublicFeedError as E;
+    let root=blackchpok_chain_directory().ok_or(Error::ControlUnavailable)?.join("public_publisher");
+    crate::blackchpok_public_feed::blackchpok_restore_native_pinned_publication(&root,network,||
+        windows::blackchpok_read_publication_pin(network).map_err(|_|E::PublicationStorageUnavailable)?
+            .ok_or(E::PublicationStorageUnavailable),verify).map_err(|_|Error::ControlUnavailable)
+}
+
 /// Redacted local observation. The native pin is sampled again afterwards.
 /// Never grants rights or proves remote durability or successful decryption.
 pub fn blackchpok_inspect_drive_replicas()->BlackchpokVaultStatus{

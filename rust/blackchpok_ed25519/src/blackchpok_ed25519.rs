@@ -103,6 +103,18 @@ pub fn blackchpok_prepare_verified_native_history_candidate(
     )
 }
 
+/// Restore an independently enrolled Windows Publisher candidate with
+/// the fixed actual local verifier. No fresh publication authorization.
+#[cfg(windows)]
+pub fn blackchpok_restore_verified_native_publisher_candidate(
+    network:&str,
+)->Result<blackchpok_point_edit::blackchpok_public_feed::BlackchpokStoredPublicationRehearsal,
+    blackchpok_point_edit::blackchpok_chain_client::Error>{
+    blackchpok_point_edit::blackchpok_chain_client::blackchpok_restore_native_publisher_candidate(
+        network,blackchpok_verify_ed25519,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

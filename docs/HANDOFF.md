@@ -32,3 +32,10 @@
 - Base: `805195a884d17be1f36b04f6d8fb5094a414e62a`. Shared compiler dispatcher admits a narrow exact mixed-failure mutability trial, with original receipt and batch proof identities preserved. Rust only.
 - Checks: regression fixture authored, not executed; local compiler unavailable, CI and actual Guardian pending. REVIEW incremental audit has no new unique drafts or receipts. No acceptance credit.
 - Next: verify exact candidate CI and actual repair evidence; retain running owner build.
+
+## 2026-12-24 — independently pinned Publisher restore candidate
+
+- Base: `23e35c4e43857261ac06e3a8fccc0685a66f14d7`. Read-only dedicated Windows Publisher metadata target and fixed local bundle selection, saved signature/metadata verification and post-read recheck using shared Rust and isolated verifier. Concurrent migration work preserved. No Python/dependency/site changes or native writes.
+- Verification: prior publisher commit agent/source policy CI passed; compiler/provider queued, Point Edit cancelled. One synthetic filesystem Rust test added, not executed; no local compiler. See [reference evidence](BLACKCHPOK_REFERENCE_EVIDENCE.jsonl).
+- Blockers: authorized native enrollment and monotonic pin advance under exclusive ownership, key custody, authenticated expired-state reconciliation, HTTPS, CI/Guardian/physical Windows. Read rechecks are not atomic. No owner-PC update or restart before gates.
+- Priority remains verified public explorer first, then OWNER/MEMBER login. Original-history and account security gates unchanged.

@@ -116,6 +116,14 @@ pub(super) fn blackchpok_read_history_metadata(account:&str)->Result<Option<Vec<
         _=>Ok(None),
     }
 }
+// Dedicated Publisher target, not either legacy wallet credential layout.
+// Only public key and bundle digest/sequence metadata; never keys/tokens.
+pub(super) fn blackchpok_read_publication_pin(network:&str)->Result<Option<Vec<u8>>,Error>{
+    if !super::blackchpok_is_hex(network,64){return Err(Error::ControlUnavailable);}
+    let account=format!("publisher:{network}");
+    let target=format!("BlackChpokIDE.PublicPublisher.v1:{network}");
+    blackchpok_read_account(&target,&account,blackchpok_parse_metadata_blob)
+}
 pub(super) fn blackchpok_normcase(path:&str)->Option<String>{
     #[link(name="kernel32")]
     extern "system"{

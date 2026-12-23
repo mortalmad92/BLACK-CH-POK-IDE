@@ -595,6 +595,107 @@ impl BlackchpokStoredPublicationRehearsal{
     pub fn blackchpok_into_journal(self)->BlackchpokPublicationJournal{self.journal}
 }
 
+// Independently enrolled, publisher-only native metadata. No wallet
+// unlock, OWNER grant, publication enrollment or credential writes here.
+#[cfg(any(windows,test))]
+#[derive(PartialEq,Eq)]
+struct BlackchpokPublicationPin{
+    network:String,
+    publication_public:[u8;32],
+    bundle_sha256:String,
+    committed_sequence:Option<u64>,
+    pending_sequence:Option<u64>,
+}
+
+#[cfg(any(windows,test))]
+impl BlackchpokPublicationPin{
+    fn blackchpok_parse(raw:&[u8],network:&str)->BlackchpokResult<Self>{
+        use crate::blackchpok_chain_client::BLACKCHPOK_OWNER_SIGNING_PUBLIC;
+        use BlackchpokPublicFeedError::InvalidPublicationJournal as E;
+        if raw.is_empty()||raw.len()>1024||!blackchpok_hex(network,64){return Err(E);}
+        let Json::Object(fields)=decode_json(raw).map_err(|_|E)? else{return Err(E)};
+        if fields.len()!=6||fields.get("schema").and_then(Json::text)!=Some("blackchpok-publication-pin-v1")||
+            fields.get("network").and_then(Json::text)!=Some(network){return Err(E);}
+        let hash=fields.get("bundle_sha256").and_then(Json::text).filter(|s|blackchpok_hex(s,64)).ok_or(E)?;
+        let key=fields.get("publication_public").and_then(Json::text).filter(|s|blackchpok_hex(s,64)).ok_or(E)?;
+        let publication_public=blackchpok_signature_hex::<32>(key).ok_or(E)?;
+        if publication_public==[0;32]||key==BLACKCHPOK_OWNER_SIGNING_PUBLIC{return Err(E);}
+        let sequence=|name:&str|->BlackchpokResult<Option<u64>>{
+            match fields.get(name){
+                Some(Json::Null)=>Ok(None),
+                Some(Json::Number(s))=>{
+                    let n=s.parse::<u64>().map_err(|_|E)?;
+                    if n==0||n>BLACKCHPOK_SAFE_INTEGER||n.to_string()!=*s{return Err(E);}
+                    Ok(Some(n))
+                },
+                _=>Err(E),
+            }
+        };
+        let committed_sequence=sequence("committed_sequence")?;
+        let pending_sequence=sequence("pending_sequence")?;
+        if let Some(n)=pending_sequence{
+            if committed_sequence.unwrap_or(0).checked_add(1)!=Some(n){return Err(E);}
+        }
+        Ok(Self{network:network.into(),publication_public,bundle_sha256:hash.into(),committed_sequence,pending_sequence})
+    }
+}
+
+// Verify an existing signed envelope's identity and original metadata.
+// Expiry is intentionally NOT evaluated here: restoring historical bytes
+// does not refresh them, authorize retry, or clear an unresolved request.
+// The existing reconciliation methods still enforce freshness.
+#[cfg(any(windows,test))]
+fn blackchpok_verify_pinned_pending(
+    stored:&BlackchpokStoredPublicationRehearsal,pin:&BlackchpokPublicationPin,
+    verify:&mut BlackchpokLocalSignatureVerifier<'_>,
+)->BlackchpokResult<()>{
+    use crate::blackchpok_discovery::blackchpok_strict_base64;
+    use BlackchpokPublicFeedError as E;
+    if stored.journal.network!=pin.network||
+        stored.journal.blackchpok_committed_sequence()!=pin.committed_sequence||
+        stored.journal.blackchpok_pending_sequence()!=pin.pending_sequence{return Err(E::InvalidPublicationJournal);}
+    let Some(checkpoint)=stored.journal.pending.as_ref() else{
+        return if stored.pending_body.is_none(){Ok(())}else{Err(E::InvalidPublicationJournal)};
+    };
+    let body=stored.pending_body.as_deref().ok_or(E::InvalidPublicationJournal)?;
+    let Json::Object(fields)=decode_json(body).map_err(|_|E::InvalidWireEnvelope)? else{return Err(E::InvalidWireEnvelope)};
+    if fields.len()!=3||fields.get("schema").and_then(Json::text)!=Some("blackchpok-public-feed-v1"){return Err(E::InvalidWireEnvelope);}
+    let payload=fields.get("payload").and_then(Json::text).and_then(blackchpok_strict_base64)
+        .filter(|v|!v.is_empty()&&v.len()<=BLACKCHPOK_PUBLIC_WIRE_LIMIT*3/4).ok_or(E::InvalidWireEnvelope)?;
+    let signature:[u8;64]=fields.get("signature").and_then(Json::text).and_then(blackchpok_strict_base64)
+        .ok_or(E::InvalidWireEnvelope)?.try_into().map_err(|_|E::InvalidWireEnvelope)?;
+    let data=decode_json(&payload).map_err(|_|E::InvalidWireEnvelope)?;
+    let tip=data.field("tip").ok_or(E::InvalidWireEnvelope)?;
+    if data.field("schema").and_then(Json::text)!=Some("blackchpok-public-snapshot-v1")||
+        data.field("scope").and_then(Json::text)!=Some("historical-audit")||
+        data.field("network").and_then(Json::text)!=Some(pin.network.as_str())||
+        blackchpok_uint(&data,"sequence")?!=checkpoint.sequence||
+        blackchpok_uint(&data,"issued_ms")?!=checkpoint.issued_ms||
+        blackchpok_uint(&data,"expires_ms")?!=checkpoint.expires_ms||
+        blackchpok_uint(tip,"height")?!=checkpoint.height||
+        tip.field("hash").and_then(Json::text)!=Some(checkpoint.tip.as_str())||
+        blackchpok_sha256(body)!=checkpoint.envelope_sha256{return Err(E::InvalidPublicationJournal);}
+    if !verify(&pin.publication_public,&payload,&signature){return Err(E::InvalidPublicationSignature);}
+    Ok(())
+}
+
+// Read/recheck independently selected metadata around disk and signature
+// verification. No automatic enrollment from a missing or corrupt pin.
+// Rechecks are not a lock or a defense against malicious same-user ABA.
+#[cfg(any(windows,test))]
+pub(crate) fn blackchpok_restore_native_pinned_publication(
+    root:&std::path::Path,network:&str,
+    mut load:impl FnMut()->BlackchpokResult<Vec<u8>>,
+    mut verify:impl FnMut(&[u8;32],&[u8],&[u8;64])->bool,
+)->BlackchpokResult<BlackchpokStoredPublicationRehearsal>{
+    let raw=load()?;
+    let pin=BlackchpokPublicationPin::blackchpok_parse(&raw,network)?;
+    let stored=BlackchpokPublicationJournal::blackchpok_restore_saved_rehearsal(root,&pin.bundle_sha256,network)?;
+    blackchpok_verify_pinned_pending(&stored,&pin,&mut verify)?;
+    if load()?!=raw{return Err(BlackchpokPublicFeedError::PublicationUnresolved);}
+    Ok(stored)
+}
+
 impl BlackchpokPublicationJournal{
     /// Explicit synthetic initialization only, not production enrollment.
     pub fn blackchpok_new_rehearsal(network:&str)->BlackchpokResult<Self>{
@@ -1438,6 +1539,52 @@ mod tests{
         assert!(BlackchpokPublicationJournal::blackchpok_restore_saved_rehearsal(&root.0,&digest,&network).is_err());
         assert!(journal.blackchpok_save_rehearsal(&root.0,Some(&first)).is_err());
         assert_eq!(fs::read(&file).unwrap(),b"corrupted fixture");
+    }
+    #[test]
+    #[cfg(any(windows,target_os="macos",all(target_os="linux",any(target_arch="x86",target_arch="x86_64"))))]
+    fn blackchpok_native_publication_pin_binds_saved_wire_and_refuses_changed_selection(){
+        use std::{fs,sync::atomic::Ordering};
+        use BlackchpokPublicFeedError as E;
+        struct BlackchpokPinFixture(std::path::PathBuf);
+        impl Drop for BlackchpokPinFixture{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+        let path=std::env::temp_dir().join(format!("blackchpok-publication-pin-test-{}-{}",std::process::id(),
+            BLACKCHPOK_PUBLICATION_STAGE.fetch_add(1,Ordering::Relaxed)));
+        fs::create_dir(&path).unwrap();
+        let root=BlackchpokPinFixture(path);
+        let network="b".repeat(64);
+        let wire=blackchpok_journal_fixture(1);
+        let now=1_700_000_010_000;
+        let mut journal=BlackchpokPublicationJournal::blackchpok_new_rehearsal(&network).unwrap();
+        journal.blackchpok_reserve_rehearsal(&wire,now).unwrap();
+        let digest=journal.blackchpok_save_rehearsal(&root.0,Some(&wire)).unwrap();
+        let key="07".repeat(32);
+        let pin=format!(r#"{{"schema":"blackchpok-publication-pin-v1","network":"{network}","publication_public":"{key}","bundle_sha256":"{digest}","committed_sequence":null,"pending_sequence":1}}"#);
+        let mut calls=0;
+        let mut stored=blackchpok_restore_native_pinned_publication(&root.0,&network,||Ok(pin.as_bytes().to_vec()),|pk,message,sig|{
+            calls+=1;
+            pk==&[7;32]&&sig==&[9;64]&&decode_json(message).is_ok()
+        }).unwrap();
+        assert_eq!(calls,1);
+        assert_eq!(stored.blackchpok_pending_body(),Some(wire.body.as_slice()));
+        assert_eq!(stored.blackchpok_reconcile_saved_readback(200,&wire.body,1_700_000_070_000),Err(E::PublicationUnresolved));
+        for changed in [
+            pin.replace(&key,&"00".repeat(32)),
+            pin.replace(&key,crate::blackchpok_chain_client::BLACKCHPOK_OWNER_SIGNING_PUBLIC),
+            pin.replace("\"pending_sequence\":1","\"pending_sequence\":2"),
+            pin.replace("\"pending_sequence\":1","\"pending_sequence\":null"),
+            pin.replace("\"pending_sequence\":1","\"pending_sequence\":1,\"pending_sequence\":1"),
+        ]{
+            assert!(blackchpok_restore_native_pinned_publication(&root.0,&network,||Ok(changed.as_bytes().to_vec()),
+                |_,_,_|panic!("invalid pin reached verifier")).is_err());
+        }
+        assert!(matches!(blackchpok_restore_native_pinned_publication(&root.0,&network,
+            ||Ok(pin.as_bytes().to_vec()),|_,_,_|false),Err(E::InvalidPublicationSignature)));
+        let mut reads=0;
+        assert!(matches!(blackchpok_restore_native_pinned_publication(&root.0,&network,||{
+            reads+=1;
+            Ok(if reads==1{pin.as_bytes().to_vec()}else{b"changed".to_vec()})
+        },|_,_,_|true),Err(E::PublicationUnresolved)));
+        assert_eq!(reads,2);
     }
     #[test]
     fn blackchpok_public_money_is_exact_and_bounded(){
