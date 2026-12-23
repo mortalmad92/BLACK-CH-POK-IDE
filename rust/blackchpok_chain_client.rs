@@ -801,6 +801,50 @@ pub fn blackchpok_reconcile_native_publisher_candidate(
         verify).map_err(|_|Error::ControlUnavailable)
 }
 
+/// Explicit, offline-gated integration candidate. Reconstruct the signed
+/// public packet from the native pinned historical review, not arbitrary
+/// caller JSON or an untrusted unsigned rehearsal. Token is supplied by the
+/// trusted local host from its environment, never persisted or logged here.
+/// The historical review is not network consensus or deployment approval.
+#[cfg(windows)]
+pub fn blackchpok_publish_native_history_candidate(
+    raw:&[u8],expected_genesis:&str,network:&str,expected_bundle:&str,
+    sequence:u64,consent:bool,token:&str,
+    sign:impl FnOnce(&[u8;32],&[u8;32],&[u8])->Option<[u8;64]>,
+    mut verify:impl FnMut(&[u8;32],&[u8],&[u8;64])->bool,
+)->Result<(String,crate::blackchpok_public_feed::BlackchpokPublicReply),Error>{
+    use crate::blackchpok_public_feed::{self as feed,BlackchpokPublicFeedError as E};
+    if !consent||!blackchpok_is_hex(network,64)||!blackchpok_is_hex(expected_bundle,64)||
+        !windows::blackchpok_valid_publication_token(token){return Err(Error::ControlUnavailable);}
+    let root=blackchpok_chain_directory().ok_or(Error::ControlUnavailable)?.join("public_publisher");
+    let _lease=crate::blackchpok_durable::blackchpok_open_publication_writer(&root).map_err(|_|Error::ControlUnavailable)?;
+    let clock=||{
+        let ms=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_|E::InvalidClock)?.as_millis();
+        u64::try_from(ms).map_err(|_|E::InvalidClock)
+    };
+    let pin=windows::blackchpok_read_publication_pin(network)?.ok_or(Error::ControlUnavailable)?;
+    let public=feed::blackchpok_pinned_publication_key(&pin,network).map_err(|_|Error::InvalidResponse)?;
+    let issued=clock().map_err(|_|Error::InvalidResponse)?;
+    let expires=issued.checked_add(90_000).ok_or(Error::InvalidResponse)?;
+    let candidate=blackchpok_prepare_native_pinned_history_candidate(raw,expected_genesis,network,sequence,
+        issued,expires,&mut verify)?;
+    let seed=windows::blackchpok_read_publisher_seed(network)?.ok_or(Error::ControlUnavailable)?;
+    let signature=sign(seed.blackchpok_bytes(),&public,candidate.blackchpok_bytes_for_review()).ok_or(Error::InvalidResponse)?;
+    drop(seed);
+    let wire=feed::blackchpok_prepare_public_wire_rehearsal(&candidate,network,clock().map_err(|_|Error::InvalidResponse)?,
+        &public,&signature,&mut verify).map_err(|_|Error::InvalidResponse)?;
+    if windows::blackchpok_read_publication_pin(network)?.as_deref()!=Some(pin.as_slice()){
+        return Err(Error::ControlUnavailable);
+    }
+    feed::blackchpok_send_new_pinned_publication(&root,network,expected_bundle,&wire,clock,
+        |body|windows::blackchpok_put_publication_snapshot(body,token).map_err(|_|E::PublicationUnresolved),
+        ||windows::blackchpok_read_publication_pin(network).map_err(|_|E::PublicationStorageUnavailable)?
+            .ok_or(E::PublicationStorageUnavailable),
+        |prior,next|windows::blackchpok_advance_publication_pin(network,prior,next).map_err(|_|E::PublicationUnresolved),
+        &mut verify).map_err(|_|Error::ControlUnavailable)
+}
+
 /// Redacted local observation. The native pin is sampled again afterwards.
 /// Never grants rights or proves remote durability or successful decryption.
 pub fn blackchpok_inspect_drive_replicas()->BlackchpokVaultStatus{

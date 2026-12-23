@@ -792,6 +792,42 @@ pub(crate) fn blackchpok_reconcile_native_pinned_publication(
     blackchpok_commit_publication_bundle(root,network,&prior,pin,&stored,&mut load,&mut advance,&mut verify)
 }
 
+/// One application-level PUT attempt for a NEW reservation only.
+/// The caller holds the existing native writer lease and independently
+/// verifies provenance/consent. Restored pending packets never enter PUT.
+/// Even a matching acknowledgment leaves the packet pending until exact GET.
+#[cfg(any(windows,test))]
+pub(crate) fn blackchpok_send_new_pinned_publication(
+    root:&std::path::Path,network:&str,expected_bundle:&str,
+    wire:&BlackchpokPublicWireRehearsal,
+    mut clock:impl FnMut()->BlackchpokResult<u64>,
+    mut send:impl FnMut(&[u8])->BlackchpokResult<(u16,Vec<u8>)>,
+    mut load:impl FnMut()->BlackchpokResult<Vec<u8>>,
+    mut advance:impl FnMut(&[u8],&[u8])->BlackchpokResult<()>,
+    mut verify:impl FnMut(&[u8;32],&[u8],&[u8;64])->bool,
+)->BlackchpokResult<(String,BlackchpokPublicReply)>{
+    use BlackchpokPublicFeedError as E;
+    let before=clock()?;
+    let digest=blackchpok_reserve_native_pinned_publication(root,network,expected_bundle,wire,before,
+        &mut load,&mut advance,&mut verify)?;
+    let raw=load()?;
+    let pin=BlackchpokPublicationPin::blackchpok_parse(&raw,network)?;
+    if pin.bundle_sha256!=digest{return Err(E::PublicationUnresolved);}
+    let stored=BlackchpokPublicationJournal::blackchpok_restore_saved_rehearsal(root,&digest,network)?;
+    blackchpok_verify_pinned_pending(&stored,&pin,&mut verify)?;
+    let body=stored.blackchpok_pending_body().ok_or(E::PublicationUnresolved)?;
+    if body!=wire.body.as_slice(){return Err(E::PublicationUnresolved);}
+    let now=clock()?;
+    if now<before||now>BLACKCHPOK_SAFE_INTEGER||wire.checkpoint.expires_ms<=now||
+        wire.checkpoint.issued_ms>now.saturating_add(5000)||load()?!=raw{return Err(E::PublicationUnresolved);}
+    // Exactly one call at this layer. The server's monotonic sequence
+    // check is still required for any lower-level transport retry.
+    let (status,response)=send(body)?;
+    let after=clock()?;
+    if after<now||after>=wire.checkpoint.expires_ms||load()?!=raw{return Err(E::PublicationUnresolved);}
+    Ok((digest,wire.blackchpok_classify_reply(status,&response)))
+}
+
 // Enrollment candidate is deliberately separate from reservation. Only
 // a newly generated, independently scoped key may initialize an empty
 // journal. An existing pin/seed must never be replaced by this operation.
@@ -1811,6 +1847,73 @@ mod tests{
         assert_eq!(blackchpok_reconcile_native_pinned_publication(&root.0,&network,&next,||Ok(now),
             ||panic!("no pending packet"),load,advance,verify),Err(E::PublicationUnresolved));
         assert!(root.0.join(blackchpok_publication_bundle_path(&digest).unwrap()).is_file());
+    }
+
+    #[test]
+    #[cfg(any(windows,target_os="macos",all(target_os="linux",any(target_arch="x86",target_arch="x86_64"))))]
+    fn blackchpok_publication_put_is_reserved_once_and_ack_is_not_final(){
+        use std::{cell::{Cell,RefCell},fs,sync::atomic::Ordering};
+        use BlackchpokPublicFeedError as E;
+        struct BlackchpokPutFixture(std::path::PathBuf);
+        impl Drop for BlackchpokPutFixture{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+        let path=std::env::temp_dir().join(format!("blackchpok-publication-put-test-{}-{}",std::process::id(),
+            BLACKCHPOK_PUBLICATION_STAGE.fetch_add(1,Ordering::Relaxed)));
+        fs::create_dir(&path).unwrap();
+        let root=BlackchpokPutFixture(path);
+        let network="b".repeat(64);
+        let now=1_700_000_010_000;
+        let wire=blackchpok_journal_fixture(1);
+        let journal=BlackchpokPublicationJournal::blackchpok_new_rehearsal(&network).unwrap();
+        let digest=journal.blackchpok_save_rehearsal(&root.0,None).unwrap();
+        let prior=BlackchpokPublicationPin{network:network.clone(),publication_public:[7;32],
+            bundle_sha256:digest.clone(),committed_sequence:None,pending_sequence:None}.blackchpok_bytes();
+        let state=RefCell::new(prior);
+        let attempts=Cell::new(0);
+        let load=||Ok(state.borrow().clone());
+        let advance=|old:&[u8],new:&[u8]|{
+            assert_eq!(state.borrow().as_slice(),old);
+            *state.borrow_mut()=new.to_vec();Ok(())
+        };
+        let verify=|key:&[u8;32],_:&[u8],sig:&[u8;64]|key==&[7;32]&&sig==&[9;64];
+        let send=|body:&[u8]|{
+            attempts.set(attempts.get()+1);
+            let pin=BlackchpokPublicationPin::blackchpok_parse(&state.borrow(),&network).unwrap();
+            assert_eq!(pin.pending_sequence,Some(1));
+            let saved=BlackchpokPublicationJournal::blackchpok_restore_saved_rehearsal(&root.0,&pin.bundle_sha256,&network).unwrap();
+            assert_eq!(saved.blackchpok_pending_body(),Some(body));
+            assert_eq!(body,wire.body.as_slice());
+            Ok((200,br#"{"accepted":true,"sequence":1}"#.to_vec()))
+        };
+        let (next,reply)=blackchpok_send_new_pinned_publication(&root.0,&network,&digest,&wire,
+            ||Ok(now),send,load,advance,verify).unwrap();
+        assert_eq!(reply,BlackchpokPublicReply::Accepted);
+        assert_eq!(attempts.get(),1);
+        let restored=blackchpok_restore_native_pinned_publication(&root.0,&network,load,verify).unwrap();
+        assert_eq!(restored.blackchpok_journal().blackchpok_pending_sequence(),Some(1));
+        assert_eq!(restored.blackchpok_journal().blackchpok_committed_sequence(),None);
+        for pin in [&digest,&next]{
+            assert!(matches!(blackchpok_send_new_pinned_publication(&root.0,&network,pin,&wire,
+                ||Ok(now),send,load,advance,verify),Err(E::PublicationUnresolved)));
+        }
+        assert_eq!(attempts.get(),1);
+        // Separate fresh exact GET is the only operation that commits.
+        let committed=blackchpok_reconcile_native_pinned_publication(&root.0,&network,&next,||Ok(now),
+            ||Ok((200,wire.body.clone())),load,advance,verify).unwrap();
+        assert_eq!(attempts.get(),1);
+        let second=blackchpok_journal_fixture(2);
+        let lost=|_:&[u8]|{
+            attempts.set(attempts.get()+1);
+            Err(E::PublicationUnresolved)
+        };
+        assert!(matches!(blackchpok_send_new_pinned_publication(&root.0,&network,&committed,&second,
+            ||Ok(now),lost,load,advance,verify),Err(E::PublicationUnresolved)));
+        let uncertain=blackchpok_restore_native_pinned_publication(&root.0,&network,load,verify).unwrap();
+        assert_eq!(uncertain.blackchpok_journal().blackchpok_committed_sequence(),Some(1));
+        assert_eq!(uncertain.blackchpok_journal().blackchpok_pending_sequence(),Some(2));
+        let pending=BlackchpokPublicationPin::blackchpok_parse(&state.borrow(),&network).unwrap();
+        assert!(matches!(blackchpok_send_new_pinned_publication(&root.0,&network,&pending.bundle_sha256,&second,
+            ||Ok(now),lost,load,advance,verify),Err(E::PublicationUnresolved)));
+        assert_eq!(attempts.get(),2);
     }
 
     #[test]

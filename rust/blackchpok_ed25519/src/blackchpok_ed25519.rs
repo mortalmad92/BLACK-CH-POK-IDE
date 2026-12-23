@@ -168,6 +168,19 @@ pub fn blackchpok_reconcile_verified_native_publisher_candidate(
         network,expected_bundle,consent,blackchpok_verify_ed25519)
 }
 
+/// Fixed-provider one-shot historical Publisher candidate; only invoke
+/// after independent production admission and explicit local approval.
+#[cfg(windows)]
+pub fn blackchpok_publish_verified_native_history_candidate(
+    raw:&[u8],expected_genesis:&str,network:&str,expected_bundle:&str,
+    sequence:u64,consent:bool,token:&str,
+)->Result<(String,blackchpok_point_edit::blackchpok_public_feed::BlackchpokPublicReply),
+    blackchpok_point_edit::blackchpok_chain_client::Error>{
+    blackchpok_point_edit::blackchpok_chain_client::blackchpok_publish_native_history_candidate(
+        raw,expected_genesis,network,expected_bundle,sequence,consent,token,
+        blackchpok_publisher_sign,blackchpok_verify_ed25519)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

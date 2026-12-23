@@ -220,9 +220,9 @@ pub(super) fn blackchpok_enroll_publication_pin(network:&str,pin:&[u8])->Result<
     Ok(())
 }
 
-// Fixed-origin, read-only public cache transport. WinHTTP/Schannel perform
+// Fixed-origin public cache transport (GET and separately scoped PUT). WinHTTP/Schannel perform
 // TLS and HTTP framing; no curl process, third-party TLS implementation,
-// credentials, redirects, proxy, cookies, user-controlled URL or retry.
+// automatic credentials, redirects, proxy, cookies, user-controlled URL or application retry.
 #[link(name="winhttp")]
 extern "system"{
     fn WinHttpOpen(agent:*const u16,access:u32,proxy:*const u16,bypass:*const u16,flags:u32)->Handle;
@@ -256,6 +256,23 @@ impl Drop for BlackchpokHttpHandle{
     fn drop(&mut self){unsafe{WinHttpCloseHandle(self.0);}}
 }
 pub(super) fn blackchpok_read_publication_snapshot()->Result<(u16,Vec<u8>),Error>{
+    blackchpok_publication_exchange(None)
+}
+pub(super) fn blackchpok_valid_publication_token(token:&str)->bool{
+    (32..=256).contains(&token.len())&&token.bytes().all(|b|
+        b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_'))
+}
+pub(super) fn blackchpok_put_publication_snapshot(body:&[u8],token:&str)->Result<(u16,Vec<u8>),Error>{
+    blackchpok_publication_exchange(Some((body,token)))
+}
+struct BlackchpokPublicationHeaders(Vec<u16>);
+impl Drop for BlackchpokPublicationHeaders{
+    fn drop(&mut self){
+        for unit in &mut self.0{unsafe{ptr::write_volatile(unit,0);}}
+        std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+    }
+}
+fn blackchpok_publication_exchange(put:Option<(&[u8],&str)>)->Result<(u16,Vec<u8>),Error>{
     use std::time::{Duration,Instant};
     use crate::blackchpok_public_feed::BLACKCHPOK_PUBLIC_WIRE_LIMIT;
     const ACCESS_NO_PROXY:u32=1;
@@ -270,6 +287,16 @@ pub(super) fn blackchpok_read_publication_snapshot()->Result<(u16,Vec<u8>),Error
     const TLS_1_2_AND_1_3:u32=0x0000_2800;
     const FLAG_SECURE_REFRESH:u32=0x0080_0100;
     const QUERY_STATUS_NUMBER:u32=0x2000_0013;
+    let mut outgoing=Vec::new();
+    let mut headers=BlackchpokPublicationHeaders(Vec::with_capacity(512));
+    let limit=if let Some((body,token))=put{
+        if body.is_empty()||body.len()>BLACKCHPOK_PUBLIC_WIRE_LIMIT||!blackchpok_valid_publication_token(token){return Err(Error::InvalidResponse);}
+        outgoing.extend_from_slice(body);
+        headers.0.extend("Content-Type: application/json\r\nAuthorization: Bearer ".encode_utf16());
+        headers.0.extend(token.encode_utf16());
+        headers.0.extend("\r\n".encode_utf16());
+        4096
+    }else{BLACKCHPOK_PUBLIC_WIRE_LIMIT};
     let started=Instant::now();
     let check=||if started.elapsed()>=Duration::from_secs(15){Err(Error::Unavailable)}else{Ok(())};
     let agent=wide("BLACK CH.POK Publisher");
@@ -284,7 +311,7 @@ pub(super) fn blackchpok_read_publication_snapshot()->Result<(u16,Vec<u8>),Error
     session.blackchpok_option(OPTION_MAX_RESPONSE_HEADER_SIZE,64*1024)?;
     let host=wide("blackchpok.pages.dev");
     let connection=BlackchpokHttpHandle::blackchpok_owned(unsafe{WinHttpConnect(session.0,host.as_ptr(),443,0)})?;
-    let verb=wide("GET");
+    let verb=wide(if put.is_some(){"PUT"}else{"GET"});
     let path=wide("/api/snapshot.json");
     let json=wide("application/json");
     let accept=[json.as_ptr(),ptr::null()];
@@ -296,9 +323,13 @@ pub(super) fn blackchpok_read_publication_snapshot()->Result<(u16,Vec<u8>),Error
     request.blackchpok_option(OPTION_ENABLE_FEATURE,ENABLE_SSL_REVOCATION)?;
     request.blackchpok_option(OPTION_RECEIVE_RESPONSE_TIMEOUT,5000)?;
     check()?;
-    // No authentication header and no optional body. Never disable any
-    // certificate/hostname verification flags or follow Location.
-    if unsafe{WinHttpSendRequest(request.0,ptr::null(),0,ptr::null_mut(),0,0,0)}==0{
+    // Fixed destination; token is present only on PUT. No OS default
+    // authentication. Buffers outlive request handle/response completion.
+    // The application never retries a failed or ambiguous send.
+    let (header,header_len,body,body_len)=if put.is_some(){
+        (headers.0.as_ptr(),headers.0.len() as u32,outgoing.as_mut_ptr().cast(),outgoing.len() as u32)
+    }else{(ptr::null(),0,ptr::null_mut(),0)};
+    if unsafe{WinHttpSendRequest(request.0,header,header_len,body,body_len,body_len,0)}==0{
         return Err(Error::Unavailable);
     }
     check()?;
@@ -316,7 +347,7 @@ pub(super) fn blackchpok_read_publication_snapshot()->Result<(u16,Vec<u8>),Error
         check()?;
         // Read at most one byte beyond the budget to distinguish an exact
         // maximum-sized response from truncation. Never parse partial data.
-        let wanted=(BLACKCHPOK_PUBLIC_WIRE_LIMIT+1-body.len()).min(buffer.len());
+        let wanted=(limit+1-body.len()).min(buffer.len());
         let mut received=0u32;
         if unsafe{WinHttpReadData(request.0,buffer.as_mut_ptr().cast(),wanted as u32,&mut received)}==0{
             return Err(Error::Unavailable);
@@ -325,7 +356,7 @@ pub(super) fn blackchpok_read_publication_snapshot()->Result<(u16,Vec<u8>),Error
         if received as usize>wanted{return Err(Error::InvalidResponse);}
         if received==0{break;}
         body.extend_from_slice(&buffer[..received as usize]);
-        if body.len()>BLACKCHPOK_PUBLIC_WIRE_LIMIT{return Err(Error::InvalidResponse);}
+        if body.len()>limit{return Err(Error::InvalidResponse);}
     }
     if body.is_empty(){return Err(Error::InvalidResponse);}
     Ok((200,body))
