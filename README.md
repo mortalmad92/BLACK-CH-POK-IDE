@@ -44,10 +44,24 @@ The architecture combines three complementary AI capabilities:
 
 A unified chat, owner-first resource scheduling and a proposed CHPOK service economy connect these capabilities. The long-term goal is to make advanced AI accessible to both powerful workstations and modest CPU-only computers, without requiring users to share resources.
 
-**Development status — active, not production-ready.** The local IDE and experimental components exist. BlackChpok GPU Grid distributed inference, autonomous public model sharing, complete remote agent workflows, confidential execution, finalized CHPOK payments and exchange integration remain targets, not released services. The latest consolidated [development roadmap](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/STABLE/docs/MASTER_ROADMAP.md) is tracked in [PR #51](https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/51); the default branch may lag behind the candidate. No public network or financial activation is authorized.
+**Active development — not production-ready.** MAIN contains published source, not a fully accepted release. STABLE holds the ongoing development candidates; consult [current status](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/STABLE/docs/PROJECT_STATUS.md) and [roadmap](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/STABLE/docs/MASTER_ROADMAP.md). No public network activation, live payments or exchange services are authorized.
+
+## Development update — 2026-12-23
+
+| Area | Current development status |
+|---|---|
+| Shared native AI | Demand-driven, bounded context and precise knowledge passages in STABLE; wider integration and regression closure pending. |
+| Development tooling | Compact status, lossless policy indexes and exact record lookup in STABLE; 23/23 checkpoint tests passed. See [agent guide](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/STABLE/docs/BLACKCHPOK_AGENT_TASK_GUIDE.md). |
+| OWNER / MEMBER / history | Existing identity recovery is the active priority. Encrypted backup and QR/TOTP/PIN recovery contracts; independent transaction-bound mobile approval is required before protected spending. |
+| Independent Chain / Light Node | Target: shared native components, one host identity, truthful online counts, verified useful-work rewards and autonomous transaction support with opt-out. Not a live production claim. |
+| Public explorer | Read-only monetary view, authenticated data feed, no private records. Live verified feed and global counts remain pending. |
+| Knowledge and networking | Private-by-default learning, verified consented knowledge, transaction-first measured routing, encrypted replicas and crash-safe resume. Policy and review work; physical transport/acceptance pending. |
+
+Canonical rules: [security](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/STABLE/docs/SECURITY_ARCHITECTURE.md) · [resilient recovery](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/STABLE/docs/RESILIENT_RECOVERY_POLICY.md) · [transaction-first delivery](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/STABLE/docs/TRANSACTION_FIRST_DELIVERY.md) · [native migration](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/STABLE/docs/NATIVE_MIGRATION_OVERNIGHT.md) · [adaptive AI](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/STABLE/docs/ADAPTIVE_AI_ENGINE.md). These are development directions, not newly activated MAIN product features.
 
 ## Contents
 
+- [Development update](#development-update--2026-12-23)
 - [Meaning behind the name](#meaning-behind-the-name)
 - [One ecosystem, three products](#one-ecosystem-three-products)
 - [Execution modes](#execution-modes)
@@ -109,13 +123,7 @@ Network Only is designed for users who want to purchase computing services witho
 
 ### Owner-first resource sharing
 
-*Target — sharing is optional and independent of the chosen chat mode.*
-
-- Offer an already installed compatible model as a BlackChpok PieceGrid worker, reusing immutable weights when safe and isolating other users' inference sessions from personal files, prompts and memory.
-- Contribute only approved model parts or a separately authorized seed role to BlackChpok GPU Grid. A persistent storage limit, starting at zero, controls the aggregate contribution; no fixed 1 GB allocation.
-- Automatically use spare GPU capacity **between the owner's requests** when sufficient memory, thermal and workload headroom exists. One provider compute mode at a time by default. No external GPU admission while the owner has an active task.
-- On a new owner request, stop accepting remote work, safely drain or hand it over, and release the required resources before local inference. Resume sharing when safe; never force the user to wait for an entire remote task or repeatedly reload models without benefit.
-- Compact settings and truthful status indicators show real use, available resources and verified rewards. Sharing is off by default; local work always comes first.
+Optional compute sharing reuses compatible models and approved weight parts within host-wide limits. Owner requests preempt external work; isolation, safe drain/resume and verified rewards remain mandatory. Sharing compute is off by default. [Detailed resource contract](docs/PRODUCT_FEATURES_EN.md#owner-first-resource-sharing).
 
 ## The development experience
 
@@ -176,31 +184,13 @@ BlackChpok Memory persistent memory, local RAG, workspace indexing, code navigat
 
 ## Distributed intelligence and quality
 
-*Target — reliable coordination and verified results rather than a collection of independent AI responses.*
-
-**BlackChpok PieceGrid (BCMP)** will decompose complex goals into a dependency graph of bounded, versioned work units, route approved context to suitable agents, transfer content-addressed artifacts with integrity checks, resume interrupted transfers and assemble the accepted result transactionally. Heavy builds, tests and integration may run remotely on authorized workers to keep a thin client responsive.
-
-The proposed Compute Marketplace uses discovery hints from DHT, signed capabilities, measured network latency, inference throughput, queue availability, task quality and quoted cost to select compatible providers. DHT proximity alone is not a reliable performance measure. User-selected effort (Local Only, Low, Medium, High, Maximum) controls the allowed degree of parallel assistance together with the actual dependency graph and budget; no fixed number of agents is guaranteed.
-
-**Proof of Quality (PoQ)** is a proposed acceptance and payment gate, not an implemented consensus algorithm. Acceptance criteria are defined before execution. Independent verification should establish functional, integrity, security and, when relevant, visual requirements. The Incremental Quality Engine (IQE) prioritizes affected tests and dependencies, escalates when evidence is incomplete, and reuses trustworthy evidence only for matching inputs and revisions. A matching hash or a successful tool call alone is not proof of correctness.
-
-Candidate generation, verification, accepted delivery and settlement are distinct states. Failed or rejected work must not be charged as accepted work; unused reservations are released under the agreed rules. A bounded repair loop can retry without exceeding the approved aggregate budget. Independent verification and explicit acceptance are required before production settlement.
+BlackChpok PieceGrid targets dependency-aware delegation, resumable verified artifacts and remote builds. Provider choice uses measured performance, trust and budget; Proof of Quality and incremental checks gate accepted work, not consensus. [Full execution and settlement design](docs/PRODUCT_FEATURES_EN.md#distributed-intelligence-and-quality).
 
 <a id="neuralmesh-collective-ai-models"></a>
 
 ## BlackChpok GPU Grid: collective AI models
 
-*Target — distributed inference, not a claim of physically unified VRAM.*
-
-BlackChpok GPU Grid is intended to let compatible computers cooperate on one model too large for an individual participant. It is different from BlackChpok PieceGrid independent agents and from BlackChpok Memory persistent memory.
-
-- **Integrated model catalog:** choose approved model revisions directly in chat, view verified online contributors, executable coverage, active groups, reserves, availability, measured speed and request load. Green readiness requires an actually usable complete route; downloaded bytes alone are not enough.
-- **Partial-only provisioning:** ordinary workers and coordinators fetch only needed verified ranges or approved prepartitioned artifacts from Hugging Face or authorized peers. No automatic full-model download or reassembly. Full Seed is a separate voluntary, license-compliant role; Partial Seed distributes permitted cached pieces.
-- **Adaptive MicroShard:** automatic allocation inside the user's host-wide storage grant, accounting for cached, reserved and staged bytes. Transport chunks are distinct from executable layers, tensors or expert partitions; supported runtime partitioning is required.
-- **Measured scheduling:** prioritize real GPU/RAM capacity, disk performance, peer throughput, RTT, reliability and compatibility rather than geographic proximity alone. Prefer suitable SSD/NVMe storage for hot work and independent failure domains for reserves.
-- **Elastic groups:** form additional complete serving groups when demand and capacity justify them, isolate concurrent user sessions, apply fair queues, and consolidate or recover groups when participants leave. Recovery may use compatible hot, warm or cold reserves and locally journaled accepted output; if no safe route remains, pause rather than silently downgrade.
-
-The current development candidate has review-only placement, measurement, weight verification and resource-accounting foundations. Real distributed model execution, partial-download integration, private cross-host inference, live catalog and physical acceptance remain open.
+Target: compatible machines cooperate on one large model, with approved partial weights, measured scheduling, independent reserves and isolated elastic serving groups. This is not physically unified VRAM; real distributed execution remains unaccepted. [Full GPU Grid design](docs/PRODUCT_FEATURES_EN.md#blackchpok-gpu-grid-collective-ai-models).
 
 ## Security & Privacy
 
@@ -364,7 +354,7 @@ Actual capabilities depend on the selected model and backend. Tool calling, cont
 
 ## Roadmap and release status
 
-The [Master Roadmap](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/STABLE/docs/MASTER_ROADMAP.md) defines implementation evidence and release gates. The engineering sequence is S0 baseline and containment; S1 local agent and integrated UX; S2 complete remote code workflow; S3 multimodal execution; S4 distributed scale; S5 confidential execution; S6 chain, wallets and Light Node; S7 final integrated acceptance. Release requires real-model, platform, network, resource, recovery and security evidence — not simply more tests or a larger codebase.
+The [Master Roadmap](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/STABLE/docs/MASTER_ROADMAP.md) retains all S0–S7 engineering stages, requirements and release gates. Current execution order: preserve existing data and code; restore OWNER/MEMBER and history; finish independent CHPOK/Light Node and safe payments; connect verified public data; complete shared Rust migration; then resilient knowledge and remaining features. Independent safe runtime fixes continue in parallel. Real model, platform, network, resource, recovery and security evidence is required; CI alone is not acceptance.
 
 **Mainnet, real rewards, public relay, live transfers and migration are not authorized.** The final product vision does not establish current production readiness or a release date.
 
