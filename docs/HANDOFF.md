@@ -6,3 +6,10 @@
 - Verification: independent synthetic archive SHA-256 and block hash matched; two Rust tests added, not run. Local Rust toolchain unavailable; exact-candidate CI, native store concurrency/physical verification and role/Guardian checks pending. No readiness or acceptance credit.
 - Canonical scope: [project status](PROJECT_STATUS.md), [website policy](PUBLIC_WEBSITE_MAINTENANCE.md), [owner idea OI-007](OWNER_IDEAS.md). The optional Web-node remains a design proposal. No production deployment, real payments, new genesis or key enrollment.
 - Next: review exact CI and dependency admission, close native process-lock/receipt parity, then independently scoped publication key custody and durable publisher sequence/reconciliation before HTTPS or archival service activation. Do not request ordinary owner-PC update until pre-PC gates pass.
+
+## 2026-12-24 — publisher restart reconciliation candidate
+
+- Base: `d295a43af124def3b9a757f58ad8065f19f9a3a4`. STABLE shared Rust public feed now has a single-pending publication journal, strict canonical serialization/restore and exact fresh GET readback reconciliation. No Python or dependency changes; site R6 unchanged. See latest [reference evidence](BLACKCHPOK_REFERENCE_EVIDENCE.jsonl).
+- Verification: prior native-anchor commit agent rules and source filename policy passed; compiler/provider runs queued. Two new Rust tests added, not executed (no local toolchain). No acceptance credit or production activity.
+- Blockers: journal has no persistent storage, trusted monotonic pin or transport yet; expired unresolved packet deliberately blocks; long-gap ancestry proof, key enrollment/custody, native lock and physical tests remain open. OI-007 Web-node remains design candidate.
+- Next: inspect CI; integrate journal with shared durable writer and independent pin/recovery policy, then authenticated expired-state reconciliation, scoped signing and HTTPS. Do not update owner PC before pre-PC gates.
