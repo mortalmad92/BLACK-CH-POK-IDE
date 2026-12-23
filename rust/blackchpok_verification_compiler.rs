@@ -30,7 +30,8 @@ impl Location{
     }
 }
 /// Machine-applicable compiler alternatives remain untrusted data. Groups
-/// are never merged or executed; Point Edit still validates model output.
+/// stay atomic; only the bounded additive trial may combine disjoint groups.
+/// They are never executed; Point Edit validates the actual changes.
 #[derive(Clone,Debug,PartialEq,Eq,PartialOrd,Ord)]
 pub struct Suggestion{pub start:usize,pub end:usize,pub replacement:String}
 fn suggestion_json(groups:&[Vec<Suggestion>])->String{
@@ -80,13 +81,29 @@ pub(crate) fn blackchpok_additive_machine_candidate(source:&str,receipt:&Receipt
     if receipt.state!=State::Failed||receipt.codes.as_slice()!=["E0384"]||
         Receipt::decode(receipt.encode().as_bytes(),source,&receipt.image).is_err()||
         crate::native_migration_contract::oracle_is_appended(source){return None;}
-    let group=receipt.suggestions.get(ordinal)?;
-    if group.iter().any(|e|{
-        let Some(old)=source.get(e.start..e.end)else{return true;};
-        e.replacement.strip_prefix("mut ")!=Some(old)
-    }){return None;}
     if crate::native_migration_contract::has_stub_marker(source){return None;}
-    suggestion_candidate(source,group)
+    let additive=|group:&[Suggestion]|group.iter().all(|e|{
+        source.get(e.start..e.end).is_some_and(|old|e.replacement.strip_prefix("mut ")==Some(old))
+    });
+    // Existing individual ordinals are immutable. The first previously
+    // invalid ordinal denotes one bounded, deterministic combined trial.
+    if ordinal<receipt.suggestions.len(){
+        let group=&receipt.suggestions[ordinal];
+        return if additive(group){suggestion_candidate(source,group)}else{None};
+    }
+    if ordinal!=receipt.suggestions.len()||ordinal<2{return None;}
+    let mut combined=Vec::<Suggestion>::new();
+    let mut groups=0;
+    for group in &receipt.suggestions{
+        if !additive(group)||combined.len()+group.len()>8{continue;}
+        let mut proposed=combined.clone();
+        proposed.extend_from_slice(group);
+        proposed.sort();
+        if proposed.windows(2).any(|w|w[0].start==w[1].start||w[0].end>w[1].start){continue;}
+        if suggestion_candidate(source,&proposed).is_some(){combined=proposed;groups+=1;}
+    }
+    if groups<2{return None;}
+    suggestion_candidate(source,&combined)
 }
 fn parse_suggestions(value:&Json,source:&str)->Option<Vec<Vec<Suggestion>>>{
     let rows=value.rows()?;
@@ -715,6 +732,28 @@ mod tests{
         r.codes.push("E0433".into());assert!(additive_machine_candidate(source,&r,0).is_none());
         r.codes.pop();r.suggestions[0][0].replacement="pub ".into();
         assert!(additive_machine_candidate(source,&r,0).is_none());
+    }
+    #[test]
+    fn blackchpok_combined_additive_trial_keeps_groups_atomic(){
+        let source="fn f(){ let x=0; let y=0; x=1; y=1; }";
+        let x=source.find("x=0").unwrap();let y=source.find("y=0").unwrap();
+        let insert=|at|Suggestion{start:at,end:at,replacement:"mut ".into()};
+        let mut r=Receipt{sha256:sha256(source.as_bytes()),image:format!("sha256:{}","a".repeat(64)),
+            state:State::Failed,codes:vec!["E0384".into()],locations:vec![],
+            suggestions:vec![vec![insert(x)],vec![insert(y)]]};
+        let combined="fn f(){ let mut x=0; let mut y=0; x=1; y=1; }";
+        assert_eq!(additive_machine_candidate(source,&r,2).as_deref(),Some(combined));
+        assert_eq!(additive_machine_candidate(source,&r,0).as_deref(),Some("fn f(){ let mut x=0; let y=0; x=1; y=1; }"));
+        assert!(additive_machine_candidate(source,&r,3).is_none());
+        assert!(additive_machine_candidate("changed",&r,2).is_none());
+        // Individually valid overlapping alternatives cannot be merged.
+        r.suggestions[1]=vec![Suggestion{start:x,end:x+1,replacement:"mut x".into()}];
+        assert!(Receipt::decode(r.encode().as_bytes(),source,&r.image).is_ok());
+        assert!(additive_machine_candidate(source,&r,2).is_none());
+        assert!(additive_machine_candidate(source,&r,1).is_some());
+        r.suggestions[1]=vec![Suggestion{start:y,end:y,replacement:"pub ".into()}];
+        assert!(additive_machine_candidate(source,&r,2).is_none());
+        assert!(additive_machine_candidate(source,&r,0).is_some());
     }
     #[test]
     fn compiler_insertions_preserve_utf8_and_crlf_without_relaxing_point_edit(){

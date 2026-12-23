@@ -1272,6 +1272,36 @@ mod tests{
         assert_eq!(store.compiled_repair(0,&image).unwrap(),Some(1));
     }
     #[test]
+    fn blackchpok_combined_machine_proof_recovers_exact_batch(){
+        use crate::native_migration_compiler::{Receipt,State,Suggestion,sha256};
+        let p=Temp::new();let src=sources();let rev="c".repeat(40);
+        let original="fn f(){ let x=0; let y=0; x=1; y=1; }";
+        let fixed="fn f(){ let mut x=0; let mut y=0; x=1; y=1; }";
+        let image=format!("sha256:{}","a".repeat(64));
+        let store=Store::open(&p.0,&rev,&src).unwrap();
+        store.begin(0).unwrap();store.finish(0,&Completion{text:original.into(),prompt_tokens:10,generated_tokens:10,output_budget:20}).unwrap();
+        let failed=Receipt{sha256:sha256(original.as_bytes()),image:image.clone(),state:State::Failed,
+            codes:vec!["E0384".into()],locations:vec![],
+            suggestions:["x=0","y=0"].iter().map(|name|{
+                let at=original.find(*name).unwrap();
+                vec![Suggestion{start:at,end:at,replacement:"mut ".into()}]
+            }).collect()};
+        store.save_compile_receipt(0,&failed).unwrap();
+        store.begin_repair(0,&image,1).unwrap();
+        assert_eq!(store.save_machine_repair_draft(0,&image,1,2).unwrap(),fixed);
+        let proof=store.generated_path(0,&image,1).unwrap();let bytes=fs::read(&proof).unwrap();
+        drop(store);
+        let store=Store::open(&p.0,&rev,&src).unwrap();
+        assert_eq!(store.recoverable_repair(0,&image,1).unwrap().as_deref(),Some(fixed));
+        fs::write(&proof,String::from_utf8(bytes.clone()).unwrap().strip_suffix("2\n").unwrap().to_owned()+"0\n").unwrap();
+        assert!(store.recoverable_repair(0,&image,1).unwrap().is_none());
+        fs::write(&proof,&bytes).unwrap();
+        let checked=Receipt{sha256:sha256(fixed.as_bytes()),image:image.clone(),state:State::Compiled,codes:vec![],locations:vec![],suggestions:vec![]};
+        store.finish_repair(0,&image,1,&checked).unwrap();
+        assert_eq!(store.verified_draft(0).unwrap(),original);
+        assert_eq!(store.compiled_repair(0,&image).unwrap(),Some(1));
+    }
+    #[test]
     fn compile_and_repair_evidence_preserve_original_and_detect_changes(){
         use crate::native_migration_compiler::{Receipt,State,sha256};
         let p=Temp::new();let s=Store::open(&p.0,&"c".repeat(40),&sources()).unwrap();

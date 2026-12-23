@@ -494,7 +494,9 @@ pub fn blackchpok_run_ordered(store:&Store,schedule:&SourceSchedule,model:&impl 
 /// Select an exact additive compiler proposal not already known to fail.
 /// The original candidate and complete suggestion group remain authoritative.
 fn fresh_machine_trial(store:&Store,index:usize,image:&str,draft:&str,receipt:&Receipt)->io::Result<Option<usize>>{
-    for ordinal in 0..receipt.suggestions.len(){
+    // Prefer one verified compatible batch; if it failed previously,
+    // retain the original individual trial order before asking the model.
+    for ordinal in std::iter::once(receipt.suggestions.len()).chain(0..receipt.suggestions.len()){
         let Some(candidate)=crate::native_migration_compiler::additive_machine_candidate(draft,receipt,ordinal)else{continue;};
         if store.known_failure(index,image,&candidate)?.is_none(){return Ok(Some(ordinal));}
     }
@@ -959,6 +961,51 @@ mod tests{
                 assert_eq!(result.metadata_ready,0);assert_eq!(model.repairs.get(),1);
                 assert_eq!(guardian.calls,2);assert!(phases.contains(&Phase::DuplicateRepair));
                 assert!(!phases.contains(&Phase::MachineRepairDrafted));
+            }
+        }
+    }
+    #[test]
+    fn blackchpok_combined_machine_trial_precedes_individual_and_model(){
+        use crate::native_migration_compiler::Suggestion;
+        const OLD:&str="fn f(){ let x=0; let y=0; x=1; y=1; }";
+        const BOTH:&str="fn f(){ let mut x=0; let mut y=0; x=1; y=1; }";
+        const FIRST:&str="fn f(){ let mut x=0; let y=0; x=1; y=1; }";
+        struct Local(Cell<usize>);
+        impl Model for Local{
+            fn translate(&self,_:&str)->Result<Completion,ModelError>{Ok(completion(OLD))}
+            fn repair(&self,_:&str,_:&str,_:&Receipt)->Result<Completion,ModelError>{
+                self.0.set(self.0.get()+1);Ok(completion(BOTH))
+            }
+        }
+        struct Guardian{image:String,seen:Vec<String>,allow:bool}
+        impl Compiler for Guardian{
+            fn image(&self)->&str{&self.image}
+            fn check(&mut self,code:&str)->Result<Receipt,CompilerError>{
+                self.seen.push(code.into());
+                let ok=self.allow&&code==BOTH;
+                let suggestions=if code==OLD{["x=0","y=0"].iter().map(|name|{
+                    let at=OLD.find(*name).unwrap();
+                    vec![Suggestion{start:at,end:at,replacement:"mut ".into()}]
+                }).collect()}else{vec![]};
+                Ok(Receipt{sha256:sha256(code.as_bytes()),image:self.image.clone(),
+                    state:if ok{State::Compiled}else{State::Failed},
+                    codes:if ok{vec![]}else{vec!["E0384".into()]},locations:vec![],suggestions})
+            }
+        }
+        for allow in [true,false]{
+            let p=Temp::new();let src=sources();let store=Store::open(&p.0,&"c".repeat(40),&src).unwrap();
+            let schedule=SourceSchedule::inventory(&src);let model=Local(Cell::new(0));
+            let mut guardian=Guardian{image:format!("sha256:{}","a".repeat(64)),seen:vec![],allow};
+            stage_originals_ordered(&store,&schedule,&model,Some(&mut guardian),read,&||false,&|_|{}).unwrap();
+            let report=run_ready_round_ordered(&store,&schedule,&model,&mut guardian,1,read,||false,|_|{}).unwrap();
+            assert_eq!(report.metadata_ready,usize::from(allow));
+            assert_eq!(guardian.seen,vec![OLD.to_owned(),BOTH.to_owned()]);
+            assert_eq!(model.0.get(),0);
+            assert_eq!(store.verified_draft(0).unwrap(),OLD);
+            if !allow{
+                run_ready_round_ordered(&store,&schedule,&model,&mut guardian,2,read,||false,|_|{}).unwrap();
+                assert_eq!(guardian.seen,vec![OLD.to_owned(),BOTH.to_owned(),FIRST.to_owned()]);
+                assert_eq!(model.0.get(),0);
             }
         }
     }
