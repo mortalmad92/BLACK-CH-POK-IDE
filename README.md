@@ -1,5 +1,7 @@
 # BLACK·CH·POK IDE
 
+**Website documentation:** [License](https://blackchpok.pages.dev/en/license/) · [Roadmap](https://blackchpok.pages.dev/en/roadmap/) · [Security](https://blackchpok.pages.dev/en/security/) · [Updates](https://blackchpok.pages.dev/en/updates/) (R4 candidate, deployment pending). [Binding maintenance rules](docs/PUBLIC_WEBSITE_MAINTENANCE.md).
+
 **Official website:** [blackchpok.pages.dev](https://blackchpok.pages.dev/) · [Public block and monetary transaction explorer](https://blackchpok.pages.dev/en/explorer/) · [Installation](https://blackchpok.pages.dev/en/install/) · [Voluntary support](https://blackchpok.pages.dev/en/support/). The explorer is being deployed as a read-only public interface; verified live chain data, full-history search and global participant counts are not yet available. It is not a wallet or exchange and does not authorize payments. The website is an optional discovery mirror, not a consensus dependency.
 
 **Component naming transition:** BlackChpok Memory (NEUROMESH), BlackChpok PieceGrid (CodeMesh), BlackChpok GPU Grid (NeuralMesh), BlackChpok Verification (Guardian), BlackChpok Workbench Live (Live Studio), BlackChpok Models (Model Hub). These are preliminarily screened working presentation labels in STABLE, not registered marks. Legacy code, protocol and data identifiers remain valid. [Name register](docs/NAME_REGISTER.md).
