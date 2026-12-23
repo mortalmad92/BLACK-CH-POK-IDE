@@ -52,7 +52,7 @@ fn parse_blob(blob:&[u8])->Result<SessionKey,Error>{
     let mut result=SessionKey([0;32]);
     for(i,p)in blob.chunks_exact(4).enumerate(){result.0[i]=nibble(&p[..2])?*16+nibble(&p[2..])?;}Ok(result)
 }
-fn read(target:&str,account:&str)->Result<Option<SessionKey>,Error>{
+fn blackchpok_read_account<T>(target:&str,account:&str,parse:impl FnOnce(&[u8])->Result<T,Error>)->Result<Option<T>,Error>{
     let target=wide(target);let account=wide(account);let mut raw=ptr::null_mut();
     // SAFETY: NUL-terminated target and valid out pointer, CRED_TYPE_GENERIC.
     let ok=unsafe{CredReadW(target.as_ptr(),1,0,&mut raw)};
@@ -67,9 +67,52 @@ fn read(target:&str,account:&str)->Result<Option<SessionKey>,Error>{
     // Compare username BEFORE accessing the credential blob. Service target
     // can belong to another keyring account; never copy that account's bytes.
     for(i,expected)in account.iter().enumerate(){if unsafe{*cred.username.add(i)}!=*expected{return Ok(None);}}
-    if !matches!(cred.blob_size,128|130)||cred.blob.is_null(){return Err(Error::ControlUnavailable);}
+    if cred.blob_size==0||cred.blob_size>2048||cred.blob.is_null(){return Err(Error::ControlUnavailable);}
     let bytes=unsafe{std::slice::from_raw_parts(cred.blob,cred.blob_size as usize)};
-    parse_blob(bytes).map(Some)
+    parse(bytes).map(Some)
+}
+fn read(target:&str,account:&str)->Result<Option<SessionKey>,Error>{
+    blackchpok_read_account(target,account,parse_blob)
+}
+fn blackchpok_parse_metadata_blob(blob:&[u8])->Result<Vec<u8>,Error>{
+    let blob=if blob.starts_with(&[0xff,0xfe]){&blob[2..]}else{blob};
+    if blob.is_empty()||blob.len()>2048||blob.len()%2!=0{return Err(Error::ControlUnavailable);}
+    let mut result=Vec::with_capacity(blob.len()/2);
+    for pair in blob.chunks_exact(2){
+        if pair[1]!=0||!matches!(pair[0],b'\t'|b'\r'|b'\n'|0x20..=0x7e){return Err(Error::ControlUnavailable);}
+        result.push(pair[0]);
+    }
+    Ok(result)
+}
+// Only native pin metadata accounts, never wallet/owner unlock credentials.
+pub(super) fn blackchpok_read_pin_metadata(account:&str)->Result<Option<Vec<u8>>,Error>{
+    let valid=if let Some(id)=account.strip_prefix("startup:"){
+        super::blackchpok_is_hex(id,64)
+    }else if let Some(id)=account.strip_prefix("checkpoint:").or_else(||account.strip_prefix("ledger-anchor:")){
+        super::blackchpok_valid_address(id)
+    }else{false};
+    if !valid{return Err(Error::ControlUnavailable);}
+    if let Some(value)=blackchpok_read_account(SERVICE,account,blackchpok_parse_metadata_blob)?{return Ok(Some(value));}
+    blackchpok_read_account(&format!("{account}@{SERVICE}"),account,blackchpok_parse_metadata_blob)
+}
+pub(super) fn blackchpok_normcase(path:&str)->Option<String>{
+    #[link(name="kernel32")]
+    extern "system"{
+        fn LCMapStringEx(locale:*const u16,flags:u32,src:*const u16,src_len:i32,
+            dst:*mut u16,dst_len:i32,version:*mut c_void,reserved:*mut c_void,sort_handle:isize)->i32;
+    }
+    let input=path.replace('/',"\\").encode_utf16().collect::<Vec<_>>();
+    if input.is_empty()||input.len()>32767||input.contains(&0){return None;}
+    let locale=[0u16]; // LOCALE_NAME_INVARIANT, as in Python ntpath.normcase.
+    // SAFETY: valid bounded UTF-16 input, documented size query and null optional arguments.
+    let size=unsafe{LCMapStringEx(locale.as_ptr(),0x100,input.as_ptr(),input.len() as i32,
+        ptr::null_mut(),0,ptr::null_mut(),ptr::null_mut(),0)};
+    if !(1..=65536).contains(&size){return None;}
+    let mut out=vec![0u16;size as usize];
+    let written=unsafe{LCMapStringEx(locale.as_ptr(),0x100,input.as_ptr(),input.len() as i32,
+        out.as_mut_ptr(),size,ptr::null_mut(),ptr::null_mut(),0)};
+    if written!=size{return None;}
+    String::from_utf16(&out).ok()
 }
 pub(super) fn load_session(port:u16)->Result<SessionKey,Error>{
     let account=format!("chain-control-session-v1:{port}");
@@ -161,6 +204,18 @@ pub(super) fn blackchpok_drive_registry_roots()->Result<Vec<std::path::PathBuf>,
 }
 #[cfg(test)]
 mod tests{
+    #[test]
+    fn blackchpok_pin_metadata_and_normcase_preserve_native_contract(){
+        use super::*;
+        let raw=wide("{\"format\":2}");
+        let bytes=raw[..raw.len()-1].iter().flat_map(|n|n.to_le_bytes()).collect::<Vec<_>>();
+        assert_eq!(blackchpok_parse_metadata_blob(&bytes).unwrap(),b"{\"format\":2}");
+        assert!(blackchpok_parse_metadata_blob(&bytes[..bytes.len()-1]).is_err());
+        assert!(blackchpok_parse_metadata_blob(&[0,0]).is_err());
+        assert!(blackchpok_parse_metadata_blob(&[b'a',1]).is_err());
+        assert!(blackchpok_read_pin_metadata("wallet:forbidden").is_err());
+        assert_eq!(blackchpok_normcase("C:/Users/ДМИТРО").as_deref(),Some("c:\\users\\дмитро"));
+    }
     #[test]
     fn blackchpok_registry_path_only_accepts_absolute_drive(){
         use super::*;

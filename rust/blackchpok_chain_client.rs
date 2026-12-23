@@ -53,6 +53,7 @@ use std::{collections::BTreeSet,ffi::OsStr,path::{Path,PathBuf}};
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum BlackchpokVaultStatus {
     Located, InitializationRequired, Unavailable, Ambiguous, InvalidConfiguration, InspectionIncomplete,
+    PinnedCopiesMatch, PinnedCopiesMissing, PinnedCopiesConflict, NativeCheckpointUnavailable,
 }
 
 // Deliberately no Debug: the selected local path is private metadata.
@@ -288,6 +289,127 @@ pub fn blackchpok_check_pinned_replicas(local:&Path,cloud:&Path,pin:&BlackchpokR
 fn blackchpok_merge_replica_checks(a:BlackchpokReplicaCheck,b:BlackchpokReplicaCheck)->BlackchpokReplicaCheck{
     use BlackchpokReplicaCheck as R;
     match (a,b){(R::Conflict,_)|(_,R::Conflict)=>R::Conflict,(R::Missing,_)|(_,R::Missing)=>R::Missing,_=>R::MatchingCiphertext}
+}
+
+// Read only the selected native startup policy and its independent pins.
+// Nothing here opens an encrypted wallet or establishes a cabinet session.
+fn blackchpok_valid_address(value:&str)->bool{
+    value.strip_prefix("chpok1").is_some_and(|id|(38..=64).contains(&id.len())&&blackchpok_is_hex(id,id.len()))
+}
+#[derive(Clone,PartialEq,Eq)]
+struct BlackchpokStartupPolicy{address:String,owner:Option<BlackchpokRevisionPin>}
+fn blackchpok_parse_startup(raw:&[u8])->Option<BlackchpokStartupPolicy>{
+    let text=std::str::from_utf8(raw).ok()?;
+    if blackchpok_valid_address(text){return Some(BlackchpokStartupPolicy{address:text.into(),owner:None});}
+    let Json::Object(fields)=decode_json(raw).ok()? else{return None};
+    if fields.len()!=3||fields.get("format")!=Some(&Json::Number("2".into())){return None;}
+    let address=fields.get("address")?.text()?;
+    if !blackchpok_valid_address(address){return None;}
+    let owner=match fields.get("owner")?{
+        Json::Null=>None,
+        Json::Array(items) if items.len()==3=>Some(BlackchpokRevisionPin::blackchpok_new(
+            BlackchpokRevisionRole::Owner,items[0].text()?,items[1].text()?,Some(items[2].text()?))?),
+        _=>return None,
+    };
+    Some(BlackchpokStartupPolicy{address:address.into(),owner})
+}
+fn blackchpok_parse_checkpoint(raw:&[u8])->Option<BlackchpokRevisionPin>{
+    let Json::Object(fields)=decode_json(raw).ok()? else{return None};
+    if fields.len()!=2{return None;}
+    BlackchpokRevisionPin::blackchpok_new(BlackchpokRevisionRole::Member,
+        fields.get("revision")?.text()?,fields.get("manifest_sha256")?.text()?,None)
+}
+fn blackchpok_valid_marker(raw:&[u8],address:&str)->bool{
+    let Ok(Json::Object(fields))=decode_json(raw) else{return false};
+    fields.len()==2&&fields.get("format").and_then(Json::text)==Some("encrypted-wallet-startup-v1")&&
+        fields.get("address").and_then(Json::text)==Some(address)
+}
+fn blackchpok_valid_anchor(raw:&[u8])->bool{
+    let Ok(Json::Object(fields))=decode_json(raw) else{return false};
+    fields.len()==2&&matches!(fields.get("height"),Some(Json::Number(n)) if !n.is_empty()&&n.bytes().all(|b|b.is_ascii_digit()))&&
+        fields.get("block_hash").and_then(Json::text).is_some_and(|v|blackchpok_is_hex(v,64))
+}
+#[cfg(windows)]
+#[derive(PartialEq,Eq)]
+struct BlackchpokPinSnapshot{
+    policy:BlackchpokStartupPolicy,wallet:BlackchpokRevisionPin,anchor:Vec<u8>,markers:[Option<Vec<u8>>;2],
+}
+#[cfg(windows)]
+fn blackchpok_startup_metadata_account(local:&Path)->Option<String>{
+    let canonical=local.canonicalize().ok()?;
+    let text=canonical.to_str()?;
+    let text=text.strip_prefix("\\\\?\\").unwrap_or(text);
+    let bytes=text.as_bytes();
+    // Use the ordinary DOS path only when it resolves to the same object.
+    // Device and UNC path conventions are not guessed.
+    if bytes.len()<3||!bytes[0].is_ascii_alphabetic()||bytes[1]!=b':'||bytes[2]!=b'\\'||
+        Path::new(text).canonicalize().ok()?!=canonical{return None;}
+    let normalized=windows::blackchpok_normcase(text)?;
+    Some(format!("startup:{}",crate::blackchpok_verification_compiler::blackchpok_sha256(normalized.as_bytes())))
+}
+#[cfg(windows)]
+fn blackchpok_load_pin_snapshot(local:&Path)->Result<Option<BlackchpokPinSnapshot>,()>{
+    use crate::native_durable::blackchpok_read_verified_file;
+    let read_marker=|name:&str|blackchpok_read_verified_file(local,Path::new(name),512)
+        .map(|value|value.map(|file|file.bytes)).map_err(|_|());
+    let markers=[read_marker(".encrypted_wallet_startup.json")?,read_marker(".encrypted_wallet_required")?];
+    let mut evidence=markers.iter().any(Option::is_some);
+    for name in ["encrypted_key_revisions","chpok_wallet.key.enc"]{
+        match std::fs::symlink_metadata(local.join(name)){
+            Ok(_)=>evidence=true,
+            Err(e) if e.kind()==std::io::ErrorKind::NotFound=>(),
+            Err(_)=>return Err(()),
+        }
+    }
+    if !evidence{return Ok(None);}
+    let account=blackchpok_startup_metadata_account(local).ok_or(())?;
+    let raw=windows::blackchpok_read_pin_metadata(&account).map_err(|_|())?;
+    let Some(raw)=raw else{
+        return if markers.iter().any(Option::is_some){Err(())}else{Ok(None)};
+    };
+    let policy=blackchpok_parse_startup(&raw).ok_or(())?;
+    if markers.iter().flatten().any(|raw|!blackchpok_valid_marker(raw,&policy.address)){return Err(());}
+    let raw=windows::blackchpok_read_pin_metadata(&format!("checkpoint:{}",policy.address))
+        .map_err(|_|())?.ok_or(())?;
+    let wallet=blackchpok_parse_checkpoint(&raw).ok_or(())?;
+    let anchor=windows::blackchpok_read_pin_metadata(&format!("ledger-anchor:{}",policy.address))
+        .map_err(|_|())?.ok_or(())?;
+    if !blackchpok_valid_anchor(&anchor){return Err(());}
+    Ok(Some(BlackchpokPinSnapshot{policy,wallet,anchor,markers}))
+}
+/// Redacted local observation. The native pin is sampled again afterwards.
+/// Never grants rights or proves remote durability or successful decryption.
+pub fn blackchpok_inspect_drive_replicas()->BlackchpokVaultStatus{
+    use BlackchpokVaultStatus as S;
+    let cloud=match blackchpok_discover_drive(){
+        BlackchpokVaultDiscovery::Existing(path)=>path,
+        BlackchpokVaultDiscovery::Status(status)=>return status,
+    };
+    #[cfg(windows)]{
+        let Some(local)=blackchpok_chain_directory() else{return S::InspectionIncomplete};
+        let snapshot=match blackchpok_load_pin_snapshot(&local){
+            Ok(Some(pin))=>pin,Ok(None)=>return S::Located,Err(())=>return S::NativeCheckpointUnavailable,
+        };
+        let check=match blackchpok_check_pinned_replicas(&local,&cloud,&snapshot.wallet){
+            Ok(status)=>status,Err(_)=>return S::InspectionIncomplete,
+        };
+        let check=if let Some(pin)=snapshot.policy.owner.as_ref(){
+            match blackchpok_check_pinned_replicas(&local,&cloud,pin){
+                Ok(status)=>blackchpok_merge_replica_checks(check,status),
+                Err(_)=>return S::InspectionIncomplete,
+            }
+        }else{check};
+        match blackchpok_load_pin_snapshot(&local){
+            Ok(Some(after)) if after==snapshot=>(),
+            _=>return S::NativeCheckpointUnavailable,
+        }
+        return match check{
+            BlackchpokReplicaCheck::MatchingCiphertext=>S::PinnedCopiesMatch,
+            BlackchpokReplicaCheck::Missing=>S::PinnedCopiesMissing,
+            BlackchpokReplicaCheck::Conflict=>S::PinnedCopiesConflict,
+        };
+    }
+    #[cfg(not(windows))]{let _=cloud;S::Located}
 }
 
 pub const PORT:u16=39930;
@@ -546,6 +668,27 @@ mod tests{
         for dir in [&local,&cloud]{std::fs::write(dir.join(&rel).join("owner_master.key.enc"),b"owner cipher").unwrap();}
         std::fs::write(cloud.join(&rel).join("chpok_wallet.key.enc"),b"unexpected").unwrap();
         assert_eq!(blackchpok_check_pinned_replicas(&local,&cloud,&pin).unwrap(),R::Conflict);
+    }
+    #[test]
+    fn blackchpok_native_pin_metadata_rejects_wrong_scope_and_format(){
+        let address=format!("chpok1{}","a".repeat(38));
+        let revision="b".repeat(32);let manifest="c".repeat(64);let cipher="d".repeat(64);
+        let raw=format!(r#"{{"format":2,"address":"{address}","owner":["{revision}","{manifest}","{cipher}"]}}"#);
+        let policy=blackchpok_parse_startup(raw.as_bytes()).unwrap();
+        assert_eq!(policy.address,address);
+        assert_eq!(policy.owner.unwrap().cipher.as_deref(),Some(cipher.as_str()));
+        assert!(blackchpok_parse_startup(address.as_bytes()).unwrap().owner.is_none());
+        assert!(blackchpok_parse_startup(raw.replace(&revision,"../bad").as_bytes()).is_none());
+        assert!(blackchpok_parse_startup(raw.replace("\"format\":2","\"format\":1").as_bytes()).is_none());
+        let cp=format!(r#"{{"revision":"{revision}","manifest_sha256":"{manifest}"}}"#);
+        assert!(blackchpok_parse_checkpoint(cp.as_bytes()).is_some());
+        assert!(blackchpok_parse_checkpoint(cp.replace(&manifest,"0").as_bytes()).is_none());
+        let marker=format!(r#"{{"format":"encrypted-wallet-startup-v1","address":"{address}"}}"#);
+        assert!(blackchpok_valid_marker(marker.as_bytes(),&address));
+        assert!(!blackchpok_valid_marker(marker.as_bytes(),"chpok1other"));
+        let anchor=format!(r#"{{"height":0,"block_hash":"{manifest}"}}"#);
+        assert!(blackchpok_valid_anchor(anchor.as_bytes()));
+        assert!(!blackchpok_valid_anchor(anchor.replace("\"height\":0","\"height\":-1").as_bytes()));
     }
     #[test]
     fn blackchpok_existing_encrypted_evidence_never_requires_plaintext(){

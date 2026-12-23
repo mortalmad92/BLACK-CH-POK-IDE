@@ -126,6 +126,14 @@ fn blackchpok_vault_label(status:Option<chain::BlackchpokVaultStatus>,uk:bool)->
         (Some(S::InvalidConfiguration),false)=>"Configured vault unavailable or invalid",
         (Some(S::InspectionIncomplete),true)=>"Перевірку сховища не завершено",
         (Some(S::InspectionIncomplete),false)=>"Vault inspection incomplete",
+        (Some(S::PinnedCopiesMatch),true)=>"Зашифровані копії збігаються · автентифікацію не підтверджено",
+        (Some(S::PinnedCopiesMatch),false)=>"Pinned ciphertext copies match · unlock not verified",
+        (Some(S::PinnedCopiesMissing),true)=>"Відсутні зашифровані копії · потрібне відновлення",
+        (Some(S::PinnedCopiesMissing),false)=>"Pinned encrypted copies missing · recovery required",
+        (Some(S::PinnedCopiesConflict),true)=>"Конфлікт зашифрованих копій · змін не внесено",
+        (Some(S::PinnedCopiesConflict),false)=>"Encrypted copies conflict · no changes made",
+        (Some(S::NativeCheckpointUnavailable),true)=>"Нативна контрольна точка не підтверджена",
+        (Some(S::NativeCheckpointUnavailable),false)=>"Native checkpoint not verified",
         (None,true)=>"Стан сховища не підтверджено",
         (None,false)=>"Vault status not verified",
     }
@@ -234,7 +242,7 @@ impl Panel{
             let (tx,rx)=mpsc::channel();let gui=ctx.clone();let started=Instant::now();
             if std::thread::Builder::new().name("blackchpok-vault-diagnostic".into()).spawn(move||{
                 // Never send paths, credentials or any private wallet metadata to UI.
-                let _=tx.send(chain::blackchpok_discover_drive().blackchpok_status());
+                let _=tx.send(chain::blackchpok_inspect_drive_replicas());
                 gui.request_repaint();
             }).is_ok(){self.vault_worker=Some((rx,started,true));}
             else{self.vault_result=None;self.vault_next=Instant::now()+Duration::from_secs(10);}
@@ -391,6 +399,9 @@ mod tests{
         assert!(blackchpok_vault_label(Some(S::Located),false).contains("sync not verified"));
         assert!(blackchpok_vault_label(Some(S::Located),true).contains("не підтверджено"));
         assert!(blackchpok_vault_label(Some(S::Ambiguous),false).contains("selection required"));
+        assert!(blackchpok_vault_label(Some(S::PinnedCopiesMatch),false).contains("unlock not verified"));
+        assert!(blackchpok_vault_label(Some(S::PinnedCopiesMissing),true).contains("відновлення"));
+        assert!(blackchpok_vault_label(Some(S::PinnedCopiesConflict),false).contains("no changes made"));
         let mut p=Panel::default();
         p.vault_result=Some((S::Located,now));
         p.blackchpok_poll_vault(&egui::Context::default());
