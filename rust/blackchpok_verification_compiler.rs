@@ -315,6 +315,15 @@ fn policy(source:&str)->Result<(),Error>{
     }
     Ok(())
 }
+/// Pure admission for the exact metadata request. This is only a
+/// deterministic rejection screen, never compiler approval or a receipt.
+/// The actual Guardian adapter repeats all environment and isolation gates.
+pub(crate) fn blackchpok_metadata_payload(source:&str)->Result<String,Error>{
+    policy(source)?;
+    let body=format!(r#"{{"protocol":"rust-metadata-v1","source":{}}}"#,quote(source));
+    if body.len()>128*1024{return Err(Error::Policy);}
+    Ok(body)
+}
 fn ioerr(_:io::Error)->Error{Error::Transport}
 /// Bounded I/O and a wall timeout for the trusted local Docker CLI.
 fn command(mut cmd:Command,input:Option<&[u8]>,limit:usize,timeout:Duration,stop:&impl Fn()->bool)->Result<Vec<u8>,Error>{
@@ -404,8 +413,7 @@ impl Compiler{
         Ok(())
     }
     pub fn check(&mut self,source:&str,stop:&impl Fn()->bool)->Result<Receipt,Error>{
-        policy(source)?;
-        let body=format!(r#"{{"protocol":"rust-metadata-v1","source":{}}}"#,quote(source));
+        let body=blackchpok_metadata_payload(source)?;
         let original=receipt(&self.run_snapshot(&body,stop)?,source,&self.image)?;
         if needs_dependency_trial(&original){
             match self.check_dependency(source,&original,stop){
@@ -795,6 +803,22 @@ mod tests{
             assert!(old.suggestions.is_empty(),"{bad}");
             assert!(old.encode().starts_with("BC-RUST-METADATA-1\n"));
         }
+    }
+    #[test]
+    fn blackchpok_metadata_preflight_preserves_exact_payload_and_policy(){
+        let source="fn f()->i32 { 1 }\n// ї";
+        let body=blackchpok_metadata_payload(source).unwrap();
+        let doc=decode_json(body.as_bytes()).unwrap();
+        assert_eq!(doc.field("protocol").and_then(Json::text),Some("rust-metadata-v1"));
+        assert_eq!(doc.field("source").and_then(Json::text),Some(source));
+        for rejected in [""," \n","fn f(){include_str ! (\"fixture.txt\");}","fn f(){env!(\"FIXTURE\");}","fn f(){}\0"]{
+            assert_eq!(blackchpok_metadata_payload(rejected),Err(Error::Policy));
+        }
+        let escaped=format!("// {}\n","<".repeat(23000));
+        assert!(escaped.len()<LIMIT);
+        assert!(policy(&escaped).is_ok());
+        assert_eq!(blackchpok_metadata_payload(&escaped),Err(Error::Policy));
+        assert_eq!(blackchpok_metadata_payload(&"x".repeat(LIMIT+1)),Err(Error::Policy));
     }
     #[test]
     fn sha256_vectors_and_receipt_exact_bytes(){

@@ -652,6 +652,13 @@ impl Work{
                     },
                     Err(e)=>return Err(e),
                 };
+                // A deterministic host policy refusal is not a dispatched
+                // compiler trial. Preserve saved peer proposals and existing
+                // artifacts; advance to another alternative without relaxing
+                // the real Guardian gate or the one-dispatch sweep budget.
+                if cached.is_none()&&crate::native_migration_compiler::blackchpok_metadata_payload(&code).is_err(){
+                    out.held+=1;emit(&f.path,State::Blocked);continue;
+                }
                 for (n,(path,expected)) in artifacts.iter().enumerate(){
                     if missing[n]{write_new(path,expected)?;}
                 }
@@ -1678,6 +1685,70 @@ mod tests{
         assert_eq!(changed(&huge[0]),0);
         assert!(huge[1..].iter().all(|row|changed(row)==1));
         assert_eq!(huge[128][127],1);
+    }
+    #[test]
+    fn blackchpok_policy_denied_assembly_keeps_healthy_peer_reachable(){
+        use crate::native_migration_compiler::{Receipt,State,Error};
+        let text="def a():\n    return 1\ndef b():\n    return 2\n".to_owned();
+        let f=Fragment{path:"blackchpok_ide/example.py".into(),blob:git_blob(text.as_bytes()),digest:sha256(text.as_bytes()),text};
+        let root=std::env::temp_dir().join(format!("bc-public-policy-{}-{}",std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&root).unwrap();
+        struct Clean(PathBuf);impl Drop for Clean{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+        let _clean=Clean(root.clone());
+        let endpoint=Endpoint::parse("https://example.org/v1").unwrap();
+        let work=Work::open(&root,vec![f.clone()]).unwrap();
+        let parts=crate::native_migration_parts::function_parts(&f.text).unwrap();
+        let identity=|index:usize,model:&str|{
+            let range=&parts[index];
+            format!("BC-PUBLIC-POINT-1\n{}\n{model}\n{}\n{}\n{}\n{}\t{}\n{}\n",
+                endpoint.url(),f.path,f.blob,f.digest,range.start,range.end,sha256(f.text[range.clone()].as_bytes()))
+        };
+        let save=|work:&Work,id:&str,code:&str|{
+            let key=sha256(id.as_bytes());
+            write_new(&work.root.join(format!("{key}.point.pending")),id.as_bytes()).unwrap();
+            write_new(&work.root.join(format!("{key}.point.rs")),code.as_bytes()).unwrap();
+            write_new(&work.root.join(format!("{key}.point.evidence")),
+                format!("{id}{}\t{}\n",code.len(),sha256(code.as_bytes())).as_bytes()).unwrap();
+        };
+        let mut ordered=[identity(1,"model-a"),identity(1,"model-b")];
+        ordered.sort_by_key(|id|sha256(id.as_bytes()));
+        let first="fn a()->i32 { 1 }";
+        let denied="fn b()->i32 { let _=include_str!(\"fixture.txt\"); 2 }";
+        let peer="fn b()->i32 { 2 }";
+        assert!(!deny(denied));
+        save(&work,&identity(0,"model-a"),first);
+        save(&work,&ordered[0],denied);
+        struct Check{image:String,calls:usize,expected:String,blocked:bool}
+        impl crate::native_migration_pipeline::Compiler for Check{
+            fn image(&self)->&str{&self.image}
+            fn check(&mut self,code:&str)->Result<Receipt,Error>{
+                self.calls+=1;assert_eq!(code,self.expected);
+                if self.blocked{return Err(Error::CandidateIncomplete);}
+                Ok(Receipt{sha256:sha256(code.as_bytes()),image:self.image.clone(),state:State::Compiled,
+                    codes:vec![],locations:vec![],suggestions:vec![]})
+            }
+        }
+        let mut checker=Check{image:format!("sha256:{}","a".repeat(64)),calls:0,expected:format!("{first}\n{peer}\n"),blocked:true};
+        let held=work.compile_point_assemblies(&mut checker,||false,|_,state|assert_eq!(state,State::Blocked)).unwrap();
+        assert_eq!((held.held,checker.calls),(1,0));
+        assert!(!fs::read_dir(&work.root).unwrap().any(|e|e.unwrap().file_name().to_string_lossy().starts_with("assembly-")));
+        save(&work,&ordered[1],peer);
+        drop(work);
+        let work=Work::open(&root,vec![f]).unwrap();
+        // A real dispatched incomplete check still ends this sweep; it
+        // is not cached as a compiler result or silently reclassified.
+        let held=work.compile_point_assemblies(&mut checker,||false,|_,state|assert_eq!(state,State::Blocked)).unwrap();
+        assert_eq!((held.held,checker.calls),(2,1));
+        checker.blocked=false;
+        let mut states=vec![];
+        let ready=work.compile_point_assemblies(&mut checker,||false,|_,state|states.push(state)).unwrap();
+        assert_eq!((ready.held,ready.compiled,checker.calls),(1,1,2));
+        assert_eq!(states,vec![State::Blocked,State::Compiled]);
+        let reused=work.compile_point_assemblies(&mut checker,||false,|_,_|{}).unwrap();
+        assert_eq!((reused.held,reused.reused,checker.calls),(1,1,2));
+        assert_eq!(fs::read_to_string(work.root.join(format!("{}.point.rs",sha256(ordered[0].as_bytes())))).unwrap(),denied);
+        assert_eq!(fs::read_to_string(work.root.join(format!("{}.point.rs",sha256(ordered[1].as_bytes())))).unwrap(),peer);
     }
     #[test]
     fn blackchpok_damaged_assembly_evidence_does_not_starve_independent_peer(){
