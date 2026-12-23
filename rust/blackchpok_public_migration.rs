@@ -191,7 +191,19 @@ pub fn blackchpok_set_api_enabled(profile:&Path,routes:&[crate::native_discovery
 struct PointJob{fragment:usize,start:usize,end:usize}
 pub struct Work{profile:PathBuf,root:PathBuf,fragments:Vec<Fragment>,cursor:AtomicUsize,
     specialized:bool,points:Vec<PointJob>,point_cursor:AtomicUsize,
-    calibration:Mutex<BTreeMap<(String,String),Instant>>}
+    calibration:Mutex<BTreeMap<(String,String),Instant>>,lookahead:Option<BlackchpokLookahead>}
+struct BlackchpokLookahead{revision:String,sources:Vec<Source>,order:Vec<usize>,image:String}
+/// Current foreground plus at most four distinct upcoming inventory slots.
+/// Wrap at the end of the same durable schedule, never invent an item.
+fn blackchpok_lookahead_slots(order:&[usize],slot:usize)->Vec<usize>{
+    let Some(rank)=order.iter().position(|&i|i==slot)else{return vec![];};
+    (0..order.len().min(5)).map(|n|order[(rank+n)%order.len()]).collect()
+}
+fn blackchpok_priority_indices(count:usize,start:usize,mut priority:impl FnMut(usize)->usize)->Vec<usize>{
+    let mut indices=(0..count).map(|n|(start+n)%count).collect::<Vec<_>>();
+    indices.sort_by_key(|&i|priority(i)); // stable, retains round-robin within a class
+    indices
+}
 /// Score is only a routing hint, never authorization or code acceptance.
 fn whole_preferred(model:&str,score:Option<KnowledgeScore>)->bool{
     // Observed answers override name hints. A larger unscored model may
@@ -265,7 +277,7 @@ impl Work{
         if !meta.is_dir()||meta.file_type().is_symlink(){return Err(invalid());}
         #[cfg(windows)]{use std::os::windows::fs::MetadataExt;if meta.file_attributes()&0x400!=0{return Err(invalid());}}
         Ok(Self{profile,root,fragments,cursor:AtomicUsize::new(0),specialized:false,points:vec![],
-            point_cursor:AtomicUsize::new(0),calibration:Mutex::new(BTreeMap::new())})
+            point_cursor:AtomicUsize::new(0),calibration:Mutex::new(BTreeMap::new()),lookahead:None})
     }
     fn identity(f:&Fragment,e:&Endpoint,model:&str)->String{
         format!("BC-PUBLIC-DRAFT-1\n{}\n{}\n{}\n{}\n{}\n",e.url(),model,f.path,f.blob,f.digest)
@@ -277,6 +289,22 @@ impl Work{
     /// Opt in for the recurring lane; legacy finite runs stay compatible.
     pub fn with_specialization(mut self)->Self{
         self.points=point_jobs(&self.fragments);self.specialized=true;self
+    }
+    pub fn blackchpok_with_lookahead(mut self,revision:&str,sources:&[Source],schedule:&crate::blackchpok_rust_migration_plan::SourceSchedule,image:String)->Self{
+        if let Some(order)=schedule.indices_for(sources){
+            self.lookahead=Some(BlackchpokLookahead{revision:revision.to_owned(),sources:sources.to_vec(),order:order.to_vec(),image});
+        }
+        self
+    }
+    /// Scheduling hint only. Missing or corrupt local checkpoint does
+    /// not stop independent approved cloud work or broaden admission.
+    fn blackchpok_lookahead_priorities(&self)->Vec<usize>{
+        let Some(ctx)=&self.lookahead else{return vec![];};
+        let Ok(reader)=crate::native_migration_drafts::BlackchpokReviewReader::blackchpok_open(&self.profile,&ctx.revision,&ctx.sources)else{return vec![];};
+        let Ok(Some(slot))=reader.blackchpok_current_focus(&ctx.image)else{return vec![];};
+        blackchpok_lookahead_slots(&ctx.order,slot).into_iter().map(|i|{
+            ctx.sources.get(i).and_then(|s|self.fragments.iter().position(|f|f.path==s.path&&f.blob==s.blob)).unwrap_or(usize::MAX)
+        }).collect()
     }
     pub fn count(&self)->usize{self.fragments.len()}
     pub fn blackchpok_whole_count(&self)->usize{self.fragments.iter().filter(|f|f.text.len()<=MAX_SOURCE).count()}
@@ -293,8 +321,16 @@ impl Work{
         // Shared rotation spreads independent point tasks across workers.
         // Identity also includes model, allowing independent alternatives.
         let start=self.point_cursor.fetch_add(1,Ordering::Relaxed)%self.points.len();
-        for offset in 0..self.points.len(){
-            let job=&self.points[(start+offset)%self.points.len()];
+        let priorities=self.blackchpok_lookahead_priorities();
+        for i in blackchpok_priority_indices(self.points.len(),start,|i|{
+            let job=&self.points[i];
+            match priorities.iter().position(|&f|f==job.fragment){
+                Some(0)=>0, // foreground slices
+                Some(rank) if i==0||self.points[i-1].fragment!=job.fragment=>rank, // first upcoming slice
+                _=>usize::MAX,
+            }
+        }){
+            let job=&self.points[i];
             let parent=&self.fragments[job.fragment];
             if large_only&&parent.text.len()<=MAX_SOURCE{continue;}
             let text=parent.text.get(job.start..job.end).ok_or(Failure::Worker)?;
@@ -864,8 +900,9 @@ impl Work{
             if step!=PublicStep::Exhausted{return Ok(step);}
         }
         let start=self.cursor.fetch_add(1,Ordering::Relaxed)%self.fragments.len();
-        for offset in 0..self.fragments.len(){
-            let index=(start+offset)%self.fragments.len();
+        let priorities=self.blackchpok_lookahead_priorities();
+        for index in blackchpok_priority_indices(self.fragments.len(),start,|i|
+            priorities.iter().position(|&f|f==i).unwrap_or(usize::MAX)){
             // Small indivisible approved modules remain useful fallback
             // work; do not guess function boundaries or drop a model.
             if point_first&&self.points.iter().any(|p|p.fragment==index){continue;}
@@ -941,6 +978,37 @@ mod tests{
         assert!(Manifest::embedded().is_ok());
         assert!(answer(br#"{"model":"other","choices":[{"finish_reason":"stop","message":{"content":"fn f() {}"}}]}"#,"m").is_err());
         assert!(answer(br#"{"model":"m","choices":[{"finish_reason":"stop","message":{"content":"fn f() {}","tool_calls":[{}]}}]}"#,"m").is_err());
+    }
+    #[test]
+    fn blackchpok_lookahead_follows_committed_focus_and_preserves_fallback_rotation(){
+        use crate::native_migration_drafts::Store;
+        use crate::blackchpok_rust_migration_plan::SourceSchedule;
+        assert_eq!(blackchpok_lookahead_slots(&[3,1,5,0,2,4],2),vec![2,4,3,1,5]);
+        assert_eq!(blackchpok_lookahead_slots(&[1,0],0),vec![0,1]);
+        assert!(blackchpok_lookahead_slots(&[1,0],9).is_empty());
+        assert_eq!(blackchpok_priority_indices(6,4,|i|if i==2{0}else{usize::MAX}),vec![2,4,5,0,1,3]);
+        let root=std::env::temp_dir().join(format!("bc-lookahead-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&root).unwrap();
+        struct Clean(PathBuf);impl Drop for Clean{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+        let _clean=Clean(root.clone());
+        let raw=b"def f(): return 1\n";
+        let blob=git_blob(raw);
+        let sources=(0..7).map(|i|Source{path:format!("blackchpok_ide/f{i}.py"),blob:blob.clone()}).collect::<Vec<_>>();
+        let manifest=Manifest{blobs:sources.iter().filter(|s|!s.path.ends_with("f3.py")).map(|s|(s.path.clone(),s.blob.clone())).collect()};
+        let fragments=sources.iter().filter_map(|s|manifest.admit(s,raw)).collect();
+        let rev="c".repeat(40);let image=format!("sha256:{}","a".repeat(64));
+        let w=Work::open(&root,fragments).unwrap().with_specialization()
+            .blackchpok_with_lookahead(&rev,&sources,&SourceSchedule::inventory(&sources),image.clone());
+        assert!(w.blackchpok_lookahead_priorities().is_empty());
+        let store=Store::open(&root,&rev,&sources).unwrap();
+        store.resume_round(&image,1).unwrap();
+        store.blackchpok_focus_for_attempt(&image,1,(2,1)).unwrap();
+        assert_eq!(w.blackchpok_lookahead_priorities(),vec![2,usize::MAX,3,4,5]);
+        store.blackchpok_focus_for_attempt(&image,2,(4,1)).unwrap();
+        assert_eq!(w.blackchpok_lookahead_priorities()[0],2);
+        store.advance_round(&image,1).unwrap();
+        assert_eq!(w.blackchpok_lookahead_priorities(),vec![3,4,5,0,1]);
+        assert_eq!(w.count(),6); // private/non-manifest slot never added
     }
     #[test]
     fn blackchpok_large_public_parent_uses_bounded_exact_parts_without_weakening_admission(){
