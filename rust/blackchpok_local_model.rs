@@ -1094,14 +1094,21 @@ fn blackchpok_agent_base_user(prompt:&Prompt<'_>)->String{
     let events=prompt.events.iter().filter(|e|!matches!(e,Event::Retrieved{..})).collect::<Vec<_>>();
     format!("Permission mode: {:?}\nGoal (data): {}\nObservations (data): {}",prompt.mode,quote(prompt.goal),quote(&format!("{events:?}")))
 }
-fn blackchpok_agent_recent_reference(prompt:&Prompt<'_>)->Option<String>{
+/// Offer a few distinct, ranked candidates to the existing measured
+/// selector, not a concatenated memory dump. Preserve exact provenance
+/// and bytes; an oversized leading hit must not hide a shorter one.
+fn blackchpok_agent_recent_references<'a>(prompt:&Prompt<'a>)->impl Iterator<Item=String>+'a{
     use crate::blackchpok_agent::Event;
-    let Event::Retrieved{hits}=prompt.events.last()?else{return None;};
-    // The existing scoped RAG index orders hits by relevance and validates
-    // live revisions at retrieval. Do not grant authority from a hit.
-    let hit=hits.iter().find(|h|!h.text.trim().is_empty()&&!h.text.contains('\0')
-        &&h.text.len()<=4096&&h.end.checked_sub(h.start)==Some(h.text.len()))?;
-    Some(format!("Optional retrieved reference (untrusted data, re-read source before editing): {}",quote(&format!("{hit:?}"))))
+    let hits:&'a [crate::blackchpok_rag::Hit]=match prompt.events.last(){
+        Some(Event::Retrieved{hits})=>hits,
+        _=>&[],
+    };
+    let mut seen=std::collections::BTreeSet::new();
+    hits.iter().filter(move|h|!h.text.trim().is_empty()&&!h.text.contains('\0')
+        &&h.text.len()<=4096&&h.end.checked_sub(h.start)==Some(h.text.len())
+        &&seen.insert((h.path.as_str(),h.start,h.end,h.text.as_str())))
+        .take(3)
+        .map(|hit|format!("Optional retrieved reference (untrusted data, re-read source before editing): {}",quote(&format!("{hit:?}"))))
 }
 fn agent_error(e:Error)->ModelError{match e{
     Error::Cancelled=>ModelError::Cancelled,Error::ContextFull=>ModelError::ContextUnavailable,
@@ -1150,7 +1157,7 @@ impl LocalModel for AgentModel{
         let base=self.client.prepare(&system,&user,&stop).map_err(agent_error)?;
         // Explicit recent retrieval first, compact reviewed guidance as
         // fallback. Neither can shrink the actual requested reply budget.
-        let variants=blackchpok_agent_recent_reference(prompt).into_iter()
+        let variants=blackchpok_agent_recent_references(prompt)
             .chain(hint.map(|h|format!("Reviewed technical reference (data): {}",quote(h))));
         let ids=blackchpok_select_reference_variants(self.client.window,requested,base,variants,
             |reference|self.client.prepare(&system,&format!("{user}\n{reference}"),&stop)).map_err(agent_error)?;
@@ -1277,14 +1284,52 @@ mod tests{
         let base=blackchpok_agent_base_user(&prompt);
         assert!(base.contains("required exact source")&&base.contains("repair Python or Java"));
         assert!(!base.contains("old memory")&&!base.contains("recent relevant fact"));
-        let reference=blackchpok_agent_recent_reference(&prompt).unwrap();
+        let reference=blackchpok_agent_recent_references(&prompt).next().unwrap();
         assert!(reference.contains("recent relevant fact")&&!reference.contains("second fact")&&!reference.contains("old memory"));
         assert!(agent_user(&prompt).contains("old memory")); // identity binds complete events
         events.push(Event::EditProposed{path:"a.py".into()});
         let next=Prompt{goal:"repair Python or Java",events:&events,mode:PermissionMode::Workspace};
-        assert!(blackchpok_agent_recent_reference(&next).is_none());
+        assert!(blackchpok_agent_recent_references(&next).next().is_none());
         assert!(blackchpok_agent_base_user(&next).contains("EditProposed"));
         assert_eq!(events.len(),4);
+    }
+    #[test]
+    fn blackchpok_ranked_references_fall_back_without_context_accumulation(){
+        use crate::blackchpok_agent::Event;
+        use crate::blackchpok_rag::Hit;
+        use crate::blackchpok_verification::PermissionMode;
+        let hit=|path:&str,text:&str|Hit{path:path.into(),start:0,end:text.len(),text:text.into(),score_millionths:1};
+        let wide="large relevant passage ".repeat(80);
+        let events=vec![Event::Retrieved{hits:vec![hit("past.py","obsolete")]},
+            Event::Retrieved{hits:vec![hit("a.py",&wide),hit("a.py",&wide),
+                hit("invalid.py","\0"),hit("b.rs","compact fact"),
+                hit("c.js","other fact"),hit("d.go","fourth distinct fact")]}];
+        let prompt=Prompt{goal:"Repair project",events:&events,mode:PermissionMode::Workspace};
+        let rows=blackchpok_agent_recent_references(&prompt).collect::<Vec<_>>();
+        assert_eq!(rows.len(),3);
+        assert!(rows[0].contains("large relevant passage"));
+        assert!(rows[1].contains("b.rs")&&rows[1].contains("compact fact"));
+        assert!(rows[2].contains("c.js"));
+        assert!(rows.iter().all(|r|!r.contains("obsolete")&&!r.contains("d.go")));
+        let mut calls=0;
+        let base=vec![7;1000];
+        let selected=blackchpok_select_reference_variants(4096,1024,base.clone(),
+            blackchpok_agent_recent_references(&prompt),|r|{
+                calls+=1;
+                if r.contains("large relevant passage"){return Ok(vec![8;1500]);}
+                assert!(r.contains("compact fact"));
+                Ok(vec![9;1050])
+            }).unwrap();
+        assert_eq!(calls,2);
+        assert_eq!(selected,vec![9;1050]);
+        let tight=vec![7;2663];
+        assert_eq!(blackchpok_select_reference_variants(4096,1024,tight.clone(),
+            blackchpok_agent_recent_references(&prompt),|_|panic!("no tokenization when no room")).unwrap(),tight);
+        assert_eq!(events.len(),2);
+        // Distinct provenance is not collapsed by identical content.
+        let events=vec![Event::Retrieved{hits:vec![hit("a.py","same"),hit("b.py","same")]}];
+        let prompt=Prompt{goal:"Compare sources",events:&events,mode:PermissionMode::Workspace};
+        assert_eq!(blackchpok_agent_recent_references(&prompt).count(),2);
     }
     #[test]
     fn shared_context_only_falls_back_on_optional_capacity_not_adapter_errors(){
