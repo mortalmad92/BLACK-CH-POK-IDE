@@ -745,8 +745,12 @@ impl Client{
                 .map(|hint|format!("{prompt}\nReviewed technical reference: {hint}"));
             let primary=self.prepare_with_reference(&system,prompt,
                 optional.as_deref().map(|rich|(system.as_str(),rich)),budget,stop);
-            select_repair_context(self.window,budget,primary,
-                ||self.prepare(&required_system,prompt,stop))
+            blackchpok_select_line_context(self.window,budget,primary,
+                ||self.prepare(&required_system,prompt,stop),||{
+                    let compact=line.as_ref().and_then(|trial|trial.blackchpok_compact_prompt(prompt))
+                        .ok_or(Error::ContextFull)?;
+                    self.prepare(&required_system,&compact,stop)
+                })
         };
         // Python Point Edit starts with a controller-selected small span.
         // Keep a distinct exact-edit strategy on other turns. Do not spend
@@ -844,6 +848,14 @@ fn blackchpok_run_line_trial(draft:&str,receipt:&crate::native_migration_compile
         if reason==crate::native_migration_point::Rejection::Evidence{Error::InvalidConfig}else{Error::InvalidResponse}
     })?;
     Ok(candidate)
+}
+/// Preserve rich and required-system trials first. Only measured
+/// capacity failure may omit neighbors; never replay inference.
+fn blackchpok_select_line_context(window:u32,requested:u32,primary:Result<Vec<u32>,Error>,
+    required:impl FnOnce()->Result<Vec<u32>,Error>,
+    compact:impl FnOnce()->Result<Vec<u32>,Error>)->Result<Vec<u32>,Error>{
+    let full=select_repair_context(window,requested,primary,required);
+    select_repair_context(window,requested,full,compact)
 }
 /// Prefer the complete original context whenever it leaves the requested
 /// output budget. A reduced view is only a diagnostic trial, still bound
@@ -1691,6 +1703,26 @@ mod tests{
         assert_eq!(select_repair_context(window,4096,Ok(full.clone()),||panic!("sufficient room must not reprepare")).unwrap(),full);
         // Small caller budgets retain their full requested output.
         assert_eq!(select_repair_context(window,128,Ok(rich.clone()),||panic!("small request already fits")).unwrap(),rich);
+    }
+    #[test]
+    fn blackchpok_line_context_compacts_only_after_measured_capacity_failure(){
+        let window=12288;
+        let requested=1024;
+        let full=vec![1;9000];
+        let large=vec![2;10593];
+        let compact=vec![3;9000];
+        assert_eq!(blackchpok_select_line_context(window,requested,Ok(full.clone()),
+            ||panic!("required preparation unnecessary"),||panic!("compact unnecessary")).unwrap(),full);
+        assert_eq!(blackchpok_select_line_context(window,requested,Ok(large.clone()),
+            ||Ok(full.clone()),||panic!("required fits")).unwrap(),full);
+        assert_eq!(blackchpok_select_line_context(window,requested,Ok(large.clone()),
+            ||Ok(large.clone()),||Ok(compact.clone())).unwrap(),compact);
+        assert_eq!(blackchpok_select_line_context(window,requested,Ok(large.clone()),
+            ||Err(Error::Cancelled),||panic!("cancelled must not retry")),Err(Error::Cancelled));
+        assert_eq!(blackchpok_select_line_context(window,requested,Err(Error::WrongModel),
+            ||panic!("wrong model"),||panic!("wrong model")),Err(Error::WrongModel));
+        assert_eq!(blackchpok_select_line_context(window,requested,Ok(large.clone()),
+            ||Ok(large.clone()),||Ok(large.clone())),Err(Error::ContextFull));
     }
     #[test]
     fn bounded_repair_context_uses_measured_room_and_never_replays_cancelled_calls(){

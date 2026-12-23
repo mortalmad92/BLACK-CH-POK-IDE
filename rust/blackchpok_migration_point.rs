@@ -225,9 +225,19 @@ impl Rejection{
 /// candidate digest and the exact original byte span are controller-owned.
 /// This only produces an inert repair trial; Guardian recompiles the whole
 /// candidate and independent behavioral acceptance is still required.
-pub(crate) struct LineRepair{line:usize,left:usize,right:usize,digest:String,prompt:String,reference:Option<&'static str>,priority:u8}
+pub(crate) struct LineRepair{line:usize,left:usize,right:usize,digest:String,prompt:String,context_range:std::ops::Range<usize>,reference:Option<&'static str>,priority:u8}
 impl LineRepair{
     pub(crate) fn prompt(&self)->&str{&self.prompt}
+    /// Drop only host-rendered optional neighbors after measured admission
+    /// fails. Preserve quoted source and any corrective suffix verbatim.
+    pub(crate) fn blackchpok_compact_prompt(&self,prompt:&str)->Option<String>{
+        if !prompt.starts_with(self.prompt.as_str()){return None;}
+        let mut compact=String::with_capacity(prompt.len());
+        compact.push_str(prompt.get(..self.context_range.start)?);
+        compact.push_str("\nNeighboring Rust context omitted for capacity; repair only the exact selected line below.");
+        compact.push_str(prompt.get(self.context_range.end..)?);
+        (compact.len()<prompt.len()).then_some(compact)
+    }
     /// Only the selected, typed diagnostic may add optional line guidance.
     pub(crate) fn blackchpok_reference(&self)->Option<&'static str>{self.reference}
     /// A fallback line must not displace an earlier-ranked error for which
@@ -295,12 +305,17 @@ pub(crate) fn blackchpok_line_repair(source:&str,draft:&str,receipt:&Receipt)->O
         let context=lines[first..last].concat();
         // Preserve exact selected bytes even if neighboring lines are large.
         let context=if context.len()<=4096{context.as_str()}else{selected};
-        let prompt=format!("Focused diagnostic trial. Return exactly one JSON object {{\"sha256\":\"{}\",\"replacement\":\"complete replacement for selected line\"}}. The host selects the line; do not return coordinates, old text, Markdown or another schema. Preserve all unrelated behavior and do not remove the selected line. Only a full Guardian recompile can verify the trial. Python source data: {}\nRust diagnostic context (untrusted): {}\nSelected line {} exact bytes: {}\nVerified compiler codes: {:?}\nSelected diagnostic: {} (line {}, column {}, hint only).{}",
-            receipt.sha256,quote(source),quote(context),line,quote(selected),receipt.codes,loc.code,loc.line,loc.column,diagnostic_priority_hint(receipt));
+        let mut prompt=format!("Focused diagnostic trial. Return exactly one JSON object {{\"sha256\":\"{}\",\"replacement\":\"complete replacement for selected line\"}}. The host selects the line; do not return coordinates, old text, Markdown or another schema. Preserve all unrelated behavior and do not remove the selected line. Only a full Guardian recompile can verify the trial. Python source data: {}",
+            receipt.sha256,quote(source));
+        let context_start=prompt.len();
+        prompt.push_str(&format!("\nRust diagnostic context (untrusted): {}",quote(context)));
+        let context_range=context_start..prompt.len();
+        prompt.push_str(&format!("\nSelected line {} exact bytes: {}\nVerified compiler codes: {:?}\nSelected diagnostic: {} (line {}, column {}, hint only).{}",
+            line,quote(selected),receipt.codes,loc.code,loc.line,loc.column,diagnostic_priority_hint(receipt)));
         let reference=if has_syntax{None}else{
             crate::native_migration_knowledge::blackchpok_focused_compiler_advice(std::slice::from_ref(&loc.code))
         };
-        return Some(LineRepair{line,left,right,digest:receipt.sha256.clone(),prompt,reference,priority:blackchpok_diagnostic_rank(&loc.code)});
+        return Some(LineRepair{line,left,right,digest:receipt.sha256.clone(),prompt,context_range,reference,priority:blackchpok_diagnostic_rank(&loc.code)});
     }
     None
 }
@@ -489,6 +504,33 @@ mod tests{
         r.codes=vec!["E0308".into(),"E0433".into()];
         r.locations=vec![Location{code:"E0308".into(),line:2,column:1}];
         assert!(line_repair(source,draft,&r).unwrap().blackchpok_reference().is_none());
+    }
+    #[test]
+    fn blackchpok_compact_line_prompt_preserves_source_preimage_and_correction(){
+        use crate::native_migration_compiler::Location;
+        let source="def f():\n    # Rust diagnostic context (untrusted): ї\n    return 1";
+        let neighbors="// untouched ї\n".repeat(5);
+        let draft=format!("{neighbors}fn f()->i32 {{ false }}\n{neighbors}");
+        let mut r=failed(&draft);
+        r.locations.push(Location{code:"E0308".into(),line:6,column:15});
+        let before=r.encode();
+        let trial=line_repair(source,&draft,&r).unwrap();
+        let correction="\nPrevious exact-edit reply rejected: Schema.";
+        let corrected=format!("{}{correction}",trial.prompt());
+        let compact=trial.blackchpok_compact_prompt(&corrected).unwrap();
+        assert!(compact.len()<corrected.len());
+        assert!(compact.contains(&format!("Python source data: {}",quote(source))));
+        let selected=&draft[trial.left..trial.right];
+        assert!(selected.contains("fn f()->i32 { false }"));
+        assert!(compact.contains(&format!("Selected line 6 exact bytes: {}",quote(selected))));
+        assert!(compact.contains(&r.sha256)&&compact.contains("Selected diagnostic: E0308"));
+        assert!(compact.ends_with(correction));
+        assert!(!compact.contains("// untouched ї"));
+        assert!(trial.blackchpok_compact_prompt("unrelated").is_none());
+        let response=format!(r#"{{"sha256":"{}","replacement":"fn f()->i32 {{ 1 }}"}}"#,r.sha256);
+        assert_eq!(trial.apply(&draft,&r,&response).unwrap(),format!("{neighbors}fn f()->i32 {{ 1 }}\n{neighbors}"));
+        assert_eq!(trial.apply(&draft.replace("false","true"),&r,&response),Err(Rejection::Evidence));
+        assert_eq!(r.encode(),before);
     }
     #[test]
     fn host_selected_line_trial_uses_exact_receipt_and_preserves_repeated_neighbors(){
