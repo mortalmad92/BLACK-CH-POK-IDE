@@ -109,6 +109,10 @@ fn blackchpok_start_service()->Result<BlackchpokLease,BlackchpokStartError>{
     #[cfg(windows)]{use std::os::windows::process::CommandExt;command.creation_flags(0x08000000);}
     command.spawn().map(|child|BlackchpokLease(Some(child))).map_err(|_|Installation)
 }
+// Automatically verify our own service, not an arbitrary discovered listener.
+fn blackchpok_should_verify_service(owned:bool, requested:bool, supported:bool)->bool{
+    supported && (owned || requested)
+}
 #[derive(Clone,Copy,PartialEq,Eq)]
 enum Job{Probe(bool),Open,Launch}
 enum Reply{Health(Result<Health,Error>,Option<BlackchpokStartError>),Launched(Result<BlackchpokLease,BlackchpokStartError>),Opened(Result<(),Error>)}
@@ -151,14 +155,23 @@ impl Panel{
         }
         self.lookup=None;
     }
+    fn blackchpok_verify_service(&self)->bool{
+        blackchpok_should_verify_service(self.lease.is_some(),self.authenticated,chain::supports_control())
+    }
+    fn blackchpok_can_open(&self)->bool{
+        self.worker.is_none() && chain::supports_control() &&
+            matches!(self.current(),Some(Ok(h)) if h.blackchpok_cabinet_ready(self.lease.is_some()))
+    }
     fn start(&mut self,ctx:&egui::Context,job:Job){
-        if self.worker.is_some(){return;}
+        if self.worker.is_some() || (job==Job::Open && !self.blackchpok_can_open()){return;}
         let(tx,rx)=mpsc::channel();let ctx=ctx.clone();self.worker=Some((job,rx));
         std::thread::spawn(move||{
             let reply=match job{
                 Job::Launch=>Reply::Launched(blackchpok_start_service()),
                 Job::Probe(auth)=>{
-                    let result=if auth{chain::authenticated_health()}else{chain::read_health()};
+                    // Public health fallback is diagnostic only; it cannot
+                    // satisfy blackchpok_cabinet_ready.
+                    let result=if auth{chain::authenticated_health().or_else(|_|chain::read_health())}else{chain::read_health()};
                     let missing=if matches!(result,Err(Error::Unavailable)){blackchpok_local_files().err()}else{None};
                     Reply::Health(result,missing)
                 },
@@ -170,7 +183,7 @@ impl Panel{
     pub fn poll(&mut self,ctx:&egui::Context){
         self.blackchpok_poll_lookup();
         if let Some(child)=self.lease.as_mut().and_then(|l|l.0.as_mut()){
-            if matches!(child.try_wait(),Ok(Some(_))){
+            if !matches!(child.try_wait(),Ok(None)){
                 self.lease=None;self.last=None;self.authenticated=false;self.opened=None;
                 self.launch_error=Some(BlackchpokStartError::Stopped);self.next=Instant::now();
             }
@@ -184,14 +197,14 @@ impl Panel{
                         self.lease=Some(lease);self.last=None;self.next=Instant::now()+Duration::from_secs(1);
                     }
                     Reply::Launched(Err(reason))=>{self.launch_error=Some(reason);self.next=Instant::now();}
-                    Reply::Health(result,missing) if job==Job::Probe(self.authenticated)=>{
+                    Reply::Health(result,missing) if job==Job::Probe(self.blackchpok_verify_service())=>{
                         if result.is_ok(){self.launch_error=None;}
                         else if missing.is_some()||matches!(self.launch_error,Some(BlackchpokStartError::History|BlackchpokStartError::Wallet)){
                             self.launch_error=missing;
                         }
                         self.last=Some((result,Instant::now()));self.next=Instant::now()+Duration::from_secs(15);
                     },
-                    Reply::Opened(result)=>{self.opened=Some(result);self.next=Instant::now();},
+                    Reply::Opened(result) if self.lease.is_some()&&self.open=>{self.opened=Some(result);self.next=Instant::now();},
                     _=>(),
                 }
             },
@@ -199,7 +212,9 @@ impl Panel{
                 self.worker=None;self.last=Some((Err(Error::Unavailable),Instant::now()));self.next=Instant::now()+Duration::from_secs(15);
             },_=>(),
         }
-        if self.worker.is_none()&&Instant::now()>=self.next{self.start(ctx,Job::Probe(self.authenticated));}
+        if self.worker.is_none()&&Instant::now()>=self.next{
+            self.start(ctx,Job::Probe(self.blackchpok_verify_service()));
+        }
         ctx.request_repaint_after(Duration::from_secs(1));
     }
     fn current(&self)->Option<&Result<Health,Error>>{
@@ -251,7 +266,9 @@ impl Panel{
                     self.launch_error=None;self.start(ctx,Job::Launch);
                 }
             }
-            if ui.add_enabled(enabled&&chain::supports_control()&&self.worker.is_none()&&(self.authenticated||matches!(self.current(),Some(Ok(h)) if h.mode==Mode::LocalRelay&&h.audit_pass)),egui::Checkbox::new(&mut self.authenticated,tr("Verify local service session","Перевіряти локальну сесію сервісу"))).changed(){
+            if self.lease.is_some(){
+                ui.label(tr("Local service session · automatic verification","Локальна сесія сервісу · автоматична перевірка"));
+            }else if ui.add_enabled(enabled&&chain::supports_control()&&self.worker.is_none()&&(self.authenticated||matches!(self.current(),Some(Ok(h)) if h.mode==Mode::LocalRelay&&h.audit_pass)),egui::Checkbox::new(&mut self.authenticated,tr("Verify external local service (diagnostics only)","Перевірити сторонню локальну сесію (лише діагностика)"))).changed(){
                 self.last=None;self.next=Instant::now();ctx.request_repaint();
             }
             ui.separator();
@@ -268,23 +285,39 @@ impl Panel{
             ui.small(tr("Read-only public lookup. Candidates are unverified.","Публічна перевірка без публікації вузла. Кандидатів не перевірено."));
             ui.separator();ui.heading(tr("Existing wallet","Наявний гаманець"));
             ui.label(tr("Account access is verified in the existing protected cabinet. This panel does not authenticate users, display a private balance, or grant signing permissions.","Доступ перевіряється в наявному захищеному кабінеті. Ця панель не авторизує користувачів, не показує приватний баланс і не надає дозволу на підпис."));
-            let can_open=enabled&&self.worker.is_none()&&chain::supports_control()&&matches!(self.current(),Some(Ok(h)) if h.authenticated()&&h.audit_pass&&h.mode==Mode::LocalRelay);
+            let can_open=enabled&&self.blackchpok_can_open();
             if ui.add_enabled(can_open,egui::Button::new(tr("Open existing protected cabinet","Відкрити наявний захищений кабінет"))).clicked(){self.opened=None;self.start(ctx,Job::Open);}
             if !chain::supports_control(){ui.weak(tr("Authenticated control adapter is not available on this platform yet.","Автентифікований адаптер ще недоступний на цій платформі."));}
-            else{ui.weak(tr("Verify the local service session before opening the protected cabinet.","Перед відкриттям кабінету підтвердьте локальну сесію сервісу."));}
+            else if self.lease.is_some(){ui.weak(tr("The owned service session is verified automatically before account entry.","Сесія власного сервісу перевіряється автоматично перед входом."));}
+            else{ui.weak(tr("Account entry requires the IDE-owned audited service. External listeners are diagnostic only.","Для входу потрібен власний перевірений сервіс IDE. Сторонні вузли — лише діагностика."));}
             match &self.opened{
                 Some(Ok(()))=>{ui.label(tr("Display request accepted. Complete verification in the service window.","Запит на показ прийнято. Заверши перевірку у вікні сервісу."));},
                 Some(Err(_))=>{ui.colored_label(ui.visuals().error_fg_color,tr("Cabinet request unavailable or refused. No authorization granted.","Запит кабінету недоступний або відхилений. Дозвіл не надано."));},None=>(),
             }
         });
         self.open=opened;
-        // Session verification is opt-in while the panel is open; no persisted setting.
+        // Only the optional external diagnostic is scoped to the open panel.
+        // The owned service keeps automatic verification for its entire lease.
         if !opened{self.opened=None;if self.authenticated{self.authenticated=false;self.last=None;self.next=Instant::now();ctx.request_repaint();}}
     }
 }
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn blackchpok_owned_service_verification_is_automatic(){
+        for owned in [false,true]{
+            for requested in [false,true]{
+                assert_eq!(blackchpok_should_verify_service(owned,requested,true),owned||requested);
+                assert!(!blackchpok_should_verify_service(owned,requested,false));
+            }
+        }
+        let mut p=Panel::default();
+        p.authenticated=true;
+        assert!(!p.blackchpok_can_open());
+        p.start(&egui::Context::default(),Job::Open);
+        assert!(p.worker.is_none());
+    }
     #[test]
     fn blackchpok_missing_history_explains_offline_state(){
         let root=tempfile::tempdir().unwrap();

@@ -58,7 +58,14 @@ pub enum Error{Unavailable,InvalidResponse,ControlUnavailable,Unsupported}
 pub enum Mode{LocalRelay,HistoricalReview}
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub struct Health{pub mode:Mode,pub audit_pass:bool,pub code:String,pub block_count:u32,pub first_block:Option<u32>,authenticated:bool}
-impl Health{pub fn authenticated(&self)->bool{self.authenticated}}
+impl Health{
+    pub fn authenticated(&self)->bool{self.authenticated}
+    /// Eligibility to request a protected window, never authorization to log in.
+    /// The caller must independently establish a live owned process and fresh health.
+    pub fn blackchpok_cabinet_ready(&self, owned:bool)->bool{
+        owned && self.authenticated && self.audit_pass && self.mode==Mode::LocalRelay
+    }
+}
 fn invalid<T>()->Result<T,Error>{Err(Error::InvalidResponse)}
 fn field<'a>(v:&'a Json,k:&str)->Result<&'a Json,Error>{v.field(k).ok_or(Error::InvalidResponse)}
 fn string<'a>(v:&'a Json,k:&str)->Result<&'a str,Error>{field(v,k)?.text().ok_or(Error::InvalidResponse)}
@@ -227,6 +234,21 @@ mod tests{
         let s=HEALTHY.replace("LOCAL_RELAY","HISTORICAL_REVIEW_ONLY").replace("\"PASS\"","\"BLOCKED\"").replace("\"OK\"","\"AUDIT_FAILED\"");
         let h=health(&decode_json(s.as_bytes()).unwrap(),false).unwrap();
         assert_eq!(h.mode,Mode::HistoricalReview);assert!(!h.audit_pass);
+    }
+    #[test]
+    fn blackchpok_cabinet_requires_owned_authenticated_audited_relay(){
+        for owned in [false,true]{
+            for authenticated in [false,true]{
+                let mut h=health(&decode_json(HEALTHY.as_bytes()).unwrap(),authenticated).unwrap();
+                assert_eq!(h.blackchpok_cabinet_ready(owned),owned&&authenticated);
+                h.mode=Mode::HistoricalReview;
+                assert!(!h.blackchpok_cabinet_ready(owned));
+                h.mode=Mode::LocalRelay;
+                h.audit_pass=false;
+                assert!(!h.blackchpok_cabinet_ready(owned));
+            }
+        }
+        assert!(blackchpok_owner_development_grant().is_none());
     }
     #[test]
     fn http_requires_bounded_unique_length(){
