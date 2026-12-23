@@ -58,6 +58,7 @@ GROUPS = {
         "test_rust_migration_engine.py",
         "test_rust_migration_nightly.py",
         "test_rust_migration_preflight.py",
+        "test_native_queue_selection_parity.py",
         "test_agent_runtime.py",
         "test_install_ide.py",
         "test_point_edit.py",
