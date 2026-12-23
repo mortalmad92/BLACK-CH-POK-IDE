@@ -52,6 +52,27 @@ pub(crate) fn blackchpok_bounded_parts(source:&str,limit:usize)->Option<Vec<Rang
     }
     Some(parts)
 }
+/// Recursive recovery must never dispatch a whitespace-only request:
+/// the local model rejects it as InvalidConfig. Preserve every source
+/// byte by attaching empty slices to a neighboring nonempty slice.
+/// Do not change the persisted v1 outer chunk plan or ordinary boundaries.
+pub(crate) fn blackchpok_recovery_parts(source:&str,limit:usize)->Option<Vec<Range<usize>>>{
+    let raw=blackchpok_bounded_parts(source,limit)?;
+    let mut result:Vec<Range<usize>>=Vec::new();
+    let mut start=0;
+    for range in raw{
+        if source.get(range.clone())?.trim().is_empty(){continue;}
+        result.push(start..range.end);
+        start=range.end;
+    }
+    // Trailing whitespace is part of the exact final nonempty slice.
+    result.last_mut()?.end=source.len();
+    // If coalescing cannot make meaningful progress, park rather than
+    // recur on the original bytes. Oversized merged whitespace is also
+    // a capacity failure, not a backend configuration error.
+    if result.len()<2||result.iter().any(|r|r.len()>limit.saturating_mul(2)){return None;}
+    Some(result)
+}
 pub fn blackchpok_function_parts(source:&str)->Option<Vec<Range<usize>>>{
     if source.is_empty()||source.len()>1024*1024||source.contains('\0'){return None;}
     let mut names=BTreeSet::new();let mut starts=Vec::new();

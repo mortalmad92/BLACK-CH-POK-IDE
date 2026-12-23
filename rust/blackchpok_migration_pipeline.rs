@@ -199,6 +199,9 @@ fn translate_part_recovery(model:&impl Model,part:&str,strategy:GenerationStrate
     required:&str,stop:&impl Fn()->bool,emit:&mut impl FnMut(Phase),depth:u8,
     remaining:&mut u32,allow_compact:bool)->Result<Completion,ModelError>{
     if stop(){return Err(ModelError::Cancelled);}
+    // Legacy outer plans may contain an empty fragment. Never dispatch
+    // it or mistake a known empty slice for invalid model configuration.
+    if part.trim().is_empty(){return Err(ModelError::ContextFull);}
     if *remaining==0{
         println!("MIGRATION_CAPACITY_RECOVERY\tstate=attempt_budget_exhausted");
         return Err(ModelError::ContextFull);
@@ -227,7 +230,7 @@ fn translate_part_recovery(model:&impl Model,part:&str,strategy:GenerationStrate
     if depth==0||part.len()<=256{return Err(failure);}
     // Python module_parts' byte limit, without altering persisted v1 parents.
     let limit=(part.len()/2).clamp(128,3600);
-    let ranges=crate::native_migration_parts::bounded_parts(part,limit).ok_or(ModelError::ContextFull)?;
+    let ranges=crate::native_migration_parts::blackchpok_recovery_parts(part,limit).ok_or(ModelError::ContextFull)?;
     let mut result=Completion{text:String::new(),prompt_tokens:0,generated_tokens:0,output_budget:0};
     let total=ranges.len();
     println!("MIGRATION_CAPACITY_RECOVERY\tstate=subdivide\tparts={total}\tdepth={depth}");
@@ -1471,6 +1474,42 @@ mod tests{
         assert!(matches!(translate_part_recovery(&model,"def exact():\n    return 7\n",GenerationStrategy::Compact,
             "required-interface","required-interface",&||false,&mut |_|{},5,&mut remaining,false),Err(ModelError::ContextFull)));
         assert_eq!(model.0.get(),2);
+    }
+    #[test]
+    fn blackchpok_outline_icon_recovery_never_dispatches_blank_child(){
+        struct Split(std::cell::RefCell<Vec<String>>);
+        impl Model for Split{
+            fn translate(&self,_:&str)->Result<Completion,ModelError>{panic!("whole generation")}
+            fn translate_part(&self,s:&str,_:GenerationStrategy,_:&str)->Result<Completion,ModelError>{
+                assert!(!s.trim().is_empty(),"blank slice would be InvalidConfig in Client");
+                if s.len()>1800{return Err(ModelError::Truncated);}
+                self.0.borrow_mut().push(s.to_owned());
+                Ok(completion("fn fixture() {}"))
+            }
+            fn repair(&self,_:&str,_:&str,_:&Receipt)->Result<Completion,ModelError>{panic!("repair")}
+        }
+        // This exact Python module triggered the owner's repeated exit.
+        let source=include_str!("../blackchpok_ide/outline_icons.py");
+        let outer=crate::native_migration_parts::local_parts(source).unwrap();
+        let part=&source[outer[1].clone()];
+        let limit=(part.len()/2).clamp(128,3600);
+        let legacy=crate::native_migration_parts::bounded_parts(part,limit).unwrap();
+        assert!(legacy.iter().any(|r|part[r.clone()].trim().is_empty()));
+        let recovered=crate::native_migration_parts::blackchpok_recovery_parts(part,limit).unwrap();
+        assert!(recovered.iter().all(|r|!part[r.clone()].trim().is_empty()));
+        assert_eq!(recovered.iter().map(|r|&part[r.clone()]).collect::<String>(),part);
+        let model=Split(std::cell::RefCell::new(Vec::new()));
+        let mut phases=vec![];
+        let result=translate_part_adaptive(&model,part,GenerationStrategy::Direct,"parent","",&||false,&mut|p|phases.push(p),5).unwrap();
+        assert!(!result.text.is_empty());
+        assert!(phases.contains(&Phase::ModelTruncated));
+        assert_eq!(model.0.borrow().concat(),part);
+        let calls=model.0.borrow().len();
+        assert!(matches!(translate_part_adaptive(&model,"\n\n",GenerationStrategy::Direct,"parent","",&||false,&mut |_|{},5),
+            Err(ModelError::ContextFull)));
+        assert!(matches!(translate_part_adaptive(&model,"\n\n",GenerationStrategy::Direct,"parent","",&||true,&mut |_|{},5),
+            Err(ModelError::Cancelled)));
+        assert_eq!(model.0.borrow().len(),calls);
     }
     #[test]
     fn oversized_part_recovers_using_exact_smaller_bytes_and_compact_strategy(){
