@@ -252,6 +252,40 @@ fn blackchpok_parse_vault_envelope(raw:&[u8])->Option<BlackchpokVaultEnvelope>{
 const BLACKCHPOK_V2_FIXTURE:&[u8]=b"eyJ2IjogMiwgInNhbHQiOiAiQUFFQ0F3UUZCZ2NJQ1FvTERBME9Edz09IiwgIm5vbmNlIjogIkFBRUNBd1FGQmdjSUNRb0wiLCAiY2lwaGVyIjogIllHelFZQ3FudXdIYUNHZ2lueTYrVFA4WlB6TFZDUWo4QjRUbjU4ZEpHaGc9In0=";
 #[cfg(all(test,windows))]
 const BLACKCHPOK_V2_FIXTURE_KEY:[u8;32]=[0x8a,0x42,0xf1,0x0f,0x0e,0x33,0xfa,0x16,0x01,0xeb,0xee,0x9b,0x46,0xfe,0x25,0xb4,0xc6,0x20,0x7f,0x34,0xae,0xe1,0x41,0x67,0x32,0x5b,0xe9,0xc5,0xf4,0xd0,0x72,0xf2];
+// Authenticator arithmetic from the existing Python six-digit login contract.
+// This is only a factor verifier; it cannot issue a session or approve payments.
+#[cfg(any(windows,test))]
+fn blackchpok_totp_digits(digest:&[u8;20])->[u8;6]{
+    let offset=usize::from(digest[19]&15);
+    let mut code=(u32::from_be_bytes([digest[offset],digest[offset+1],digest[offset+2],digest[offset+3]])&0x7fff_ffff)%1_000_000;
+    let mut digits=[b'0';6];
+    for digit in digits.iter_mut().rev(){*digit+= (code%10) as u8;code/=10;}
+    digits
+}
+#[cfg(any(windows,test))]
+fn blackchpok_equal_bytes(left:&[u8],right:&[u8])->bool{
+    if left.len()!=right.len(){return false;}
+    let mut diff=0u8;
+    for (a,b) in left.iter().zip(right){diff|=a^b;}
+    std::hint::black_box(diff)==0
+}
+#[cfg(any(windows,test))]
+fn blackchpok_match_totp(
+    code:&str,unix_seconds:u64,mut mac:impl FnMut(u64)->Result<[u8;20],Error>,
+)->Result<bool,Error>{
+    // The primitive preserves Python's existing +/-120s tolerance. A
+    // production caller must still enforce lockout, identity and replay rules.
+    if code.len()!=6||!code.bytes().all(|b|b.is_ascii_digit()){return Ok(false);}
+    let counter=unix_seconds/30;
+    let mut matched=false;
+    for delta in -4i64..=4{
+        let Some(step)=counter.checked_add_signed(delta) else{continue};
+        let digest=mac(step)?;
+        matched|=blackchpok_equal_bytes(&blackchpok_totp_digits(&digest),code.as_bytes());
+    }
+    Ok(matched)
+}
+
 fn blackchpok_is_hex(value:&str,len:usize)->bool{
     value.len()==len&&value.bytes().all(|b|matches!(b,b'0'..=b'9'|b'a'..=b'f'))
 }
@@ -693,6 +727,25 @@ mod tests{
         for dir in [&local,&cloud]{std::fs::write(dir.join(&rel).join("owner_master.key.enc"),b"owner cipher").unwrap();}
         std::fs::write(cloud.join(&rel).join("chpok_wallet.key.enc"),b"unexpected").unwrap();
         assert_eq!(blackchpok_check_pinned_replicas(&local,&cloud,&pin).unwrap(),R::Conflict);
+    }
+    #[test]
+    fn blackchpok_totp_counter_window_is_bounded_and_code_is_strict(){
+        let mut seen=Vec::new();
+        let result=blackchpok_match_totp("000123",300,|step|{
+            seen.push(step);
+            let mut digest=[0u8;20];
+            digest[0..4].copy_from_slice(&(if step==6{123u32}else{999u32}).to_be_bytes());
+            Ok(digest)
+        });
+        assert_eq!(result,Ok(true));
+        assert_eq!(seen,(6u64..=14).collect::<Vec<_>>());
+        for code in ["123","000 123","１２３４５６","1234567",""]{
+            assert_eq!(blackchpok_match_totp(code,300,|_|panic!("invalid code must not invoke provider")),Ok(false));
+        }
+        assert_eq!(blackchpok_match_totp("000123",300,|_|Err(Error::ControlUnavailable)),Err(Error::ControlUnavailable));
+        let mut seen=Vec::new();
+        assert_eq!(blackchpok_match_totp("000000",0,|step|{seen.push(step);Ok([0u8;20])}),Ok(true));
+        assert_eq!(seen,vec![0,1,2,3,4]);
     }
     #[test]
     fn blackchpok_v2_envelope_rejects_malformed_and_downgraded_input(){

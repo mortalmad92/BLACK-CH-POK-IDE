@@ -131,7 +131,7 @@ impl Drop for Algorithm{
 }
 struct BlackchpokAesKey(Handle);
 impl Drop for BlackchpokAesKey{
-    fn drop(&mut self){if !self.0.is_null(){unsafe{BCryptDestroyKey(self.0,0);}}}
+    fn drop(&mut self){if !self.0.is_null(){unsafe{BCryptDestroyKey(self.0);}}}
 }
 // Plaintext remains in memory, never printable. Best-effort wipe on all exits.
 pub(super) struct BlackchpokVaultPlaintext(Vec<u8>);
@@ -184,17 +184,78 @@ pub(super) fn blackchpok_open_v2_with_derived_key(key:&[u8;32],envelope:&super::
     if status<0||written as usize!=payload_len{return Err(Error::ControlUnavailable);}
     Ok(output)
 }
+// Share the platform hash primitive for both existing control HMAC and TOTP.
+// Call sites fix algorithm/output size; no untrusted algorithm selection.
+fn blackchpok_hash<const N:usize>(name:&str,secret:Option<&[u8]>,input:&[u8])->Result<[u8;N],Error>{
+    let mut handle=ptr::null_mut();
+    let flags=if secret.is_some(){8}else{0};
+    let status=unsafe{BCryptOpenAlgorithmProvider(&mut handle,wide(name).as_ptr(),ptr::null(),flags)};
+    if status<0||handle.is_null(){return Err(Error::ControlUnavailable);}
+    let algorithm=Algorithm(handle);
+    let size=u32::try_from(input.len()).map_err(|_|Error::ControlUnavailable)?;
+    let (key,key_len)=match secret{
+        Some(bytes) if !bytes.is_empty()=>(bytes.as_ptr(),u32::try_from(bytes.len()).map_err(|_|Error::ControlUnavailable)?),
+        Some(_)=>return Err(Error::ControlUnavailable),
+        None=>(ptr::null(),0),
+    };
+    let out_len=u32::try_from(N).map_err(|_|Error::ControlUnavailable)?;
+    let mut out=[0u8;N];
+    // SAFETY: owned live algorithm, fixed output length, input/key slices live through the call.
+    let status=unsafe{BCryptHash(algorithm.0,key,key_len,input.as_ptr(),size,out.as_mut_ptr(),out_len)};
+    if status<0{Err(Error::ControlUnavailable)}else{Ok(out)}
+}
 impl SessionKey{
     pub(super) fn mac(&self,input:&[u8])->Result<[u8;32],Error>{
-        let name=wide("SHA256");let mut handle=ptr::null_mut();
-        // SAFETY: documented CNG HMAC flag, valid pointers.
-        let status=unsafe{BCryptOpenAlgorithmProvider(&mut handle,name.as_ptr(),ptr::null(),8)};
-        if status<0||handle.is_null(){return Err(Error::ControlUnavailable);}
-        let algorithm=Algorithm(handle);let mut out=[0;32];let size=u32::try_from(input.len()).map_err(|_|Error::ControlUnavailable)?;
-        // SAFETY: live provider; buffers valid for exact supplied lengths.
-        let status=unsafe{BCryptHash(algorithm.0,self.0.as_ptr(),32,input.as_ptr(),size,out.as_mut_ptr(),32)};
-        if status<0{Err(Error::ControlUnavailable)}else{Ok(out)}
+        blackchpok_hash("SHA256",Some(&self.0),input)
     }
+}
+// Decode the existing Base32 Authenticator secret in memory only. The
+// generated secrets are 20 bytes; bounded legacy Base32 lengths are accepted.
+fn blackchpok_totp_secret(encoded:&str)->Result<BlackchpokVaultPlaintext,Error>{
+    let raw=encoded.trim().as_bytes();
+    if raw.is_empty()||raw.len()>512{return Err(Error::InvalidResponse);}
+    let count=raw.iter().position(|&b|b==b'=').unwrap_or(raw.len());
+    let pad=(8-count%8)%8;
+    if count==0||!matches!(count%8,0|2|4|5|7)||raw.len()-count>pad||
+        raw[count..].iter().any(|&b|b!=b'='){return Err(Error::InvalidResponse);}
+    let mut result=BlackchpokVaultPlaintext(Vec::with_capacity(count*5/8));
+    let(mut buffer,mut bits)=(0u16,0u8);
+    for &byte in &raw[..count]{
+        let value=match byte.to_ascii_uppercase(){
+            b'A'..=b'Z'=>byte.to_ascii_uppercase()-b'A',
+            b'2'..=b'7'=>byte-b'2'+26,
+            _=>return Err(Error::InvalidResponse),
+        };
+        buffer=(buffer<<5)|u16::from(value);bits+=5;
+        if bits>=8{
+            bits-=8;result.0.push((buffer>>bits) as u8);
+            buffer&=(1u16<<bits)-1;
+        }
+    }
+    if result.0.is_empty(){return Err(Error::InvalidResponse);}
+    Ok(result)
+}
+/// Verifies the code against an already authenticated secret and both
+/// supplied commitment sources. Does not read keys, grant access, record
+/// lockout attempts or consume a TOTP step. Those remain session-layer gates.
+pub(super) fn blackchpok_verify_authenticator_factor(
+    secret:&str,code:&str,unix_seconds:u64,wallet_commitment:Option<&str>,ledger_commitment:Option<&str>,
+)->Result<bool,Error>{
+    if code.len()!=6||!code.bytes().all(|b|b.is_ascii_digit()){return Ok(false);}
+    let key=blackchpok_totp_secret(secret)?;
+    let mut input=BlackchpokVaultPlaintext(b"CHPOK_2FA_COMMIT:".to_vec());
+    input.0.extend_from_slice(secret.as_bytes());
+    let digest=blackchpok_hash::<32>("SHA256",None,&input.0)?;
+    let mut hex=[0u8;64];
+    const ABC:&[u8;16]=b"0123456789abcdef";
+    for (i,b) in digest.into_iter().enumerate(){hex[i*2]=ABC[(b>>4) as usize];hex[i*2+1]=ABC[(b&15) as usize];}
+    for expected in [wallet_commitment,ledger_commitment].into_iter().flatten().filter(|v|!v.is_empty()){
+        if !super::blackchpok_is_hex(expected,64)||!super::blackchpok_equal_bytes(&hex,expected.as_bytes()){
+            return Err(Error::ControlUnavailable);
+        }
+    }
+    super::blackchpok_match_totp(code,unix_seconds,|step|
+        blackchpok_hash::<20>("SHA1",Some(&key.0),&step.to_be_bytes()))
 }
 pub(super) fn nonce()->Result<[u8;32],Error>{
     let mut n=[0;32];
@@ -265,6 +326,35 @@ pub(super) fn blackchpok_drive_registry_roots()->Result<Vec<std::path::PathBuf>,
 }
 #[cfg(test)]
 mod tests{
+    #[test]
+    fn blackchpok_authenticator_matches_python_and_checks_both_commitments(){
+        use super::*;
+        const SECRET:&str="GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+        const COMMIT:&str="1d177e8d0665c8915d2c30b10dff214738e9795f38f82811e6ebe3f57fee0640";
+        let key=blackchpok_totp_secret(SECRET).unwrap();
+        assert_eq!(key.0.as_slice(),b"12345678901234567890");
+        assert_eq!(blackchpok_totp_secret(&SECRET.to_ascii_lowercase()).unwrap().0.as_slice(),key.0.as_slice());
+        assert_eq!(blackchpok_totp_secret("MY======").unwrap().0.as_slice(),b"f");
+        for bad in ["","A","MZ=======","MY=A====","MY0====="]{
+            assert!(blackchpok_totp_secret(bad).is_err());
+        }
+        for (seconds,code) in [(59u64,"287082"),(1111111109,"081804"),(1111111111,"050471"),
+            (1234567890,"005924"),(2000000000,"279037"),(20000000000,"353130")]{
+            let digest=blackchpok_hash::<20>("SHA1",Some(&key.0),&(seconds/30).to_be_bytes()).unwrap();
+            assert_eq!(&super::super::blackchpok_totp_digits(&digest),code.as_bytes());
+            assert_eq!(blackchpok_verify_authenticator_factor(SECRET,code,seconds,Some(COMMIT),Some(COMMIT)),Ok(true));
+        }
+        for code in ["287922","403154","229903"]{
+            assert_eq!(blackchpok_verify_authenticator_factor(SECRET,code,300,Some(COMMIT),Some(COMMIT)),Ok(true));
+        }
+        for code in ["254676","436521","403 154","000000"]{
+            assert_eq!(blackchpok_verify_authenticator_factor(SECRET,code,300,Some(COMMIT),Some(COMMIT)),Ok(false));
+        }
+        let wrong="0".repeat(64);
+        assert!(blackchpok_verify_authenticator_factor(SECRET,"403154",300,Some(&wrong),Some(COMMIT)).is_err());
+        assert!(blackchpok_verify_authenticator_factor(SECRET,"403154",300,Some(COMMIT),Some(&wrong)).is_err());
+        assert!(blackchpok_verify_authenticator_factor("MY======","403154",300,Some(COMMIT),Some(COMMIT)).is_err());
+    }
     #[test]
     fn blackchpok_windows_v2_aes_matches_python_fixture_and_rejects_tampering(){
         use super::*;
