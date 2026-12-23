@@ -249,6 +249,79 @@ fn point_jobs(fragments:&[Fragment])->Vec<PointJob>{
 pub struct AssemblySummary{pub compiled:usize,pub failed:usize,pub held:usize,pub incomplete:usize,pub reused:usize,pub repaired:usize,pub repair_failed:usize,pub repair_held:usize}
 #[derive(Clone)]
 struct PointAlternative{key:String,code:String}
+/// Enumerate minimal substitutions before wider combinations. Each
+/// nonzero digit selects another exact alternative for that part.
+/// No Cartesian allocation, integer product or permanent attempt limit.
+/// Existing receipt identities are independent of enumeration order.
+struct BlackchpokAssemblyChoices{
+    sizes:Vec<usize>,
+    eligible:Vec<usize>,
+    digits:Vec<usize>,
+    support:Vec<usize>,
+    rank:usize,
+    single_cursor:usize,
+    phase:u8,
+}
+impl BlackchpokAssemblyChoices{
+    fn blackchpok_new(sizes:Vec<usize>)->Self{
+        let eligible=(0..sizes.len()).filter(|&i|sizes[i]>1).collect();
+        let digits=vec![0;sizes.len()];
+        let phase=if sizes.contains(&0){3}else{0};
+        Self{sizes,eligible,digits,support:vec![],rank:1,single_cursor:0,phase}
+    }
+    fn blackchpok_reset_support(&mut self){
+        self.digits.fill(0);
+        for &s in &self.support{self.digits[self.eligible[s]]=1;}
+    }
+}
+impl Iterator for BlackchpokAssemblyChoices{
+    type Item=Vec<usize>;
+    fn next(&mut self)->Option<Self::Item>{
+        if self.phase==0{
+            self.phase=1;
+            return Some(self.digits.clone());
+        }
+        if self.phase==1{
+            // Round-robin by alternate rank across all parts.
+            let max=self.sizes.iter().copied().max().unwrap_or(1);
+            while self.rank<max{
+                if let Some(&i)=self.eligible.get(self.single_cursor){
+                    self.single_cursor+=1;
+                    if self.rank<self.sizes[i]{
+                        let mut choice=vec![0;self.sizes.len()];
+                        choice[i]=self.rank;
+                        return Some(choice);
+                    }
+                }else{
+                    self.rank+=1;self.single_cursor=0;
+                }
+            }
+            if self.eligible.len()<2{self.phase=3;return None;}
+            self.support=vec![0,1];self.blackchpok_reset_support();self.phase=2;
+        }
+        if self.phase!=2{return None;}
+        let choice=self.digits.clone();
+        // First advance nonzero digits for the same changed-part set.
+        for &s in self.support.iter().rev(){
+            let i=self.eligible[s];
+            self.digits[i]+=1;
+            if self.digits[i]<self.sizes[i]{return Some(choice);}
+            self.digits[i]=1;
+        }
+        // Then advance the chosen part indices, without enumerating
+        // any combination that was already covered at a smaller width.
+        let width=self.support.len();
+        let total=self.eligible.len();
+        if let Some(i)=(0..width).rev().find(|&i|self.support[i]<total-width+i){
+            self.support[i]+=1;
+            for j in i+1..width{self.support[j]=self.support[j-1]+1;}
+            self.blackchpok_reset_support();
+        }else if width<total{
+            self.support=(0..width+1).collect();self.blackchpok_reset_support();
+        }else{self.phase=3;}
+        Some(choice)
+    }
+}
 impl Work{
     pub fn open(profile:&Path,fragments:Vec<Fragment>)->io::Result<Self>{
         if fragments.is_empty(){return Err(invalid());}
@@ -484,9 +557,9 @@ impl Work{
             let Some(groups)=parts.iter().map(|p|alternatives.get(&(i,p.start,p.end))).collect::<Option<Vec<_>>>()else{
                 out.incomplete+=1;continue;
             };
-            let mut indices=vec![0usize;groups.len()];
+            let choices=BlackchpokAssemblyChoices::blackchpok_new(groups.iter().map(|g|g.len()).collect());
             let mut failed:Option<(String,String,Receipt,String)>=None;
-            loop{
+            for indices in choices{
                 if stop(){return Ok(out);}
                 let mut code=String::new();
                 let mut evidence=format!("BC-PUBLIC-ASSEMBLY-1\n{}\n{}\n{}\n",f.path,f.blob,f.digest);
@@ -544,14 +617,9 @@ impl Work{
                         Err(e)=>return Err(io::Error::other(format!("Point assembly compiler stopped: {e:?}"))),
                     }
                 }
-                // Odometer over deterministic, content-deduplicated choices.
-                let mut carry=true;
-                for (n,g) in indices.iter_mut().zip(&groups).rev(){
-                    *n+=1;
-                    if *n<g.len(){carry=false;break;}
-                    *n=0;
-                }
-                if carry{break;}
+                // Reuse checked combinations; the next minimal substitution
+                // may contain a late peer response. New compiler work still
+                // stops at one assembly per source and sweep.
             }
             if let (Some((model,round)),Some((key,code,receipt,_)))=(repair,failed){
                 if stop(){break;}
@@ -1473,6 +1541,26 @@ mod tests{
         assert!(!whole_preferred("model-30b-a3b",None));
         assert!(whole_preferred("model-7b",good));
         assert!(!whole_preferred("model-70b",weak));
+    }
+    #[test]
+    fn blackchpok_assembly_choices_preserve_unaffected_parts_and_cover_all_combinations(){
+        let choices=BlackchpokAssemblyChoices::blackchpok_new(vec![3,2,2,1]).collect::<Vec<_>>();
+        assert_eq!(choices.len(),12);
+        assert_eq!(&choices[..5],&[vec![0,0,0,0],vec![1,0,0,0],vec![0,1,0,0],vec![0,0,1,0],vec![2,0,0,0]]);
+        let changed=|row:&Vec<usize>|row.iter().filter(|&&n|n!=0).count();
+        assert!(choices.windows(2).all(|w|changed(&w[0])<=changed(&w[1])));
+        let expected=(0..3).flat_map(|a|(0..2).flat_map(move|b|(0..2).map(move|c|vec![a,b,c,0])))
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(choices.into_iter().collect::<std::collections::BTreeSet<_>>(),expected);
+        assert_eq!(BlackchpokAssemblyChoices::blackchpok_new(vec![1,1]).collect::<Vec<_>>(),vec![vec![0,0]]);
+        assert_eq!(BlackchpokAssemblyChoices::blackchpok_new(vec![1,0]).count(),0);
+        // A product that cannot fit in usize still starts with bounded,
+        // deterministic single substitutions, without allocating it.
+        let huge=BlackchpokAssemblyChoices::blackchpok_new(vec![8;128]).take(129).collect::<Vec<_>>();
+        assert_eq!(huge.len(),129);
+        assert_eq!(changed(&huge[0]),0);
+        assert!(huge[1..].iter().all(|row|changed(row)==1));
+        assert_eq!(huge[128][127],1);
     }
     #[test]
     fn specialized_models_calibrate_then_generate_distinct_point_and_whole_candidates(){
