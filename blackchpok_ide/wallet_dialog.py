@@ -791,7 +791,41 @@ class WalletCabinetDialog(tk.Toplevel):
         self._login_identity = self.node.chain.address
         _start_vault_job(self, self.node.chain.prepare_wallet_cabinet, self._finish_login)
 
+    def _retry_drive_login(self):
+        """Repeat the existing synchronized login, never open a second wallet."""
+        if not self._alive or self._wallet_authorized:
+            return
+        if self.node.chain.address != self._login_identity:
+            self._finish_login(False, None)
+            return
+        if not _start_vault_job(self, self.node.chain.prepare_wallet_cabinet, self._finish_login):
+            self.after(250, self._retry_drive_login)
+
+    def _wait_for_drive_login(self):
+        """Bounded, cancellable retries for a temporarily unavailable Drive."""
+        attempts = getattr(self, "_drive_login_attempts", 0)
+        delays = (2000, 4000, 8000)
+        if attempts >= len(delays):
+            return False
+        self._drive_login_attempts = attempts + 1
+        if getattr(self, "_drive_login_frame", None) is None:
+            frame = tk.Frame(self, bg=theme.BG, padx=24, pady=24)
+            self._drive_login_frame = frame
+            frame.pack(fill="both", expand=True)
+            tk.Label(frame, text="Google Drive · Автоматична синхронізація / Automatic sync",
+                     bg=theme.BG, fg=theme.FG, font=("Segoe UI", 14, "bold")).pack(anchor="w")
+            self._drive_login_status = tk.Label(frame, bg=theme.BG, fg=theme.FG_DIM)
+            self._drive_login_status.pack(anchor="w", pady=12)
+            tk.Button(frame, text="Скасувати / Cancel", command=self._on_close).pack(anchor="e")
+            self.deiconify()
+        self._drive_login_status.configure(
+            text=f"Очікування Google Drive / Waiting for Google Drive ({attempts + 1}/{len(delays)})")
+        self.after(delays[attempts], self._retry_drive_login)
+        return True
+
     def _finish_login(self, ok, sync):
+        if not getattr(self, "_alive", False):
+            return
         master = self.master
         if not ok or not isinstance(sync, dict) or self.node.chain.address != self._login_identity:
             if getattr(self, "_alive", False):
@@ -803,10 +837,19 @@ class WalletCabinetDialog(tk.Toplevel):
         self._vault_owner_status = sync.get("owner", "ABSENT")
         if not sync.get("connected") or sync.get("wallet") != "SYNCED":
             code = sync.get("wallet", "DRIVE_OFFLINE")
+            # Only transient provider disconnection is retried; conflicts and
+            # invalid credentials remain fail-closed.
+            if (sync.get("connected") is False and code == "DRIVE_OFFLINE"
+                    and self._wait_for_drive_login()):
+                return
             messagebox.showwarning("BlackChpok Wallet",
                 f"Для входу потрібен підключений Google Drive Desktop та однакові дійсні копії гаманця. Статус: {code}. Ключі не видаляйте.", parent=master)
             self._on_close()
             return
+        if getattr(self, "_drive_login_frame", None) is not None:
+            self._drive_login_frame.destroy()
+            self._drive_login_frame = None
+        self._drive_login_attempts = 0
         if sync.get("wallet_local_changed"):
             master._chpok_2fa_verified_until = 0.0
         try:

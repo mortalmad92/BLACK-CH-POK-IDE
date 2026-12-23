@@ -687,6 +687,66 @@ class OwnerActivationDialogTests(MemberActivationDialogTests):
         self.ui._on_close.assert_called_once()
 
 
+class AutomaticDriveCabinetLoginTests(unittest.TestCase):
+    def setUp(self):
+        self.chain = Mock(address="fixture")
+        self.ui = SimpleNamespace(_alive=True, _wallet_authorized=False,
+            _login_identity="fixture", node=SimpleNamespace(chain=self.chain),
+            master=SimpleNamespace(), _service_read_only=True, _cabinet_lock_disabled=False,
+            _on_close=Mock(), after=Mock(), deiconify=Mock(), lift=Mock(), focus_force=Mock(),
+            _build_service_read_only=Mock(), _poll_service_identity=Mock())
+        for name in ("_retry_drive_login", "_wait_for_drive_login", "_finish_login"):
+            setattr(self.ui, name, getattr(wallet_dialog.WalletCabinetDialog, name).__get__(self.ui))
+        for name in ("tk", "messagebox", "authorize_wallet_window", "_start_vault_job"):
+            p = patch.object(wallet_dialog, name)
+            setattr(self, name, p.start())
+            self.addCleanup(p.stop)
+        self.authorize_wallet_window.return_value = True
+        self._start_vault_job.return_value = True
+
+    def test_drive_reconnect_reuses_login_and_requires_authenticator(self):
+        self.ui._finish_login(True, {"connected": False, "wallet": "DRIVE_OFFLINE"})
+        self.assertFalse(self.ui._wallet_authorized)
+        self.assertEqual(self.ui.after.call_args.args, (2000, self.ui._retry_drive_login))
+        self.authorize_wallet_window.assert_not_called()
+        self.ui._retry_drive_login()
+        self._start_vault_job.assert_called_once_with(
+            self.ui, self.chain.prepare_wallet_cabinet, self.ui._finish_login)
+        self.ui._finish_login(True, {"connected": True, "wallet": "SYNCED", "owner": "ABSENT"})
+        self.authorize_wallet_window.assert_called_once_with(
+            self.ui, self.chain, "BlackChpok On-Chain 2FA", skip_cabinet_lock=False)
+        self.assertTrue(self.ui._wallet_authorized)
+        self.ui._build_service_read_only.assert_called_once_with()
+        self.assertIsNone(self.ui._drive_login_frame)
+        self.ui._on_close.assert_not_called()
+
+    def test_disconnected_retry_is_bounded_and_never_retries_conflicts(self):
+        for delay in (2000, 4000, 8000):
+            self.ui._finish_login(True, {"connected": False, "wallet": "DRIVE_OFFLINE"})
+            self.assertEqual(self.ui.after.call_args.args[0], delay)
+        self.ui._finish_login(True, {"connected": False, "wallet": "DRIVE_OFFLINE"})
+        self.ui._on_close.assert_called_once_with()
+        self.assertEqual(self.ui.after.call_count, 3)
+        self.ui.after.reset_mock()
+        for code in ("CONFLICT", "INVALID_OR_UNREADABLE", "RESTART_REQUIRED"):
+            self.ui._finish_login(True, {"connected": False, "wallet": code})
+        self.ui.after.assert_not_called()
+        self.authorize_wallet_window.assert_not_called()
+
+    def test_cancel_and_identity_change_cannot_continue_login(self):
+        self.ui._finish_login(True, {"connected": False, "wallet": "DRIVE_OFFLINE"})
+        self.ui._alive = False
+        self.ui._retry_drive_login()
+        self.ui._finish_login(True, {"connected": True, "wallet": "SYNCED"})
+        self._start_vault_job.assert_not_called()
+        self.authorize_wallet_window.assert_not_called()
+        self.ui._alive = True
+        self.chain.address = "another"
+        self.ui._retry_drive_login()
+        self.ui._on_close.assert_called_once_with()
+        self.authorize_wallet_window.assert_not_called()
+
+
 class IndependentChainStatusTests(unittest.TestCase):
     def make_ui(self, main_window, health):
         ui = SimpleNamespace(swarm_node=None, _chain_session_unavailable=True,
