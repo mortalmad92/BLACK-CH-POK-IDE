@@ -762,6 +762,19 @@ impl Client{
                 self.generate_tokens_mode(&ids,budget,stop,None)
             });
         }
+        // Structural diagnostics can forbid a single-line replacement.
+        // On the two focused strategy turns, prefer one small exact
+        // root-cause trial rather than spending a full response budget
+        // before discovering that the model cannot finish the patch.
+        if let Some(base)=blackchpok_primary_exact_base(source,draft,diagnostic,strategy,line.is_none(),requested){
+            println!("MIGRATION_REPAIR_PROTOCOL\tattempt=1\tmode=bounded_exact_primary");
+            return blackchpok_run_bounded_exact_prompt(draft,receipt,&base,strategy.instruction(),stop,
+                blackchpok_line_budget(requested),|prompt,budget|{
+                    let ids=select_repair_context(self.window,budget,
+                        self.prepare(&required_system,prompt,stop),||Err(Error::ContextFull))?;
+                    self.generate_tokens_mode(&ids,budget,stop,None)
+                });
+        }
         // Build the full-draft prompt and optional reference only when
         // the chosen protocol can actually consume them.
         let user=crate::native_migration_point::prompt_mode(source,draft,diagnostic,false).ok_or(Error::InvalidConfig)?;
@@ -843,9 +856,29 @@ impl Client{
         }
     }
 }
-/// One distinct small diagnostic-view exact edit after a first truncated
-/// full repair when the host cannot safely select a single line. Never
-/// apply partial output, relax preimage checks or retry a second failure.
+/// Prefer verified diagnostic excerpts. A small draft may already be
+/// entirely inside the selected neighborhood, so lack of a strictly
+/// smaller view is not itself a reason to abandon a bounded repair.
+fn blackchpok_bounded_exact_base(source:&str,draft:&str,
+    diagnostic:&crate::native_migration_compiler::Receipt)->Option<String>{
+    use crate::native_migration_point::{diagnostic_prompt,prompt_mode};
+    if let Some(base)=diagnostic_prompt(source,draft,diagnostic){return Some(base);}
+    let lines=draft.lines().count();
+    if draft.len()>2048||!diagnostic.locations.iter().any(|loc|loc.line>0&&loc.line as usize<=lines){
+        return None;
+    }
+    // prompt_mode independently verifies the receipt and full preimage.
+    prompt_mode(source,draft,diagnostic,false)
+}
+fn blackchpok_primary_exact_base(source:&str,draft:&str,
+    diagnostic:&crate::native_migration_compiler::Receipt,
+    strategy:crate::native_migration_point::RepairStrategy,no_line:bool,requested:u32)->Option<String>{
+    if !no_line||!blackchpok_prefer_line(strategy)||requested<=1024{return None;}
+    blackchpok_bounded_exact_base(source,draft,diagnostic)
+}
+/// One distinct small exact edit after a first truncated full repair
+/// when the host cannot safely select a single line. Never apply partial
+/// output, relax preimage checks or retry a second failure.
 fn blackchpok_run_bounded_exact_trial(source:&str,draft:&str,
     receipt:&crate::native_migration_compiler::Receipt,diagnostic:&crate::native_migration_compiler::Receipt,
     instruction:&str,stop:&AtomicBool,requested:u32,
@@ -853,10 +886,17 @@ fn blackchpok_run_bounded_exact_trial(source:&str,draft:&str,
     blackchpok_checked(stop)?;
     let budget=blackchpok_line_budget(requested);
     if budget==0||budget>=requested{return Err(Error::Truncated);}
-    let base=crate::native_migration_point::diagnostic_prompt(source,draft,diagnostic).ok_or(Error::Truncated)?;
-    // The full Python reference and exact visible Rust preimages remain.
-    // Bound the response by addressing one root cause, not every error.
-    let prompt=format!("{base}\nRepair approach: {instruction}\nPrevious response exceeded its output budget. Return only the JSON patch for one localized root cause, using the smallest necessary disjoint exact edits. Do not emit analysis or attempt to fix every diagnostic in this trial.");
+    let base=blackchpok_bounded_exact_base(source,draft,diagnostic).ok_or(Error::Truncated)?;
+    blackchpok_run_bounded_exact_prompt(draft,receipt,&base,instruction,stop,budget,generate)
+}
+/// Both primary and recovery trials share the same output constraint,
+/// exact original receipt validator, cancellation and error mapping.
+fn blackchpok_run_bounded_exact_prompt(draft:&str,receipt:&crate::native_migration_compiler::Receipt,
+    base:&str,instruction:&str,stop:&AtomicBool,budget:u32,
+    generate:impl FnOnce(&str,u32)->Result<Completion,Error>)->Result<Completion,Error>{
+    blackchpok_checked(stop)?;
+    // All Python bytes and exact visible Rust preimages remain available.
+    let prompt=format!("{base}\nRepair approach: {instruction}\nReturn only the JSON patch for one localized root cause, using the smallest necessary disjoint exact edits. Do not emit analysis or attempt to fix every diagnostic in this trial.");
     let mut candidate=generate(&prompt,budget)?;
     blackchpok_checked(stop)?;
     candidate.text=crate::native_migration_point::apply_checked(draft,receipt,&candidate.text).map_err(|reason|{
@@ -1502,6 +1542,47 @@ mod tests{
             stop.store(true,Ordering::Release);Ok(completion(&reply))
         }),Err(Error::Cancelled)));
         assert!(matches!(blackchpok_run_line_trial(draft,&r,&line,&stop,4096,|_,_|panic!("cancelled")),Err(Error::Cancelled)));
+    }
+    #[test]
+    fn blackchpok_short_structural_candidate_has_a_bounded_primary_and_recovery(){
+        use crate::native_migration_compiler::{Receipt,State,Location,sha256};
+        use crate::native_migration_point::RepairStrategy::*;
+        let source="def first(): return 1\ndef second(): return 2\n";
+        let draft="fn first()->i32 { 1 }\nfn first()->i32 { 2 }\n";
+        let receipt=Receipt{sha256:sha256(draft.as_bytes()),image:format!("sha256:{}","a".repeat(64)),
+            state:State::Failed,codes:vec!["E0428".into()],
+            locations:vec![Location{code:"E0428".into(),line:2,column:4}],suggestions:vec![]};
+        assert!(crate::native_migration_point::line_repair(source,draft,&receipt).is_none());
+        assert!(crate::native_migration_point::diagnostic_prompt(source,draft,&receipt).is_none());
+        let base=blackchpok_primary_exact_base(source,draft,&receipt,Focused,true,4096).unwrap();
+        assert!(base.contains("def first(): return 1")&&base.contains("fn first()->i32 { 2 }"));
+        assert!(base.contains(&receipt.sha256));
+        assert_eq!(blackchpok_primary_exact_base(source,draft,&receipt,MinimalAlternative,true,4096),Some(base.clone()));
+        for strategy in [TraceContract,FreshBase,TypeFlow]{
+            assert!(blackchpok_primary_exact_base(source,draft,&receipt,strategy,true,4096).is_none());
+        }
+        assert!(blackchpok_primary_exact_base(source,draft,&receipt,Focused,false,4096).is_none());
+        assert!(blackchpok_primary_exact_base(source,draft,&receipt,Focused,true,1024).is_none());
+        let mut invalid=receipt.clone();invalid.locations[0].line=3;
+        assert!(blackchpok_bounded_exact_base(source,draft,&invalid).is_none());
+        assert!(blackchpok_bounded_exact_base(source,&format!("{draft} "),&receipt).is_none());
+        let stop=AtomicBool::new(false);
+        let reply=format!(r#"{{"base_sha256":"{}","edits":[{{"old":"fn first()->i32 {{ 2 }}","new":"fn second()->i32 {{ 2 }}"}}]}}"#,receipt.sha256);
+        let completion=|text:&str|Completion{text:text.into(),prompt_tokens:30,generated_tokens:40,output_budget:1024};
+        let mut calls=0;
+        let mut generate=|prompt:&str,budget:u32|{
+            calls+=1;assert_eq!(budget,1024);
+            assert!(prompt.contains("one localized root cause"));
+            assert!(!prompt.contains("Previous response exceeded"));
+            Ok(completion(&reply))
+        };
+        let primary=blackchpok_run_bounded_exact_prompt(draft,&receipt,&base,"",&stop,1024,&mut generate).unwrap();
+        let recovered=blackchpok_run_bounded_exact_trial(source,draft,&receipt,&receipt,"",&stop,4096,&mut generate).unwrap();
+        assert_eq!(calls,2);
+        let expected=draft.replace("fn first()->i32 { 2 }","fn second()->i32 { 2 }");
+        assert_eq!(primary.text,expected);assert_eq!(recovered.text,expected);
+        assert!(matches!(blackchpok_run_bounded_exact_prompt(draft,&receipt,&base,"",&stop,1024,
+            |_,_|Err(Error::Truncated)),Err(Error::Truncated)));
     }
     #[test]
     fn blackchpok_truncated_structural_repair_has_one_bounded_exact_alternative(){

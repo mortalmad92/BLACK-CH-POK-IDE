@@ -114,3 +114,9 @@
 - Base: `4f28013ebfa5609524222da645e9d8f1b341e31f`. Preserve concurrent migration work. Reuse Python's fixed native checkpoint marker with existing Rust verified exclusive handle helper; compare the exact native startup/anchor/recovery/receipt selection around audit and again before one-shot PUT. No wallet lock across audit/network; clock rechecked. No Python, dependency, site or wire changes.
 - Verification: one Windows lock regression added and existing history regression extended for changed receipt. No local compiler; tests not executed. Prior a6fca08 agent/source policy passed, several builds cancelled, Ed25519 pending. See [reference evidence](BLACKCHPOK_REFERENCE_EVIDENCE.jsonl).
 - Blockers: physical Windows lock interoperability, exact CI/provider lock and admission, trusted archive and product host integration, expiry/reconciliation and site config/authorized deployment. Pre-send snapshot recheck is not atomic across network; no same-user ABA guarantee. No real credentials, live requests, acceptance credit or owner PC update. Website first, then cabinet login.
+
+## 2026-12-24 — bounded structural repair before truncation
+
+- Base: `fcc271abd99b7edae9d212f536512801fa126c84`. Reuse verified bounded exact repair as primary on focused strategy turns when line repair is unavailable and an exact diagnostic view exists. Short candidates with a verified location may retain the full <=2048-byte Rust view; preserve all Python, exact preimages, measured budget, other strategies and Guardian. No extra AI request for the bounded primary.
+- Verification: new short structural regression plus existing long excerpt/failure cases retained; static review only, actual Rust CI and Guardian pending. REVIEW 216 originals, 65 failed, 151 unchecked, no new unique draft/receipt content. No acceptance credit.
+- Next: verify exact CI and representative actual repair outcomes. Keep owner running overnight build unchanged.
