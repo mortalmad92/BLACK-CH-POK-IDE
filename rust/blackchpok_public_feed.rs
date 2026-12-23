@@ -1,10 +1,10 @@
 //! Offline candidate projection of the exact legacy CHPOK block format.
-//! Structural hash integrity is NOT transaction signature/consensus audit.
+//! Structural integrity and exact accounting are NOT signature/consensus audit.
 //! No disk access, credentials, signing, network I/O or publication authority.
 use crate::blackchpok_migration::{decode_json,Json};
 use crate::blackchpok_verification_compiler::blackchpok_sha256;
 use crate::blackchpok_local_model::blackchpok_quote as q;
-use std::collections::{BTreeSet,VecDeque};
+use std::collections::{BTreeMap,BTreeSet,VecDeque};
 
 const BLACKCHPOK_SAFE_INTEGER:u64=9_007_199_254_740_991;
 const BLACKCHPOK_MAX_MICRO:u128=21_000_000_000_000;
@@ -18,7 +18,7 @@ const BLACKCHPOK_SIMULATION_ADDRESSES:[&str;6]=[
     "chpok1f356f04a217a9c0dacdb08e0c60eccc7d55e33",
 ];
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum BlackchpokPublicFeedError{InvalidPin,InvalidArchive,UnsupportedAmount,InvalidClock}
+pub enum BlackchpokPublicFeedError{InvalidPin,InvalidArchive,UnsupportedAmount,InvalidClock,InvalidAccounting}
 type BlackchpokResult<T>=Result<T,BlackchpokPublicFeedError>;
 
 fn blackchpok_hex(s:&str,n:usize)->bool{
@@ -78,6 +78,51 @@ fn blackchpok_micro(raw:&str)->BlackchpokResult<u128>{
     Ok(result)
 }
 
+// Exact historical accounting from ledger_migration._reconstruct_historical_state.
+// These balances never leave the offline projection. Conservation establishes
+// arithmetic consistency only, not signature validity or state authorization.
+#[derive(Default)]
+struct BlackchpokHistoricalAccounting<'a>{
+    balances:BTreeMap<&'a str,u128>,
+    minted:u128,
+    burned:u128,
+}
+impl<'a> BlackchpokHistoricalAccounting<'a>{
+    fn blackchpok_credit(&mut self,address:&'a str,amount:u128)->BlackchpokResult<()>{
+        use BlackchpokPublicFeedError::InvalidAccounting as E;
+        if amount!=0{
+            let balance=self.balances.entry(address).or_default();
+            *balance=balance.checked_add(amount).ok_or(E)?;
+        }
+        Ok(())
+    }
+    fn blackchpok_apply(&mut self,sender:&'a str,recipient:&'a str,
+        amount:u128,fee:u128,burn:u128)->BlackchpokResult<()>{
+        use BlackchpokPublicFeedError::InvalidAccounting as E;
+        let gross=amount.checked_add(fee).and_then(|v|v.checked_add(burn)).ok_or(E)?;
+        if matches!(sender,"GENESIS"|"OWNER_MINT"|"COINBASE_POI"){
+            self.minted=self.minted.checked_add(gross).filter(|v|*v<=BLACKCHPOK_MAX_MICRO).ok_or(E)?;
+        }else{
+            if sender==recipient{return Err(E);}
+            if gross!=0{
+                let balance=self.balances.get_mut(sender).ok_or(E)?;
+                *balance=balance.checked_sub(gross).ok_or(E)?;
+            }
+        }
+        self.blackchpok_credit(recipient,amount)?;
+        self.blackchpok_credit(BLACKCHPOK_TREASURY,fee)?;
+        self.burned=self.burned.checked_add(burn).ok_or(E)?;
+        Ok(())
+    }
+    fn blackchpok_conservation(&self)->BlackchpokResult<()>{
+        use BlackchpokPublicFeedError::InvalidAccounting as E;
+        let circulating=self.minted.checked_sub(self.burned).ok_or(E)?;
+        let balances=self.balances.values().try_fold(0u128,|sum,value|sum.checked_add(*value)).ok_or(E)?;
+        if circulating!=balances{return Err(E);}
+        Ok(())
+    }
+}
+
 struct BlackchpokPublicBlock{
     height:u64,hash:String,parent:Option<String>,timestamp_ms:u64,transactions:Vec<String>,
 }
@@ -127,6 +172,8 @@ pub fn blackchpok_prepare_historical_feed_candidate(
     let doc=decode_json(raw).map_err(|_|E::InvalidArchive)?;
     let rows=doc.rows().filter(|v|!v.is_empty()).ok_or(E::InvalidArchive)?;
     let mut seen=BTreeSet::new();
+    let mut seen_signatures=BTreeSet::new();
+    let mut accounting=BlackchpokHistoricalAccounting::default();
     let mut last="0".repeat(64);
     let mut window=VecDeque::with_capacity(100);
     for (index,row) in rows.iter().enumerate(){
@@ -153,6 +200,7 @@ pub fn blackchpok_prepare_historical_feed_candidate(
         let burn=blackchpok_micro(burn_raw)?;
         let gross=amount+fee+burn;
         if height!=index as u64||parent!=last||!blackchpok_hex(hash,64)||!seen.insert(hash)
+            ||(!sig.is_empty()&&!seen_signatures.insert(sig))
             ||gross>BLACKCHPOK_MAX_MICRO||(sender=="GENESIS")!=(index==0){
             return Err(E::InvalidArchive);
         }
@@ -191,15 +239,19 @@ pub fn blackchpok_prepare_historical_feed_candidate(
                 _=>return Err(E::InvalidArchive),
             }
         }
+        // Apply every block, even private control/chat fees and blocks outside
+        // the public 100-block window. Never infer a balance from visible legs.
+        accounting.blackchpok_apply(sender,recipient,amount,fee,burn)?;
         last=hash.into();
         if window.len()==100{window.pop_front();}
         window.push_back(block);
     }
+    accounting.blackchpok_conservation()?;
     let tip=window.back().ok_or(E::InvalidArchive)?;
     let blocks=window.iter().map(BlackchpokPublicBlock::blackchpok_json).collect::<Vec<_>>().join(",");
     let transactions=window.iter().flat_map(|b|b.transactions.iter().map(String::as_str)).collect::<Vec<_>>().join(",");
-    // All aggregates remain unknown. A structural archive check cannot
-    // assert verified supply, confirmed counts, live TPS or node presence.
+    // All aggregates remain unknown. Structural and arithmetic consistency
+    // cannot assert verified supply, confirmed counts, TPS or node presence.
     let output=format!(r#"{{"schema":"blackchpok-public-snapshot-v1","network":{},"sequence":{sequence},"issued_ms":{issued_ms},"expires_ms":{expires_ms},"scope":"historical-audit","tip":{{"height":{},"hash":{}}},"participants":null,"metrics":{{"confirmed_money_transactions":null,"supply_micro":null,"tps_milli":null,"pending_money_transactions":null}},"blocks":[{blocks}],"transactions":[{transactions}]}}"#,
         q(network),tip.height,q(&tip.hash));
     if output.len()>384*1024{return Err(E::InvalidArchive);}
@@ -240,6 +292,56 @@ mod tests{
         assert!(matches!(blackchpok_project(raw.as_bytes(),&blackchpok_sha256(raw.as_bytes())),Err(BlackchpokPublicFeedError::InvalidArchive)));
         assert!(blackchpok_prepare_historical_feed_candidate(ARCHIVE,DIGEST,GENESIS,&"b".repeat(64),1,1_700_000_010_000,1_700_000_110_000).is_err());
         for address in BLACKCHPOK_SIMULATION_ADDRESSES{assert!(!blackchpok_public_address(address));}
+    }
+    // Construct a changed but hash-consistent synthetic tail. The independent
+    // Python fixture above remains the parity oracle for legacy hash formatting.
+    fn blackchpok_append_fixture(prefix:&str,height:u64,parent:&str,sender:&str,
+        recipient:&str,amount:&str,fee:&str,burn:&str,signature:&str)->String{
+        let timestamp=1_700_000_000.125+height as f64;
+        let hash=blackchpok_sha256(format!(
+            "{height}|{timestamp:.6}|{parent}|{sender}|{recipient}|{:.6}|{:.6}|{:.6}|fixture|0|{signature}",
+            amount.parse::<f64>().unwrap(),fee.parse::<f64>().unwrap(),burn.parse::<f64>().unwrap()).as_bytes());
+        format!(r#"{prefix},{{"index":{height},"timestamp":{timestamp},"prev_hash":"{parent}","sender":"{sender}","recipient":"{recipient}","amount_chpok":{amount},"fee_treasury":{fee},"burned_chpok":{burn},"gpu_fingerprint":"fixture","tokens_computed":0,"signature":"{signature}","block_hash":"{hash}"}}]"#)
+    }
+    #[test]
+    fn blackchpok_public_accounting_rejects_hash_valid_overspend_and_supply_overflow(){
+        let source=std::str::from_utf8(ARCHIVE).unwrap();
+        let (genesis,_) = source.split_once(r#",{"index":1,"#).unwrap();
+        let member="chpok1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        for (sender,recipient,amount,fee,burn) in [
+            (member,BLACKCHPOK_TREASURY,"1","0","0"),
+            ("OWNER_MINT",member,"20000001","0","0"),
+            (BLACKCHPOK_TREASURY,member,"1000000","0.000001","0"),
+            (BLACKCHPOK_TREASURY,member,"1000000","0","0.000001"),
+        ]{
+            let raw=blackchpok_append_fixture(genesis,1,GENESIS,sender,recipient,amount,fee,burn,"synthetic-new");
+            assert!(matches!(blackchpok_project(raw.as_bytes(),&blackchpok_sha256(raw.as_bytes())),
+                Err(BlackchpokPublicFeedError::InvalidAccounting)));
+        }
+        let raw=blackchpok_append_fixture(genesis,1,GENESIS,BLACKCHPOK_TREASURY,member,"1","0","0","synthetic-genesis");
+        assert!(matches!(blackchpok_project(raw.as_bytes(),&blackchpok_sha256(raw.as_bytes())),
+            Err(BlackchpokPublicFeedError::InvalidArchive)));
+    }
+    #[test]
+    fn blackchpok_private_fees_and_burns_preserve_accounting_without_public_disclosure(){
+        let member="chpok1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let mut state=BlackchpokHistoricalAccounting::default();
+        state.blackchpok_apply("GENESIS",BLACKCHPOK_TREASURY,1_000_000_000_000,0,0).unwrap();
+        state.blackchpok_apply(BLACKCHPOK_TREASURY,member,1_250_000,100_000,0).unwrap();
+        state.blackchpok_apply(member,"CHPOK_GLOBAL_CHAT",0,1,2).unwrap();
+        assert_eq!(state.minted,1_000_000_000_000);
+        assert_eq!(state.burned,2);
+        assert_eq!(state.balances.get(member),Some(&1_249_997));
+        assert_eq!(state.balances.get(BLACKCHPOK_TREASURY),Some(&999_998_750_001));
+        assert!(!state.balances.contains_key("CHPOK_GLOBAL_CHAT"));
+        assert_eq!(state.blackchpok_conservation(),Ok(()));
+        // The public projector must also debit the original synthetic chat fee.
+        let prefix=std::str::from_utf8(ARCHIVE).unwrap().strip_suffix(']').unwrap();
+        let raw=blackchpok_append_fixture(prefix,3,
+            "433c3d9a64b12549de0bdd0ee7ec35a3b1e522d582b8032a6feb8cde2734fe84",
+            member,BLACKCHPOK_TREASURY,"1.25","0","0","synthetic-new");
+        assert!(matches!(blackchpok_project(raw.as_bytes(),&blackchpok_sha256(raw.as_bytes())),
+            Err(BlackchpokPublicFeedError::InvalidAccounting)));
     }
     #[test]
     fn blackchpok_public_money_is_exact_and_bounded(){
