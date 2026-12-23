@@ -1891,6 +1891,31 @@ class LedgerAuditTests(unittest.TestCase):
                 open_wallet.assert_not_called()
             self.assertEqual(self.path.read_bytes(), raw)
 
+    def test_offline_status_does_not_label_unsigned_or_mismatched_history_reviewed(self):
+        from blackchpok_ide import migration_recovery as cli, device_key_store as device
+        from blackchpok_ide import migration_checkpoint as checkpoint
+        with patch.object(mesh, "OWNER_PUBLIC_KEY_HEX", self.public):
+            chain, receipt, _, _, _ = self._transition_fixture()
+            raw = self.path.read_bytes()
+            invalid_receipt = dict(receipt, proposal_sha256="0"*64)
+            for candidate, expected_receipt, expected_status in (
+                    (receipt, "MATCH", "PRESENT_REVIEWED"),
+                    (None, "MISSING", "PRESENT_UNREVIEWED"),
+                    (invalid_receipt, "MISMATCH", "PRESENT_REVIEW_MISMATCH"),
+                    ({}, "MISMATCH", "PRESENT_REVIEW_MISMATCH")):
+                with self.subTest(receipt_status=expected_receipt), patch.object(
+                        device, "load_review_receipt", return_value=candidate), patch.object(
+                        checkpoint, "load", return_value=None), patch.object(
+                        mesh.BlackChpokChain, "__init__",
+                        side_effect=AssertionError("Live wallet init forbidden")) as init:
+                    report = cli.status(self.path.parent, chain.address)
+                    self.assertEqual(report["receipt_status"], expected_receipt)
+                    self.assertEqual(report["ledger_status"], expected_status)
+                    self.assertFalse(report["activation_authorized"])
+                    self.assertNotIn(chain.address, json.dumps(report))
+                    init.assert_not_called()
+                self.assertEqual(self.path.read_bytes(), raw)
+
     def test_offline_verify_reports_degraded_replicas_without_live_ledger(self):
         from blackchpok_ide import migration_recovery as cli, device_key_store as device
         from blackchpok_ide import migration_checkpoint as checkpoint, history_backup as history
