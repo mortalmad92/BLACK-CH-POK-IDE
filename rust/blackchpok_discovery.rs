@@ -672,8 +672,15 @@ pub(crate) fn blackchpok_route_audit_work(route:&Route,transport:&impl Transport
 /// successful useful reply clears the streak, never provider quota fences.
 /// This session-local health is not durable authorization.
 #[derive(Default)]
+struct BlackchpokUsefulHistory{
+    last_cycle:u64,saved:u32,rejected:u32,
+}
+#[derive(Default)]
 pub(crate) struct ModelRecovery{
     next_request:BTreeMap<String,Instant>,models:BTreeMap<String,(u32,Instant)>,
+    // Host-side routing observations, never additional prompt content.
+    // Saved drafts are not equivalent to compiled or accepted modules.
+    useful:BTreeMap<String,BlackchpokUsefulHistory>,
     // Adaptive concurrency is session-local performance policy, never
     // authorization or a replacement for the durable provider quota fence.
     capacity:Option<usize>,capacity_successes:usize,
@@ -690,6 +697,27 @@ impl ModelRecovery{
         (ms,streak)
     }
     fn success(&mut self,model:&str){self.models.remove(model);}
+    fn blackchpok_useful_outcome(&mut self,model:&str,cycle:u64,result:&Result<PublicStep,Failure>){
+        let row=self.useful.entry(model.to_owned()).or_default();
+        row.last_cycle=cycle;
+        match result{
+            Ok(PublicStep::Saved|PublicStep::PointSaved)=>row.saved=row.saved.saturating_add(1),
+            Ok(PublicStep::RejectedCompleted)|Err(Failure::Rejected|Failure::HttpRejected(_)|Failure::Timeout)=>
+                row.rejected=row.rejected.saturating_add(1),
+            // Shared quotas, outages, storage, security and cancellation
+            // are not evidence of a model's code generation quality.
+            _=>(),
+        }
+    }
+    fn blackchpok_useful_priority(&self,model:&str)->(bool,Option<u64>,u32,std::cmp::Reverse<u64>){
+        let prior=self.useful.get(model);
+        let (saved,rejected)=prior.map_or((0,0),|row|(u64::from(row.saved),u64::from(row.rejected)));
+        let reliability=(saved+1)*1_000_000/(saved+rejected+2);
+        // Recovery and exploration precede the smoothed draft yield.
+        // Stable sorting keeps the existing rotation for identical ranks.
+        (!self.models.contains_key(model),prior.map(|row|row.last_cycle),
+            self.models.get(model).map_or(0,|(streak,_)|*streak),std::cmp::Reverse(reliability))
+    }
     fn blackchpok_capacity(&self,ceiling:usize)->usize{
         self.capacity.unwrap_or(ceiling).min(ceiling)
     }
@@ -759,7 +787,9 @@ pub(crate) fn blackchpok_route_audit_recovering(route:&Route,transport:&impl Tra
     let mut pool=Pool::default();let mut pending=VecDeque::new();
     if let Some(health)=health{
         let present:BTreeSet<_>=catalog.iter().map(String::as_str).collect();
-        health.lock().map_err(|_|AuditError::Worker)?.models.retain(|model,_|present.contains(model.as_str()));
+        let mut health=health.lock().map_err(|_|AuditError::Worker)?;
+        health.models.retain(|model,_|present.contains(model.as_str()));
+        health.useful.retain(|model,_|present.contains(model.as_str()));
     }
     for model in catalog{
         emit(Event::CatalogModel{endpoint:endpoint.clone(),model:model.clone()});
@@ -782,6 +812,12 @@ pub(crate) fn blackchpok_route_audit_recovering(route:&Route,transport:&impl Tra
     let work_first=interleave&&(route_policy(route).is_some()||transport.configured_public_route(&route.endpoint))&&work.work_first(&route.endpoint);
     if interleave&&!pending.is_empty(){
         pending.rotate_left((cycle.unwrap_or_default()%pending.len() as u64) as usize);
+    }
+    if work_first{
+        if let Some(health)=health{
+            let health=health.lock().map_err(|_|AuditError::Worker)?;
+            pending.make_contiguous().sort_by_key(|(key,_)|health.blackchpok_useful_priority(&key.model));
+        }
     }
     let independent=model_clock(route);
     let shared=endpoint==KILO_FREE_BASE&&route.rule==CatalogRule::FreeSuffix;
@@ -860,6 +896,11 @@ pub(crate) fn blackchpok_route_audit_recovering(route:&Route,transport:&impl Tra
                 let cancelled=||stop()||!work.allowed(&route.endpoint)||state.lock().map(|s|s.summary.fenced.is_some()).unwrap_or(true);
                 let result=if work_first{work.useful_step(&route.endpoint,&key.model,&metered,&cancelled)}else{work.run_step(&route.endpoint,&key.model,&metered,&cancelled)};
                 let mut s=state.lock().map_err(|_|AuditError::Worker)?;
+                if work_first&&called.load(Ordering::Relaxed){
+                    if let (Some(health),Some(cycle))=(health,cycle){
+                        health.lock().map_err(|_|AuditError::Worker)?.blackchpok_useful_outcome(&key.model,cycle,&result);
+                    }
+                }
                 // SM-11: a successful new useful request can restore the
                 // previously reviewed slot, but never grant new route authority.
                 if matches!(result,Ok(PublicStep::Saved|PublicStep::PointSaved))
@@ -927,7 +968,12 @@ pub(crate) fn blackchpok_route_audit_recovering(route:&Route,transport:&impl Tra
                 let elapsed=millis(began);
                 let called=called.load(Ordering::Relaxed);
                 let mut s=state.lock().map_err(|_|AuditError::Worker)?;
-                if called{s.summary.attempted+=1;}
+                if called{
+                    s.summary.attempted+=1;
+                    if let (Some(health),Some(cycle))=(health,cycle){
+                        health.lock().map_err(|_|AuditError::Worker)?.blackchpok_useful_outcome(&key.model,cycle,&result);
+                    }
+                }
                 match result{
                     Ok(step @ (PublicStep::Saved|PublicStep::PointSaved)) if called=>{
                         if s.summary.fenced.is_none()&&!stop()&&work.allowed(&route.endpoint){
@@ -1544,6 +1590,72 @@ mod tests{
         let out=route_audit_recovering(&r,&t,&|_|{},&||false,ProbeKind::Health,&w,true,Some(1),Some(&health)).unwrap();
         assert_eq!((out.attempted,out.verified,out.held),(1,1,1));
         assert_eq!(t.0.into_inner().unwrap(),["bad:free","good:free","good:free"]);
+    }
+    #[test]
+    fn blackchpok_useful_routing_preserves_recovery_exploration_and_quota_fences(){
+        let mut health=ModelRecovery::default();
+        for (model,result) in [
+            ("saved",Ok(PublicStep::Saved)),("quota",Err(Failure::QuotaRetry(120_000))),
+            ("outage",Err(Failure::HttpTemporary(503))),("rejected",Ok(PublicStep::RejectedCompleted)),
+            ("timeout",Err(Failure::Timeout))]{
+            health.blackchpok_useful_outcome(model,0,&result);
+        }
+        assert!(health.blackchpok_useful_priority("untried")<health.blackchpok_useful_priority("saved"));
+        assert!(health.blackchpok_useful_priority("saved")<health.blackchpok_useful_priority("quota"));
+        assert_eq!(health.blackchpok_useful_priority("quota"),health.blackchpok_useful_priority("outage"));
+        assert!(health.blackchpok_useful_priority("quota")<health.blackchpok_useful_priority("rejected"));
+        assert_eq!(health.blackchpok_useful_priority("rejected"),health.blackchpok_useful_priority("timeout"));
+        health.blackchpok_useful_outcome("saved",1,&Ok(PublicStep::PointSaved));
+        assert!(health.blackchpok_useful_priority("quota")<health.blackchpok_useful_priority("saved"));
+        let now=Instant::now();
+        health.failed("rejected",now);
+        assert!(health.remaining("rejected",now).is_some());
+        assert!(health.remaining("rejected",now+Duration::from_secs(60)).is_none());
+        assert!(health.blackchpok_useful_priority("rejected")<health.blackchpok_useful_priority("untried"));
+        health.success("rejected");
+        assert!(health.blackchpok_useful_priority("untried")<health.blackchpok_useful_priority("rejected"));
+        struct T(Mutex<Vec<String>>);
+        impl Transport for T{
+            fn catalog(&self,_:&Endpoint)->Result<Vec<u8>,Failure>{
+                Ok(br#"{"data":[{"id":"a:free"},{"id":"b:free"},{"id":"c:free"},{"id":"d:free"}]}"#.to_vec())
+            }
+            fn probe(&self,_:&Endpoint,model:&str)->Result<Vec<u8>,Failure>{
+                self.0.lock().unwrap().push(model.into());Ok(vec![])
+            }
+        }
+        struct W{first:bool,seen:Mutex<BTreeSet<String>>}
+        impl PublicWork for W{
+            fn allowed(&self,_:&Endpoint)->bool{true}
+            fn work_first(&self,_:&Endpoint)->bool{true}
+            fn run(&self,_:&Endpoint,_:&str,_:&impl Transport,_:&(impl Fn()->bool+Sync))->Result<bool,Failure>{unreachable!()}
+            fn useful_step(&self,e:&Endpoint,m:&str,t:&impl Transport,_:&(impl Fn()->bool+Sync))->Result<PublicStep,Failure>{
+                if !self.seen.lock().unwrap().insert(m.to_owned()){return Ok(PublicStep::Exhausted);}
+                t.probe(e,m)?;
+                if self.first{
+                    match m{
+                        "b:free"=>return Ok(PublicStep::RejectedCompleted),
+                        "c:free"=>return Err(Failure::QuotaRetry(120_000)),
+                        _=>(),
+                    }
+                }
+                Ok(PublicStep::PointSaved)
+            }
+        }
+        let route=parse_manifest(format!("{KILO_FREE_BASE}\tsuffix\t1\t0\n").as_bytes()).unwrap().remove(0);
+        let health=Mutex::new(ModelRecovery::default());let t=T(Mutex::new(vec![]));
+        let w=W{first:true,seen:Mutex::new(BTreeSet::new())};
+        let first=route_audit_recovering(&route,&t,&|_|{},&||false,ProbeKind::Health,&w,true,Some(0),Some(&health)).unwrap();
+        assert_eq!((first.attempted,first.verified,first.rejected,first.fenced),(3,1,2,Some(Failure::QuotaRetry(120_000))));
+        assert_eq!(*t.0.lock().unwrap(),["a:free","b:free","c:free"]);
+        // A later allowed cycle; durable provider deadlines are tested in discovery_state.
+        let w=W{first:false,seen:Mutex::new(BTreeSet::new())};
+        let second=route_audit_recovering(&route,&t,&|_|{},&||false,ProbeKind::Health,&w,true,Some(1),Some(&health)).unwrap();
+        assert_eq!((second.attempted,second.verified,second.held),(3,3,1));
+        assert_eq!(*t.0.lock().unwrap(),["a:free","b:free","c:free","d:free","a:free","c:free"]);
+        let health=health.lock().unwrap();
+        assert_eq!(health.useful["a:free"].saved,2);
+        assert_eq!(health.useful["c:free"].rejected,0);
+        assert_eq!(health.useful["b:free"].rejected,1);
     }
     #[test]
     fn documented_continuous_first_request_is_useful_work(){
