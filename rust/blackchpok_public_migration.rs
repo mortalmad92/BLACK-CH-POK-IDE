@@ -889,6 +889,10 @@ impl Work{
         let _lease=crate::native_queue::WriterLease::acquire_named(&self.root,"native-public-compile.writer")?;
         let mut compiled_this_round=std::collections::BTreeSet::new();
         let mut repaired_this_round=std::collections::BTreeSet::new();
+        // Metadata describes exact Rust bytes and compiler image, not
+        // the provider which proposed them. Restrict reuse to this scan
+        // and the same pinned Python source.
+        let mut verified_metadata:BTreeMap<(&str,&str,&str,String),Option<Receipt>>=BTreeMap::new();
         let image=compiler.image().to_owned();
         let image_id=image.strip_prefix("sha256:").filter(|s|hex(s,64)).ok_or_else(invalid)?;
         let mut out=CompileSummary::default();
@@ -913,6 +917,7 @@ impl Work{
             };
             if focus.is_some_and(|path|path!=f.path.as_str()){continue;}
             let source=source.as_str();
+            let candidate_key=(f.path.as_str(),f.blob.as_str(),f.digest.as_str(),sha256(source.as_bytes()));
             let path=self.root.join(format!("{base}.compile-{image_id}.receipt"));
             let r=if plain_file(&path)?{
                 match read(&path,65536).and_then(|raw|Receipt::decode(&raw,source,&image).map_err(|_|invalid())){
@@ -922,6 +927,17 @@ impl Work{
                     },
                     Err(e)=>return Err(e),
                 }
+            }else if let Some(Some(previous))=verified_metadata.get(&candidate_key){
+                // Independently validate the exact bytes and image again
+                // before saving metadata under this proposal's own path.
+                // Do not bypass current deterministic source admission.
+                if crate::native_migration_compiler::blackchpok_metadata_payload(source).is_err(){
+                    out.held+=1;emit(&f.path,State::Blocked);continue;
+                }
+                let encoded=previous.encode();
+                let receipt=Receipt::decode(encoded.as_bytes(),source,&image).map_err(|_|invalid())?;
+                write_new(&path,encoded.as_bytes())?;
+                receipt
             }else{
                 if round.is_some()&&compiled_this_round.contains(&f.path){continue;}
                 // The shared pure Guardian admission must precede the
@@ -942,6 +958,13 @@ impl Work{
                     Err(e)=>return Err(io::Error::other(format!("Public compiler stopped: {e:?}"))),
                 }
             };
+            if matches!(r.state,State::Compiled|State::Failed){
+                // Conflicting independently stored receipts are preserved;
+                // disable further reuse of this identity within this scan.
+                verified_metadata.entry(candidate_key).and_modify(|prior|{
+                    if prior.as_ref().is_some_and(|value|value!=&r){*prior=None;}
+                }).or_insert_with(||Some(r.clone()));
+            }
             if r.state==State::Compiled{observe(&f.path,&f.blob,source,&r,compiler)?;}
             let state=if r.state==State::Compiled && round.is_some(){
                 let screen=crate::native_migration_contract::screen_reviewed_round(&self.root,&f.path,&f.blob,&f.text,source,&r,compiler,round,&stop)?;
@@ -1317,6 +1340,74 @@ mod tests{
         let w=Work::open(&root,vec![other]).unwrap();
         assert_eq!(w.replay_saved(&||false,|_,_,_,_|panic!("wrong source")).unwrap(),(0,0,0));
         assert!(pending.is_file());
+    }
+    #[test]
+    fn blackchpok_identical_whole_peers_share_exact_metadata_without_extra_dispatch(){
+        use crate::native_migration_compiler::{Receipt,State,Error};
+        use crate::native_local_model::{Completion,Error as ModelError};
+        let (m,s,raw)=fixture();let f=m.admit(&s,&raw).unwrap();
+        let mut other=f.clone();other.path="blackchpok_ide/other.py".into();
+        let root=std::env::temp_dir().join(format!("bc-public-dedup-{}-{}",std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&root).unwrap();
+        struct Clean(PathBuf);impl Drop for Clean{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+        let _clean=Clean(root.clone());
+        let work=Work::open(&root,vec![f.clone(),other.clone()]).unwrap();
+        let endpoint=Endpoint::parse("https://example.org/v1").unwrap();
+        let mut ids=["model-a","model-b","model-c"].map(|model|Work::identity(&f,&endpoint,model));
+        ids.sort_by_key(|id|sha256(format!("1\n{}.receipt",sha256(id.as_bytes())).as_bytes()));
+        let same="fn f()->i32 { 1 }";
+        let distinct="fn f()->i32 { 1+0 }";
+        let other_id=Work::identity(&other,&endpoint,"model-a");
+        let mut saved=vec![];
+        for (id,code) in ids.iter().map(String::as_str).zip([same,same,distinct])
+            .chain(std::iter::once((other_id.as_str(),same))){
+            let (intent,draft,evidence)=work.paths(id);
+            write_new(&intent,id.as_bytes()).unwrap();
+            write_new(&draft,code.as_bytes()).unwrap();
+            write_new(&evidence,format!("{id}{}\t{}\n",code.len(),sha256(code.as_bytes())).as_bytes()).unwrap();
+            saved.push((draft,code));
+        }
+        struct NoModel;
+        impl crate::native_migration_pipeline::Model for NoModel{
+            fn translate(&self,_:&str)->Result<Completion,ModelError>{panic!("unexpected generation")}
+            fn repair(&self,_:&str,_:&Receipt)->Result<Completion,ModelError>{panic!("unexpected repair")}
+        }
+        struct Check{image:String,seen:Vec<String>,state:State}
+        impl crate::native_migration_pipeline::Compiler for Check{
+            fn image(&self)->&str{&self.image}
+            fn check(&mut self,code:&str)->Result<Receipt,Error>{
+                self.seen.push(code.to_owned());
+                Ok(Receipt{sha256:sha256(code.as_bytes()),image:self.image.clone(),state:self.state,
+                    codes:if self.state==State::Failed{vec!["E0308".into()]}else{vec![]},
+                    locations:vec![],suggestions:vec![]})
+            }
+        }
+        let mut checker=Check{image:format!("sha256:{}","a".repeat(64)),seen:vec![],state:State::Compiled};
+        let first=work.compile_saved_round(&mut checker,&NoModel,1,||false,|_,_|{}).unwrap();
+        // Two identical proposals count separately as verified metadata,
+        // but only one actual compile; another Python path stays separate.
+        assert_eq!((first.compiled,first.held,checker.seen.len()),(3,0,2));
+        assert!(checker.seen.iter().all(|code|code==same));
+        let receipt_path=|work:&Work,id:&str,image:&str|work.root.join(format!("{}.compile-{image}.receipt",sha256(id.as_bytes())));
+        let one=receipt_path(&work,&ids[0],&"a".repeat(64));
+        let two=receipt_path(&work,&ids[1],&"a".repeat(64));
+        assert_eq!(fs::read(&one).unwrap(),fs::read(&two).unwrap());
+        assert!(!receipt_path(&work,&ids[2],&"a".repeat(64)).exists());
+        drop(work);
+        let work=Work::open(&root,vec![f,other]).unwrap();
+        let second=work.compile_saved_round(&mut checker,&NoModel,1,||false,|_,_|{}).unwrap();
+        assert_eq!((second.compiled,checker.seen.len()),(4,3));
+        assert_eq!(checker.seen.last().map(String::as_str),Some(distinct));
+        // A new compiler image cannot reuse old metadata. Failed receipts
+        // remain failed when reused under that same new image.
+        checker.image=format!("sha256:{}","b".repeat(64));checker.state=State::Failed;
+        let failed=work.compile_saved(&mut checker,||false,|_,_|{}).unwrap();
+        assert_eq!((failed.failed,failed.compiled,checker.seen.len()),(4,0,6));
+        let failed_again=work.compile_saved(&mut checker,||false,|_,_|{}).unwrap();
+        assert_eq!((failed_again.failed,checker.seen.len()),(4,6));
+        for (path,code) in saved{assert_eq!(fs::read_to_string(path).unwrap(),code);}
+        assert_eq!(Receipt::decode(&fs::read(&one).unwrap(),same,&format!("sha256:{}","a".repeat(64))).unwrap().state,State::Compiled);
     }
     #[test]
     fn blackchpok_whole_policy_refusal_does_not_consume_dispatch_budget(){
