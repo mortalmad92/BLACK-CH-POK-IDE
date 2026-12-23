@@ -845,7 +845,7 @@ impl Client{
         // known oversized line again or validating against its schema.
         let line=line.filter(|_|!line_capacity_rejected);
         let mut line_attempted=false;
-        let result=retry_point_edit(draft,receipt,stop,line.as_ref(),|corrective|{
+        let result=blackchpok_retry_point_edit(draft,receipt,stop,line.as_ref(),|corrective|{
             if let (Some(reason),Some(line))=(corrective,line.as_ref()){
                 line_attempted=true;
                 // Python's bounded diagnostic-line replacement protocol:
@@ -853,9 +853,20 @@ impl Client{
                 // Do not apply the incompatible exact-edit JSON grammar.
                 let user=format!("{}\nPrevious exact-edit reply rejected: {reason:?}. Use only the line replacement schema above.",line.prompt());
                 let budget=blackchpok_line_budget(requested);
-                let ids=prepare_line(line,&user,budget)?;
-                println!("MIGRATION_REPAIR_PROTOCOL\tattempt=2\tmode=diagnostic_line");
-                return self.generate_tokens_mode(&ids,budget,stop,None);
+                match blackchpok_line_preparation(prepare_line(line,&user,budget))?{
+                    Some(ids)=>{
+                        println!("MIGRATION_REPAIR_PROTOCOL\tattempt=2\tmode=diagnostic_line");
+                        return self.generate_tokens_mode(&ids,budget,stop,None)
+                            .map(|reply|(reply,BlackchpokRepairSchema::Line));
+                    },
+                    None=>{
+                        // No second inference has started. Keep the one
+                        // corrective attempt, but use the existing exact
+                        // schema and measured partial-view preparation.
+                        // line_attempted also prevents a later third call.
+                        println!("MIGRATION_REPAIR_PROTOCOL\tmode=corrective_line_capacity_rejected\tnext=exact_preparation");
+                    }
+                }
             }
             let correction=|base:&str|if let Some(reason)=corrective{
                 format!("{base}\nPrevious completed answer failed exact Point Edit validation ({reason:?}): {} Return only the specified JSON object, copy the exact digest and unique original substrings, do not use Markdown, overlapping edits, unchanged edits or whole-file replacement.",reason.guidance())
@@ -881,6 +892,7 @@ impl Client{
                 Some(POINT_EDIT_GRAMMAR)
             }else{None};
             self.generate_tokens_mode(&ids,requested,stop,grammar)
+                .map(|reply|(reply,BlackchpokRepairSchema::Exact))
         });
         match result{
             Err(Error::ContextFull|Error::Truncated) if !line_attempted&&line.is_some()=>{
@@ -993,23 +1005,27 @@ fn response_room(window:u32,used:usize,requested:u32)->u32{
 /// A completed, protocol-valid but unusable patch gets one distinct corrective
 /// request. Transport, identity, cancellation and truncated replies are never
 /// replayed here. Invalid text is not copied into the next prompt or saved.
-fn retry_point_edit(draft:&str,receipt:&crate::native_migration_compiler::Receipt,stop:&AtomicBool,
-    line:Option<&crate::native_migration_point::LineRepair>,mut generate:impl FnMut(Option<crate::native_migration_point::Rejection>)->Result<Completion,Error>)->Result<Completion,Error>{
+/// Host-selected protocol, never inferred from the model's reply.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+enum BlackchpokRepairSchema{Exact,Line}
+fn blackchpok_retry_point_edit(draft:&str,receipt:&crate::native_migration_compiler::Receipt,stop:&AtomicBool,
+    line:Option<&crate::native_migration_point::LineRepair>,mut generate:impl FnMut(Option<crate::native_migration_point::Rejection>)->Result<(Completion,BlackchpokRepairSchema),Error>)->Result<Completion,Error>{
     use crate::native_migration_point::{apply_checked,Rejection};
     blackchpok_checked(stop)?;
-    let mut first=generate(None).map_err(|e|{println!("MIGRATION_REPAIR_REQUEST\tattempt=1\terror={e:?}");e})?;
+    let (mut first,schema)=generate(None).map_err(|e|{println!("MIGRATION_REPAIR_REQUEST\tattempt=1\terror={e:?}");e})?;
     blackchpok_checked(stop)?;
+    if schema!=BlackchpokRepairSchema::Exact{return Err(Error::InvalidConfig);}
     let reason=match apply_checked(draft,receipt,&first.text){
         Ok(text)=>{first.text=text;return Ok(first);},
         Err(reason)=>reason,
     };
     println!("MIGRATION_REPAIR_VALIDATION\tattempt=1\treason={reason:?}");
     if reason==Rejection::Evidence{return Err(Error::InvalidConfig);}
-    let mut second=generate(Some(reason)).map_err(|e|{println!("MIGRATION_REPAIR_REQUEST\tattempt=2\terror={e:?}");e})?;
+    let (mut second,schema)=generate(Some(reason)).map_err(|e|{println!("MIGRATION_REPAIR_REQUEST\tattempt=2\terror={e:?}");e})?;
     blackchpok_checked(stop)?;
-    let validated=match line{
-        Some(trial)=>trial.apply(draft,receipt,&second.text),
-        None=>apply_checked(draft,receipt,&second.text),
+    let validated=match schema{
+        BlackchpokRepairSchema::Line=>line.ok_or(Error::InvalidConfig)?.apply(draft,receipt,&second.text),
+        BlackchpokRepairSchema::Exact=>apply_checked(draft,receipt,&second.text),
     };
     second.text=validated.map_err(|reason|{
         println!("MIGRATION_REPAIR_VALIDATION\tattempt=2\treason={reason:?}");
@@ -1398,33 +1414,33 @@ mod tests{
         let completion=|text:&str|Completion{text:text.into(),prompt_tokens:30,generated_tokens:10,output_budget:100};
         let stop=AtomicBool::new(false);
         let mut calls=vec![];
-        let result=retry_point_edit(draft,&receipt,&stop,None,|corrective|{
+        let result=blackchpok_retry_point_edit(draft,&receipt,&stop,None,|corrective|{
             calls.push(corrective);
-            Ok(completion(if corrective.is_some(){&valid}else{"not JSON"}))
+            Ok((completion(if corrective.is_some(){&valid}else{"not JSON"}),BlackchpokRepairSchema::Exact))
         }).unwrap();
         assert_eq!(calls,vec![None,Some(crate::native_migration_point::Rejection::Json)]);
         assert_eq!(result.text,"fn f()->i32 { 1 }");
         assert_eq!((result.prompt_tokens,result.generated_tokens,result.output_budget),(60,20,200));
         calls.clear();
-        assert!(retry_point_edit(draft,&receipt,&stop,None,|corrective|{
-            calls.push(corrective);Ok(completion(&valid))
+        assert!(blackchpok_retry_point_edit(draft,&receipt,&stop,None,|corrective|{
+            calls.push(corrective);Ok((completion(&valid),BlackchpokRepairSchema::Exact))
         }).is_ok());
         assert_eq!(calls,vec![None]);
         calls.clear();
-        assert!(matches!(retry_point_edit(draft,&receipt,&stop,None,|corrective|{
-            calls.push(corrective);Ok(completion("bad"))
+        assert!(matches!(blackchpok_retry_point_edit(draft,&receipt,&stop,None,|corrective|{
+            calls.push(corrective);Ok((completion("bad"),BlackchpokRepairSchema::Exact))
         }),Err(Error::InvalidResponse)));
         assert_eq!(calls,vec![None,Some(crate::native_migration_point::Rejection::Json)]);
         for error in [Error::Unavailable,Error::WrongModel,Error::ContextFull,Error::Truncated,Error::InvalidResponse]{
             calls.clear();
-            assert!(matches!(retry_point_edit(draft,&receipt,&stop,None,|corrective|{
+            assert!(matches!(blackchpok_retry_point_edit(draft,&receipt,&stop,None,|corrective|{
                 calls.push(corrective);Err(error)
             }),Err(e) if e==error));
             assert_eq!(calls,vec![None]);
         }
         calls.clear();
-        assert!(matches!(retry_point_edit(draft,&receipt,&stop,None,|corrective|{
-            calls.push(corrective);stop.store(true,Ordering::Release);Ok(completion("bad"))
+        assert!(matches!(blackchpok_retry_point_edit(draft,&receipt,&stop,None,|corrective|{
+            calls.push(corrective);stop.store(true,Ordering::Release);Ok((completion("bad"),BlackchpokRepairSchema::Exact))
         }),Err(Error::Cancelled)));
         assert_eq!(calls,vec![None]);
     }
@@ -1490,21 +1506,64 @@ mod tests{
         let corrected=format!(r#"{{"sha256":"{}","replacement":"fn second()->i32 {{ 1 }}"}}"#,r.sha256);
         let stop=AtomicBool::new(false);
         let mut calls=vec![];
-        let result=retry_point_edit(draft,&r,&stop,Some(&line),|reason|{
+        let result=blackchpok_retry_point_edit(draft,&r,&stop,Some(&line),|reason|{
             calls.push(reason);
-            Ok(Completion{text:if reason.is_some(){corrected.clone()}else{ambiguous.clone()},
-                prompt_tokens:30,generated_tokens:10,output_budget:100})
+            Ok((Completion{text:if reason.is_some(){corrected.clone()}else{ambiguous.clone()},
+                prompt_tokens:30,generated_tokens:10,output_budget:100},
+                if reason.is_some(){BlackchpokRepairSchema::Line}else{BlackchpokRepairSchema::Exact}))
         }).unwrap();
         assert_eq!(calls,vec![None,Some(crate::native_migration_point::Rejection::Preimage)]);
         assert_eq!(result.text,"fn first()->bool { false }\nfn second()->i32 { 1 }\n");
         assert_eq!((result.prompt_tokens,result.generated_tokens,result.output_budget),(60,20,200));
         calls.clear();
-        let failed=retry_point_edit(draft,&r,&stop,Some(&line),|reason|{
+        let failed=blackchpok_retry_point_edit(draft,&r,&stop,Some(&line),|reason|{
             calls.push(reason);
-            Ok(Completion{text:ambiguous.clone(),prompt_tokens:30,generated_tokens:10,output_budget:100})
+            Ok((Completion{text:ambiguous.clone(),prompt_tokens:30,generated_tokens:10,output_budget:100},
+                if reason.is_some(){BlackchpokRepairSchema::Line}else{BlackchpokRepairSchema::Exact}))
         });
         assert!(matches!(failed,Err(Error::InvalidResponse)));
         assert_eq!(calls.len(),2);
+    }
+    #[test]
+    fn blackchpok_corrective_capacity_switch_keeps_exact_schema_and_two_calls(){
+        use crate::native_migration_compiler::{Receipt,State,Location,sha256};
+        let draft="fn first()->bool { false }\nfn second()->i32 { false }\n";
+        let r=Receipt{sha256:sha256(draft.as_bytes()),image:format!("sha256:{}","a".repeat(64)),
+            state:State::Failed,codes:vec!["E0308".into()],
+            locations:vec![Location{code:"E0308".into(),line:2,column:20}],suggestions:vec![]};
+        let line=crate::native_migration_point::line_repair("def second(): return 1",draft,&r).unwrap();
+        let exact=format!(r#"{{"base_sha256":"{}","edits":[{{"old":{},"new":{}}}]}}"#,
+            r.sha256,quote("fn second()->i32 { false }"),quote("fn second()->i32 { 1 }"));
+        let line_reply=format!(r#"{{"sha256":"{}","replacement":"fn second()->i32 {{ 1 }}"}}"#,r.sha256);
+        let stop=AtomicBool::new(false);
+        let completion=|text:&str|Completion{text:text.into(),prompt_tokens:30,generated_tokens:10,output_budget:100};
+        let mut calls=0;
+        let result=blackchpok_retry_point_edit(draft,&r,&stop,Some(&line),|reason|{
+            calls+=1;
+            if reason.is_none(){return Ok((completion("not JSON"),BlackchpokRepairSchema::Exact));}
+            assert!(blackchpok_line_preparation(Err(Error::ContextFull))?.is_none());
+            Ok((completion(&exact),BlackchpokRepairSchema::Exact))
+        }).unwrap();
+        assert_eq!(calls,2);
+        assert_eq!(result.text,"fn first()->bool { false }\nfn second()->i32 { 1 }\n");
+        assert_eq!((result.prompt_tokens,result.generated_tokens,result.output_budget),(60,20,200));
+        // A reply cannot select a more permissive validator itself.
+        for (reply,schema) in [(&line_reply,BlackchpokRepairSchema::Exact),(&exact,BlackchpokRepairSchema::Line)]{
+            calls=0;
+            assert!(matches!(blackchpok_retry_point_edit(draft,&r,&stop,Some(&line),|reason|{
+                calls+=1;Ok(if reason.is_none(){(completion("bad"),BlackchpokRepairSchema::Exact)}
+                    else{(completion(reply),schema)})
+            }),Err(Error::InvalidResponse)));
+            assert_eq!(calls,2);
+        }
+        // Other preparation/transport errors must propagate; no replay.
+        calls=0;
+        assert!(matches!(blackchpok_retry_point_edit(draft,&r,&stop,Some(&line),|reason|{
+            calls+=1;
+            if reason.is_none(){Ok((completion("bad"),BlackchpokRepairSchema::Exact))}
+            else{blackchpok_line_preparation(Err(Error::Cancelled))?;unreachable!()}
+        }),Err(Error::Cancelled)));
+        assert_eq!(calls,2);
     }
     #[test]
     fn optional_backend_metrics_fail_closed_without_breaking_completion() {
