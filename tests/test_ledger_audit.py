@@ -1916,6 +1916,38 @@ class LedgerAuditTests(unittest.TestCase):
                     init.assert_not_called()
                 self.assertEqual(self.path.read_bytes(), raw)
 
+    def test_offline_status_rejects_changes_to_archive_receipt_or_checkpoint(self):
+        from blackchpok_ide import migration_recovery as cli, device_key_store as device
+        from blackchpok_ide import migration_checkpoint as checkpoint, ledger_disk
+        with patch.object(mesh, "OWNER_PUBLIC_KEY_HEX", self.public):
+            chain, receipt, _, _, _ = self._transition_fixture()
+            raw = self.path.read_bytes()
+            pin = {"archive_sha256": hashlib.sha256(raw).hexdigest(), "rotation": None}
+            changed_pin = dict(pin, archive_sha256="0"*64)
+            for scenario, archive_reads, receipts, pins in (
+                    ("archive", [raw, raw + b" "], [receipt, receipt], [pin, pin]),
+                    ("receipt", [raw, raw], [receipt, None], [pin, pin]),
+                    ("checkpoint", [raw, raw], [receipt, receipt], [pin, changed_pin]),
+                    ("disappeared", [raw, FileNotFoundError()], [receipt, receipt], [pin, pin])):
+                with self.subTest(scenario=scenario), patch.object(
+                        mesh, "default_chain_dir", return_value=self.path.parent), patch.object(
+                        ledger_disk, "read_bytes", side_effect=archive_reads), patch.object(
+                        device, "load_review_receipt", side_effect=receipts), patch.object(
+                        checkpoint, "load", side_effect=pins), patch.object(
+                        mesh.BlackChpokChain, "__init__",
+                        side_effect=AssertionError("Live wallet init forbidden")) as init, patch.object(
+                        cli.getpass, "getpass") as prompt:
+                    with contextlib.redirect_stdout(io.StringIO()) as output:
+                        self.assertEqual(cli.main(["status", "--wallet", chain.address]), 2)
+                    report = json.loads(output.getvalue())
+                    self.assertEqual(report["status"], "BLOCKED")
+                    self.assertFalse(report["activation_authorized"])
+                    self.assertNotIn(chain.address, output.getvalue())
+                    self.assertNotIn(receipt["signature"], output.getvalue())
+                    init.assert_not_called()
+                    prompt.assert_not_called()
+                self.assertEqual(self.path.read_bytes(), raw)
+
     def test_offline_verify_reports_degraded_replicas_without_live_ledger(self):
         from blackchpok_ide import migration_recovery as cli, device_key_store as device
         from blackchpok_ide import migration_checkpoint as checkpoint, history_backup as history
