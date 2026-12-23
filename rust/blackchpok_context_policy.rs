@@ -163,6 +163,62 @@ pub fn optional_knowledge_fits(window:u32,base:u32,rich:u32,requested:u32)->bool
     bounded_output_tokens(window,rich,requested,None)==Ok(requested)
 }
 
+/// Exact, query-centered optional passage in UTF-8 byte coordinates.
+/// No summarization, model calls, permission changes or source mutation.
+/// The byte ceiling bounds projection work; final rendered token admission
+/// is still mandatory. Return None without lexical evidence so a semantic
+/// hit can retain its existing full-reference or other-source fallback.
+pub fn blackchpok_reference_passage(text:&str,query:&str,limit:usize)->Option<std::ops::Range<usize>>{
+    use std::collections::{BTreeSet,BTreeMap,VecDeque};
+    if limit==0||text.len()<=limit||text.len()>65536{return None;}
+    let word=|ch:char|ch.is_alphanumeric()||ch=='_';
+    let mut qend=query.len().min(4096);
+    while !query.is_char_boundary(qend){qend-=1;}
+    let stop=["what","this","that","here","there","show","image","photo","screenshot","picture","describe","tell",
+        "window","screen","program","app","project","code","file","step","steps",
+        "покажи","показати","програма","програму","проєкт","проєкту","зображення","скріншот","вікно","екран","файл","файли","завдання"];
+    let mut terms=BTreeSet::new();
+    for token in query[..qend].split(|ch|!word(ch)){
+        if token.chars().count()<3||token.len()>128{continue;}
+        let term=token.to_lowercase();
+        if !stop.contains(&term.as_str()){terms.insert(term);}
+        if terms.len()==24{break;}
+    }
+    if terms.is_empty(){return None;}
+    let mut recent=VecDeque::<(usize,usize,String)>::new();
+    let mut counts=BTreeMap::<String,usize>::new();
+    let mut best=None;
+    let mut best_score=(0usize,0usize);
+    let mut start=None;
+    // A sentinel closes the final token. All offsets are original bytes.
+    for (i,ch) in text.char_indices().chain(std::iter::once((text.len(),' '))){
+        if word(ch){start.get_or_insert(i);continue;}
+        let Some(a)=start.take()else{continue;};
+        if i-a>limit||i-a>128{continue;}
+        let key=text[a..i].to_lowercase();
+        if !terms.contains(&key){continue;}
+        *counts.entry(key.clone()).or_default()+=1;
+        recent.push_back((a,i,key));
+        while recent.front().is_some_and(|(first,_,_)|i-*first>limit){
+            let (_,_,old)=recent.pop_front()?;
+            let count=counts.get_mut(&old)?;
+            *count-=1;
+            if *count==0{counts.remove(&old);}
+        }
+        let score=(counts.len(),recent.len().min(3*counts.len()));
+        if score>best_score{
+            best_score=score;
+            best=Some((recent.front()?.0,i));
+        }
+    }
+    let (first,last)=best?;
+    let mut from=first.saturating_sub(limit/4).min(text.len()-limit).max(last.saturating_sub(limit));
+    while !text.is_char_boundary(from){from+=1;}
+    let mut to=from.saturating_add(limit).min(text.len());
+    while !text.is_char_boundary(to){to-=1;}
+    (from<=first&&to>=last&&from<to).then_some(from..to)
+}
+
 /// Final request guard. Always use the actual slot window and the final prompt
 /// token count, including schemas. A successful plan alone is not admission.
 pub fn bounded_output_tokens(window: u32, prompt: u32, requested: u32,
@@ -228,6 +284,19 @@ pub fn estimate_kv(shape: KvShape, key: KvFormat, value: KvFormat,
 mod tests {
     use super::*;
 
+    #[test]
+    fn blackchpok_reference_passage_selects_late_exact_unicode_bytes(){
+        let text=format!("{}migration PORT=4711 український модуль {}","irrelevant filler ".repeat(200),"tail ".repeat(100));
+        let span=blackchpok_reference_passage(&text,"migration PORT український",120).unwrap();
+        assert!(span.len()<=120&&text.is_char_boundary(span.start)&&text.is_char_boundary(span.end));
+        assert!(text[span.clone()].contains("PORT=4711")&&text[span].contains("український"));
+        let repeated=format!("{} checksum verified {}","checksum ".repeat(70),"tail ".repeat(70));
+        let span=blackchpok_reference_passage(&repeated,"checksum verified",80).unwrap();
+        assert!(repeated[span].contains("checksum verified"));
+        assert!(blackchpok_reference_passage(&text,"unrelated",120).is_none());
+        assert!(blackchpok_reference_passage(&text,"migration",0).is_none());
+        assert!(blackchpok_reference_passage("small","small",120).is_none());
+    }
     #[test]
     fn kv_payload_budget_quantization_slots_and_overflow() {
         let shape = KvShape { layers: 48, key_width: 1024, value_width: 1024, slots: 1 };
