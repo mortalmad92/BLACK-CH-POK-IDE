@@ -5,6 +5,7 @@ on:
     branches: [STABLE]
     paths:
       - rust/python_bridge/**
+      - LICENSE
       - rust/*.rs
       - Cargo.toml
       - blackchpok_ide/point_edit.py
@@ -20,6 +21,7 @@ on:
     branches: [STABLE, main]
     paths:
       - rust/python_bridge/**
+      - LICENSE
       - rust/*.rs
       - Cargo.toml
       - blackchpok_ide/point_edit.py
@@ -54,6 +56,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Verify workspace license matches canonical repository license
+        run: python -c "from pathlib import Path; assert Path('LICENSE').read_bytes() == Path('rust/python_bridge/LICENSE').read_bytes(), 'Bridge license differs from canonical LICENSE'"
       - name: Install pinned Rust
         run: rustup toolchain install 1.85.1 --profile minimal
       - name: Prepare isolated CI build tooling

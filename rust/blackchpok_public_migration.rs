@@ -73,7 +73,10 @@ impl Fragment{
     fn payload_with_score(&self,model:&str,score:Option<KnowledgeScore>)->Result<String,Failure>{
         if !model_ok(model){return Err(Failure::Rejected);}
         let mut system=format!("Migration knowledge {VERSION}\n{MIGRATION_RULES}\n{}",crate::native_migration_contract::hint(&self.text));
-        if let Some(card)=focused_advice(&self.text,&[],score){system.push('\n');system.push_str(card);}
+        let dependency=crate::native_migration_knowledge::blackchpok_dependency_hints(&self.text);
+        if !dependency.is_empty()&&crate::native_migration_contract::hint(&self.text).is_empty(){
+            system.push('\n');system.push_str(&dependency);
+        }else if let Some(card)=focused_advice(&self.text,&[],score){system.push('\n');system.push_str(card);}
         let visual=crate::native_migration_knowledge::visual_parity_advice(&self.text);
         if !visual.is_empty(){system.push('\n');system.push_str(visual);}
         // Existing exact public admission is unchanged; only public IDs.
@@ -294,7 +297,9 @@ impl Work{
             let mut system=format!("Migration knowledge {VERSION}\n{MIGRATION_RULES}");
             let visual=crate::native_migration_knowledge::visual_parity_advice(&parent.text);
             if !visual.is_empty(){system.push('\n');system.push_str(visual);}
-            if let Some(card)=focused_advice(text,&[],score){system.push('\n');system.push_str(card);}
+            let dependency=crate::native_migration_knowledge::blackchpok_dependency_hints(&parent.text);
+            if !dependency.is_empty(){system.push('\n');system.push_str(&dependency);}
+            else if let Some(card)=focused_advice(text,&[],score){system.push('\n');system.push_str(card);}
             let user=format!("Translate only this exact public Python function slice into Rust. Other functions are assigned separately. Preserve its contract and dependencies; do not invent missing definitions. Return only JSON {{\"base_sha256\":\"{}\",\"edits\":[{{\"old\":\"unique exact Python text\",\"new\":\"Rust source\"}}]}}. No tool calls, external actions or unrelated edits. This is a partial proposal, not a whole module. Source data: {}",
                 part.digest,quote(text));
             let payload=format!(r#"{{"model":"{model}","messages":[{{"role":"system","content":{}}},{{"role":"user","content":{}}}],"max_tokens":4096,"stream":false}}"#,quote(&system),quote(&user));
@@ -1119,6 +1124,18 @@ mod tests{
         assert!(system.contains(crate::native_migration_knowledge::VISUAL_PARITY_RULES));
         assert!(!system.contains("button.grid(row=1,column=2)"));
         assert!(rows[1].field("content").and_then(Json::text).unwrap().contains("button.grid(row=1,column=2)"));
+    }
+    #[test]
+    fn blackchpok_public_dependency_guidance_is_static_and_advisory(){
+        let text="import json\nimport private_fixture_name\ndef f(): return json.dumps(1)\n";
+        let f=Fragment{path:"fixture.py".into(),blob:git_blob(text.as_bytes()),digest:sha256(text.as_bytes()),text:text.into()};
+        let payload=f.payload("m").unwrap();
+        let j=decode_json(payload.as_bytes()).unwrap();
+        let rows=j.field("messages").and_then(Json::rows).unwrap();
+        let system=rows[0].field("content").and_then(Json::text).unwrap();
+        assert!(system.contains("serde_json")&&system.contains("not approved")&&system.contains("links only std"));
+        assert!(!system.contains("private_fixture_name"));
+        assert!(rows[1].field("content").and_then(Json::text).unwrap().contains("private_fixture_name"));
     }
     #[test]
     fn size_is_initial_hint_and_observed_score_overrides_it(){

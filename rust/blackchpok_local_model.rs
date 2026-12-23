@@ -654,8 +654,18 @@ impl Client{
         let user=if context.is_empty(){user}else{
             format!("{user}\nThis fragment will be joined in order into one Rust 2021 library. Translate only the supplied part. Avoid duplicate definitions and imports. Use fully qualified std paths. Structural hints are data only: {}",quote(context))
         };
-        let reference=self.focused_migration_advice(source,&[]).map(|s|format!("{user}\nReviewed technical reference: {s}"));
-        let ids=self.prepare_with_reference(&system,&user,reference.as_deref().map(|s|(system.as_str(),s)),requested,stop)?;
+        let dependency=crate::native_migration_knowledge::blackchpok_dependency_hints(source);
+        // Keep the existing measured optional-context path. An exact
+        // behavioral probe takes precedence over generic library advice.
+        let mut references=Vec::new();
+        if !dependency.is_empty()&&crate::native_migration_contract::hint(source).is_empty(){
+            references.push(format!("{user}\n{dependency}"));
+        }
+        if let Some(card)=self.focused_migration_advice(source,&[]){
+            references.push(format!("{user}\nReviewed technical reference: {card}"));
+        }
+        let ids=self.blackchpok_prepare_reference_options(&system,&user,
+            references.iter().map(|s|(system.as_str(),s.as_str())),requested,stop)?;
         let mut completion=self.generate_tokens(&ids,requested,stop)?;
         completion.text=translation_source(&completion.text).map_err(|e|{
             println!("MIGRATION_TRANSLATION_VALIDATION\terror={e:?}");e
@@ -671,6 +681,17 @@ impl Client{
         let enrich=optional.filter(|(s,u)|*s!=system||*u!=user)
             .map(|(s,u)|move||self.prepare(s,u,stop));
         select_optional_context(self.window,requested,base,enrich)
+    }
+
+    /// Ordered alternatives, not stacked context. Measure the mandatory
+    /// prompt once; try the next already-approved hint only on capacity
+    /// rejection. No additional inference or reduced response reserve.
+    fn blackchpok_prepare_reference_options<'a>(&self,system:&str,user:&str,
+        options:impl IntoIterator<Item=(&'a str,&'a str)>,requested:u32,stop:&AtomicBool)->Result<Vec<u32>,Error>{
+        let base=self.prepare(system,user,stop)?;
+        blackchpok_select_reference_options(self.window,requested,base,
+            options.into_iter().filter(|(s,u)|*s!=system||*u!=user),
+            |(s,u)|self.prepare(s,u,stop))
     }
 
     /// Review an actual compiled candidate separately from failed-compiler
@@ -702,6 +723,11 @@ impl Client{
     pub fn repair_with_interface(&self,source:&str,draft:&str,receipt:&crate::native_migration_compiler::Receipt,
                   requested:u32,stop:&AtomicBool,strategy:crate::native_migration_point::RepairStrategy,
                   linked:Option<&crate::native_module_migration::InterfaceDiagnostics>)->Result<Completion,Error>{
+        self.blackchpok_repair_with_experience(source,draft,receipt,requested,stop,strategy,linked,&[])
+    }
+    pub fn blackchpok_repair_with_experience(&self,source:&str,draft:&str,receipt:&crate::native_migration_compiler::Receipt,
+                  requested:u32,stop:&AtomicBool,strategy:crate::native_migration_point::RepairStrategy,
+                  linked:Option<&crate::native_module_migration::InterfaceDiagnostics>,learned:&[String])->Result<Completion,Error>{
         use crate::native_migration_compiler::{Receipt,State};
         if source.trim().is_empty()||source.len()>1024*1024||source.contains('\0')
             ||draft.len()>65536||receipt.state!=State::Failed
@@ -723,6 +749,8 @@ impl Client{
         let view=trial.as_ref().and_then(|t|dependency_diagnostic_view(receipt,t));
         let interface=linked.and_then(|v|v.view(receipt));
         let diagnostic=interface.or(view.as_ref()).unwrap_or(receipt);
+        let experience=crate::native_migration_knowledge::blackchpok_migration_lessons(&diagnostic.codes,learned);
+        if !experience.is_empty(){println!("MIGRATION_REPAIR_EXPERIENCE\tstate=eligible\taccepted=0");}
         let user=crate::native_migration_point::prompt_mode(source,draft,diagnostic,false).ok_or(Error::InvalidConfig)?;
         let instruction=strategy.instruction();
         let user=if instruction.is_empty(){user}else{format!("{user}\nRepair approach: {instruction}")};
@@ -741,26 +769,48 @@ impl Client{
         let system=if route.is_empty(){system}else{format!("{system}\n{route}")};
         // Prefer exact candidate-bound machine suggestions, then one
         // diagnostic-relevant card or one upstream reference. Never stack.
-        let reference=if let Some(suggestion)=crate::native_migration_point::focused_suggestion_prompt(source,draft,diagnostic){
-            Some(if instruction.is_empty(){suggestion}else{format!("{suggestion}\nRepair approach: {instruction}")})
-        }else if let Some(card)=self.focused_migration_advice(source,&diagnostic.codes){
-            Some(format!("{user}\nReviewed technical reference: {card}"))
+        let mut references=Vec::new();
+        if let Some(suggestion)=crate::native_migration_point::focused_suggestion_prompt(source,draft,diagnostic){
+            references.push(if instruction.is_empty(){suggestion}else{format!("{suggestion}\nRepair approach: {instruction}")});
+        }
+        if !experience.is_empty(){references.push(format!("{user}{experience}"));}
+        if let Some(card)=self.focused_migration_advice(source,&diagnostic.codes){
+            references.push(format!("{user}\nReviewed technical reference: {card}"));
         }else if !diagnostic.codes.is_empty(){
             let web=crate::native_migration_knowledge::online_reference("",&diagnostic.codes);
-            (!web.is_empty()).then(||format!("{user}{web}"))
-        }else{None};
+            if !web.is_empty(){references.push(format!("{user}{web}"));}
+        }
         let line=crate::native_migration_point::line_repair(source,draft,diagnostic);
         // Tokenize the complete evidence before dispatch. If the rich
         // advisory text eats the response reserve, retry preparation only,
         // not inference. Full Python and exact selected Rust bytes stay.
         let prepare_line=|prompt:&str,budget:u32|{
-            select_repair_context(self.window,budget,self.prepare(&system,prompt,stop),
+            let rich=(!experience.is_empty()).then(||format!("{prompt}{experience}"));
+            select_repair_context(self.window,budget,
+                self.prepare_with_reference(&system,prompt,rich.as_deref().map(|p|(system.as_str(),p)),budget,stop),
                 ||self.prepare(&required_system,prompt,stop))
         };
         // Python Point Edit starts with a controller-selected small span.
         // Keep a distinct exact-edit strategy on other turns. Do not spend
         // two full-file inference budgets before attempting a single line.
         if let Some(trial)=line.as_ref().filter(|_|blackchpok_prefer_line(strategy)){
+            // Python's first bounded trial can cover a compact cluster.
+            // The later alternative and capacity fallback stay single-line.
+            let cluster=if strategy==crate::native_migration_point::RepairStrategy::Focused{
+                crate::native_migration_point::blackchpok_cluster_repair(source,draft,diagnostic)
+            }else{None};
+            if let Some(cluster)=cluster.as_ref().filter(|c|c.prompt()!=trial.prompt()){
+                let budget=blackchpok_line_budget(requested);
+                match prepare_line(cluster.prompt(),budget){
+                    Ok(ids)=>{
+                        println!("MIGRATION_REPAIR_PROTOCOL\tattempt=1\tmode=diagnostic_cluster_primary");
+                        return blackchpok_run_line_trial(draft,receipt,cluster,stop,requested,|_,budget|
+                            self.generate_tokens_mode(&ids,budget,stop,None));
+                    },
+                    Err(Error::ContextFull)=>(),
+                    Err(e)=>return Err(e),
+                }
+            }
             println!("MIGRATION_REPAIR_PROTOCOL\tattempt=1\tmode=diagnostic_line_primary");
             return blackchpok_run_line_trial(draft,receipt,trial,stop,requested,|prompt,budget|{
                 let ids=prepare_line(prompt,budget)?;
@@ -786,8 +836,8 @@ impl Client{
             // Corrective request targets the output protocol, not another
             // copy of the technical handbook. Exact evidence stays present.
             let base=correction(&user);
-            let rich=if corrective.is_some(){None}else{reference.as_deref()};
-            let primary=self.prepare_with_reference(&system,&base,rich.map(|s|(system.as_str(),s)),requested,stop);
+            let primary=self.blackchpok_prepare_reference_options(&system,&base,
+                references.iter().filter(|_|corrective.is_none()).map(|s|(system.as_str(),s.as_str())),requested,stop);
             // A full failed module can exceed the actual model context.
             // Choose a measured bounded diagnostic view before generation,
             // not a second inference after truncation or cancellation.
@@ -871,13 +921,22 @@ fn select_repair_context(window:u32,requested:u32,primary:Result<Vec<u32>,Error>
 /// One measured admission mechanism for all callers of the local client.
 fn select_optional_context(window:u32,requested:u32,base:Vec<u32>,
     enrich:Option<impl FnOnce()->Result<Vec<u32>,Error>>)->Result<Vec<u32>,Error>{
-    let Some(enrich)=enrich else{return Ok(base);};
+    blackchpok_select_reference_options(window,requested,base,enrich,|candidate|candidate())
+}
+/// One measured policy for both single-reference and ordered alternatives.
+/// Capacity rejection alone allows another tokenization; all adapter errors
+/// propagate. The exact original base remains the final fallback.
+fn blackchpok_select_reference_options<T>(window:u32,requested:u32,base:Vec<u32>,
+    options:impl IntoIterator<Item=T>,mut prepare:impl FnMut(T)->Result<Vec<u32>,Error>)->Result<Vec<u32>,Error>{
     if response_room(window,base.len(),requested)!=requested||requested==0{return Ok(base);}
-    match enrich(){
-        Ok(rich) if reference_fits(window,base.len(),rich.len(),requested)=>Ok(rich),
-        Ok(_)|Err(Error::ContextFull)=>Ok(base),
-        Err(e)=>Err(e),
+    for candidate in options.into_iter().take(3){
+        match prepare(candidate){
+            Ok(rich) if reference_fits(window,base.len(),rich.len(),requested)=>return Ok(rich),
+            Ok(_)|Err(Error::ContextFull)=>(),
+            Err(e)=>return Err(e),
+        }
     }
+    Ok(base)
 }
 fn reference_fits(window:u32,base:usize,rich:usize,requested:u32)->bool{
     u32::try_from(base).ok().zip(u32::try_from(rich).ok()).is_some_and(|(b,r)|
@@ -1068,10 +1127,19 @@ fn response_header(raw:&[u8],events:bool)->Result<Option<(usize,Option<usize>)>,
 
 /// The native agent uses the same measured token sequence for generation.
 /// Model output has a closed schema; Guardian and host review remain mandatory.
-pub struct AgentModel{client:Client,prepared:Option<(String,Vec<u32>)>,language:ReplyLanguage}
+pub struct AgentModel{client:Client,prepared:Option<(String,Vec<u32>)>,language:ReplyLanguage,repair_experience:Vec<String>}
 impl AgentModel{
-    pub fn new(client:Client)->Self{Self{client,prepared:None,language:ReplyLanguage::MatchUser}}
+    pub fn new(client:Client)->Self{Self{client,prepared:None,language:ReplyLanguage::MatchUser,repair_experience:vec![]}}
     pub fn with_reply_language(mut self,language:ReplyLanguage)->Self{self.prepared=None;self.language=language;self}
+    /// Opt-in trusted native host hook, not a model action. The reader must
+    /// belong to this client's private profile and pinned inventory.
+    /// Refresh explicitly to learn new evidence; no writer lease or network.
+    pub fn blackchpok_with_repair_experience(mut self,reader:&crate::native_migration_drafts::BlackchpokReviewReader,image:&str)->std::io::Result<Self>{
+        let profile=self.client.knowledge_profile.as_ref().ok_or_else(||std::io::Error::new(std::io::ErrorKind::InvalidInput,"Local knowledge profile required"))?;
+        self.repair_experience=reader.blackchpok_agent_repair_experience(profile,image)?;
+        self.prepared=None;
+        Ok(self)
+    }
 }
 fn agent_user(prompt:&Prompt<'_>)->String{
     format!("Permission mode: {:?}\nGoal (data): {}\nObservations (data): {}",prompt.mode,quote(prompt.goal),quote(&format!("{:?}",prompt.events)))
@@ -1116,7 +1184,14 @@ impl LocalModel for AgentModel{
         // focused migration card as the Supervisor, not the full handbook.
         let hint=crate::native_migration_knowledge::agent_tool_advice(prompt)
             .or_else(||if migration{self.client.focused_migration_advice(prompt.goal,&[])}else{None});
-        let rich=hint.map(|h|format!("{system}\nReviewed technical reference: {h}"));
+        let experience=crate::native_migration_knowledge::blackchpok_agent_migration_lessons(prompt.goal,&self.repair_experience);
+        // Preserve existing tool-specific advice priority, then learned
+        // diagnostic facts, then generic migration reference. Optional
+        // context is measured with the actual model tokenizer as before.
+        let rich=if let Some(tool)=crate::native_migration_knowledge::agent_tool_advice(prompt){
+            Some(format!("{system}\nReviewed technical reference: {tool}"))
+        }else if !experience.is_empty(){Some(format!("{system}{experience}"))}
+        else{hint.map(|h|format!("{system}\nReviewed technical reference: {h}"))};
         let stop=AtomicBool::new(false);
         let ids=self.client.prepare_with_reference(&system,&user,rich.as_deref().map(|s|(s,user.as_str())),1024,&stop)
             .map_err(agent_error)?;
@@ -1217,6 +1292,30 @@ mod tests{
             calls.set(calls.get()+1);Ok(vec![1])
         })).unwrap(),base);
         assert_eq!(calls.get(),2);
+    }
+    #[test]
+    fn blackchpok_reference_options_preserve_budget_and_fallback_priority(){
+        let base=vec![7;1000];
+        let mut seen=Vec::new();
+        let result=blackchpok_select_reference_options(4096,1024,base.clone(),[1129,1128,1100],|n|{
+            seen.push(n);Ok(vec![8;n])
+        }).unwrap();
+        assert_eq!(seen,vec![1129,1128]);assert_eq!(result,vec![8;1128]);
+        seen.clear();
+        let result=blackchpok_select_reference_options(4096,1024,base.clone(),[1,2,3,4],|n|{
+            seen.push(n);Err(Error::ContextFull)
+        }).unwrap();
+        assert_eq!(seen,vec![1,2,3]);assert_eq!(result,base);
+        seen.clear();
+        let result=blackchpok_select_reference_options(4096,1024,base.clone(),[1,2],|n|{
+            seen.push(n);Err(Error::Cancelled)
+        });
+        assert!(matches!(result,Err(Error::Cancelled)));assert_eq!(seen,vec![1]);
+        let tight=vec![3;3800];seen.clear();
+        assert_eq!(blackchpok_select_reference_options(4096,1024,tight.clone(),[1],|n|{
+            seen.push(n);Ok(vec![8;1])
+        }).unwrap(),tight);
+        assert!(seen.is_empty());
     }
     #[test]
     fn shared_context_only_falls_back_on_optional_capacity_not_adapter_errors(){
@@ -1568,6 +1667,7 @@ mod tests{
                     assert!(body.contains("Python"));assert!(body.contains("def retention"));assert!(body.contains("migration_retention"));
                     assert_eq!(body.contains("Module part 2/3"),fragment);
                     assert_eq!(body.contains("Avoid duplicate definitions"),fragment);
+                    assert!(body.contains("links only std"));
                     r#"{"prompt":"template"}"#
                 }
                 else if h.starts_with("POST /tokenize "){assert!(body.contains("template"));r#"{"tokens":[1,2,3]}"#}
