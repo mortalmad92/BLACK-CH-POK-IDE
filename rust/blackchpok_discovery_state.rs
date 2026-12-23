@@ -247,6 +247,7 @@ impl Activity{
             Event::Verified{endpoint,model,latency_ms}=>(endpoint,model,"verified",format!("ms={latency_ms}")),
             Event::Failed{endpoint,model:Some(model),reason}|Event::PublicFailed{endpoint,model,reason}=>(endpoint,model,"failed",format!("{reason:?}")),
             Event::Held{endpoint,model}=>(endpoint,model,"held",String::new()),
+            Event::PublicExhausted{endpoint,model}=>(endpoint,model,"held","no_eligible_work".into()),
             Event::ModelCooldown{endpoint,model,retry_ms,streak}=>(endpoint,model,"cooldown",format!("retry_ms={retry_ms} streak={streak}")),
             Event::PublicSaved{endpoint,model}=>(endpoint,model,"draft",String::new()),
             Event::PublicPointSaved{endpoint,model}=>(endpoint,model,"point",String::new()),
@@ -576,6 +577,16 @@ mod tests{
         rec.history.in_flight=true;
         rec.history.finish(&summary(None),91000,1000).unwrap();
         assert_eq!(rec.history.next_due_ms,92000);
+    }
+    #[test]
+    fn blackchpok_exhausted_activity_remains_display_only_and_compatible(){
+        let e=Endpoint::parse("https://fixture.example/v1").unwrap();
+        let endpoint=e.url();
+        let row=Activity::observe(&Event::PublicExhausted{endpoint:endpoint.clone(),model:"fixture".into()},&endpoint).unwrap();
+        assert_eq!((row.kind.as_str(),row.detail.as_str()),("held","no_eligible_work"));
+        let rows=VecDeque::from([row]);
+        assert_eq!(activity_decode(&e,&activity_encode(&e,&rows).unwrap()).unwrap(),rows);
+        assert!(Activity::observe(&Event::PublicExhausted{endpoint,model:"fixture".into()},"other").is_none());
     }
     #[test]
     fn paused_catalog_has_no_probe_rejection_or_review_hold(){

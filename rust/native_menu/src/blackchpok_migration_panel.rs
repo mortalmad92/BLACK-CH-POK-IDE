@@ -491,7 +491,7 @@ impl Snapshot{
                         if self.models.contains_key(&key)||self.models.len()<MODEL_ROWS{
                             let m=self.models.entry(key).or_default();
                             m.state=state;m.last=Some(Instant::now());
-                            if state!=ModelState::Held{m.detail.clear();}
+                            if state!=ModelState::Held||m.detail=="no_eligible_work"{m.detail.clear();}
                             match state{
                                 ModelState::Verified=>{m.replies=m.replies.saturating_add(1);m.latency_ms=detail.parse().ok();m.cooldown=None;m.last_verified=m.last;},
                                 ModelState::Failed=>{
@@ -508,7 +508,10 @@ impl Snapshot{
                                         if (1..=1_800_000).contains(&ms)&&(1..=16).contains(&streak){m.cooldown=Instant::now().checked_add(Duration::from_millis(ms)).map(|due|(due,streak));}
                                     }
                                 },
-                                ModelState::Held=>{m.last_verified=None;},
+                                ModelState::Held=>{
+                                    m.last_verified=None;
+                                    if *detail=="no_eligible_work"{m.detail="no_eligible_work".into();m.cooldown=None;}
+                                },
                                 ModelState::Draft|ModelState::Point=>{m.drafts=m.drafts.saturating_add(1);m.generation_rate=m.last_request_rate.take();m.cooldown=None;},
                                 _=>(),
                             }
@@ -547,7 +550,7 @@ impl Snapshot{
                         }
                         for ((e,_),m) in self.models.iter_mut(){
                             if e!=endpoint{continue;}
-                            if fenced=="true"||matches!(m.state,ModelState::Generating|ModelState::Loading){m.state=ModelState::Held;m.last=Some(Instant::now());m.last_verified=None;}
+                            if fenced=="true"||matches!(m.state,ModelState::Generating|ModelState::Loading){m.state=ModelState::Held;m.last=Some(Instant::now());m.last_verified=None;if m.detail=="no_eligible_work"{m.detail.clear();}}
                         }
                     }
                 }
@@ -851,7 +854,10 @@ fn draw_telemetry(ui:&mut egui::Ui,s:&Snapshot,mode:Mode,running:bool,uk:bool,fi
                         else{ui.small(tr("Token usage unavailable","Токени не повідомлено"));}
                     });
                     if let Some(label)=m.cooldown_label(uk){ui.small(label);}
-                    if !m.detail.is_empty(){ui.small(&m.detail);}
+                    if m.detail=="no_eligible_work"{
+                        ui.small(tr("No eligible public task for this model; no generation request sent",
+                            "Немає доступного дозволеного публічного завдання для цієї моделі; запит генерації не надсилався"));
+                    }else if !m.detail.is_empty(){ui.small(&m.detail);}
                 });
             }
         });
@@ -1330,9 +1336,9 @@ fn diagnostic_snapshot(out:&mut String,s:&Snapshot,elapsed:Duration,running:bool
     let _=writeln!(out,"cloud models={} model_overflow={} calibrations={} gemini_attested={:?} gemini_policy_blocked={}",
         s.models.len(),s.model_overflow,s.calibrations,s.gemini_attested,s.gemini_policy_blocked);
     for ((endpoint,model),row) in &s.models{
-        let _=writeln!(out,"cloud_model provider={} endpoint_id={} model_id={} state={:?} requests={} usage_samples={} prompt_tokens={} output_tokens={} verified={} drafts={} errors={} probe_ms={:?} request_ms={:?} last_completed_tok_s_including_wait={:?} generation_tok_s_including_wait={:?} cooldown_remaining_ms={:?} failure_reason={:?} reason_counts={:?}",
+        let _=writeln!(out,"cloud_model provider={} endpoint_id={} model_id={} state={:?} requests={} usage_samples={} prompt_tokens={} output_tokens={} verified={} drafts={} errors={} probe_ms={:?} request_ms={:?} last_completed_tok_s_including_wait={:?} generation_tok_s_including_wait={:?} cooldown_remaining_ms={:?} no_eligible_work={} failure_reason={:?} reason_counts={:?}",
             diagnostic_provider(endpoint),diagnostic_id(endpoint),diagnostic_id(model),row.state,row.requests,row.usage_samples,row.prompt,row.output,row.replies,row.drafts,row.errors,row.latency_ms,row.request_ms,row.last_measured_rate,row.generation_rate,
-            row.cooldown.map(|(due,_)|due.saturating_duration_since(Instant::now()).as_millis()),row.last_failure,row.failures_by_reason);
+            row.cooldown.map(|(due,_)|due.saturating_duration_since(Instant::now()).as_millis()),row.detail=="no_eligible_work",row.last_failure,row.failures_by_reason);
     }
     for (endpoint,(due,hold)) in &s.schedules{
         let _=writeln!(out,"schedule provider={} endpoint_id={} next_due_ms={due} hold={hold:?}",diagnostic_provider(endpoint),diagnostic_id(endpoint));
@@ -3239,6 +3245,25 @@ mod tests{
         assert_eq!(copy_feedback_remaining(at,at+Duration::from_millis(2499)),Some(Duration::from_millis(1)));
         assert_eq!(copy_feedback_remaining(at,at+COPY_FEEDBACK_TIME),None);
         assert_eq!(copy_feedback_remaining(at,at+Duration::from_secs(3)),None);
+    }
+    #[test]
+    fn blackchpok_cloud_exhaustion_does_not_fabricate_quota_or_requests(){
+        let mut s=Snapshot::default();
+        let key=("https://fixture-a.example/v1".to_owned(),"fixture".to_owned());
+        s.line(b"UI_CLOUD_MODEL\thttps://fixture-a.example/v1\tfixture\theld\tno_eligible_work",false,false);
+        let row=&s.models[&key];
+        assert_eq!(row.state,ModelState::Held);
+        assert_eq!(row.detail,"no_eligible_work");
+        assert_eq!((row.requests,row.errors,row.replies,row.drafts),(0,0,0,0));
+        assert!(row.last_failure.is_none()&&row.cooldown.is_none());
+        let mut out=String::new();diagnostic_snapshot(&mut out,&s,Duration::ZERO,true);
+        assert!(out.contains("no_eligible_work=true"));
+        s.line(b"UI_CLOUD_MODEL\thttps://fixture-a.example/v1\tfixture\theld\t",false,false);
+        assert_ne!(s.models[&key].detail,"no_eligible_work");
+        s.line(b"UI_CLOUD_MODEL\thttps://fixture-a.example/v1\tfixture\theld\tno_eligible_work",false,false);
+        s.line(b"UI_CLOUD_MODEL\thttps://fixture-a.example/v1\tfixture\tprobe\t",false,false);
+        assert_eq!(s.models[&key].state,ModelState::Generating);
+        assert!(s.models[&key].detail.is_empty());
     }
     #[test]
     fn cloud_failure_reasons_survive_catalog_and_cooldown_without_exporting_secrets(){
