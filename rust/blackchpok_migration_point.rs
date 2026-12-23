@@ -58,14 +58,33 @@ fn ranked_locations(receipt:&Receipt)->Vec<&crate::native_migration_compiler::Lo
         .cmp(&(b.code!="syntax",b.line,b.column,&b.code)));
     locations
 }
-fn diagnostic_priority_hint(receipt:&Receipt)->String{
+/// A location-only hint, never a diagnosis that a crate is approved or
+/// that an attribute is valid. With unresolved dependencies, diagnostics
+/// on attributes can be downstream effects of unavailable macros.
+/// Exact multi-edit review retains the surrounding type and error contract.
+fn blackchpok_attribute_dependency_cluster(draft:&str,receipt:&Receipt)->bool{
+    if !crate::native_migration_compiler::needs_dependency_trial(receipt){return false;}
+    let lines=draft.split_inclusive('\n').collect::<Vec<_>>();
+    let mut found=false;
+    for loc in receipt.locations.iter().filter(|loc|loc.code=="syntax"){
+        let Some(line)=(loc.line as usize).checked_sub(1).and_then(|n|lines.get(n))else{return false;};
+        let line=line.trim_start();
+        if !line.starts_with("#[")&&!line.starts_with("#!["){return false;}
+        found=true;
+    }
+    found
+}
+fn diagnostic_priority_hint(receipt:&Receipt,draft:&str)->String{
     let syntax=if receipt.locations.iter().any(|loc|loc.code=="syntax"){
         " Fix syntax first: balanced delimiters, valid item boundaries and complete functions. Other diagnostics may be downstream effects."
     }else{""};
     let capped=if receipt.locations.len()>=16{
         " Guardian location list reached its 16-entry cap; additional errors may be absent. Recompile the full candidate."
     }else{""};
-    format!("{syntax}{capped}")
+    let attribute=if blackchpok_attribute_dependency_cluster(draft,receipt){
+        " Located syntax diagnostics are on Rust attributes and unresolved dependencies are also reported. Check the actual attribute, macro dependency and surrounding type together. Do not merely erase error, serialization, security or platform attributes to obtain a compile. Keep their observable behavior or report unresolved linkage."
+    }else{""};
+    format!("{syntax}{capped}{attribute}")
 }
 /// Partial diagnostic trial for a large failed candidate. All Python bytes
 /// remain available; the Rust view is reduced, never the actual preimage.
@@ -160,7 +179,7 @@ fn blackchpok_compiler_family_hints(codes:&[String])->String{
 }
 fn render_prompt(source:&str,draft:&str,receipt:&Receipt,include_suggestions:bool,view:Option<&str>)->Option<String>{
     let locations=ranked_locations(receipt).into_iter().map(|loc|format!("{} line {} column {}",loc.code,loc.line,loc.column)).collect::<Vec<_>>().join("; ");
-    let priority=diagnostic_priority_hint(receipt);
+    let priority=diagnostic_priority_hint(receipt,draft);
     // The complete draft is already supplied. Do not copy arbitrarily
     // long preimages or partial multipart groups into the prompt again.
     let mut hints=String::new();
@@ -289,6 +308,11 @@ fn blackchpok_diagnostic_span_repair(source:&str,draft:&str,receipt:&Receipt,clu
     // or BOM coordinates through the more general Point Edit line engine.
     if draft.starts_with('\u{feff}')||draft.as_bytes().iter().enumerate().any(|(i,&b)|
         b==b'\r'&&draft.as_bytes().get(i+1)!=Some(&b'\n')){return None;}
+    // A cluster confined to attributes with unresolved dependencies
+    // can require changing both a declaration and its implementation.
+    // Reuse the exact-edit path instead of consuming a line-only trial.
+    // Ordinary syntax errors retain their existing priority.
+    if blackchpok_attribute_dependency_cluster(draft,receipt){return None;}
     let lines:Vec<&str>=draft.split_inclusive('\n').collect();
     let mut seen=std::collections::BTreeSet::new();
     for loc in ranked_locations(receipt){
@@ -345,7 +369,7 @@ fn blackchpok_diagnostic_span_repair(source:&str,draft:&str,receipt:&Receipt,clu
         }).map(|v|v.code.clone()).collect::<Vec<_>>();
         let families=blackchpok_compiler_family_hints(&selected_codes);
         let render=|context:&str|format!("Focused diagnostic trial. Return exactly one JSON object {{\"sha256\":\"{}\",\"replacement\":\"complete replacement for selected {unit}\"}}. The host selects the {unit}; do not return coordinates, old text, Markdown or another schema. Preserve all unrelated behavior and do not remove required implementation. Only a full Guardian recompile can verify the trial. Python source data: {}\nRust diagnostic context (untrusted): {}\n{span} exact bytes: {}\nVerified compiler codes: {:?}\nSelected diagnostic: {} (line {}, column {}, hint only).{}{families}{BLACKCHPOK_LINE_REPLY_FOOTER}",
-            receipt.sha256,quote(source),quote(context),quote(selected),receipt.codes,loc.code,loc.line,loc.column,diagnostic_priority_hint(receipt));
+            receipt.sha256,quote(source),quote(context),quote(selected),receipt.codes,loc.code,loc.line,loc.column,diagnostic_priority_hint(receipt,draft));
         let prompt=render(context);
         // A capacity-only fallback retains the exact selected bytes in
         // their own field. The neighboring context need not repeat them.
@@ -422,6 +446,33 @@ mod tests{
     use crate::native_migration_compiler::sha256;
     fn failed(s:&str)->Receipt{Receipt{sha256:sha256(s.as_bytes()),image:format!("sha256:{}","a".repeat(64)),state:State::Failed,codes:vec!["E0308".into()],locations:vec![],suggestions:vec![]}}
     fn patch(r:&Receipt,edits:&str)->String{format!(r#"{{"base_sha256":"{}","edits":{edits}}}"#,r.sha256)}
+    #[test]
+    fn blackchpok_attribute_dependency_cluster_uses_exact_repair_without_erasing_contract(){
+        use crate::native_migration_compiler::Location;
+        let source="class Failure(Exception):\n    pass\n";
+        let draft="use unavailable::Error;\n#[derive(Error)]\nenum Failure {\n    #[error(\"bad input\")]\n    Invalid,\n}\n";
+        let mut r=failed(draft);
+        r.codes=vec!["E0432".into()];
+        let location=|code:&str,line|Location{code:code.into(),line,column:1};
+        r.locations=vec![location("E0432",1),location("syntax",4)];
+        let before=r.encode();
+        assert!(blackchpok_attribute_dependency_cluster(draft,&r));
+        assert!(blackchpok_line_repair(source,draft,&r).is_none());
+        assert!(blackchpok_cluster_repair(source,draft,&r).is_none());
+        let full=prompt(source,draft,&r).unwrap();
+        assert!(full.contains("surrounding type together"));
+        assert!(full.contains("Do not merely erase error"));
+        assert!(full.contains(&r.sha256));
+        assert_eq!(r.encode(),before);
+        // This is a strategy decision, not permission to remove attributes
+        // or infer dependency success. Mixed or ordinary syntax is unchanged.
+        r.locations.push(location("syntax",5));r.locations.sort();
+        assert!(!blackchpok_attribute_dependency_cluster(draft,&r));
+        assert!(blackchpok_line_repair(source,draft,&r).is_some());
+        r.codes.clear();r.locations=vec![location("syntax",4)];
+        assert!(!blackchpok_attribute_dependency_cluster(draft,&r));
+        assert!(blackchpok_line_repair(source,draft,&r).is_some());
+    }
     #[test]
     fn syntax_first_diagnostics_preserve_exact_receipt_and_fallback(){
         use crate::native_migration_compiler::Location;
