@@ -91,9 +91,12 @@ pub(crate) fn blackchpok_diagnostic_prompt(source:&str,draft:&str,receipt:&Recei
     // Merge overlapping windows, retain the best diagnostic rank in each
     // window, then consume the bounded excerpt budget in priority order.
     let mut ranges=Vec::<(usize,usize,usize)>::new();
-    for (rank,loc) in ranked_locations(receipt).into_iter().enumerate(){
+    let ordered=ranked_locations(receipt);
+    for (rank,loc) in ordered.iter().enumerate(){
         let i=usize::try_from(loc.line).ok()?.checked_sub(1)?;
-        if i>=lines.len(){return None;}
+        // An unavailable position (including EOF) supplies no exact bytes.
+        // Keep the other verified positions; never invent a preimage.
+        if i>=lines.len(){continue;}
         ranges.push((i.saturating_sub(5),(i+6).min(lines.len()),rank));
     }
     ranges.sort_unstable();
@@ -104,17 +107,22 @@ pub(crate) fn blackchpok_diagnostic_prompt(source:&str,draft:&str,receipt:&Recei
         }else{merged.push((first,last,rank));}
     }
     merged.sort_by_key(|r|(r.2,r.0,r.1));
-    let ordered=ranked_locations(receipt);
     let mut view=String::new();
-    for (first,last,rank) in merged{
+    for (first,last,_) in merged{
         let body=lines[first..last].concat();
         let row=format!("\nLines {}..{}: {}",first+1,last,quote(&body));
         if view.len()+row.len()<=8192{view.push_str(&row);continue;}
-        // An oversized neighborhood must not hide a later syntax location.
-        // Keep its exact line if it fits; never truncate a preimage.
-        let line=ordered.get(rank)?.line as usize;
-        let row=format!("\nLines {line}..{line}: {}",quote(lines.get(line.checked_sub(1)?)?));
-        if view.len()+row.len()<=8192{view.push_str(&row);}
+        // A wide merged neighborhood can contain several independent
+        // diagnostics. Offer each distinct exact line in diagnostic order;
+        // a long or unavailable line must not discard the others.
+        let mut seen=std::collections::BTreeSet::new();
+        for loc in &ordered{
+            let line=loc.line as usize;
+            let Some(i)=line.checked_sub(1)else{continue;};
+            if i<first||i>=last||!seen.insert(i){continue;}
+            let row=format!("\nLines {line}..{line}: {}",quote(lines[i]));
+            if view.len()+row.len()<=8192{view.push_str(&row);}
+        }
     }
     if view.is_empty()||view.len()>=quote(draft).len(){return None;}
     render_prompt(source,draft,receipt,false,Some(&view))
@@ -549,6 +557,47 @@ mod tests{
         assert!(apply(&draft,&r,&patch(&r,r#"[{"old":"false","new":"1"}]"#)).unwrap().starts_with(&prefix));
         r.locations.clear();
         assert!(diagnostic_prompt(source,&draft,&r).is_none());
+    }
+    #[test]
+    fn blackchpok_wide_merged_diagnostics_preserve_distinct_visible_preimages(){
+        use crate::native_migration_compiler::Location;
+        let wide="x".repeat(9000);
+        let draft=format!("// {wide}\nfn first( {{\nfn later( {{\nfn mismatch()->i32 {{ false }}\n");
+        let source="def f(): return 1";
+        let mut r=failed(&draft);
+        let loc=|code:&str,line,column|Location{code:code.into(),line,column};
+        r.locations=vec![loc("syntax",1,1),loc("syntax",2,1),
+            loc("syntax",2,3),loc("syntax",3,1),loc("E0308",4,1)];
+        r.locations.sort();
+        let before=r.encode();
+        let p=diagnostic_prompt(source,&draft,&r).unwrap();
+        assert!(p.contains(&r.sha256)&&p.contains(&quote(source)));
+        assert!(p.contains(&format!("Lines 2..2: {}",quote("fn first( {\n"))));
+        assert!(p.contains(&format!("Lines 3..3: {}",quote("fn later( {\n"))));
+        assert!(p.contains(&format!("Lines 4..4: {}",quote("fn mismatch()->i32 { false }\n"))));
+        assert_eq!(p.matches("Lines 2..2: ").count(),1);
+        assert!(!p.contains(&wide));
+        assert_eq!(r.encode(),before);
+        assert!(diagnostic_prompt(source,&draft.replace("false","true"),&r).is_none());
+    }
+    #[test]
+    fn blackchpok_diagnostic_excerpt_skips_unavailable_positions_without_inventing_bytes(){
+        use crate::native_migration_compiler::Location;
+        let prefix="// unrelated fixture\n".repeat(450);
+        let draft=format!("{prefix}fn f()->i32 {{ false }}\n");
+        let mut r=failed(&draft);
+        r.locations=vec![Location{code:"E0308".into(),line:451,column:15},
+            Location{code:"syntax".into(),line:452,column:1}];
+        r.locations.sort();
+        let before=r.encode();
+        let p=diagnostic_prompt("def f(): return 1",&draft,&r).unwrap();
+        let expected=format!("{}fn f()->i32 {{ false }}\n","// unrelated fixture\n".repeat(5));
+        assert!(p.contains(&quote(&expected)));
+        assert!(p.contains("syntax line 452 column 1"));
+        assert!(!p.contains("Lines 452..452: "));
+        assert_eq!(r.encode(),before);
+        r.locations.retain(|loc|loc.code=="syntax");
+        assert!(diagnostic_prompt("def f(): return 1",&draft,&r).is_none());
     }
     #[test]
     fn observed_duplicate_and_stub_diagnostics_are_explicit_review_hints(){
