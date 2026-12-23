@@ -59,6 +59,15 @@ pub(crate) fn blackchpok_static_review_snapshot(source:&str,draft:&str)->(Vec<Re
     if draft.trim().is_empty()||!absent.is_empty(){out.push(Missing);}
     (out,absent)
 }
+/// A complete baseline may be retained or improved, but not exchanged
+/// for new lexical concerns or a different set of missing source names.
+/// This is a repair-seed comparison only, not a semantic acceptance gate.
+pub(crate) fn blackchpok_static_review_retained(
+    baseline:&(Vec<ReviewFinding>,Vec<String>),candidate:&(Vec<ReviewFinding>,Vec<String>))->bool{
+    !baseline.0.contains(&ReviewFinding::IncompleteSource)&&
+        candidate.0.iter().all(|finding|baseline.0.contains(finding))&&
+        candidate.1.iter().all(|name|baseline.1.contains(name))
+}
 /// Privacy-safe, digest-bound review telemetry. No source, model text, names
 /// or paths are emitted. A clean result does not certify parity.
 pub(crate) fn blackchpok_emit_static_review(source:&str,draft:&str){

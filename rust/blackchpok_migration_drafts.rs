@@ -722,15 +722,11 @@ impl Store{
             !r.locations.iter().any(|v|v.code=="syntax");
         if !comparable(latest){return Ok(None);}
         Receipt::decode(latest.encode().as_bytes(),latest_text,image).map_err(|_|invalid())?;
-        let (baseline,absent)=crate::native_migration_contract::blackchpok_static_review_snapshot(python,latest_text);
-        if baseline.contains(&crate::native_migration_contract::ReviewFinding::IncompleteSource){
-            return Ok(None);
-        }
-        let absent=absent.iter().map(String::as_str).collect::<std::collections::BTreeSet<_>>();
+        use crate::native_migration_contract::{blackchpok_static_review_snapshot,blackchpok_static_review_retained,ReviewFinding};
+        let baseline=blackchpok_static_review_snapshot(python,latest_text);
+        if baseline.0.contains(&ReviewFinding::IncompleteSource){return Ok(None);}
         let retains_review=|text:&str|{
-            let (findings,names)=crate::native_migration_contract::blackchpok_static_review_snapshot(python,text);
-            findings.iter().all(|finding|baseline.contains(finding))&&
-                names.iter().all(|name|absent.contains(name.as_str()))
+            blackchpok_static_review_retained(&baseline,&blackchpok_static_review_snapshot(python,text))
         };
         let improves=|candidate:&Receipt|comparable(candidate)&&
             candidate.sha256!=latest.sha256&&candidate.codes.len()<latest.codes.len()&&

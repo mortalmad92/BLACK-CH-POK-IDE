@@ -46,3 +46,9 @@
 - Verification: previous ce988b0 agent/source policy CI passed, compiler/provider queued. One new filesystem regression test with synthetic pin store and signature callback, not executed; no local Rust toolchain. Microsoft native API docs reviewed. No real store writes, tests/Guardian/physical acceptance or acceptance credit.
 - Blockers: independent enrollment/authorization, key custody/signing, authenticated reconciliation (including expiry and pending-clear), HTTPS, actual native lock/store/CI/model verification. Cooperating lock only; no hostile same-user CAS guarantee. No owner-PC update before gates.
 - Next: validate exact CI; finish safe publisher enrollment and signing, then authenticated transport/reconciliation. Verified website remains first, then OWNER/MEMBER login.
+
+## 2026-12-24 — preserve safe failed repair seeds
+
+- Base: `54685cc71b24b29187091f3e39258da65ebe2dbe`. Detect lexical regression in latest failed repair relative to immutable root, reuse earlier verified strict-subset progress or fall back to root. Shared review predicate, Rust only; prior evidence and dependency gates retained.
+- Verification: synthetic restart fixture added, static review only; actual Rust CI and Guardian pending. Incremental private review found no new unique candidate/receipt bytes. No acceptance credit.
+- Next: verify exact CI and actual model repair outcomes; do not restart the running owner overnight build.

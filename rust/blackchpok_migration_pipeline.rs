@@ -628,8 +628,9 @@ fn run_mode(store:&Store,schedule:&SourceSchedule,model:&impl Model,compiler:&mu
             // Preserve fresh-base rotation and all existing dependency
             // checks. An earlier seed is advisory and must pass the same
             // exact interface review as the latest failed candidate.
+            let mut prior=prior;
             let better=if RepairStrategy::for_attempt(attempt).fresh_base(){None}
-                else if let Some((text,meta))=&prior{
+                else if prior.is_some(){
                     // Read the same pinned Python reference used for
                     // generation/repair once, before choosing a seed.
                     if original.is_none(){
@@ -639,8 +640,24 @@ fn run_mode(store:&Store,schedule:&SourceSchedule,model:&impl Model,compiler:&mu
                         };
                     }
                     if stop(){report.stopped=true;break;}
-                    evidence!(store.blackchpok_better_failed_seed(i,&image,attempt,
-                        original.as_deref().expect("validated source"),text,meta))
+                    let python=original.as_deref().expect("validated source");
+                    use crate::native_migration_contract::{blackchpok_static_review_snapshot,blackchpok_static_review_retained,ReviewFinding};
+                    let (text,meta)=prior.as_ref().expect("verified prior");
+                    let baseline=blackchpok_static_review_snapshot(python,&draft);
+                    let regressed=!baseline.0.contains(&ReviewFinding::IncompleteSource)&&
+                        !blackchpok_static_review_retained(&baseline,&blackchpok_static_review_snapshot(python,text));
+                    if regressed{
+                        // A smaller error set is not progress if a source
+                        // name disappeared or a new lexical concern arose.
+                        // Keep the failed evidence; search for a safe strict
+                        // subset of the root, otherwise repair the root.
+                        prior=None;
+                        prior_diagnostics=None;
+                        println!("MIGRATION_REPAIR_SEED\tstate=regression_avoided\taccepted=0");
+                        evidence!(store.blackchpok_better_failed_seed(i,&image,attempt,python,&draft,&receipt))
+                    }else{
+                        evidence!(store.blackchpok_better_failed_seed(i,&image,attempt,python,text,meta))
+                    }
                 }else{None};
             if let Some((text,meta))=better{
                 let mut selected_diagnostics=None;
@@ -1976,6 +1993,55 @@ mod tests{
         assert_eq!((model.seen.get(),compiler.calls,report.repaired,report.metadata_ready),(1,1,1,1));
         assert_eq!(store.verified_draft(0).unwrap(),original);
         assert_eq!(store.compiled_repair(0,&image).unwrap(),Some(4));
+    }
+    #[test]
+    fn blackchpok_regressed_latest_seed_cannot_displace_preserved_progress(){
+        const ROOT:&str="fn f()->i32 { false }";
+        const SAFE:&str="fn f()->i32 { true }";
+        const GOOD:&str="fn f()->i32 { 1 }";
+        struct Local{expected:&'static str,seen:Cell<usize>}
+        impl Model for Local{
+            fn translate(&self,_:&str)->Result<Completion,ModelError>{panic!("saved original")}
+            fn repair(&self,_:&str,draft:&str,receipt:&Receipt)->Result<Completion,ModelError>{
+                assert_eq!(draft,self.expected);
+                assert_eq!(receipt.sha256,sha256(draft.as_bytes()));
+                self.seen.set(self.seen.get()+1);
+                Ok(completion(GOOD))
+            }
+        }
+        for regressed in ["fn unrelated()->i32 { false }","fn f()->i32 { todo!() }"]{
+            for earlier in [false,true]{
+                let p=Temp::new();let src=sources();let rev="c".repeat(40);
+                let schedule=SourceSchedule::inventory(&src);
+                let mut compiler=checker();let image=compiler.image.clone();
+                let failed=|text:&str,codes:&[&str]|Receipt{
+                    sha256:sha256(text.as_bytes()),image:image.clone(),state:State::Failed,
+                    codes:codes.iter().map(|c|(*c).to_owned()).collect(),locations:vec![],suggestions:vec![]};
+                let root=failed(ROOT,&["E0277","E0308"]);
+                let latest=failed(regressed,&["E0308"]);
+                let store=Store::open(&p.0,&rev,&src).unwrap();
+                store.begin(0).unwrap();store.finish(0,&completion(ROOT)).unwrap();
+                store.save_compile_receipt(0,&root).unwrap();
+                if earlier{
+                    store.begin_repair(0,&image,1).unwrap();
+                    store.save_repair_draft(0,&image,1,&completion(SAFE)).unwrap();
+                    store.finish_repair(0,&image,1,&failed(SAFE,&["E0308"])).unwrap();
+                }
+                store.begin_repair(0,&image,2).unwrap();
+                store.save_repair_draft(0,&image,2,&completion(regressed)).unwrap();
+                store.finish_repair(0,&image,2,&latest).unwrap();
+                drop(store);
+                let store=Store::open(&p.0,&rev,&src).unwrap();
+                let model=Local{expected:if earlier{SAFE}else{ROOT},seen:Cell::new(0)};
+                let result=run_ready_round_ordered(&store,&schedule,&model,&mut compiler,4,read,||false,|_|{}).unwrap();
+                assert_eq!((model.seen.get(),compiler.calls,result.repaired,result.metadata_ready),(1,1,1,1));
+                assert_eq!(store.verified_draft(0).unwrap(),ROOT);
+                assert_eq!(store.compile_receipt(0,&image).unwrap(),Some(root));
+                assert_eq!(store.repair_receipt(0,&image,2).unwrap(),latest);
+                if earlier{assert_eq!(store.repair_receipt(0,&image,1).unwrap(),failed(SAFE,&["E0308"]));}
+                assert_eq!(store.compiled_repair(0,&image).unwrap(),Some(4));
+            }
+        }
     }
     #[test]
     fn repeating_identical_failed_bytes_reuses_evidence_and_does_not_spin(){
