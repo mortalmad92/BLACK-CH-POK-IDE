@@ -382,11 +382,18 @@ fn blackchpok_diagnostic_span_repair(source:&str,draft:&str,receipt:&Receipt,clu
     // exact multi-edit path and its measured partial-view fallback.
     if blackchpok_contextmanager_yield(source,draft,receipt){return None;}
     let guards=blackchpok_type_guard_locations(source,draft,receipt);
-    // When all observed syntax locations concern invalid type guards,
-    // use the existing exact-edit path to retain the boundary contract.
-    // Other independently located syntax errors remain line-eligible.
-    if !guards.is_empty()&&receipt.locations.iter().filter(|v|v.code=="syntax")
-        .all(|v|guards.contains(&(v.line as usize))){return None;}
+    // The exclusion belongs to the complete physical line, not merely
+    // to a diagnostic code. A type error or syntax error on the same line
+    // as a structural conflict must not re-admit that line.
+    let structural=receipt.locations.iter().filter(|v|blackchpok_structural_location(&v.code))
+        .map(|v|v.line as usize).collect::<std::collections::BTreeSet<_>>();
+    let excluded=|n:usize|guards.contains(&n)||structural.contains(&n);
+    // When all located syntax errors require an exact edit, do not spend
+    // a line-only trial on downstream type errors. Preserve the existing
+    // conservative type-guard rule and independently located syntax work.
+    let has_syntax=receipt.locations.iter().any(|v|v.code=="syntax");
+    if (!guards.is_empty()||has_syntax)&&receipt.locations.iter().filter(|v|v.code=="syntax")
+        .all(|v|excluded(v.line as usize)){return None;}
     let lines:Vec<&str>=draft.split_inclusive('\n').collect();
     let mut seen=std::collections::BTreeSet::new();
     for loc in ranked_locations(receipt){
@@ -397,7 +404,7 @@ fn blackchpok_diagnostic_span_repair(source:&str,draft:&str,receipt:&Receipt,clu
         // located errors (including syntax) remain eligible for line repair.
         if blackchpok_structural_location(&loc.code){continue;}
         let line=loc.line as usize;
-        if guards.contains(&line)||!seen.insert(line){continue;}
+        if excluded(line)||!seen.insert(line){continue;}
         if line==0||line>lines.len(){continue;}
         let Ok((left,one_right))=crate::line_span(draft.as_bytes(),line,line)else{continue;};
         if left==one_right||one_right-left>1600||(left==0&&one_right==draft.len()){continue;}
@@ -408,7 +415,7 @@ fn blackchpok_diagnostic_span_repair(source:&str,draft:&str,receipt:&Receipt,clu
             // limit. Never span a structural location requiring exact edit,
             // or mix a syntax repair with unrelated downstream diagnostics.
             let barrier=receipt.locations.iter().filter(|v|v.line as usize>=line&&
-                (blackchpok_structural_location(&v.code)||guards.contains(&(v.line as usize))||(loc.code=="syntax")!=(v.code=="syntax")))
+                (excluded(v.line as usize)||(loc.code=="syntax")!=(v.code=="syntax")))
                 .map(|v|v.line as usize).min().unwrap_or(usize::MAX);
             let candidates=receipt.locations.iter().filter(|v|!blackchpok_structural_location(&v.code)&&
                 (loc.code=="syntax")== (v.code=="syntax"))
@@ -672,6 +679,40 @@ mod tests{
         r.locations=vec![location("E0428",2)];
         let response=patch(&r,r#"[{"old":"struct Choice;\nstruct Choice;","new":"struct Choice;"}]"#);
         assert_eq!(apply(draft,&r,&response).unwrap(),"struct Choice;\nfn f()->i32 { false }\n");
+    }
+    #[test]
+    fn blackchpok_mixed_structural_line_cannot_be_readmitted_by_other_diagnostics(){
+        use crate::native_migration_compiler::Location;
+        let source="class Choice: pass\ndef f(): return 1\ndef g(): return 2";
+        let draft="struct Choice;\nstruct Choice; fn f()->i32 { false }\n// keep\nfn g()->i32 { false }\n";
+        let location=|code:&str,line|Location{code:code.into(),line,column:1};
+        let mut r=failed(draft);
+        r.codes=vec!["E0308".into(),"E0428".into()];
+        r.locations=vec![location("E0308",2),location("E0428",2)];r.locations.sort();
+        let before=r.encode();
+        assert!(line_repair(source,draft,&r).is_none());
+        assert!(blackchpok_cluster_repair(source,draft,&r).is_none());
+        assert!(prompt(source,draft,&r).unwrap().contains(&r.sha256));
+        assert_eq!(r.encode(),before);
+        // Independent type diagnostics are still eligible.
+        r.locations.push(location("E0308",4));r.locations.sort();
+        assert_eq!(line_repair(source,draft,&r).unwrap().line,4);
+        assert_eq!(blackchpok_cluster_repair(source,draft,&r).unwrap().line,4);
+        // An earlier diagnostic may not extend a cluster across the
+        // excluded physical line, even if another code occurs there.
+        r.locations.push(location("E0308",1));r.locations.sort();
+        let trial=blackchpok_cluster_repair(source,draft,&r).unwrap();
+        assert_eq!((trial.line,trial.end),(1,1));
+        // Syntax on the blocked line takes precedence over downstream
+        // type repair; a separate syntax line remains eligible.
+        r.locations.push(location("syntax",2));r.locations.sort();
+        assert!(line_repair(source,draft,&r).is_none());
+        assert!(blackchpok_cluster_repair(source,draft,&r).is_none());
+        r.locations.push(location("syntax",4));r.locations.sort();
+        assert_eq!(line_repair(source,draft,&r).unwrap().line,4);
+        let trial=blackchpok_cluster_repair(source,draft,&r).unwrap();
+        assert_eq!((trial.line,trial.end),(4,4));
+        assert!(prompt(source,&draft.replace("false","true"),&r).is_none());
     }
     #[test]
     fn blackchpok_compact_diagnostic_cluster_is_bounded_and_preserves_neighbors(){
