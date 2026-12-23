@@ -23,6 +23,8 @@ Owner directive: 2026-12-23. Project scope: BLACK CH·POK IDE and its existing p
 
 | OI-006 | 2026-12-23 | ROUTED | Owner requested website and design optimization at the existing public origin. Improve responsive bilingual UX and performance while preserving every page, original branding, read-only explorer, D1 API and security boundaries. Recover exact existing source first; design proposals are not deployment approval. See [website maintenance policy](PUBLIC_WEBSITE_MAINTENANCE.md#design-and-performance-optimization--owner-request-2026-12-23). |
 
+| OI-007 | 2026-12-24 | IDEA | Owner proposes an ultra-light non-advertised service-side bootstrap/witness component: preserve access to last authenticated public history and optional peer rendezvous when the founding native node is offline; synchronize infrequently and acknowledge verified checkpoints when it returns. No web wallet, new consensus authority, public node advertisement, or always-on requirement. Proposed architecture and limits: [website policy](PUBLIC_WEBSITE_MAINTENANCE.md#proposed-optional-bootstrap-and-history-witness--2026-12-24). Pending approval and independent acceptance; no deployment authorized. |
+
 ## Existing canonical scope (do not duplicate)
 
 Earlier project ideas and decisions remain in [MASTER_ROADMAP.md](MASTER_ROADMAP.md), its [history](MASTER_ROADMAP_HISTORY.md), the [task guide](BLACKCHPOK_AGENT_TASK_GUIDE.md), and the linked canonical policies. Use [PROJECT_STATUS.md](PROJECT_STATUS.md) and [project_state.json](project_state.json) for evidence and readiness. This initial index does not claim an exhaustive historical conversation audit.
