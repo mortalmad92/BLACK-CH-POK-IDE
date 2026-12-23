@@ -628,14 +628,34 @@ impl Work{
                 let draft=self.root.join(format!("assembly-{key}.rs"));
                 let manifest=self.root.join(format!("assembly-{key}.evidence"));
                 let checked=self.root.join(format!("assembly-{key}-{image_id}.checked"));
-                // Reconcile a previous interrupted write without overwriting.
-                for (path,expected) in [(&draft,code.as_bytes()),(&manifest,evidence.as_bytes())]{
-                    if plain_file(path)?{
-                        if read(path,65536)?!=expected{return Err(invalid());}
-                    }else{write_new(path,expected)?;}
+                // Validate every existing artifact before reconstructing
+                // missing ones. Hold corrupt candidate evidence only; a
+                // permission, redirected path or physical I/O error still
+                // fails closed. Never rewrite an inconsistent artifact.
+                let artifacts=[(&draft,code.as_bytes()),(&manifest,evidence.as_bytes())];
+                let cached=(||->io::Result<([bool;2],Option<Receipt>)>{
+                    let mut missing=[false;2];
+                    for (n,(path,expected)) in artifacts.iter().enumerate(){
+                        if plain_file(path)?{
+                            if read(path,65536)?.as_slice()!=*expected{return Err(invalid());}
+                        }else{missing[n]=true;}
+                    }
+                    let receipt=if plain_file(&checked)?{
+                        Some(Receipt::decode(&read(&checked,65536)?,&code,&image).map_err(|_|invalid())?)
+                    }else{None};
+                    Ok((missing,receipt))
+                })();
+                let (missing,cached)=match cached{
+                    Ok(value)=>value,
+                    Err(e) if matches!(e.kind(),io::ErrorKind::InvalidData|io::ErrorKind::NotFound)=>{
+                        out.held+=1;emit(&f.path,State::Blocked);continue;
+                    },
+                    Err(e)=>return Err(e),
+                };
+                for (n,(path,expected)) in artifacts.iter().enumerate(){
+                    if missing[n]{write_new(path,expected)?;}
                 }
-                if plain_file(&checked)?{
-                    let receipt=Receipt::decode(&read(&checked,65536)?,&code,&image).map_err(|_|invalid())?;
+                if let Some(receipt)=cached{
                     out.reused+=1;
                     if receipt.state==State::Compiled && repair.is_some(){
                         let screen=crate::native_migration_contract::screen_reviewed_round(&self.root,&f.path,&f.blob,&f.text,&code,&receipt,compiler,repair,&stop)?;
@@ -1658,6 +1678,88 @@ mod tests{
         assert_eq!(changed(&huge[0]),0);
         assert!(huge[1..].iter().all(|row|changed(row)==1));
         assert_eq!(huge[128][127],1);
+    }
+    #[test]
+    fn blackchpok_damaged_assembly_evidence_does_not_starve_independent_peer(){
+        use crate::native_migration_compiler::{Receipt,State,Error};
+        let text="def a():\n    return 1\ndef b():\n    return 2\n".to_owned();
+        let f=Fragment{path:"blackchpok_ide/example.py".into(),blob:git_blob(text.as_bytes()),digest:sha256(text.as_bytes()),text};
+        let root=std::env::temp_dir().join(format!("bc-public-assembly-evidence-{}-{}",std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&root).unwrap();
+        struct Clean(PathBuf);impl Drop for Clean{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+        let _clean=Clean(root.clone());
+        let endpoint=Endpoint::parse("https://example.org/v1").unwrap();
+        let work=Work::open(&root,vec![f.clone()]).unwrap();
+        let parts=crate::native_migration_parts::function_parts(&f.text).unwrap();
+        let identity=|index:usize,model:&str|{
+            let range=&parts[index];
+            format!("BC-PUBLIC-POINT-1\n{}\n{model}\n{}\n{}\n{}\n{}\t{}\n{}\n",
+                endpoint.url(),f.path,f.blob,f.digest,range.start,range.end,sha256(f.text[range.clone()].as_bytes()))
+        };
+        let save=|work:&Work,id:&str,code:&str|{
+            let key=sha256(id.as_bytes());
+            write_new(&work.root.join(format!("{key}.point.pending")),id.as_bytes()).unwrap();
+            write_new(&work.root.join(format!("{key}.point.rs")),code.as_bytes()).unwrap();
+            write_new(&work.root.join(format!("{key}.point.evidence")),
+                format!("{id}{}\t{}\n",code.len(),sha256(code.as_bytes())).as_bytes()).unwrap();
+        };
+        let mut ordered=[identity(1,"model-a"),identity(1,"model-b")];
+        ordered.sort_by_key(|id|sha256(id.as_bytes()));
+        let first="fn a()->i32 { 1 }";
+        let old="fn b()->i32 { 2 }";
+        let peer="fn b()->i32 { 1+1 }";
+        save(&work,&identity(0,"model-a"),first);
+        save(&work,&ordered[0],old);
+        struct Check{image:String,seen:Vec<String>}
+        impl crate::native_migration_pipeline::Compiler for Check{
+            fn image(&self)->&str{&self.image}
+            fn check(&mut self,code:&str)->Result<Receipt,Error>{
+                self.seen.push(code.to_owned());
+                Ok(Receipt{sha256:sha256(code.as_bytes()),image:self.image.clone(),state:State::Compiled,
+                    codes:vec![],locations:vec![],suggestions:vec![]})
+            }
+        }
+        let mut checker=Check{image:format!("sha256:{}","a".repeat(64)),seen:vec![]};
+        let result=work.compile_point_assemblies(&mut checker,||false,|_,_|{}).unwrap();
+        assert_eq!((result.compiled,checker.seen.len()),(1,1));
+        let manifest=fs::read_dir(&work.root).unwrap().map(|e|e.unwrap().path())
+            .find(|p|p.file_name().unwrap().to_string_lossy().starts_with("assembly-")&&p.extension().is_some_and(|e|e=="evidence")).unwrap();
+        let stem=manifest.file_stem().unwrap().to_string_lossy();
+        let draft=work.root.join(format!("{stem}.rs"));
+        let checked=work.root.join(format!("{stem}-{}.checked","a".repeat(64)));
+        let artifacts=[(draft.clone(),fs::read(&draft).unwrap()),(manifest.clone(),fs::read(&manifest).unwrap()),
+            (checked.clone(),fs::read(&checked).unwrap())];
+        save(&work,&ordered[1],peer);
+        drop(work);
+        let work=Work::open(&root,vec![f.clone()]).unwrap();
+        for (n,(path,original)) in artifacts.iter().enumerate(){
+            fs::write(path,b"damaged").unwrap();
+            let mut states=vec![];
+            let result=work.compile_point_assemblies(&mut checker,||false,|_,state|states.push(state)).unwrap();
+            assert_eq!((result.held,result.compiled,result.reused),(1,usize::from(n==0),usize::from(n!=0)));
+            assert_eq!(states.first(),Some(&State::Blocked));
+            assert_eq!(checker.seen.len(),2);
+            assert_eq!(fs::read(path).unwrap(),b"damaged");
+            fs::write(path,original).unwrap();
+        }
+        assert_eq!(checker.seen,vec![format!("{first}\n{old}\n"),format!("{first}\n{peer}\n")]);
+        // Do not reconstruct missing artifacts before the existing receipt
+        // is validated. Once valid, exact interrupted-write recovery remains.
+        fs::remove_file(&draft).unwrap();
+        fs::write(&checked,b"damaged").unwrap();
+        let held=work.compile_point_assemblies(&mut checker,||false,|_,_|{}).unwrap();
+        assert_eq!((held.held,held.reused),(1,1));
+        assert!(!draft.exists());
+        assert_eq!(fs::read(&checked).unwrap(),b"damaged");
+        fs::write(&checked,&artifacts[2].1).unwrap();
+        let restored=work.compile_point_assemblies(&mut checker,||false,|_,_|{}).unwrap();
+        assert_eq!((restored.held,restored.reused,checker.seen.len()),(0,2,2));
+        assert_eq!(fs::read(&draft).unwrap(),artifacts[0].1);
+        assert_eq!(fs::read(&manifest).unwrap(),artifacts[1].1);
+        assert_eq!(fs::read(&checked).unwrap(),artifacts[2].1);
+        let stopped=work.compile_point_assemblies(&mut checker,||true,|_,_|panic!("stopped")).unwrap();
+        assert_eq!((stopped.compiled,stopped.reused,checker.seen.len()),(0,0,2));
     }
     #[test]
     fn blackchpok_oversized_assembly_does_not_starve_verified_shorter_alternative(){
