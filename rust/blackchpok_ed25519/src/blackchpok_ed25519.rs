@@ -3,7 +3,8 @@
 #![forbid(unsafe_code)]
 
 use blackchpok_point_edit::blackchpok_public_feed::{
-    blackchpok_prepare_historical_signature_candidate, BlackchpokPublicFeedError,
+    blackchpok_prepare_historical_review_candidate, blackchpok_prepare_historical_signature_candidate,
+    BlackchpokPublicFeedError,
     BlackchpokUnsignedHistoricalCandidate,
 };
 use curve25519_dalek::edwards::CompressedEdwardsY;
@@ -38,8 +39,8 @@ pub fn blackchpok_verify_ed25519(
 
 /// Connect the actual native provider to the existing shared ledger adapter.
 /// No caller-selected verifier, process/network adapter or Python fallback.
-/// The result remains an unsigned offline candidate: reward/governance audit,
-/// authenticated receipt, publication approval and transport are separate.
+/// The result remains an unsigned offline candidate. Trusted receipt,
+/// publication approval and transport are separate.
 pub fn blackchpok_prepare_verified_signature_candidate(
     raw: &[u8],
     expected_archive: &str,
@@ -52,6 +53,27 @@ pub fn blackchpok_prepare_verified_signature_candidate(
     blackchpok_prepare_historical_signature_candidate(
         raw, expected_archive, expected_genesis, network,
         sequence, issued_ms, expires_ms, blackchpok_verify_ed25519,
+    )
+}
+
+/// Verify the clean historical review candidate with the same local
+/// provider. The receipt digest must come from independent trusted local
+/// metadata. Neither this API nor its result establishes publication rights.
+pub fn blackchpok_prepare_verified_review_candidate(
+    raw: &[u8],
+    expected_archive: &str,
+    expected_genesis: &str,
+    network: &str,
+    sequence: u64,
+    issued_ms: u64,
+    expires_ms: u64,
+    receipt: &[u8],
+    expected_receipt_digest: &str,
+) -> Result<BlackchpokUnsignedHistoricalCandidate, BlackchpokPublicFeedError> {
+    blackchpok_prepare_historical_review_candidate(
+        raw, expected_archive, expected_genesis, network,
+        sequence, issued_ms, expires_ms, receipt, expected_receipt_digest,
+        blackchpok_verify_ed25519,
     )
 }
 

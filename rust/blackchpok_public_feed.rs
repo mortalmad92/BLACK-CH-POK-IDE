@@ -18,7 +18,7 @@ const BLACKCHPOK_SIMULATION_ADDRESSES:[&str;6]=[
     "chpok1f356f04a217a9c0dacdb08e0c60eccc7d55e33",
 ];
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum BlackchpokPublicFeedError{InvalidPin,InvalidArchive,UnsupportedAmount,InvalidClock,InvalidAccounting,InvalidSignature,UnsupportedLegacyBinding,InvalidReward,AuditBudgetExceeded}
+pub enum BlackchpokPublicFeedError{InvalidPin,InvalidArchive,UnsupportedAmount,InvalidClock,InvalidAccounting,InvalidSignature,UnsupportedLegacyBinding,InvalidReward,AuditBudgetExceeded,InvalidReviewReceipt,UnsupportedReviewHistory}
 type BlackchpokResult<T>=Result<T,BlackchpokPublicFeedError>;
 
 fn blackchpok_hex(s:&str,n:usize)->bool{
@@ -353,6 +353,54 @@ impl<'a> BlackchpokRewardAudit<'a>{
     }
 }
 
+// Python device_key_store._parse_review_receipt and ledger_transition._hash.
+// Bind the canonical four-field receipt to a separately retained digest.
+// The caller must obtain that digest from trusted local review metadata,
+// not derive it from the untrusted imported receipt.
+struct BlackchpokReviewReceipt{
+    proposal_sha256:String,
+    signature:[u8;64],
+}
+impl BlackchpokReviewReceipt{
+    fn blackchpok_parse(raw:&[u8],expected_digest:&str)->BlackchpokResult<Self>{
+        use BlackchpokPublicFeedError::InvalidReviewReceipt as E;
+        if raw.is_empty()||raw.len()>8192||!blackchpok_hex(expected_digest,64){return Err(E);}
+        let Json::Object(fields)=decode_json(raw).map_err(|_|E)? else{return Err(E)};
+        if fields.len()!=4||!matches!(fields.get("activation_authorized"),Some(Json::Bool(false)))
+            ||fields.get("format").and_then(Json::text)!=Some("blackchpok-signed-state-review-v1"){return Err(E);}
+        let proposal=fields.get("proposal_sha256").and_then(Json::text).filter(|s|blackchpok_hex(s,64)).ok_or(E)?;
+        let signature=fields.get("signature").and_then(Json::text).filter(|s|blackchpok_hex(s,128)).ok_or(E)?;
+        let canonical=format!(r#"{{"activation_authorized":false,"format":"blackchpok-signed-state-review-v1","proposal_sha256":{},"signature":{}}}"#,q(proposal),q(signature));
+        if blackchpok_sha256(canonical.as_bytes())!=expected_digest{return Err(E);}
+        Ok(Self{proposal_sha256:proposal.into(),signature:blackchpok_signature_hex::<64>(signature).ok_or(E)?})
+    }
+
+    // Reconstruct only the clean review proposal shape. The PASS field is
+    // the exact Python OWNER-signed claim being checked, NOT a new claim
+    // of full Rust consensus parity. Never export the account map.
+    fn blackchpok_check(&self,accounting:&BlackchpokHistoricalAccounting<'_>,
+        archive:&str,genesis:&str,tip:&str,count:usize,
+        verify:&mut BlackchpokLocalSignatureVerifier<'_>)->BlackchpokResult<()>{
+        use crate::blackchpok_chain_client::BLACKCHPOK_OWNER_SIGNING_PUBLIC;
+        use BlackchpokPublicFeedError::InvalidReviewReceipt as E;
+        let accounts=accounting.balances.iter().filter(|(_,value)|**value!=0)
+            .map(|(address,value)|format!("{}:{value}",q(address))).collect::<Vec<_>>().join(",");
+        // Match Python json.dumps(sort_keys=True, separators=(",", ":")).
+        // Every variable string is already a validated ASCII hash/address.
+        let message=format!(concat!(
+            "BLACKCHPOK:LEGACY-STATE-PROPOSAL:v1:",
+            r#"{{"accounts_micro_chpok":{{{accounts}}},"activation_authorized":false,"address_policy":"PRESERVE_NO_AUTOMATIC_REMAP","#,
+            r#""archive":{{"archive_sha256":"{archive}","block_count":{count},"domain":"BLACKCHPOK:LEGACY-ARCHIVE-ATTESTATION:v1","genesis_hash":"{genesis}","owner_public_key":"{owner}","purpose":"ARCHIVE_ONLY_NO_STATE_AUTHORIZATION","tip_hash":"{tip}"}},"#,
+            r#""authenticator_policy":"PRESERVE_ACCESS_REQUIRE_SEPARATE_PROOF","burned_micro_chpok":{burned},"domain":"BLACKCHPOK:LEGACY-STATE-PROPOSAL:v1","governance_policy":"REAUTHORIZE_SEPARATELY","historical_issues":[],"minted_micro_chpok":{minted},"purpose":"REVIEW_ONLY_NOT_CONSENSUS_ACTIVATION","strict_audit_code":"OK","strict_audit_passed":true}}"#
+        ),accounts=accounts,archive=archive,count=count,genesis=genesis,owner=BLACKCHPOK_OWNER_SIGNING_PUBLIC,
+          tip=tip,burned=accounting.burned,minted=accounting.minted);
+        if blackchpok_sha256(message.as_bytes())!=self.proposal_sha256{return Err(E);}
+        let public=blackchpok_signature_hex::<32>(BLACKCHPOK_OWNER_SIGNING_PUBLIC).ok_or(E)?;
+        if !verify(&public,message.as_bytes(),&self.signature){return Err(E);}
+        Ok(())
+    }
+}
+
 struct BlackchpokPublicBlock{
     height:u64,hash:String,parent:Option<String>,timestamp_ms:u64,transactions:Vec<String>,
 }
@@ -390,7 +438,7 @@ pub fn blackchpok_prepare_historical_feed_candidate(
     raw:&[u8],expected_archive:&str,expected_genesis:&str,network:&str,
     sequence:u64,issued_ms:u64,expires_ms:u64,
 )->BlackchpokResult<BlackchpokUnsignedHistoricalCandidate>{
-    blackchpok_prepare_historical_inner(raw,expected_archive,expected_genesis,network,sequence,issued_ms,expires_ms,None)
+    blackchpok_prepare_historical_inner(raw,expected_archive,expected_genesis,network,sequence,issued_ms,expires_ms,None,None)
 }
 
 /// Offline signature-checking composition. The provider must be a trusted,
@@ -404,13 +452,29 @@ pub fn blackchpok_prepare_historical_signature_candidate(
     sequence:u64,issued_ms:u64,expires_ms:u64,
     mut verify:impl FnMut(&[u8;32],&[u8],&[u8;64])->bool,
 )->BlackchpokResult<BlackchpokUnsignedHistoricalCandidate>{
-    blackchpok_prepare_historical_inner(raw,expected_archive,expected_genesis,network,sequence,issued_ms,expires_ms,Some(&mut verify))
+    blackchpok_prepare_historical_inner(raw,expected_archive,expected_genesis,network,sequence,issued_ms,expires_ms,Some(&mut verify),None)
+}
+
+/// Offline receipt-bound candidate for clean, ordinary monetary archives.
+/// Requires a separately retained canonical receipt digest, exact archive
+/// and genesis pins, and a trusted local signature provider. Histories with
+/// control events or historical review issues remain unsupported here.
+/// Never grants publication, wallet access, recovery or activation.
+pub fn blackchpok_prepare_historical_review_candidate(
+    raw:&[u8],expected_archive:&str,expected_genesis:&str,network:&str,
+    sequence:u64,issued_ms:u64,expires_ms:u64,
+    receipt:&[u8],expected_receipt_digest:&str,
+    mut verify:impl FnMut(&[u8;32],&[u8],&[u8;64])->bool,
+)->BlackchpokResult<BlackchpokUnsignedHistoricalCandidate>{
+    let receipt=BlackchpokReviewReceipt::blackchpok_parse(receipt,expected_receipt_digest)?;
+    blackchpok_prepare_historical_inner(raw,expected_archive,expected_genesis,network,sequence,issued_ms,expires_ms,Some(&mut verify),Some(receipt))
 }
 
 fn blackchpok_prepare_historical_inner(
     raw:&[u8],expected_archive:&str,expected_genesis:&str,network:&str,
     sequence:u64,issued_ms:u64,expires_ms:u64,
     mut verify:Option<&mut BlackchpokLocalSignatureVerifier<'_>>,
+    receipt:Option<BlackchpokReviewReceipt>,
 )->BlackchpokResult<BlackchpokUnsignedHistoricalCandidate>{
     use BlackchpokPublicFeedError as E;
     if ![expected_archive,expected_genesis,network].iter().all(|x|blackchpok_hex(x,64))
@@ -472,6 +536,8 @@ fn blackchpok_prepare_historical_inner(
             timestamp_ms:ms.floor() as u64,transactions:Vec::new(),
         };
         if matches!(recipient,"CHPOK_GOVERNANCE"|"CHPOK_2FA_BIND"|"CHPOK_GLOBAL_CHAT"){
+            if receipt.is_some(){return Err(E::UnsupportedReviewHistory);}
+
             // Never identify a chat author or publish its fee as a linked
             // transaction. Control blocks retain only public block metadata.
             if !blackchpok_public_address(sender)||amount!=0
@@ -511,6 +577,10 @@ fn blackchpok_prepare_historical_inner(
     }
     accounting.blackchpok_conservation()?;
     let tip=window.back().ok_or(E::InvalidArchive)?;
+    if let Some(receipt)=receipt{
+        receipt.blackchpok_check(&accounting,expected_archive,expected_genesis,&tip.hash,rows.len(),
+            verify.as_deref_mut().ok_or(E::InvalidReviewReceipt)?)?;
+    }
     let blocks=window.iter().map(BlackchpokPublicBlock::blackchpok_json).collect::<Vec<_>>().join(",");
     let transactions=window.iter().flat_map(|b|b.transactions.iter().map(String::as_str)).collect::<Vec<_>>().join(",");
     // All aggregates remain unknown. Structural and arithmetic consistency
@@ -749,6 +819,61 @@ mod tests{
         let invalid=BlackchpokLegacySignature{fingerprint:"GOV:w=90:t=7:b=3:r=6",..governance};
         assert_eq!(audit.blackchpok_check(&invalid,1.0,0),Err(BlackchpokPublicFeedError::InvalidReward));
         assert_eq!(audit.rate,1.000001);
+    }
+    // Independently computed Python canonical proposal/receipt digest.
+    // The fake all-aa signature is ONLY a callback input oracle.
+    const CLEAN_ARCHIVE_DIGEST:&str="ed19085d0dc085a02104e346741e94d7e4d1192234968079b762d1a0c1ecfe79";
+    const CLEAN_PROPOSAL_DIGEST:&str="341e018437d84c2e0f2e08bf3b2e9db69a27e31da0b306309879928082c2487c";
+    const CLEAN_RECEIPT_DIGEST:&str="39f7a391605bbef6f9ba8abe36ef6124f79903ce684ca45cc5a18825689ee48b";
+    fn blackchpok_clean_review_fixture()->(String,String){
+        let (genesis,_)=std::str::from_utf8(ARCHIVE).unwrap().split_once(r#",{"index":1,"#).unwrap();
+        let raw=format!("{genesis}]");
+        let receipt=format!(r#"{{"activation_authorized":false,"format":"blackchpok-signed-state-review-v1","proposal_sha256":"{CLEAN_PROPOSAL_DIGEST}","signature":"{}"}}"#,"a".repeat(128));
+        (raw,receipt)
+    }
+    #[test]
+    fn blackchpok_review_receipt_binds_exact_python_proposal_and_canonical_owner(){
+        let (raw,receipt)=blackchpok_clean_review_fixture();
+        assert_eq!(blackchpok_sha256(raw.as_bytes()),CLEAN_ARCHIVE_DIGEST);
+        assert_eq!(blackchpok_sha256(receipt.as_bytes()),CLEAN_RECEIPT_DIGEST);
+        let mut calls=0;
+        let result=blackchpok_prepare_historical_review_candidate(raw.as_bytes(),CLEAN_ARCHIVE_DIGEST,GENESIS,
+            &"b".repeat(64),1,1_700_000_010_000,1_700_000_070_000,receipt.as_bytes(),CLEAN_RECEIPT_DIGEST,
+            |key,message,signature|{
+                calls+=1;
+                assert_eq!(key,&blackchpok_signature_hex::<32>(crate::blackchpok_chain_client::BLACKCHPOK_OWNER_SIGNING_PUBLIC).unwrap());
+                assert_eq!(signature,&[0xaa;64]);
+                assert_eq!(blackchpok_sha256(message),CLEAN_PROPOSAL_DIGEST);
+                true // Fixture comparison, not cryptographic verification.
+            }).unwrap();
+        assert_eq!(calls,1);
+        let out=std::str::from_utf8(result.blackchpok_bytes_for_review()).unwrap();
+        for forbidden in ["accounts_micro_chpok","proposal_sha256","activation_authorized","historical_issues","signature"]{
+            assert!(!out.contains(forbidden));
+        }
+        let reject=blackchpok_prepare_historical_review_candidate(raw.as_bytes(),CLEAN_ARCHIVE_DIGEST,GENESIS,
+            &"b".repeat(64),1,1_700_000_010_000,1_700_000_070_000,receipt.as_bytes(),CLEAN_RECEIPT_DIGEST,|_,_,_|false);
+        assert!(matches!(reject,Err(BlackchpokPublicFeedError::InvalidReviewReceipt)));
+    }
+    #[test]
+    fn blackchpok_review_receipt_refuses_changed_pin_archive_and_authorization(){
+        let (raw,receipt)=blackchpok_clean_review_fixture();
+        let check=|archive:&str,digest:&str,document:&str,pin:&str|{
+            blackchpok_prepare_historical_review_candidate(archive.as_bytes(),digest,GENESIS,&"b".repeat(64),
+                1,1_700_000_010_000,1_700_000_070_000,document.as_bytes(),pin,
+                |_,_,_|panic!("invalid receipt or proposal reached signature verifier"))
+        };
+        for altered in [receipt.replace("false","true"),receipt.replace("signed-state-review-v1","signed-state-review-v2"),
+            receipt.replace(r#""activation_authorized":false"#,r#""activation_authorized":false,"activation_authorized":false"#),
+            receipt.replace(CLEAN_PROPOSAL_DIGEST,&"0".repeat(64))]{
+            assert!(matches!(check(&raw,CLEAN_ARCHIVE_DIGEST,&altered,CLEAN_RECEIPT_DIGEST),Err(BlackchpokPublicFeedError::InvalidReviewReceipt)));
+        }
+        let changed=format!("{raw} ");
+        assert!(matches!(check(&changed,CLEAN_ARCHIVE_DIGEST,&receipt,CLEAN_RECEIPT_DIGEST),Err(BlackchpokPublicFeedError::InvalidPin)));
+        assert!(matches!(check(&changed,&blackchpok_sha256(changed.as_bytes()),&receipt,CLEAN_RECEIPT_DIGEST),Err(BlackchpokPublicFeedError::InvalidReviewReceipt)));
+        // The receipt digest cannot be replaced by a fresh hash of a
+        // changed review document to establish the original pin.
+        assert!(BlackchpokReviewReceipt::blackchpok_parse(receipt.as_bytes(),&"0".repeat(64)).is_err());
     }
     #[test]
     fn blackchpok_public_money_is_exact_and_bounded(){
