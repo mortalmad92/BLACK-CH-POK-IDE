@@ -19,7 +19,9 @@ jobs:
         run: python3 tools/blackchpok_test_agent_rules.py
       - name: Check root policy and changed Rust source references
         env:
-          CHANGE_BASE: ${{ github.event.before || github.event.pull_request.base.sha || '' }}
+          # PR synchronization must validate the entire proposed changeset,
+          # not just the previous push. STABLE pushes still use event.before.
+          CHANGE_BASE: ${{ github.event.pull_request.base.sha || github.event.before || '' }}
           EVENT: ${{ github.event_name }}
         run: |
           if [ "$EVENT" != workflow_dispatch ] && [ -z "$CHANGE_BASE" ]; then
