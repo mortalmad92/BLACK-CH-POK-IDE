@@ -1213,7 +1213,7 @@ def duplicate_python_functions(root):
             require(len(raw) <= 2 * 1024 * 1024, "Python source size budget exceeded")
             total_bytes += len(raw)
             require(total_bytes <= 64 * 1024 * 1024, "Static analysis byte budget exceeded")
-            syntax = ast.parse(raw, filename=path)
+            syntax = ast.parse(raw, filename=path, type_comments=True)
             digest = hashlib.sha256(raw).hexdigest()
             file_groups = []
             file_scanned = 0

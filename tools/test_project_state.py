@@ -635,7 +635,7 @@ class ProjectStateTests(unittest.TestCase):
             root = Path(directory)
             subprocess.check_call(["git", "-C", directory, "init", "-q"])
             body = ("def NAME(value: int = 1):\n"
-                    "    total = value + 2\n"
+                    "    total = value + 2 + 1\n"
                     "    if total > 3:\n"
                     "        total *= 2\n"
                     "    return total\n")
