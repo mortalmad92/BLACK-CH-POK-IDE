@@ -54,6 +54,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+          cache: pip
+          cache-dependency-path: requirements.txt
       - name: Create isolated review profile
         run: echo "BLACKCHPOK_HOME=$RUNNER_TEMP/blackchpok-review" >> "$GITHUB_ENV"
       - name: Install Python dependencies
@@ -88,6 +90,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+          cache: pip
+          cache-dependency-path: requirements.txt
       - name: Create isolated regression profile
         run: echo "BLACKCHPOK_HOME=$RUNNER_TEMP/blackchpok-regression" >> "$GITHUB_ENV"
       - name: Install Python dependencies
@@ -136,6 +140,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+          cache: pip
+          cache-dependency-path: requirements.txt
       - name: Create isolated runtime profile
         shell: python
         run: |

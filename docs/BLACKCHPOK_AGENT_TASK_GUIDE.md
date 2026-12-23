@@ -59,6 +59,11 @@ The [exact earlier wording](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob
 
 - For Python/Rust migration start with `python tools/project_state.py --migration-context blackchpok_ide/context_policy.py` (substitute the actual source path). This selects existing source-map, module/dependency and function-route candidates, pins HEAD and compares raw worktree Git blob identity to the recorded plan. It never outputs source code or declares semantic parity. Inspect actual code, callers/tests, any missing or changed routes and relevant Rust candidates before work; CRLF/filter differences need explicit review. Use existing AST analysis for actual Python symbols, not a competing inventory. Conditional retrieval is supported.
 
+### CI execution economy
+- Public pip download caches are enabled only for existing jobs that install public dependencies. The key uses the existing requirements.txt (or the exact portable-security workflow for its inline dependency list); keep dependency installation, checks and every test unchanged on cache hits. Do not cache credentials, owner profiles, private source, test results, executable build output or acceptance evidence. A cache hit is not a verification result.
+- The existing push-only documentation exclusions in portable-key security and agent-runtime verification include exact known narrative documents. Mixed source/config/security/workflow changes still trigger their existing checks; pull-request, manual and release gates remain unchanged. Do not broaden exclusions to executable tools or entire directories, or treat a filtered run as a pass.
+- Check actual GitHub Actions durations, cache-hit logs and exact candidate evidence before claiming speedup. Do not cancel running acceptance candidates, bypass required checks, or change dependencies to improve apparent performance. GitHub's workflow path filters are not a semantic dependency analyzer.
+
 ## Required detailed reading by task
 Read applicable sections of the preserved full rules (line ranges refer to the immutable original), plus the linked canonical documents:
 - Python/Rust mapping and Supervisor: lines 63–141, 178–271, 455–517; [overnight evidence](NATIVE_MIGRATION_OVERNIGHT.md).
