@@ -190,6 +190,42 @@ pub fn blackchpok_discover_drive()->BlackchpokVaultDiscovery{
     blackchpok_select_vault(&local,&home,None,&roots)
 }
 
+/// Metadata-only launch admission, not wallet authentication or ledger audit.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum BlackchpokChainEvidenceError{History,Wallet}
+fn blackchpok_regular_evidence(root:&Path,name:&str,maximum:Option<u64>)->bool{
+    let path=root.join(name);
+    let Ok(info)=path.symlink_metadata() else{return false;};
+    if !info.is_file()||info.file_type().is_symlink()||info.len()==0||
+        maximum.is_some_and(|limit|info.len()>limit){return false;}
+    #[cfg(windows)]{
+        use std::os::windows::fs::MetadataExt;
+        if info.file_attributes()&0x400!=0{return false;}
+    }
+    path.canonicalize().ok().as_ref()==Some(&path)
+}
+fn blackchpok_revision_evidence(root:&Path)->bool{
+    let path=root.join("encrypted_key_revisions");
+    let Ok(info)=path.symlink_metadata() else{return false;};
+    if !info.is_dir()||info.file_type().is_symlink(){return false;}
+    #[cfg(windows)]{
+        use std::os::windows::fs::MetadataExt;
+        if info.file_attributes()&0x400!=0{return false;}
+    }
+    path.canonicalize().ok().as_ref()==Some(&path)
+}
+pub fn blackchpok_existing_chain_evidence(directory:&Path)->Result<(),BlackchpokChainEvidenceError>{
+    use BlackchpokChainEvidenceError as E;
+    let root=directory.canonicalize().map_err(|_|E::History)?;
+    if !blackchpok_regular_evidence(&root,"chpok_ledger.json",None){return Err(E::History);}
+    if blackchpok_regular_evidence(&root,"chpok_wallet.key",None)||
+        blackchpok_regular_evidence(&root,".encrypted_wallet_startup.json",Some(512))||
+        blackchpok_regular_evidence(&root,".encrypted_wallet_required",Some(512))||
+        blackchpok_regular_evidence(&root,"chpok_wallet.key.enc",None)||
+        blackchpok_revision_evidence(&root){return Ok(());}
+    Err(E::Wallet)
+}
+
 pub const PORT:u16=39930;
 const HEALTH:&str="blackchpok-chain-health-v1";
 #[cfg(any(windows,test))]
@@ -393,6 +429,54 @@ mod tests{
         }
     }
     impl Drop for BlackchpokVaultFixture{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+    #[test]
+    fn blackchpok_existing_encrypted_evidence_never_requires_plaintext(){
+        use BlackchpokChainEvidenceError as E;
+        let f=BlackchpokVaultFixture::blackchpok_new();
+        let local=f.blackchpok_dir("local");
+        let ledger=local.join("chpok_ledger.json");
+        let marker=local.join(".encrypted_wallet_startup.json");
+        let fence=local.join(".encrypted_wallet_required");
+        let encrypted=local.join("chpok_wallet.key.enc");
+        let revisions=local.join("encrypted_key_revisions");
+        let legacy=local.join("chpok_wallet.key");
+        assert_eq!(blackchpok_existing_chain_evidence(&local),Err(E::History));
+        std::fs::write(&marker,b"fixture evidence only").unwrap();
+        assert_eq!(blackchpok_existing_chain_evidence(&local),Err(E::History));
+        std::fs::write(&ledger,b"fixture ledger").unwrap();
+        assert_eq!(blackchpok_existing_chain_evidence(&local),Ok(()));
+        std::fs::write(&marker,vec![0;513]).unwrap();
+        assert_eq!(blackchpok_existing_chain_evidence(&local),Err(E::Wallet));
+        std::fs::remove_file(&marker).unwrap();
+        std::fs::write(&fence,b"fixture fence").unwrap();
+        assert_eq!(blackchpok_existing_chain_evidence(&local),Ok(()));
+        std::fs::remove_file(&fence).unwrap();
+        std::fs::write(&encrypted,b"fixture ciphertext").unwrap();
+        assert_eq!(blackchpok_existing_chain_evidence(&local),Ok(()));
+        std::fs::remove_file(&encrypted).unwrap();
+        std::fs::create_dir(&revisions).unwrap();
+        assert_eq!(blackchpok_existing_chain_evidence(&local),Ok(()));
+        assert!(!legacy.exists());
+        std::fs::remove_dir(&revisions).unwrap();
+        std::fs::create_dir(&marker).unwrap();
+        assert_eq!(blackchpok_existing_chain_evidence(&local),Err(E::Wallet));
+        std::fs::remove_dir(&marker).unwrap();
+        std::fs::write(&legacy,b"fixture legacy").unwrap();
+        assert_eq!(blackchpok_existing_chain_evidence(&local),Ok(()));
+        assert_eq!(std::fs::read(&ledger).unwrap(),b"fixture ledger");
+    }
+    #[cfg(unix)]
+    #[test]
+    fn blackchpok_linked_startup_evidence_is_not_admission(){
+        use BlackchpokChainEvidenceError as E;
+        let f=BlackchpokVaultFixture::blackchpok_new();
+        let local=f.blackchpok_dir("local");
+        std::fs::write(local.join("chpok_ledger.json"),b"fixture").unwrap();
+        let outside=f.0.join("other");
+        std::fs::write(&outside,b"fixture").unwrap();
+        std::os::unix::fs::symlink(&outside,local.join(".encrypted_wallet_required")).unwrap();
+        assert_eq!(blackchpok_existing_chain_evidence(&local),Err(E::Wallet));
+    }
     #[test]
     fn blackchpok_explicit_drive_is_authoritative_and_independent(){
         let f=BlackchpokVaultFixture::blackchpok_new();

@@ -1583,8 +1583,7 @@ fn bootstrap_files(root:&Path,exe:&Path)->io::Result<()>{
     let root=root.canonicalize()?;
     if root!=Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize()?{return Err(invalid("Not the IDE build workspace"));}
     let exe=exe.canonicalize()?;
-    let allowed=["blackchpok.exe","blackchpok_dx12.exe","blackchpok-menu.exe"];
-    if !allowed.iter().any(|name|root.join("rust/native_menu/target/release").join(name)==exe) ||
+    if !blackchpok_point_edit::blackchpok_process::blackchpok_windows_release_executable_matches(&root,&exe) ||
         root.join("target/release").join(binary_name())!=root.join("target/release").join(binary_name()).canonicalize()?{
         return Err(invalid("Different native installation"));
     }

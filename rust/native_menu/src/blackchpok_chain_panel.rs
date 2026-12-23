@@ -52,19 +52,10 @@ impl BlackchpokStartError{
     }
 }
 fn blackchpok_existing_chain(directory:&std::path::Path)->Result<(),BlackchpokStartError>{
-    use BlackchpokStartError::*;
-    for (name,reason) in [("chpok_ledger.json",History),("chpok_wallet.key",Wallet)]{
-        let path=directory.join(name);
-        let info=path.symlink_metadata().map_err(|_|reason)?;
-        if !info.is_file()||info.len()==0||path.canonicalize().ok()!=directory.canonicalize().ok().map(|d|d.join(name)){
-            return Err(reason);
-        }
-        #[cfg(windows)] {
-            use std::os::windows::fs::MetadataExt;
-            if info.file_attributes()&0x400!=0{return Err(reason);}
-        }
-    }
-    Ok(())
+    use chain::BlackchpokChainEvidenceError as E;
+    chain::blackchpok_existing_chain_evidence(directory).map_err(|error|match error{
+        E::History=>BlackchpokStartError::History,E::Wallet=>BlackchpokStartError::Wallet,
+    })
 }
 fn blackchpok_local_files()->Result<(),BlackchpokStartError>{
     let directory=chain::blackchpok_chain_directory().ok_or(BlackchpokStartError::History)?;
@@ -87,8 +78,10 @@ fn blackchpok_start_service()->Result<BlackchpokLease,BlackchpokStartError>{
     use BlackchpokStartError::*;
     blackchpok_local_files()?;
     let root=Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().map_err(|_|Installation)?;
-    let binary=root.join("rust/native_menu/target/release").join(format!("blackchpok-menu{}",std::env::consts::EXE_SUFFIX));
-    if std::env::current_exe().and_then(|p|p.canonicalize()).map_err(|_|Installation)?!=binary{return Err(Installation);}
+    let executable=std::env::current_exe().and_then(|p|p.canonicalize()).map_err(|_|Installation)?;
+    if !blackchpok_point_edit::blackchpok_process::blackchpok_release_executable_matches(&root,&executable){
+        return Err(Installation);
+    }
     for (file,pinned) in [
         ("main.py",include_bytes!("../../../main.py").as_slice()),
         ("blackchpok_ide/chain_server.py",include_bytes!("../../../blackchpok_ide/chain_server.py").as_slice()),
@@ -144,10 +137,11 @@ pub(super) struct Panel{
     next:Instant,worker:Option<(Job,Receiver<Reply>)>,opened:Option<Result<(),Error>>,
     vault_worker:Option<(Receiver<chain::BlackchpokVaultStatus>,Instant,bool)>,
     vault_result:Option<(chain::BlackchpokVaultStatus,Instant)>,vault_next:Instant,
+    auto_launch_attempted:bool,
 }
 impl Default for Panel{
     fn default()->Self{Self{lease:None,launch_error:None,lookup:None,discovery:BlackchpokDiscovery::Idle,open:false,authenticated:false,last:None,next:Instant::now(),worker:None,opened:None,
-        vault_worker:None,vault_result:None,vault_next:Instant::now()}}
+        vault_worker:None,vault_result:None,vault_next:Instant::now(),auto_launch_attempted:false}}
 }
 impl Panel{
     fn blackchpok_lookup(&mut self,ctx:&egui::Context){
@@ -186,8 +180,14 @@ impl Panel{
         self.worker.is_none() && chain::supports_control() &&
             matches!(self.current(),Some(Ok(h)) if h.blackchpok_cabinet_ready(self.lease.is_some()))
     }
+    fn blackchpok_auto_launch_ready(&self,enabled:bool,supported:bool)->bool{
+        enabled&&supported&&self.open&&!self.auto_launch_attempted&&self.lease.is_none()
+            &&self.worker.is_none()&&self.launch_error.is_none()
+            &&matches!(self.current(),Some(Err(Error::Unavailable)))
+    }
     fn start(&mut self,ctx:&egui::Context,job:Job){
         if self.worker.is_some() || (job==Job::Open && !self.blackchpok_can_open()){return;}
+        if job==Job::Launch{self.auto_launch_attempted=true;}
         let(tx,rx)=mpsc::channel();let ctx=ctx.clone();self.worker=Some((job,rx));
         std::thread::spawn(move||{
             let reply=match job{
@@ -299,6 +299,11 @@ impl Panel{
     }
     pub fn draw(&mut self,ctx:&egui::Context,uk:bool,enabled:bool){
         if !self.open{return;}
+        // An explicitly opened cabinet requests the installed service once.
+        // The worker repeats disk/port/install checks. Manual retry remains.
+        if self.blackchpok_auto_launch_ready(enabled,chain::supports_control()){
+            self.start(ctx,Job::Launch);
+        }
         let tr=|en,ua|if uk{ua}else{en};
         let mut opened=true;let(label,color)=self.presentation(uk);
         egui::Window::new(tr("CHPOK · Account cabinet","CHPOK · Кабінет користувача"))
@@ -385,6 +390,30 @@ mod tests{
         tx.send(S::Located).unwrap();
         p.blackchpok_poll_vault(&egui::Context::default());
         assert!(p.vault_result.is_none()&&p.vault_worker.is_none());
+    }
+    #[test]
+    fn blackchpok_automatic_launch_requires_fresh_unavailable_and_no_prior_attempt(){
+        let mut p=Panel::default();
+        p.open=true;
+        assert!(!p.blackchpok_auto_launch_ready(true,true));
+        p.last=Some((Err(Error::Unavailable),Instant::now()));
+        assert!(p.blackchpok_auto_launch_ready(true,true));
+        assert!(!p.blackchpok_auto_launch_ready(false,true));
+        assert!(!p.blackchpok_auto_launch_ready(true,false));
+        p.launch_error=Some(BlackchpokStartError::History);
+        assert!(!p.blackchpok_auto_launch_ready(true,true));
+        p.launch_error=Some(BlackchpokStartError::Wallet);
+        assert!(!p.blackchpok_auto_launch_ready(true,true));
+        p.launch_error=None;p.auto_launch_attempted=true;
+        assert!(!p.blackchpok_auto_launch_ready(true,true));
+        p.auto_launch_attempted=false;
+        p.last=Some((Err(Error::Unavailable),Instant::now()-Duration::from_secs(36)));
+        assert!(!p.blackchpok_auto_launch_ready(true,true));
+        p.last=Some((Err(Error::InvalidResponse),Instant::now()));
+        assert!(!p.blackchpok_auto_launch_ready(true,true));
+        p.last=Some((Err(Error::Unavailable),Instant::now()));
+        p.open=false;
+        assert!(!p.blackchpok_auto_launch_ready(true,true));
     }
     #[test]
     fn blackchpok_owned_service_verification_is_automatic(){
