@@ -43,6 +43,8 @@ Binding companion to repository-root AGENTS.md. Read the relevant section before
 ## Documentation context economy — owner decision 2026-12-23
 - Read AGENTS, compact current status/`--resume`, relevant roadmap section and exact code/tests; expand only linked policy sections, state records and historical evidence needed for the task. Keep one canonical statement for repeated requirements; exact historical duplicates may be replaced by links to the authoritative text. Preserve every unique idea, requirement ID, criterion, source/evidence record, legal notice, and historical version. Never shorten safety gates, immutable reference rules or normative scope to save tokens. Maintain `--details` for the complete dashboard and keep archive links valid. No mandatory full-document prompt dumps; measure actual rendered tokens per task, not a guessed global speedup.
 
+- The security, adaptive-engine and migration entry documents now link to exact retained sections. Read linked full contracts whenever relevant; old evidence is not new acceptance. JSON whitespace is compacted only outside strings (all values and numeric lexemes preserved); consumers parse JSON, not physical line layout. Never use a compressed index as a substitute for reading code, tests or applicable security requirements.
+
 ## Required detailed reading by task
 Read applicable sections of the preserved full rules (line ranges refer to the immutable original), plus the linked canonical documents:
 - Python/Rust mapping and Supervisor: lines 63–141, 178–271, 455–517; [overnight evidence](docs/NATIVE_MIGRATION_OVERNIGHT.md).
