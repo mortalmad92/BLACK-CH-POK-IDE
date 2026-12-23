@@ -1254,6 +1254,34 @@ class LedgerAuditTests(unittest.TestCase):
         build.assert_called_once_with(node, port=39930, relay_only=True)
         engine.start.assert_called_once()
         engine.stop.assert_called_once()
+        node.start_background_sync.assert_not_called()
+        node.stop_background_sync.assert_not_called()
+
+    def test_standalone_encrypted_wallet_sync_is_independent_of_gpu_and_stops(self):
+        from blackchpok_ide import chain_server as server, swarm_p2p
+        chain = Mock(_encrypted_wallet_mode=True, blocks=[self.genesis])
+        chain.validate_ledger_security.return_value = (True, "OK")
+        node, engine = Mock(), Mock()
+        engine.port = 39930
+        stop = threading.Event()
+        stop.set()
+        with patch.object(mesh, "default_chain_dir", return_value=self.path.parent), patch.object(
+                server.chain_process, "claim_chain_directory"), patch.object(
+                server.ledger_audit, "audit_file", return_value={"status": "PASS"}), patch.object(
+                mesh, "BlackChpokChain", return_value=chain), patch.object(
+                mesh, "GlobalNeuroMeshNode", return_value=node), patch.object(
+                swarm_p2p, "SwarmP2PEngine", return_value=engine), patch.object(
+                server.signal, "signal"), contextlib.redirect_stdout(io.StringIO()):
+            engine.start.return_value = False
+            self.assertEqual(server.main(["serve"], parent_stop=stop), 2)
+            node.start_background_sync.assert_not_called()
+            engine.start.return_value = True
+            self.assertEqual(server.main(["serve"], parent_stop=stop), 0)
+            node.start_background_sync.assert_called_once_with()
+            node.stop_background_sync.assert_called_once_with()
+            node.start.assert_not_called()
+            node.reward_local_gpu_work.assert_not_called()
+            self.assertEqual(engine.stop.call_count, 2)
 
 
     def test_historical_review_http_exposes_only_redacted_audit(self):

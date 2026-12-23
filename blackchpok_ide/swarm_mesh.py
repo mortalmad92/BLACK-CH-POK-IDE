@@ -3373,6 +3373,9 @@ class GlobalNeuroMeshNode:
         self.max_gpu_share_pct = max(10, min(70, int(max_gpu_share_pct)))
         self._running = False
         self._paused_for_user = False
+        self._bg_sync_lock = threading.Lock()
+        self._bg_sync_stop = None
+        self._bg_sync_thread = None
 
     def status_dict(self) -> dict[str, Any]:
         v = self.verification
@@ -3393,26 +3396,45 @@ class GlobalNeuroMeshNode:
 
 
     def start_background_sync(self, interval_sec: float = 10.0) -> None:
-        if getattr(self, "_bg_sync_running", False):
-            return
-        self._bg_sync_running = True
+        """One cancellable sync worker, independent of inference eligibility."""
+        if not math.isfinite(interval_sec) or interval_sec <= 0:
+            raise ValueError("Invalid background sync interval.")
+        with self._bg_sync_lock:
+            if self._bg_sync_thread is not None and self._bg_sync_thread.is_alive():
+                # A stopping worker may still be in provider I/O. Do not
+                # revive it or create another concurrent reconciler.
+                return
+            stop = threading.Event()
 
-        def _loop() -> None:
-            cdir = self.chain.wallet_path.parent
-            while getattr(self, "_bg_sync_running", False):
-                try:
-                    if getattr(self.chain, "_encrypted_wallet_mode", False):
-                        self.chain.sync_wallet_storage()
-                    elif getattr(self.chain, "_uses_desktop_vault", False):
-                        smart_sync_existing_gdrive_keys(cdir, allow_wallet_pull=False)
-                except Exception:
-                    pass
-                time.sleep(interval_sec)
+            def _loop() -> None:
+                while not stop.is_set():
+                    try:
+                        if getattr(self.chain, "_encrypted_wallet_mode", False):
+                            self.chain.sync_wallet_storage()
+                        elif getattr(self.chain, "_uses_desktop_vault", False):
+                            smart_sync_existing_gdrive_keys(
+                                self.chain.wallet_path.parent, allow_wallet_pull=False)
+                    except Exception:
+                        # A poll is not cabinet authorization. Existing
+                        # storage and cabinet checks remain authoritative.
+                        pass
+                    if stop.wait(interval_sec):
+                        break
 
-        threading.Thread(target=_loop, daemon=True, name="BlackChpokKeyCloudSync").start()
+            worker = threading.Thread(target=_loop, daemon=True, name="BlackChpokKeyCloudSync")
+            self._bg_sync_stop = stop
+            self._bg_sync_thread = worker
+            worker.start()
 
     def stop_background_sync(self) -> None:
-        self._bg_sync_running = False
+        with self._bg_sync_lock:
+            stop, worker = self._bg_sync_stop, self._bg_sync_thread
+            if stop is not None:
+                stop.set()
+        if worker is not None and worker is not threading.current_thread():
+            # Do not hang shutdown on a disconnected provider. The same
+            # worker remains registered until it actually exits.
+            worker.join(timeout=1.0)
 
 
     def reward_local_gpu_work(self, tokens_computed: int, elapsed_sec: float = 0.0, model_name: str = "") -> ChpokBlock | None:

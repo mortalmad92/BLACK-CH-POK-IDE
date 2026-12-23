@@ -222,6 +222,7 @@ def main(argv=None,*,parent_stop=None,load_account_ui=None) -> int:
             print(json.dumps({"status": "START_BLOCKED", "code": "REVIEW_BIND_FAILED"}), flush=True)
             return 2
     engine = None
+    sync_node = None
     try:
         try:
             chain_process.claim_chain_directory(directory)
@@ -258,6 +259,12 @@ def main(argv=None,*,parent_stop=None,load_account_ui=None) -> int:
             print(json.dumps({"status": "START_BLOCKED",
                               "code": getattr(engine, "start_failure_code", "BIND_FAILED")}), flush=True)
             return 2
+        # Enrolled encrypted wallets keep their existing background sync
+        # even in relay-only mode, without starting GPU work. Do not expand
+        # the legacy plaintext synchronization path to unattended relay use.
+        if getattr(chain, "_encrypted_wallet_mode", False) is True:
+            sync_node = node
+            node.start_background_sync()
         stop = parent_stop if parent_stop is not None else threading.Event()
         with _stop_signals(stop):
             print(json.dumps({"status": "RUNNING", "mode": "LOCAL_RELAY",
@@ -281,8 +288,12 @@ def main(argv=None,*,parent_stop=None,load_account_ui=None) -> int:
         print(json.dumps({"status": "START_BLOCKED", "code": "CHAIN_SESSION_UNAVAILABLE"}), flush=True)
         return 2
     finally:
-        if engine is not None:
-            engine.stop()
+        try:
+            if sync_node is not None:
+                sync_node.stop_background_sync()
+        finally:
+            if engine is not None:
+                engine.stop()
 
 
 if __name__ == "__main__":

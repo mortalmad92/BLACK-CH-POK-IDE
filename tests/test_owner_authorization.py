@@ -20,6 +20,53 @@ class OwnerPublicPinTests(unittest.TestCase):
         self.assertEqual(len(bytes.fromhex(mesh.OWNER_PUBLIC_KEY_HEX)), 32)
 
 
+class WalletBackgroundSyncTests(unittest.TestCase):
+    def test_encrypted_sync_worker_is_single_and_cancellable_without_gpu(self):
+        entered, release, repeated = threading.Event(), threading.Event(), threading.Event()
+        chain = Mock(_encrypted_wallet_mode=True, _uses_desktop_vault=True)
+        def sync():
+            entered.set()
+            if not release.wait(5):
+                raise RuntimeError("fixture timeout")
+            repeated.set()
+        chain.sync_wallet_storage.side_effect = sync
+        with patch.object(mesh, "verify_swarm_eligibility", return_value=SimpleNamespace(
+                eligible=False)), patch.object(mesh, "smart_sync_existing_gdrive_keys") as legacy:
+            node = mesh.GlobalNeuroMeshNode(chain=chain)
+            try:
+                node.start_background_sync(60)
+                self.assertTrue(entered.wait(5))
+                worker = node._bg_sync_thread
+                node.start_background_sync(60)
+                self.assertIs(node._bg_sync_thread, worker)
+                # A blocked provider cannot cause a duplicate worker.
+                node.stop_background_sync()
+                self.assertTrue(node._bg_sync_stop.is_set())
+                node.start_background_sync(60)
+                self.assertIs(node._bg_sync_thread, worker)
+                release.set()
+                worker.join(5)
+                self.assertFalse(worker.is_alive())
+                self.assertTrue(repeated.is_set())
+                chain.sync_wallet_storage.assert_called_once()
+                node.start_background_sync(60)
+                self.assertIsNot(node._bg_sync_thread, worker)
+                node.stop_background_sync()
+                self.assertFalse(node._bg_sync_thread.is_alive())
+                legacy.assert_not_called()
+            finally:
+                release.set()
+                node.stop_background_sync()
+
+    def test_sync_interval_validation(self):
+        with patch.object(mesh, "verify_swarm_eligibility", return_value=SimpleNamespace(eligible=False)):
+            node = mesh.GlobalNeuroMeshNode(chain=Mock())
+            for interval in (0, -1, float("nan"), float("inf")):
+                with self.assertRaises(ValueError):
+                    node.start_background_sync(interval)
+            self.assertIsNone(node._bg_sync_thread)
+
+
 class OwnerAuthorizationTests(unittest.TestCase):
     def setUp(self):
         self.temp = TemporaryDirectory()
