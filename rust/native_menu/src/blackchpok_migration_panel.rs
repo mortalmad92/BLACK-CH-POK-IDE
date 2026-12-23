@@ -887,12 +887,22 @@ impl OwnedStop{
         fs::rename(p,dir.join(p.file_name().ok_or_else(||invalid("Missing marker name"))?))
     }
 }
-struct Job{mode:Mode,started:Instant,state:Arc<Mutex<Snapshot>>,stop:Arc<AtomicBool>,can_stop:bool,worker:thread::JoinHandle<()>,review_source:Option<super::github_progress::BlackchpokReviewSource>,final_review_submitted:bool}
+struct Job{mode:Mode,started:Instant,state:Arc<Mutex<Snapshot>>,stop:Arc<AtomicBool>,can_stop:bool,worker:thread::JoinHandle<()>,review_source:Option<super::github_progress::BlackchpokReviewSource>,final_review_submitted:bool,final_review_pending:bool}
 impl Job{
     fn running(&self)->bool{!self.worker.is_finished()}
     fn blackchpok_review_due(&self,current:&super::github_progress::BlackchpokReviewSource)->bool{
         if self.review_source.as_ref()!=Some(current){return false;}
-        self.running()||(!self.final_review_submitted&&lock(&self.state).process_exited)
+        self.running()||(!self.final_review_submitted&&!self.final_review_pending&&lock(&self.state).process_exited)
+    }
+    // Called before another private submission can replace the status.
+    // A failed, cancelled or disconnected worker leaves the final turn
+    // eligible for the publisher's existing bounded retry interval.
+    fn blackchpok_finish_review(&mut self,in_flight:bool,status:super::github_progress::Status){
+        use super::github_progress::Status;
+        if self.final_review_pending&&!in_flight{
+            self.final_review_pending=false;
+            self.final_review_submitted=matches!(status,Status::Published|Status::NoCandidates);
+        }
     }
 }
 fn launch(plan:Plan,ctx:&egui::Context)->io::Result<Job>{
@@ -956,7 +966,7 @@ fn launch(plan:Plan,ctx:&egui::Context)->io::Result<Job>{
             Ok(false)=>"Process incomplete or stopped; review evidence.".into(),Err(e)=>format!("Process error: {e}")});
         gui.request_repaint();
     })?;
-    Ok(Job{mode,started,state,stop,can_stop,worker,review_source,final_review_submitted:false})
+    Ok(Job{mode,started,state,stop,can_stop,worker,review_source,final_review_submitted:false,final_review_pending:false})
 }
 
 struct ProviderRow{endpoint:String,enabled:Option<bool>,history:Option<blackchpok_point_edit::native_discovery_state::History>,history_error:bool,activity:Option<VecDeque<blackchpok_point_edit::native_discovery_state::Activity>>,activity_error:bool}
@@ -1940,6 +1950,10 @@ impl Panel{
         self.blackchpok_refresh_review_preference(&root);
         self.github_progress.poll(ctx);
         self.blackchpok_private_review.poll(ctx);
+        if let Some(job)=self.local.as_mut(){
+            job.blackchpok_finish_review(self.blackchpok_private_review.blackchpok_in_flight(),
+                self.blackchpok_private_review.status());
+        }
         if self.blackchpok_private_review.ready()&&self.config.approved{
             let root=&self.blackchpok_review_root;
             if let (Some(job),Ok(root),Ok(exe),Ok(private))=(self.local.as_mut(),root.canonicalize(),executable(&self.config.exe),profile(root,&self.config.profile)){
@@ -1951,8 +1965,8 @@ impl Panel{
                     // checks continue to govern all private writes.
                     let final_turn=!job.running();
                     if job.blackchpok_review_due(&source){
-                        self.blackchpok_private_review.blackchpok_submit_review(source,ctx);
-                        if final_turn{job.final_review_submitted=true;}
+                        let started=self.blackchpok_private_review.blackchpok_submit_review(source,ctx);
+                        if final_turn&&started{job.final_review_pending=true;}
                     }
                 }
             }
@@ -2144,7 +2158,7 @@ impl Panel{
             let mut snapshot=Snapshot::default();
             for line in lines{snapshot.line(line.as_bytes(),false,false);}
             snapshot.elapsed=Some(Duration::from_secs(85));
-            Job{mode,started:Instant::now(),state:Arc::new(Mutex::new(snapshot)),stop:Arc::new(AtomicBool::new(false)),can_stop:false,worker:thread::spawn(||{}),review_source:None,final_review_submitted:false}
+            Job{mode,started:Instant::now(),state:Arc::new(Mutex::new(snapshot)),stop:Arc::new(AtomicBool::new(false)),can_stop:false,worker:thread::spawn(||{}),review_source:None,final_review_submitted:false,final_review_pending:false}
         }
         self.open=true;self.config.approved=false;self.config.routes.clear();self.directory_auto=false;
         self.message="VISUAL SMOKE — SYNTHETIC FIXTURE — NO MIGRATION OR NETWORK".into();
@@ -3052,13 +3066,13 @@ mod tests{
         let (done,wait)=mpsc::channel::<()>();
         let local=Job{mode:Mode::EmbeddedContinuous,started:Instant::now(),
             state:Arc::new(Mutex::new(Snapshot::default())),stop:Arc::new(AtomicBool::new(true)),
-            can_stop:true,worker:thread::spawn(||{}),review_source:None,final_review_submitted:false};
+            can_stop:true,worker:thread::spawn(||{}),review_source:None,final_review_submitted:false,final_review_pending:false};
         lock(&local.state).outcome=Some("stopped".into());
         lock(&local.state).own_stop=Some(stop_marker(&path).unwrap());
         panel.local=Some(local);
         panel.discovery=Some(Job{mode:Mode::PublicWatch,started:Instant::now(),
             state:Arc::new(Mutex::new(Snapshot::default())),stop:Arc::new(AtomicBool::new(true)),
-            can_stop:true,worker:thread::spawn(move||{let _=wait.recv();}),review_source:None,final_review_submitted:false});
+            can_stop:true,worker:thread::spawn(move||{let _=wait.recv();}),review_source:None,final_review_submitted:false,final_review_pending:false});
         let ctx=egui::Context::default();panel.poll(&ctx);assert!(path.exists());
         done.send(()).unwrap();
         while panel.running(){thread::yield_now();}
@@ -3134,7 +3148,7 @@ mod tests{
         let (done,wait)=mpsc::channel::<()>();
         p.local=Some(Job{mode:Mode::EmbeddedContinuous,started:Instant::now(),
             state:Arc::new(Mutex::new(Snapshot::default())),stop:Arc::new(AtomicBool::new(false)),
-            can_stop:true,worker:thread::spawn(move||{let _=wait.recv();}),review_source:None,final_review_submitted:false});
+            can_stop:true,worker:thread::spawn(move||{let _=wait.recv();}),review_source:None,final_review_submitted:false,final_review_pending:false});
         let route=|p:&mut Panel|{
             let (tx,rx)=mpsc::channel();p.route_rx=Some(rx);
             p.route_identity=Some((p.config.profile.clone(),p.config.routes.clone()));
@@ -3410,7 +3424,7 @@ mod tests{
         let (done,wait)=mpsc::channel::<()>();
         let mut job=Job{mode:Mode::EmbeddedContinuous,started:Instant::now(),state:Arc::new(Mutex::new(Snapshot::default())),
             stop:Arc::new(AtomicBool::new(false)),can_stop:true,worker:thread::spawn(move||{let _=wait.recv();}),
-            review_source:Some(source.clone()),final_review_submitted:false};
+            review_source:Some(source.clone()),final_review_submitted:false,final_review_pending:false};
         assert!(job.blackchpok_review_due(&source));
         let mut changed=source.clone();changed.revision="c".repeat(40);
         assert!(!job.blackchpok_review_due(&changed));
@@ -3422,7 +3436,19 @@ mod tests{
         lock(&job.state).process_exited=true;
         assert!(job.blackchpok_review_due(&source));
         assert!(!job.blackchpok_review_due(&changed));
-        job.final_review_submitted=true;
+        use super::super::github_progress::Status;
+        for failed in [Status::Failed,Status::Unavailable,Status::Disabled,Status::PrivateDestinationRequired,Status::SnapshotTooLarge]{
+            job.final_review_pending=true;
+            assert!(!job.blackchpok_review_due(&source));
+            job.blackchpok_finish_review(true,Status::Sending);
+            assert!(job.final_review_pending);
+            job.blackchpok_finish_review(false,failed);
+            assert!(!job.final_review_pending);
+            assert!(job.blackchpok_review_due(&source));
+        }
+        job.final_review_pending=true;
+        job.blackchpok_finish_review(false,Status::Published);
+        assert!(job.final_review_submitted&&!job.final_review_pending);
         assert!(!job.blackchpok_review_due(&source));
         job.worker.join().unwrap();
     }
