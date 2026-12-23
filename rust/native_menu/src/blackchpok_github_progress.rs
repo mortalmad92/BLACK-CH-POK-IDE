@@ -127,7 +127,7 @@ pub const BLACKCHPOK_PRIVATE_REVIEW_URL:&str="https://github.com/mortalmad92/BLA
 const BLACKCHPOK_TREE_LIMIT:usize=8*1024*1024;
 const BLACKCHPOK_MANIFEST_LIMIT:usize=512*1024;
 const BLACKCHPOK_DRAFT_LIMIT:usize=4*1024*1024;
-#[derive(Clone)]
+#[derive(Clone,PartialEq,Eq)]
 pub struct BlackchpokReviewSource{pub root:PathBuf,pub exe:PathBuf,pub profile:PathBuf,pub revision:String,pub image:String}
 
 fn blackchpok_oid(s:&str,len:usize)->bool{

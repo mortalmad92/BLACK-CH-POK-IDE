@@ -146,10 +146,18 @@ impl Config{
                 None=>None,
             }
         }else{None};
-        Ok(Plan{exe,root,args,marker,mode,knowledge_curl,local_key,prepared:self.prepared.clone()})
+        // Freeze the approved launch identity, not the mutable settings
+        // displayed after a worker has exited. No credentials in this value.
+        let review_source=if matches!(mode,Mode::Continuous|Mode::EmbeddedContinuous){
+            Some(super::github_progress::BlackchpokReviewSource{
+                root:root.clone(),exe:exe.clone(),profile:profile(&root,&self.profile)?,
+                revision:self.revision.clone(),image:self.runtime_value("BLACKCHPOK_GUARDIAN_IMAGE"),
+            })
+        }else{None};
+        Ok(Plan{exe,root,args,marker,mode,knowledge_curl,local_key,prepared:self.prepared.clone(),review_source})
     }
 }
-struct Plan{prepared:BTreeMap<String,String>,exe:PathBuf,root:PathBuf,args:Vec<OsString>,marker:Option<PathBuf>,mode:Mode,knowledge_curl:Option<PathBuf>,local_key:Option<String>}
+struct Plan{prepared:BTreeMap<String,String>,exe:PathBuf,root:PathBuf,args:Vec<OsString>,marker:Option<PathBuf>,mode:Mode,knowledge_curl:Option<PathBuf>,local_key:Option<String>,review_source:Option<super::github_progress::BlackchpokReviewSource>}
 
 #[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
 enum ModelState{#[default] Unknown,Loading,Generating,Response,Failed,Held,Verified,Draft,Point,Calibrated}
@@ -879,12 +887,19 @@ impl OwnedStop{
         fs::rename(p,dir.join(p.file_name().ok_or_else(||invalid("Missing marker name"))?))
     }
 }
-struct Job{mode:Mode,started:Instant,state:Arc<Mutex<Snapshot>>,stop:Arc<AtomicBool>,can_stop:bool,worker:thread::JoinHandle<()>}
-impl Job{fn running(&self)->bool{!self.worker.is_finished()}}
+struct Job{mode:Mode,started:Instant,state:Arc<Mutex<Snapshot>>,stop:Arc<AtomicBool>,can_stop:bool,worker:thread::JoinHandle<()>,review_source:Option<super::github_progress::BlackchpokReviewSource>,final_review_submitted:bool}
+impl Job{
+    fn running(&self)->bool{!self.worker.is_finished()}
+    fn blackchpok_review_due(&self,current:&super::github_progress::BlackchpokReviewSource)->bool{
+        if self.review_source.as_ref()!=Some(current){return false;}
+        self.running()||(!self.final_review_submitted&&lock(&self.state).process_exited)
+    }
+}
 fn launch(plan:Plan,ctx:&egui::Context)->io::Result<Job>{
     let state=Arc::new(Mutex::new(Snapshot{online_requested:plan.knowledge_curl.is_some(),..Snapshot::default()}));let stop=Arc::new(AtomicBool::new(false));
     let shared=state.clone();let cancel=stop.clone();let gui=ctx.clone();let mode=plan.mode;
     let can_stop=plan.marker.is_some();let started=Instant::now();
+    let review_source=plan.review_source.clone();
     let worker=thread::Builder::new().name("native-migration-ui".into()).spawn(move||{
         let run=||->io::Result<bool>{
             let mut cmd=Command::new(&plan.exe);
@@ -941,7 +956,7 @@ fn launch(plan:Plan,ctx:&egui::Context)->io::Result<Job>{
             Ok(false)=>"Process incomplete or stopped; review evidence.".into(),Err(e)=>format!("Process error: {e}")});
         gui.request_repaint();
     })?;
-    Ok(Job{mode,started,state,stop,can_stop,worker})
+    Ok(Job{mode,started,state,stop,can_stop,worker,review_source,final_review_submitted:false})
 }
 
 struct ProviderRow{endpoint:String,enabled:Option<bool>,history:Option<blackchpok_point_edit::native_discovery_state::History>,history_error:bool,activity:Option<VecDeque<blackchpok_point_edit::native_discovery_state::Activity>>,activity_error:bool}
@@ -1925,11 +1940,21 @@ impl Panel{
         self.blackchpok_refresh_review_preference(&root);
         self.github_progress.poll(ctx);
         self.blackchpok_private_review.poll(ctx);
-        if self.blackchpok_private_review.ready()&&self.config.approved&&self.local.as_ref().is_some_and(|j|j.running()&&matches!(j.mode,Mode::Continuous|Mode::EmbeddedContinuous)){
+        if self.blackchpok_private_review.ready()&&self.config.approved{
             let root=&self.blackchpok_review_root;
-            if let (Ok(root),Ok(exe),Ok(private))=(root.canonicalize(),executable(&self.config.exe),profile(root,&self.config.profile)){
+            if let (Some(job),Ok(root),Ok(exe),Ok(private))=(self.local.as_mut(),root.canonicalize(),executable(&self.config.exe),profile(root,&self.config.profile)){
                 let source=super::github_progress::BlackchpokReviewSource{root,exe,profile:private,revision:self.config.revision.clone(),image:self.config.runtime_value("BLACKCHPOK_GUARDIAN_IMAGE")};
-                self.blackchpok_private_review.blackchpok_submit_review(source,ctx);
+                if job.blackchpok_review_due(&source){
+                    // Capture exit before the decision: a concurrent exit
+                    // cannot label a still-running submission as the final
+                    // one. The normal publisher interval and live consent
+                    // checks continue to govern all private writes.
+                    let final_turn=!job.running();
+                    if job.blackchpok_review_due(&source){
+                        self.blackchpok_private_review.blackchpok_submit_review(source,ctx);
+                        if final_turn{job.final_review_submitted=true;}
+                    }
+                }
             }
         }
         if self.github_progress.ready()&&self.running()&&self.config.approved{
@@ -2119,7 +2144,7 @@ impl Panel{
             let mut snapshot=Snapshot::default();
             for line in lines{snapshot.line(line.as_bytes(),false,false);}
             snapshot.elapsed=Some(Duration::from_secs(85));
-            Job{mode,started:Instant::now(),state:Arc::new(Mutex::new(snapshot)),stop:Arc::new(AtomicBool::new(false)),can_stop:false,worker:thread::spawn(||{})}
+            Job{mode,started:Instant::now(),state:Arc::new(Mutex::new(snapshot)),stop:Arc::new(AtomicBool::new(false)),can_stop:false,worker:thread::spawn(||{}),review_source:None,final_review_submitted:false}
         }
         self.open=true;self.config.approved=false;self.config.routes.clear();self.directory_auto=false;
         self.message="VISUAL SMOKE — SYNTHETIC FIXTURE — NO MIGRATION OR NETWORK".into();
@@ -3027,13 +3052,13 @@ mod tests{
         let (done,wait)=mpsc::channel::<()>();
         let local=Job{mode:Mode::EmbeddedContinuous,started:Instant::now(),
             state:Arc::new(Mutex::new(Snapshot::default())),stop:Arc::new(AtomicBool::new(true)),
-            can_stop:true,worker:thread::spawn(||{})};
+            can_stop:true,worker:thread::spawn(||{}),review_source:None,final_review_submitted:false};
         lock(&local.state).outcome=Some("stopped".into());
         lock(&local.state).own_stop=Some(stop_marker(&path).unwrap());
         panel.local=Some(local);
         panel.discovery=Some(Job{mode:Mode::PublicWatch,started:Instant::now(),
             state:Arc::new(Mutex::new(Snapshot::default())),stop:Arc::new(AtomicBool::new(true)),
-            can_stop:true,worker:thread::spawn(move||{let _=wait.recv();})});
+            can_stop:true,worker:thread::spawn(move||{let _=wait.recv();}),review_source:None,final_review_submitted:false});
         let ctx=egui::Context::default();panel.poll(&ctx);assert!(path.exists());
         done.send(()).unwrap();
         while panel.running(){thread::yield_now();}
@@ -3109,7 +3134,7 @@ mod tests{
         let (done,wait)=mpsc::channel::<()>();
         p.local=Some(Job{mode:Mode::EmbeddedContinuous,started:Instant::now(),
             state:Arc::new(Mutex::new(Snapshot::default())),stop:Arc::new(AtomicBool::new(false)),
-            can_stop:true,worker:thread::spawn(move||{let _=wait.recv();})});
+            can_stop:true,worker:thread::spawn(move||{let _=wait.recv();}),review_source:None,final_review_submitted:false});
         let route=|p:&mut Panel|{
             let (tx,rx)=mpsc::channel();p.route_rx=Some(rx);
             p.route_identity=Some((p.config.profile.clone(),p.config.routes.clone()));
@@ -3376,6 +3401,30 @@ mod tests{
         let mut t=DrawTiming::default();assert_eq!(t.last_us,None);
         t.record(Duration::from_millis(12));t.record(Duration::from_millis(48));
         assert_eq!(t.samples,2);assert_eq!(t.last_us,Some(48_000));assert_eq!(t.max_us,48_000);assert_eq!(t.slow,1);
+    }
+    #[test]
+    fn blackchpok_final_review_is_bound_to_confirmed_exit_and_launch_identity(){
+        use super::super::github_progress::BlackchpokReviewSource;
+        let source=BlackchpokReviewSource{root:PathBuf::from("fixture-root"),exe:PathBuf::from("fixture-exe"),
+            profile:PathBuf::from("fixture-profile"),revision:"a".repeat(40),image:format!("sha256:{}","b".repeat(64))};
+        let (done,wait)=mpsc::channel::<()>();
+        let mut job=Job{mode:Mode::EmbeddedContinuous,started:Instant::now(),state:Arc::new(Mutex::new(Snapshot::default())),
+            stop:Arc::new(AtomicBool::new(false)),can_stop:true,worker:thread::spawn(move||{let _=wait.recv();}),
+            review_source:Some(source.clone()),final_review_submitted:false};
+        assert!(job.blackchpok_review_due(&source));
+        let mut changed=source.clone();changed.revision="c".repeat(40);
+        assert!(!job.blackchpok_review_due(&changed));
+        changed=source.clone();changed.profile=PathBuf::from("other");
+        assert!(!job.blackchpok_review_due(&changed));
+        done.send(()).unwrap();
+        while job.running(){thread::yield_now();}
+        assert!(!job.blackchpok_review_due(&source));
+        lock(&job.state).process_exited=true;
+        assert!(job.blackchpok_review_due(&source));
+        assert!(!job.blackchpok_review_due(&changed));
+        job.final_review_submitted=true;
+        assert!(!job.blackchpok_review_due(&source));
+        job.worker.join().unwrap();
     }
     #[test]
     fn blackchpok_confirmed_exit_holds_only_unfinished_file_activity(){
