@@ -649,38 +649,65 @@ fn blackchpok_with_pinned_history<T>(
     Ok(candidate)
 }
 
+// Exact local selection, retained only in process. Not public metadata.
+#[cfg(windows)]
+#[derive(PartialEq,Eq)]
+struct BlackchpokNativeHistorySelection{
+    startup:BlackchpokPinSnapshot,
+    pin:BlackchpokHistoryPin,
+    receipt:Vec<u8>,
+}
+
+#[cfg(windows)]
+fn blackchpok_read_native_history_selection(local:&Path)->Result<BlackchpokNativeHistorySelection,Error>{
+    // Match the Python checkpoint lock path and fail closed on contention.
+    // Hold only while reading local metadata; never across HTTP or audit.
+    let _lease=crate::blackchpok_durable::blackchpok_open_checkpoint_writer(local)
+        .map_err(|_|Error::ControlUnavailable)?;
+    let startup=blackchpok_load_pin_snapshot(local).map_err(|_|Error::ControlUnavailable)?
+        .ok_or(Error::ControlUnavailable)?;
+    let address=&startup.policy.address;
+    let pin=windows::blackchpok_read_history_metadata(&format!("migration-recovery:{address}"))?
+        .ok_or(Error::ControlUnavailable)?;
+    let receipt=windows::blackchpok_read_history_metadata(&format!("historical-review:{address}"))?
+        .ok_or(Error::ControlUnavailable)?;
+    let after=blackchpok_load_pin_snapshot(local).map_err(|_|Error::ControlUnavailable)?
+        .ok_or(Error::ControlUnavailable)?;
+    if after!=startup{return Err(Error::ControlUnavailable);}
+    Ok(BlackchpokNativeHistorySelection{startup,pin:blackchpok_parse_history_pin(&pin)?,receipt})
+}
+
+#[cfg(windows)]
+fn blackchpok_prepare_selected_history(
+    local:&Path,raw:&[u8],expected_genesis:&str,network:&str,sequence:u64,issued_ms:u64,expires_ms:u64,
+    verify:impl FnMut(&[u8;32],&[u8],&[u8;64])->bool,
+)->Result<(crate::blackchpok_public_feed::BlackchpokUnsignedHistoricalCandidate,BlackchpokNativeHistorySelection),Error>{
+    let selection=blackchpok_read_native_history_selection(local)?;
+    let (height,hash)=blackchpok_parse_ledger_anchor(&selection.startup.anchor).ok_or(Error::InvalidResponse)?;
+    let candidate=blackchpok_with_pinned_history(raw,||{
+        let current=blackchpok_read_native_history_selection(local)?;
+        if current!=selection{return Err(Error::ControlUnavailable);}
+        Ok((current.pin,current.receipt))
+    },|archive,receipt,digest|{
+        crate::blackchpok_public_feed::blackchpok_prepare_anchored_history_candidate(
+            raw,archive,expected_genesis,network,sequence,issued_ms,expires_ms,receipt,digest,(height,&hash),verify)
+            .map_err(|_|Error::InvalidResponse)
+    })?;
+    Ok((candidate,selection))
+}
+
 /// Read only the selected encrypted-startup wallet's independently retained
 /// historical-review and migration-recovery metadata from WinVault.
-/// Recheck startup, pin and receipt around the shared offline verification.
-/// No backup repair, unlock, credential write, publication consent or grant.
-/// The supplied archive must already be available in authorized local memory.
+/// Recheck the exact selection under the existing checkpoint marker before
+/// and after the offline audit. No backup repair, unlock or publication grant.
 #[cfg(windows)]
 pub fn blackchpok_prepare_native_pinned_history_candidate(
     raw:&[u8],expected_genesis:&str,network:&str,sequence:u64,issued_ms:u64,expires_ms:u64,
     verify:impl FnMut(&[u8;32],&[u8],&[u8;64])->bool,
 )->Result<crate::blackchpok_public_feed::BlackchpokUnsignedHistoricalCandidate,Error>{
     let local=blackchpok_chain_directory().ok_or(Error::ControlUnavailable)?;
-    let startup=blackchpok_load_pin_snapshot(&local).map_err(|_|Error::ControlUnavailable)?
-        .ok_or(Error::ControlUnavailable)?;
-    let address=&startup.policy.address;
-    let (anchor_height,anchor_hash)=blackchpok_parse_ledger_anchor(&startup.anchor).ok_or(Error::InvalidResponse)?;
-    blackchpok_with_pinned_history(raw,||{
-        let current=blackchpok_load_pin_snapshot(&local).map_err(|_|Error::ControlUnavailable)?
-            .ok_or(Error::ControlUnavailable)?;
-        if current!=startup{return Err(Error::ControlUnavailable);}
-        let pin=windows::blackchpok_read_history_metadata(&format!("migration-recovery:{address}"))?
-            .ok_or(Error::ControlUnavailable)?;
-        let receipt=windows::blackchpok_read_history_metadata(&format!("historical-review:{address}"))?
-            .ok_or(Error::ControlUnavailable)?;
-        let after=blackchpok_load_pin_snapshot(&local).map_err(|_|Error::ControlUnavailable)?
-            .ok_or(Error::ControlUnavailable)?;
-        if after!=startup{return Err(Error::ControlUnavailable);}
-        Ok((blackchpok_parse_history_pin(&pin)?,receipt))
-    },|archive,receipt,digest|{
-        crate::blackchpok_public_feed::blackchpok_prepare_anchored_history_candidate(
-            raw,archive,expected_genesis,network,sequence,issued_ms,expires_ms,receipt,digest,(anchor_height,&anchor_hash),verify)
-            .map_err(|_|Error::InvalidResponse)
-    })
+    blackchpok_prepare_selected_history(&local,raw,expected_genesis,network,sequence,issued_ms,expires_ms,verify)
+        .map(|(candidate,_)|candidate)
 }
 
 /// Restore only a separately enrolled native Publisher selection.
@@ -827,7 +854,8 @@ pub fn blackchpok_publish_native_history_candidate(
     let public=feed::blackchpok_pinned_publication_key(&pin,network).map_err(|_|Error::InvalidResponse)?;
     let issued=clock().map_err(|_|Error::InvalidResponse)?;
     let expires=issued.checked_add(90_000).ok_or(Error::InvalidResponse)?;
-    let candidate=blackchpok_prepare_native_pinned_history_candidate(raw,expected_genesis,network,sequence,
+    let local=blackchpok_chain_directory().ok_or(Error::ControlUnavailable)?;
+    let (candidate,selection)=blackchpok_prepare_selected_history(&local,raw,expected_genesis,network,sequence,
         issued,expires,&mut verify)?;
     let seed=windows::blackchpok_read_publisher_seed(network)?.ok_or(Error::ControlUnavailable)?;
     let signature=sign(seed.blackchpok_bytes(),&public,candidate.blackchpok_bytes_for_review()).ok_or(Error::InvalidResponse)?;
@@ -838,7 +866,18 @@ pub fn blackchpok_publish_native_history_candidate(
         return Err(Error::ControlUnavailable);
     }
     feed::blackchpok_send_new_pinned_publication(&root,network,expected_bundle,&wire,clock,
-        |body|windows::blackchpok_put_publication_snapshot(body,token).map_err(|_|E::PublicationUnresolved),
+        |body|{
+            // Recheck the same wallet/anchor/receipt immediately before
+            // the one-shot send, after immutable reservation. A change
+            // leaves pending evidence intact. Release the wallet marker
+            // before HTTP: never block wallet operations on the network.
+            let current=blackchpok_read_native_history_selection(&local)
+                .map_err(|_|E::PublicationUnresolved)?;
+            if current!=selection{return Err(E::PublicationUnresolved);}
+            let send_now=clock()?;
+            if send_now<issued||send_now>=expires{return Err(E::PublicationUnresolved);}
+            windows::blackchpok_put_publication_snapshot(body,token).map_err(|_|E::PublicationUnresolved)
+        },
         ||windows::blackchpok_read_publication_pin(network).map_err(|_|E::PublicationStorageUnavailable)?
             .ok_or(E::PublicationStorageUnavailable),
         |prior,next|windows::blackchpok_advance_publication_pin(network,prior,next).map_err(|_|E::PublicationUnresolved),
@@ -1321,6 +1360,11 @@ mod tests{
         let mut reads=0;
         assert_eq!(blackchpok_with_pinned_history(raw,||{
             reads+=1;Ok((make_pin(if reads==1{"a"}else{"b"}),receipt.clone()))
+        },|_,_,_|Ok(7)),Err(Error::ControlUnavailable));
+        let mut reads=0;
+        assert_eq!(blackchpok_with_pinned_history(raw,||{
+            reads+=1;
+            Ok((make_pin("a"),if reads==1{receipt.clone()}else{b"changed receipt".to_vec()}))
         },|_,_,_|Ok(7)),Err(Error::ControlUnavailable));
         assert_eq!(blackchpok_with_pinned_history(b"changed",||Ok((make_pin("a"),receipt.clone())),
             |_,_,_|->Result<(),Error>{panic!("wrong archive reached verifier")}),Err(Error::InvalidResponse));

@@ -267,8 +267,21 @@ pub(crate) fn blackchpok_writer_options(create: bool) -> OpenOptions {
 /// lock, not a sandbox against same-user mutation of parent directories.
 #[cfg(windows)]
 pub(crate) fn blackchpok_open_publication_writer(root:&Path)->io::Result<File>{
+    blackchpok_open_native_writer_marker(root,Path::new(".native_publisher.lock"))
+}
+
+/// The existing Python checkpoint namespace uses this same fixed marker.
+/// An exclusive read/write handle conflicts with another cooperating
+/// reader/writer's open handle, including the legacy Python lock holder.
+/// No network operation may hold this checkpoint lease.
+#[cfg(windows)]
+pub(crate) fn blackchpok_open_checkpoint_writer(root:&Path)->io::Result<File>{
+    blackchpok_open_native_writer_marker(root,Path::new(".native_checkpoint.lock"))
+}
+
+#[cfg(windows)]
+fn blackchpok_open_native_writer_marker(root:&Path,relative:&Path)->io::Result<File>{
     use std::os::windows::fs::OpenOptionsExt;
-    let relative=Path::new(".native_publisher.lock");
     let existing=blackchpok_checked_read_path(root,relative)?;
     let path=match &existing{
         Some(path)=>path.clone(),
@@ -501,6 +514,33 @@ mod staged_publication_tests{
             assert!(blackchpok_read_verified_file(&dir,Path::new("symbolic.enc"),32).is_err());
         }
         assert_eq!(fs::read(dir.join(name)).unwrap(),b"ciphertext fixture");
+    }
+    #[cfg(windows)]
+    #[test]
+    fn blackchpok_checkpoint_lease_excludes_legacy_handles_and_preserves_marker(){
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir=std::env::temp_dir().join(format!("blackchpok-checkpoint-lock-{}-{}",std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&dir).unwrap();
+        struct BlackchpokLockFixture(std::path::PathBuf);
+        impl Drop for BlackchpokLockFixture{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+        let _fixture=BlackchpokLockFixture(dir.clone());
+        let marker=dir.join(".native_checkpoint.lock");
+        fs::write(&marker,b"fixture marker").unwrap();
+        let legacy=OpenOptions::new().read(true).write(true).share_mode(3).open(&marker).unwrap();
+        assert!(blackchpok_open_checkpoint_writer(&dir).is_err());
+        drop(legacy);
+        let lease=blackchpok_open_checkpoint_writer(&dir).unwrap();
+        assert!(OpenOptions::new().read(true).write(true).share_mode(3).open(&marker).is_err());
+        assert!(blackchpok_open_checkpoint_writer(&dir).is_err());
+        // Publisher and wallet checkpoint namespaces remain separate.
+        let publisher=blackchpok_open_publication_writer(&dir).unwrap();
+        drop(publisher);
+        drop(lease);
+        assert_eq!(fs::read(&marker).unwrap(),b"fixture marker");
+        let reopened=blackchpok_open_checkpoint_writer(&dir).unwrap();
+        drop(reopened);
+        assert!(marker.is_file());
     }
     #[test]
     fn no_replace_preserves_existing_and_platform_source_semantics(){
