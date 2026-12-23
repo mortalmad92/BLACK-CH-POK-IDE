@@ -1,0 +1,18 @@
+[package]
+name = "blackchpok-vault-kdf-candidate"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+publish = false
+license-file = "../../LICENSE"
+
+# Independent security-exception candidate, not a runtime dependency.
+[workspace]
+resolver = "2"
+
+[lib]
+path = "src/blackchpok_vault_kdf.rs"
+
+[dependencies]
+argon2 = { version = "=0.5.3", default-features = false, features = ["zeroize"] }
+zeroize = { version = "=1.8.1", default-features = false }

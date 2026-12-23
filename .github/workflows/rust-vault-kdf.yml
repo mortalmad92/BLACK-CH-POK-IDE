@@ -1,0 +1,31 @@
+name: Rust vault KDF isolation candidate
+on:
+  push:
+    branches: [STABLE]
+    paths:
+      - 'rust/blackchpok_vault_kdf/**'
+      - '.github/workflows/rust-vault-kdf.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  vectors:
+    name: Argon2id Python-vector parity (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust
+        run: rustup toolchain install 1.85.1 --profile minimal
+      - name: Fetch exact candidate dependencies
+        run: cargo +1.85.1 fetch --locked --manifest-path rust/blackchpok_vault_kdf/Cargo.toml
+      - name: Validate metadata and licenses
+        run: cargo +1.85.1 metadata --locked --offline --format-version 1 --manifest-path rust/blackchpok_vault_kdf/Cargo.toml
+      - name: Run synthetic vectors offline
+        run: cargo +1.85.1 test --locked --offline --release --manifest-path rust/blackchpok_vault_kdf/Cargo.toml

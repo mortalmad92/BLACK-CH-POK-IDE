@@ -71,3 +71,7 @@ The full Chain and Light Node source packagers were inspected. Neither included 
 ## 2026-12-22 — naming during first-party Rust transition
 
 Owner clarification: no branding-only Python code changes. Apply original screened names from NAME_REGISTER.md in native Rust as each migration slice is implemented or reconciled; preserve the Python reference and existing accepted functionality. Keep stable external identifiers and backward compatibility; record old-to-new symbol mapping and actual acceptance evidence. Follow AGENTS.md for all AI and human contributors. No new name clearance, implementation or readiness credit is claimed by this policy update.
+
+## 2026-12-23 — isolated Argon2id migration candidate
+
+The single [native KDF candidate](../rust/blackchpok_vault_kdf/README.md) uses a separate exact-version/checksum lock graph and bounded, zeroized caller-owned working memory. Proposed security exception only; no production linkage or upstream code copied. Root, menu and bridge graphs unchanged. Exact Cargo validation, current RustSec/OSV audit, complete licenses/notices, parity and independent physical acceptance remain mandatory before admission.
