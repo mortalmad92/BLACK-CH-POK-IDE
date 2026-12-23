@@ -12,27 +12,16 @@ later explicit owner decisions supersede conflicting older provisions. Do not tr
 - Priority: complete actual autonomous native migration; preserve the running owner's process and immutable results.
 - Communicate with the owner in Ukrainian; code identifiers/comments in English, product UI and user-facing errors in UA/EN.
 
-## Continuous autonomous software developer — owner decision 2026-12-23
-- The primary development experience is a continuously working autonomous agent, not chat turns (generate, stop, answer, wait). One user goal starts end-to-end software development from 0% to 100% evidence-based completion; no routine requests for the next prompt.
-- Accept user corrections during active generation. Durably acknowledge and incorporate them into the current plan, re-evaluate affected dependencies and apply targeted revision-bound edits without stopping independent productive work or discarding verified progress. New owner intent supersedes affected older work, not unrelated tasks.
-- Show actual agent activity in the existing IDE: real file/tab navigation, incremental character-level code from live generation and exact corrective edits, with draft/verified/applied states. No fabricated typing, fake progress or blocking narration.
-- Develop the shared programmatic AI augmentation layer for less capable local models on top of the proven Supervisor mechanisms; one shared native Rust implementation per contract, not a second general engine or a requirement to launch migration. See [roadmap](docs/MASTER_ROADMAP.md#continuous-autonomous-software-development--owner-decision-2026-12-23), [architecture](docs/NATIVE_MODULAR_ARCHITECTURE.md#continuous-development-and-live-corrections--owner-contract-2026-12-23) and [Adaptive AI Engine](docs/ADAPTIVE_AI_ENGINE.md#programmatic-agent-augmentation--owner-decision-2026-12-23).
-- "Never stop" means no conversational or artificial idle barrier while authorized actionable work remains. Preserve explicit Stop/Cancel, required consent, hard safety/resource limits and truthful blocked/completed states. Do not keep generating useless work after verified completion, bypass Guardian, or claim 100% from generated code. Continue the current Supervisor-first acceptance sequence; this decision binds all future applicable implementation slices, not immediate deployment.
+## Task-specific owner directives
+- Continuous autonomous development, hot corrections, real live IDE activity and shared programmatic AI augmentation: follow the binding [task guide](docs/BLACKCHPOK_AGENT_TASK_GUIDE.md) and architecture. No artificial conversational idle barrier; preserve Stop, safety limits and evidence-based completion.
+- Public website/explorer and resilient recovery/independent payment approval: follow the same [task guide](docs/BLACKCHPOK_AGENT_TASK_GUIDE.md) and its canonical policy links when applicable.
 
-## Public website and explorer — mandatory owner decision 2026-12-23
-- Read and follow [PUBLIC_WEBSITE_MAINTENANCE.md](docs/PUBLIC_WEBSITE_MAINTENANCE.md) for every applicable product, network, documentation or security change. Maintain both languages, verify actual public data, review at least weekly during active development, urgently address confirmed security issues, version a single tested ZIP and retain source/evidence in STABLE. Never expose secrets or bypass deployment/acceptance gates.
-
-## Resilient recovery and independent payment approval — mandatory owner decision 2026-12-23
-- Follow [RESILIENT_RECOVERY_POLICY.md](docs/RESILIENT_RECOVERY_POLICY.md). All platforms and integrated/standalone components must support automated encrypted multi-provider backup and authenticated recovery, preserving existing history and account identity. QR/TOTP and PIN for account access; validator-enforced independent transaction-bound mobile/hardware approval for outgoing funds. No plaintext recovery secrets in cloud, no automatic genesis, no bypass or production activation before acceptance.
-
-## Python first — mandatory before any Rust implementation or repair
-- Read the entire relevant pinned Python implementation, callers, tests, contracts, error/recovery paths and UI.
-- Compare with existing Rust first; map Python symbols to Rust as equivalent, partial, missing or conflicting.
-- Implement only demonstrated gaps; new features require an explicit roadmap contract and documented absence of a Python counterpart.
-- Preserve all Python reference code until accepted replacement. Preserve actual functional and visual parity, existing improvements, safeguards and tests.
-- Record exact source paths/blob IDs, affected Rust paths, gaps and verification in the reference evidence ledger; see [checker](tools/blackchpok_check_agent_rules.py).
-- No fabricated reference, placeholder behavior, invented API, duplicate subsystem, deletion of working features or weakening tests to pass.
-- Reuse canonical shared modules, existing tools, typed ports/commands/state machines and applicable consumers in the same slice.
+## Python first — mandatory before every Rust functional change (PYTHON-FIRST-PREFLIGHT-V2)
+- Before starting EVERY slice, actually open and read the relevant pinned Python implementation, callers, tests, state, error/recovery paths and UI. Repeat for follow-ups; file names, summaries or copied hashes are not a substitute.
+- Inspect current Rust and map exact Python/Rust symbols and behavior as equivalent, partial, missing or conflicting. Reuse and extend canonical shared Rust; implement only demonstrated gaps. For new authorized features inspect the nearest Python code/tests and document absence and roadmap authority.
+- If reference access is blocked, do not start unverified functional implementation; continue read-only investigation and report the blocker. No privacy exceptions for cloud workers.
+- Preserve Python reference, accepted Rust, safeguards, tests and functional/visual parity. No fabricated references, duplicate subsystems, placeholders, invented APIs, deletion of working features or weakened tests.
+- Before coding, follow the binding [task preflight](docs/BLACKCHPOK_AGENT_TASK_GUIDE.md). Append exact source/blob evidence, actual inspected symbols, test basis and parity mapping (`reference_review`) to the existing [ledger](docs/BLACKCHPOK_REFERENCE_EVIDENCE.jsonl). See [checker](tools/blackchpok_check_agent_rules.py); CI validates evidence shape and identity, not actual reading or parity.
 
 ## Names, architecture and safety
 - New first-party Rust filenames, modules and own symbols use blackchpok_; keep required trait/ABI/framework names and reviewed legacy aliases compatible.
@@ -58,12 +47,4 @@ later explicit owner decisions supersede conflicting older provisions. Do not tr
 - Follow rolling component acceptance before any permitted MAIN publication; full release needs all applicable gates and owner authorization.
 
 ## Required detailed reading by task
-Read applicable sections of the preserved full rules (line ranges refer to the immutable original), plus the linked canonical documents:
-- Python/Rust mapping and Supervisor: lines 63–141, 178–271, 455–517; [overnight evidence](docs/NATIVE_MIGRATION_OVERNIGHT.md).
-- Naming and rights: lines 3–26, 434–454, 476–480; [name register](docs/NAME_REGISTER.md), [IP transition](docs/IP_DEPENDENCY_TRANSITION.md), [LICENSE](LICENSE).
-- Architecture, model/runtime, modular lifecycle: lines 84–95, 193–262, 279–312, 416–433, 455–495; [architecture](docs/NATIVE_MODULAR_ARCHITECTURE.md).
-- Verification, continuity, metrics and publication: lines 37–62, 96–145, 166–177, 263–337; [roadmap](docs/MASTER_ROADMAP.md).
-- UI, accessibility, cross-platform and confidentiality: lines 27–36, 146–151, 338–385, 481–505; [security](docs/SECURITY_ARCHITECTURE.md).
-- Community/support, deferred ecosystem and specialized capabilities: lines 152–165, 386–426; [roadmap](docs/MASTER_ROADMAP.md).
-- Discovery, credentials, paid opt-in and Python-first obligations: lines 506–517 plus actual Python web_ai.py and relevant Rust adapters.
-- If scope is uncertain, read the full preserved rules. The coordinator carries applicable constraints into bounded worker prompts, not the entire archive by default.
+- Use the [task-specific guide](docs/BLACKCHPOK_AGENT_TASK_GUIDE.md) to select the applicable immutable original-rule ranges and canonical documents. If scope is uncertain, read the full preserved rules. Carry applicable constraints into bounded worker prompts, not the entire archive by default.

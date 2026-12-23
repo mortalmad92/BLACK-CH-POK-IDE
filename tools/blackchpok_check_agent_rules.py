@@ -8,9 +8,12 @@ Required keys:
   paths: changed .rs paths (including removed/renamed paths)
   python: {repository-relative .py path: exact Git blob SHA}
   rust: {existing .rs path: exact pre-change Git blob SHA}
-  new_feature_reason: nonempty only if no Python counterpart, with roadmap ID/reason
+  new_feature_reason: nonempty only for authorized new development, with roadmap ID/reason
   gap: observable missing behavior and existing symbol/caller comparison
   checks: nonempty list of concrete test/role checks with honest result/status
+  reference_review (required for V2 bases): per-reference Python/Rust observations,
+      inspected tests and concrete parity mapping; see the binding task guide.
+      Historical pre-V2 records retain their original schema.
 
 The ledger records provenance, not acceptance or completion percentages.
 CI verifies Git identities and coverage; independent review and executable
@@ -26,6 +29,8 @@ import sys
 ARCHIVE = "docs/BLACKCHPOK_AGENT_RULES.md"
 ARCHIVE_BLOB = "25ff70631f8082a9e51e400dd5d15f06cb93292e"
 LEDGER = "docs/BLACKCHPOK_REFERENCE_EVIDENCE.jsonl"
+TASK_GUIDE = "docs/BLACKCHPOK_AGENT_TASK_GUIDE.md"
+PREFLIGHT_V2 = "PYTHON-FIRST-PREFLIGHT-V2"
 OID = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?\Z")
 
 
@@ -81,6 +86,8 @@ def check_policy(head):
     require(blob(head, LEDGER) is not None, "Reference ledger missing")
     require(ARCHIVE in text and "Python first" in text and "blackchpok_" in text,
             "Mandatory root policy pointers missing")
+    require(PREFLIGHT_V2 in text and TASK_GUIDE in text and blob(head, TASK_GUIDE) is not None,
+            "Mandatory Python-first V2 preflight and task guide missing")
     for path in re.findall(r"\]\(([^)\s#]+)(?:#[^)]*)?\)", text):
         if "://" not in path:
             require(blob(head, path) is not None, "Missing policy link: " + path)
@@ -89,7 +96,8 @@ def check_policy(head):
 def check_record(record, head):
     require(isinstance(record, dict), "Evidence must be an object")
     required = {"base", "paths", "python", "rust", "new_feature_reason", "gap", "checks"}
-    require(set(record) == required, "Unexpected or missing evidence fields")
+    require(set(record) in (required, required | {"reference_review"}),
+            "Unexpected or missing evidence fields")
     base = record["base"]
     require(isinstance(base, str) and OID.fullmatch(base), "Full evidence base SHA required")
     require(git("rev-parse", "--verify", base + "^{commit}").decode().strip() == base,
@@ -114,8 +122,25 @@ def check_record(record, head):
             require(blob(base, path) == oid, "Reference blob mismatch: " + path)
     reason = record["new_feature_reason"]
     require(isinstance(reason, str), "Invalid new feature reason")
-    require(bool(record["python"]) != bool(reason.strip()),
-            "Provide Python references OR an explicit new-feature justification")
+    # Existing records are immutable and retain their historical schema.
+    # V2 is keyed to the recorded pre-change base, not the date of CI.
+    # It cannot prove that the claimed base or reading is truthful.
+    v2 = PREFLIGHT_V2.encode("utf-8") in read(base, "AGENTS.md")
+    review = record.get("reference_review")
+    if v2 or "reference_review" in record:
+        require(bool(record["python"]), "V2 requires inspected Python references even for new features")
+        require(isinstance(review, dict) and set(review) == {"python", "rust", "tests", "mapping"},
+                "V2 requires structured Python/Rust reference_review")
+        for key in ("python", "rust"):
+            observations = review[key]
+            require(isinstance(observations, dict) and set(observations) == set(record[key])
+                    and all(nonempty(value) for value in observations.values()),
+                    "Reference review must describe each exact " + key + " source")
+        require(nonempty(review["tests"]) and nonempty(review["mapping"]),
+                "Inspected test basis and parity mapping required")
+    else:
+        require(bool(record["python"]) != bool(reason.strip()),
+                "Provide Python references OR an explicit new-feature justification")
     for path in paths:
         if blob(base, path) is not None:
             require(path in record["rust"], "Existing Rust preimage not recorded: " + path)
@@ -150,7 +175,7 @@ def main():
             check_changes(args.base, head)
         else:
             print("Policy structure only; no changeset base supplied.")
-        print("Compact root and immutable full rules verified.")
+        print("Compact root, V2 task guide and immutable full rules verified.")
     except (ValueError, OSError, subprocess.CalledProcessError) as exc:
         print("Agent rules gate:", exc, file=sys.stderr)
         return 1
