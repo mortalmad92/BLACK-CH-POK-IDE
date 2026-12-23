@@ -17,6 +17,49 @@ pub struct Report { pub total:usize,pub visited:usize,pub drafted:usize,pub meta
 impl Report{
     pub fn complete(&self)->bool{!self.stopped&&self.visited==self.total&&self.metadata_ready==self.total}
 }
+/// Local per-focus observations, not counts of model API requests or
+/// accepted modules. Keep the stages separate: a repair may be planned,
+/// generated, independently compiled, or held before any of those steps.
+#[derive(Default,Debug,PartialEq,Eq)]
+pub struct BlackchpokRepairTurn{
+    model_trial:bool, machine_trial:bool, saved:bool, repair_compile:bool,
+    duplicate:bool, context_full:bool, invalid_response:bool, truncated:bool,
+    dependency_review:bool, interface_review:bool, interface_failed:bool,
+    evidence_held:bool, compiler_incomplete:bool, held:bool,
+}
+impl BlackchpokRepairTurn{
+    pub fn blackchpok_observe(&mut self,phase:Phase){
+        match phase{
+            Phase::Repairing=>self.model_trial=true,
+            Phase::MachineRepairDrafted=>self.machine_trial=true,
+            Phase::RepairDrafted=>self.saved=true,
+            Phase::Compiling if self.saved=>self.repair_compile=true,
+            Phase::DuplicateRepair=>self.duplicate=true,
+            Phase::ModelContextFull=>self.context_full=true,
+            Phase::ModelInvalidResponse=>self.invalid_response=true,
+            Phase::ModelTruncated=>self.truncated=true,
+            Phase::DependencyReview=>self.dependency_review=true,
+            Phase::InterfaceReview=>self.interface_review=true,
+            Phase::InterfaceFailed=>self.interface_failed=true,
+            Phase::EvidenceHeld=>self.evidence_held=true,
+            Phase::CompilerIncomplete=>self.compiler_incomplete=true,
+            Phase::Held=>self.held=true,
+            _=>(),
+        }
+    }
+    /// Fixed fields only. No source, model output, paths, credentials,
+    /// or new network transfer. A saved repair can be a recovered draft;
+    /// a model_trial flag never implies an inference actually started.
+    pub fn blackchpok_summary(&self,attempt:u64,report:&Report)->String{
+        let bit=|v:bool|u8::from(v);
+        format!("MIGRATION_REPAIR_TURN\tattempt={attempt}\tmodel_trial={}\tmachine_trial={}\tsaved={}\trepair_compile={}\tduplicate={}\tcontext_full={}\tinvalid_response={}\ttruncated={}\tdependency_review={}\tinterface_review={}\tinterface_failed={}\tevidence_held={}\tcompiler_incomplete={}\theld_event={}\tmetadata_ready={}\trepaired={}\tfailed={}\theld={}\tstopped={}\taccepted=0",
+            bit(self.model_trial),bit(self.machine_trial),bit(self.saved),bit(self.repair_compile),
+            bit(self.duplicate),bit(self.context_full),bit(self.invalid_response),bit(self.truncated),
+            bit(self.dependency_review),bit(self.interface_review),bit(self.interface_failed),
+            bit(self.evidence_held),bit(self.compiler_incomplete),bit(self.held),
+            report.metadata_ready,report.repaired,report.failed,report.held,bit(report.stopped))
+    }
+}
 #[derive(Debug)]
 pub enum Error{Storage(io::Error),Model(ModelError),Compiler(CompilerError),InvalidConfig}
 impl From<io::Error> for Error{fn from(e:io::Error)->Self{Self::Storage(e)}}
@@ -1033,6 +1076,40 @@ mod tests{
     fn sources()->Vec<Source>{vec![Source{path:"a.py".into(),blob:"a".repeat(40)}]}
     fn checker()->Checker{Checker{image:format!("sha256:{}","a".repeat(64)),calls:0}}
     fn read(_: &Source)->io::Result<String>{Ok("def f(): return 1".into())}
+    #[test]
+    fn blackchpok_repair_turn_distinguishes_preparation_saved_and_compiled(){
+        let report=Report{held:1,..Default::default()};
+        let mut turn=BlackchpokRepairTurn::default();
+        for phase in [Phase::Compiling,Phase::Repairing,Phase::ModelContextFull,Phase::Held]{
+            turn.blackchpok_observe(phase);
+        }
+        let line=turn.blackchpok_summary(1,&report);
+        assert!(line.contains("\tmodel_trial=1\tmachine_trial=0\tsaved=0\trepair_compile=0"));
+        assert!(line.contains("\tcontext_full=1"));
+        assert!(line.ends_with("\theld=1\tstopped=0\taccepted=0"));
+        let mut recovered=BlackchpokRepairTurn::default();
+        for phase in [Phase::RepairDrafted,Phase::Compiling,Phase::CompilerIncomplete]{
+            recovered.blackchpok_observe(phase);
+        }
+        let line=recovered.blackchpok_summary(2,&report);
+        assert!(line.contains("\tmodel_trial=0\tmachine_trial=0\tsaved=1\trepair_compile=1"));
+        assert!(line.contains("\tcompiler_incomplete=1"));
+        assert!(line.contains("\trepaired=0"));
+        // Exercise the real coordinator event path with deterministic
+        // model/compiler adapters. This is not physical model acceptance.
+        let p=Temp::new();let src=sources();
+        let store=Store::open(&p.0,&"c".repeat(40),&src).unwrap();
+        let schedule=SourceSchedule::inventory(&src);
+        let model=Fixture{calls:Cell::new(0),fail:false};
+        let mut compiler=checker();let mut actual=BlackchpokRepairTurn::default();
+        let report=blackchpok_run_focused(&store,&schedule,0,&model,&mut compiler,1,read,||false,
+            |e|actual.blackchpok_observe(e.phase)).unwrap();
+        let line=actual.blackchpok_summary(1,&report);
+        assert!(line.contains("\tmodel_trial=1\tmachine_trial=0\tsaved=1\trepair_compile=1"));
+        assert!(line.contains("\tmetadata_ready=1\trepaired=1\tfailed=0"));
+        assert_eq!((model.calls.get(),compiler.calls),(2,2));
+        assert!(line.ends_with("\taccepted=0"));
+    }
     #[test]
     fn stop_marker_and_backoff_are_bounded_and_fail_closed(){
         let p=Temp::new();let marker=p.0.join("STOP-MIGRATION");let fence=p.0.join("native-compiler.inflight");

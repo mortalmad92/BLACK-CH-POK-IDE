@@ -1400,8 +1400,10 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
                 println!("MIGRATION_FILE_FOCUS\t{}\t{turn}/5\tattempt={next}\taccepted=0",path);
                 let retry=std::cell::Cell::new(false);
                 let park=std::cell::Cell::new(false);
+                let mut repair_turn=pipeline::BlackchpokRepairTurn::default();
                 let focused=match pipeline::blackchpok_run_focused(&store,&schedule,slot,&local,&mut compiler,next,&read,&stop,|e|{
                     use pipeline::Phase;
+                    repair_turn.blackchpok_observe(e.phase);
                     if matches!(e.phase,Phase::ModelInvalidResponse|Phase::ModelContextFull|Phase::ModelTruncated|Phase::DuplicateRepair){retry.set(true);}
                     if matches!(e.phase,Phase::DependencyReview|Phase::EvidenceHeld|Phase::CompilerIncomplete){park.set(true);}
                     emit(e);
@@ -1410,6 +1412,7 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
                     Err(e) if pipeline::cancelled(&e)&&operator_stop()=>return Ok(stopped_report()),
                     Err(e)=>return Err(format!("Focused pipeline stopped: {e:?}; evidence retained")),
                 };
+                println!("{}",repair_turn.blackchpok_summary(next,&focused));
                 if focused.stopped||stop(){report.stopped=true;break Ok(report);}
                 if focused.metadata_ready>0{
                     let contract=screen_local_candidates(&store,&mut compiler,&stop,Some((&local,next)),&read,Some(slot))?;
