@@ -177,13 +177,9 @@ pub fn blackchpok_authenticate_revision_candidate(
     pin:&blackchpok_point_edit::blackchpok_chain_client::BlackchpokRevisionPin,
     manifest:&[u8],cipher:&[u8],passphrase:&str,
 )->Result<(),blackchpok_point_edit::blackchpok_chain_client::Error>{
-    use blackchpok_point_edit::blackchpok_chain_client::{blackchpok_authenticate_revision_envelopes,Error};
-    blackchpok_authenticate_revision_envelopes(pin,manifest,cipher,|salt,output|{
-        let key=blackchpok_derive_vault_key(passphrase.as_bytes(),salt)
-            .map_err(|_|Error::ControlUnavailable)?;
-        output.copy_from_slice(key.blackchpok_bytes());
-        Ok(())
-    })
+    use blackchpok_point_edit::blackchpok_chain_client::blackchpok_authenticate_revision_envelopes;
+    blackchpok_authenticate_revision_envelopes(pin,manifest,cipher,|salt,output|
+        blackchpok_derive_into(passphrase.as_bytes(),salt,output))
 }
 
 /// Current revision composition, isolated from the product login.
@@ -192,18 +188,47 @@ pub fn blackchpok_authenticate_current_revision_candidate(
     role:blackchpok_point_edit::blackchpok_chain_client::BlackchpokRevisionRole,
     passphrase:&str,
 )->Result<(),blackchpok_point_edit::blackchpok_chain_client::Error>{
-    use blackchpok_point_edit::blackchpok_chain_client::{blackchpok_authenticate_current_revision_envelopes,Error};
-    blackchpok_authenticate_current_revision_envelopes(role,|salt,output|{
-        let key=blackchpok_derive_vault_key(passphrase.as_bytes(),salt)
-            .map_err(|_|Error::ControlUnavailable)?;
-        output.copy_from_slice(key.blackchpok_bytes());
-        Ok(())
-    })
+    use blackchpok_point_edit::blackchpok_chain_client::blackchpok_authenticate_current_revision_envelopes;
+    blackchpok_authenticate_current_revision_envelopes(role,|salt,output|
+        blackchpok_derive_into(passphrase.as_bytes(),salt,output))
+}
+
+#[cfg(windows)]
+fn blackchpok_derive_into(phrase:&[u8],salt:&[u8;16],output:&mut [u8;32])
+    ->Result<(),blackchpok_point_edit::blackchpok_chain_client::Error>{
+    use blackchpok_point_edit::blackchpok_chain_client::Error;
+    let key=blackchpok_derive_vault_key(phrase,salt).map_err(|_|Error::ControlUnavailable)?;
+    output.copy_from_slice(key.blackchpok_bytes());
+    Ok(())
+}
+
+/// Authenticate the independently pinned OWNER/MEMBER envelopes using a
+/// local numbered TXT, never a UI string or a Python bridge. This remains
+/// an isolated provider candidate: no wallet identity or login grant.
+#[cfg(windows)]
+pub fn blackchpok_authenticate_current_revision_txt_candidate(
+    path:&std::path::Path,
+    role:blackchpok_point_edit::blackchpok_chain_client::BlackchpokRevisionRole,
+)->Result<(),blackchpok_point_edit::blackchpok_chain_client::Error>{
+    use blackchpok_point_edit::blackchpok_chain_client::blackchpok_recovery_phrase::blackchpok_authenticate_current_revision_from_txt;
+    blackchpok_authenticate_current_revision_from_txt(path,role,blackchpok_derive_into)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn blackchpok_txt_candidate_refuses_nonlocal_path_before_native_pin_access(){
+        use blackchpok_point_edit::blackchpok_chain_client::{BlackchpokRevisionRole as R,Error};
+        for path in ["relative.txt",r"\\server\share\recovery.txt",r"\\.\C:\Vault\recovery.txt"]{
+            for role in [R::Member,R::Owner]{
+                assert_eq!(blackchpok_authenticate_current_revision_txt_candidate(std::path::Path::new(path),role),
+                    Err(Error::ControlUnavailable));
+            }
+        }
+    }
 
     #[cfg(windows)]
     fn blackchpok_check_composed_revision_fixtures(){

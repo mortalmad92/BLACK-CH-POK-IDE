@@ -245,11 +245,52 @@ fn blackchpok_parse_recovery(raw:&[u8],role:BlackchpokRecoveryRole)
     if expected!=entropy.0[32]{return Err(E::Checksum);}
     Ok(phrase)
 }
+fn blackchpok_load_recovery_phrase(path:&Path,role:BlackchpokRecoveryRole)
+    ->Result<BlackchpokRecoveryPhrase,BlackchpokRecoveryError>{
+    let raw=blackchpok_read_selected_recovery(path).map_err(|_|BlackchpokRecoveryError::FileUnavailable)?;
+    blackchpok_parse_recovery(raw.blackchpok_bytes(),role)
+}
 /// No decryption, secret output, storage, session grant or payment authority.
 pub fn blackchpok_validate_recovery_file(path:&Path,role:BlackchpokRecoveryRole)
     ->Result<(),BlackchpokRecoveryError>{
-    let raw=blackchpok_read_selected_recovery(path).map_err(|_|BlackchpokRecoveryError::FileUnavailable)?;
-    blackchpok_parse_recovery(raw.blackchpok_bytes(),role).map(|_|())
+    blackchpok_load_recovery_phrase(path,role).map(|_|())
+}
+
+// Resolve the required TXT role from the selected revision, not from a
+// user-editable label. Never allow HISTORY/NEW_MEMBER credentials in
+// the existing MEMBER/OWNER path. The phrase remains in a scoped guard.
+#[cfg(any(windows,test))]
+fn blackchpok_with_revision_phrase(
+    path:&Path,role:super::BlackchpokRevisionRole,
+    consume:impl FnOnce(&[u8])->Result<(),super::Error>,
+)->Result<(),super::Error>{
+    use super::{BlackchpokRevisionRole as R,Error};
+    let required=match role{
+        R::Member=>BlackchpokRecoveryRole::Member,
+        R::Owner=>BlackchpokRecoveryRole::Owner,
+    };
+    let phrase=blackchpok_load_recovery_phrase(path,required).map_err(|error|match error{
+        BlackchpokRecoveryError::FileUnavailable=>Error::ControlUnavailable,
+        _=>Error::InvalidResponse,
+    })?;
+    consume(&phrase.0)
+}
+
+/// Candidate-only Windows composition. Re-read and validate the explicitly
+/// selected local TXT at use time; never trust a previous UI preflight.
+/// Only the trusted native KDF provider receives a scoped borrow of the
+/// exact phrase. Nothing returns the words, plaintext keys or a login.
+/// The provider must not retain, log, transmit or normalize the bytes.
+#[cfg(windows)]
+pub fn blackchpok_authenticate_current_revision_from_txt(
+    path:&Path,role:super::BlackchpokRevisionRole,
+    mut derive:impl FnMut(&[u8],&[u8;16],&mut [u8;32])->Result<(),super::Error>,
+)->Result<(),super::Error>{
+    blackchpok_with_revision_phrase(path,role,|phrase|{
+        super::blackchpok_authenticate_current_revision_envelopes(role,|salt,output|{
+            derive(phrase,salt,output)
+        })
+    })
 }
 
 #[cfg(test)]
@@ -293,6 +334,47 @@ mod tests{
         }
         assert!(matches!(blackchpok_parse_recovery(valid.replace("24. art","24. abandon").as_bytes(),History),
             Err(BlackchpokRecoveryError::Checksum)));
+    }
+    #[cfg(any(windows,target_os="macos",all(target_os="linux",any(target_arch="x86",target_arch="x86_64"))))]
+    #[test]
+    fn blackchpok_revision_txt_consumes_only_exact_role_and_fresh_valid_bytes(){
+        use super::super::{BlackchpokRevisionRole as R,Error};
+        use std::fs;
+        let root=std::env::temp_dir().join(format!("blackchpok-revision-phrase-{}-{}",std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&root).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+        let _cleanup=Cleanup(root.clone());
+        let path=root.join("recovery.txt");
+        let expected=format!("{}art","abandon ".repeat(23));
+        for source in ROLES{
+            let text=blackchpok_fixture(source,"art","abandon");
+            // Preserve exact input to the KDF despite BOM and CRLF.
+            fs::write(&path,format!("\u{feff}{}",text.replace('\n',"\r\n"))).unwrap();
+            for requested in [R::Member,R::Owner]{
+                let permitted=matches!((source,requested),
+                    (BlackchpokRecoveryRole::Member,R::Member)|(BlackchpokRecoveryRole::Owner,R::Owner));
+                let mut called=false;
+                let result=blackchpok_with_revision_phrase(&path,requested,|phrase|{
+                    called=true;
+                    assert_eq!(phrase,expected.as_bytes());
+                    Err(Error::ControlUnavailable)
+                });
+                assert_eq!(called,permitted);
+                assert_eq!(result,Err(if permitted{Error::ControlUnavailable}else{Error::InvalidResponse}));
+            }
+        }
+        let valid=blackchpok_fixture(BlackchpokRecoveryRole::Member,"art","abandon");
+        fs::write(&path,&valid).unwrap();
+        assert_eq!(blackchpok_validate_recovery_file(&path,BlackchpokRecoveryRole::Member),Ok(()));
+        // Previous green preflight cannot be reused after the file changes.
+        fs::write(&path,valid.replace("24. art","24. abandon")).unwrap();
+        assert_eq!(blackchpok_with_revision_phrase(&path,R::Member,|_|panic!("invalid checksum reached KDF")),
+            Err(Error::InvalidResponse));
+        fs::remove_file(&path).unwrap();
+        assert_eq!(blackchpok_with_revision_phrase(&path,R::Member,|_|panic!("missing file reached KDF")),
+            Err(Error::ControlUnavailable));
     }
     #[test]
     fn blackchpok_selected_txt_path_bounds_and_aliases(){
