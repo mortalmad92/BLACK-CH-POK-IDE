@@ -9,6 +9,8 @@ use std::{io::{Read,Write},net::{Ipv4Addr,SocketAddrV4,TcpStream},time::{Duratio
 mod windows;
 #[path="blackchpok_recovery_phrase.rs"]
 pub mod blackchpok_recovery_phrase;
+/// Canonical legacy CHPOK network signing identity, not an input from the UI.
+pub(crate) const BLACKCHPOK_OWNER_SIGNING_PUBLIC:&str="7eb67c2b757f40cf1a918a135a776b8e8a166868607d06ab803154c30a788146";
 /// M29 needs a live native wallet OWNER proof. No issuer exists in the
 /// health/control client. In particular, a successful cabinet request is
 /// not a login. Do not deserialize grants from disk or accept a UI flag.
@@ -326,7 +328,7 @@ fn blackchpok_manifest_binds_cipher(pin:&BlackchpokRevisionPin,raw:&[u8],cipher_
         },
         BlackchpokRevisionRole::Owner=>{
             fields.len()==4&&fields.get("format").and_then(Json::text)==Some("blackchpok-owner-revision-v1")&&
-                fields.get("owner_public").and_then(Json::text)==Some("7eb67c2b757f40cf1a918a135a776b8e8a166868607d06ab803154c30a788146")&&
+                fields.get("owner_public").and_then(Json::text)==Some(BLACKCHPOK_OWNER_SIGNING_PUBLIC)&&
                 fields.get("key_sha256").and_then(Json::text)==Some(cipher_digest)
         },
     }

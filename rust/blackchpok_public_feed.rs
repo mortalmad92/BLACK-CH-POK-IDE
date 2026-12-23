@@ -18,7 +18,7 @@ const BLACKCHPOK_SIMULATION_ADDRESSES:[&str;6]=[
     "chpok1f356f04a217a9c0dacdb08e0c60eccc7d55e33",
 ];
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum BlackchpokPublicFeedError{InvalidPin,InvalidArchive,UnsupportedAmount,InvalidClock,InvalidAccounting}
+pub enum BlackchpokPublicFeedError{InvalidPin,InvalidArchive,UnsupportedAmount,InvalidClock,InvalidAccounting,InvalidSignature,UnsupportedLegacyBinding}
 type BlackchpokResult<T>=Result<T,BlackchpokPublicFeedError>;
 
 fn blackchpok_hex(s:&str,n:usize)->bool{
@@ -123,6 +123,146 @@ impl<'a> BlackchpokHistoricalAccounting<'a>{
     }
 }
 
+// The Python validator formats monetary signature inputs as float strings,
+// whereas its historical 2FA proof uses the original JSON numeric type.
+// Exact micro amounts within the supply cap have unambiguous decimal strings.
+fn blackchpok_legacy_float_micro(value:u128)->String{
+    if value==0{return "0.0".into();}
+    if value<100{
+        let digits=value.to_string();
+        let exponent=7-digits.len();
+        let tail=digits[1..].trim_end_matches('0');
+        let mantissa=if tail.is_empty(){digits[..1].to_owned()}else{format!("{}.{}",&digits[..1],tail)};
+        return format!("{mantissa}e-{exponent:02}");
+    }
+    let whole=value/1_000_000;
+    let fraction=value%1_000_000;
+    if fraction==0{return format!("{whole}.0");}
+    format!("{whole}.{fraction:06}").trim_end_matches('0').to_owned()
+}
+fn blackchpok_legacy_proof_amount(raw:&str,value:u128)->String{
+    if raw.bytes().any(|b|matches!(b,b'.'|b'e'|b'E')){blackchpok_legacy_float_micro(value)}
+    else{(value/1_000_000).to_string()}
+}
+fn blackchpok_signature_hex<const N:usize>(s:&str)->Option<[u8;N]>{
+    if s.len()!=N*2||!s.bytes().all(|b|b.is_ascii_hexdigit()){return None;}
+    let mut out=[0u8;N];
+    for (i,byte) in out.iter_mut().enumerate(){*byte=u8::from_str_radix(&s[i*2..i*2+2],16).ok()?;}
+    Some(out)
+}
+
+// Only the known legacy governance fields may enter the signature adapter.
+// This verifies shape and basic ranges, not reward-rate application or consensus.
+fn blackchpok_governance_signature_shape(payload:&str)->bool{
+    let Some(body)=payload.strip_prefix("GOV:") else{return false};
+    if body.len()>256{return false;}
+    let mut values=BTreeMap::new();
+    for field in body.split(':'){
+        let Some((key,raw))=field.split_once('=') else{return false};
+        if !matches!(key,"w"|"t"|"b"|"r"|"v"|"cf")||
+            !raw.bytes().all(|b|b.is_ascii_digit()||matches!(b,b'.'|b'+'|b'-'|b'e'|b'E')){return false;}
+        let Ok(value)=raw.parse::<f64>() else{return false};
+        if !value.is_finite()||values.insert(key,value).is_some(){return false;}
+    }
+    let (Some(w),Some(t),Some(b))=(values.get("w"),values.get("t"),values.get("b")) else{return false};
+    [*w,*t,*b].iter().all(|v|(0.0..=100.0).contains(v))&&(*w+*t+*b-100.0).abs()<=0.05
+        &&values.get("r").is_none_or(|v|(0.0001..=5.0).contains(v))
+        &&values.get("v").is_none_or(|v|*v>=6.0)
+        &&values.get("cf").is_none_or(|v|*v>=0.0000001)
+}
+
+type BlackchpokLocalSignatureVerifier<'a>=dyn FnMut(&[u8;32],&[u8],&[u8;64])->bool+'a;
+struct BlackchpokLegacySignature<'a>{
+    height:u64,parent:&'a str,sender:&'a str,recipient:&'a str,
+    amount:u128,fee:u128,burn:u128,amount_raw:&'a str,tokens:u64,
+    fingerprint:&'a str,signature:&'a str,
+}
+#[derive(Default)]
+struct BlackchpokLegacySignatureState<'a>{
+    bindings:BTreeMap<&'a str,&'a str>,
+}
+impl<'a> BlackchpokLegacySignatureState<'a>{
+    fn blackchpok_check(&mut self,row:BlackchpokLegacySignature<'a>,
+        verify:&mut BlackchpokLocalSignatureVerifier<'_>)->BlackchpokResult<()>{
+        use crate::blackchpok_chain_client::BLACKCHPOK_OWNER_SIGNING_PUBLIC;
+        use BlackchpokPublicFeedError::InvalidSignature as E;
+        // Legacy genesis uses the independently pinned exact hash; it does
+        // not have a normal transaction Ed25519 signature.
+        if row.height==0{
+            if row.signature.starts_with("ed25519:")||row.signature.starts_with("owner_ed25519:"){return Err(E);}
+            return Ok(());
+        }
+        let (main,proof)=match row.signature.split_once("|2FA:"){
+            Some((main,proof)) if blackchpok_hex(proof,64)=>(main,Some(proof)),
+            Some(_)=>return Err(E),
+            None=>(row.signature,None),
+        };
+        let mut parts=main.split(':');
+        let scheme=parts.next().ok_or(E)?;
+        let public=parts.next().ok_or(E)?;
+        let signature=parts.next().ok_or(E)?;
+        if parts.next().is_some(){return Err(E);}
+        let public_bytes=blackchpok_signature_hex::<32>(public).ok_or(E)?;
+        let signature_bytes=blackchpok_signature_hex::<64>(signature).ok_or(E)?;
+        let poi=row.sender=="COINBASE_POI";
+        let binding=row.recipient=="CHPOK_2FA_BIND";
+        let governance=row.recipient=="CHPOK_GOVERNANCE";
+        let chat=row.recipient=="CHPOK_GLOBAL_CHAT";
+        match scheme{
+            "owner_ed25519"=>{
+                if public!=BLACKCHPOK_OWNER_SIGNING_PUBLIC||
+                    !(poi&&row.recipient==BLACKCHPOK_TREASURY||
+                        !poi&&matches!(row.sender,BLACKCHPOK_TREASURY|"OWNER_MINT")){return Err(E);}
+            },
+            "ed25519"=>{
+                let address=format!("chpok1{}",&blackchpok_sha256(&public_bytes)[..38]);
+                if !blackchpok_public_address(&address)||address!=if poi{row.recipient}else{row.sender}{return Err(E);}
+            },
+            _=>return Err(E),
+        }
+        if governance&&(scheme!="owner_ed25519"||row.sender!=BLACKCHPOK_TREASURY||
+            !blackchpok_governance_signature_shape(row.fingerprint)){return Err(E);}
+        if chat&&!row.fingerprint.starts_with("CHAT:"){return Err(E);}
+        if binding||governance{
+            if row.amount!=0||row.fee!=0||row.burn!=0||row.tokens!=0{return Err(E);}
+        }
+        let amount=blackchpok_legacy_float_micro(row.amount);
+        let fee=blackchpok_legacy_float_micro(row.fee);
+        let burn=blackchpok_legacy_float_micro(row.burn);
+        let mut message=if poi{
+            format!("POI:{}:{}:{}:{amount}:{fee}:{burn}:{}",row.height,row.parent,row.recipient,row.tokens)
+        }else{
+            format!("TX:{}:{}:{}:{}:{amount}:{fee}:{burn}",row.height,row.parent,row.sender,row.recipient)
+        };
+        let new_binding=if binding{
+            // V1 authenticates the envelope but not the commitment. Do not
+            // silently upgrade it to a publication-safe V2 binding.
+            if row.fingerprint.starts_with("2FA_COMMIT:"){
+                return Err(BlackchpokPublicFeedError::UnsupportedLegacyBinding);
+            }
+            let commitment=row.fingerprint.strip_prefix("2FA_COMMIT_V2:").filter(|s|blackchpok_hex(s,64)).ok_or(E)?;
+            if self.bindings.get(row.sender).is_some_and(|old|*old!=commitment){return Err(E);}
+            message.push(':');message.push_str(row.fingerprint);
+            Some(commitment)
+        }else{
+            if governance{message.push(':');message.push_str(row.fingerprint);}
+            None
+        };
+        // Match the existing v2 proof format on the exact previous block
+        // and original numeric type. Never export commitments or proofs.
+        let expected=if binding||chat{None}else{
+            self.bindings.get(row.sender).map(|commitment|{
+                let amount=blackchpok_legacy_proof_amount(row.amount_raw,row.amount);
+                blackchpok_sha256(format!("{commitment}:{}:{}:{amount}",row.parent,row.recipient).as_bytes())
+            })
+        };
+        if proof!=expected.as_deref(){return Err(E);}
+        if !verify(&public_bytes,message.as_bytes(),&signature_bytes){return Err(E);}
+        if let Some(commitment)=new_binding{self.bindings.insert(row.sender,commitment);}
+        Ok(())
+    }
+}
+
 struct BlackchpokPublicBlock{
     height:u64,hash:String,parent:Option<String>,timestamp_ms:u64,transactions:Vec<String>,
 }
@@ -160,6 +300,27 @@ pub fn blackchpok_prepare_historical_feed_candidate(
     raw:&[u8],expected_archive:&str,expected_genesis:&str,network:&str,
     sequence:u64,issued_ms:u64,expires_ms:u64,
 )->BlackchpokResult<BlackchpokUnsignedHistoricalCandidate>{
+    blackchpok_prepare_historical_inner(raw,expected_archive,expected_genesis,network,sequence,issued_ms,expires_ms,None)
+}
+
+/// Offline signature-checking composition. The provider must be a trusted,
+/// independently audited, local in-process Ed25519 verifier, never a remote
+/// service: exact signed binding messages can contain private commitments.
+/// Output remains unsigned/untrusted for publication. No PoI reward-window
+/// audit, trusted receipt, publication authorization or network finality.
+pub fn blackchpok_prepare_historical_signature_candidate(
+    raw:&[u8],expected_archive:&str,expected_genesis:&str,network:&str,
+    sequence:u64,issued_ms:u64,expires_ms:u64,
+    mut verify:impl FnMut(&[u8;32],&[u8],&[u8;64])->bool,
+)->BlackchpokResult<BlackchpokUnsignedHistoricalCandidate>{
+    blackchpok_prepare_historical_inner(raw,expected_archive,expected_genesis,network,sequence,issued_ms,expires_ms,Some(&mut verify))
+}
+
+fn blackchpok_prepare_historical_inner(
+    raw:&[u8],expected_archive:&str,expected_genesis:&str,network:&str,
+    sequence:u64,issued_ms:u64,expires_ms:u64,
+    mut verify:Option<&mut BlackchpokLocalSignatureVerifier<'_>>,
+)->BlackchpokResult<BlackchpokUnsignedHistoricalCandidate>{
     use BlackchpokPublicFeedError as E;
     if ![expected_archive,expected_genesis,network].iter().all(|x|blackchpok_hex(x,64))
         ||raw.is_empty()||raw.len()>4*1024*1024||blackchpok_sha256(raw)!=expected_archive{
@@ -174,6 +335,7 @@ pub fn blackchpok_prepare_historical_feed_candidate(
     let mut seen=BTreeSet::new();
     let mut seen_signatures=BTreeSet::new();
     let mut accounting=BlackchpokHistoricalAccounting::default();
+    let mut signatures=BlackchpokLegacySignatureState::default();
     let mut last="0".repeat(64);
     let mut window=VecDeque::with_capacity(100);
     for (index,row) in rows.iter().enumerate(){
@@ -242,6 +404,12 @@ pub fn blackchpok_prepare_historical_feed_candidate(
         // Apply every block, even private control/chat fees and blocks outside
         // the public 100-block window. Never infer a balance from visible legs.
         accounting.blackchpok_apply(sender,recipient,amount,fee,burn)?;
+        if let Some(verifier)=verify.as_deref_mut(){
+            signatures.blackchpok_check(BlackchpokLegacySignature{
+                height,parent,sender,recipient,amount,fee,burn,amount_raw,tokens,
+                fingerprint:fp,signature:sig,
+            },verifier)?;
+        }
         last=hash.into();
         if window.len()==100{window.pop_front();}
         window.push_back(block);
@@ -342,6 +510,91 @@ mod tests{
             member,BLACKCHPOK_TREASURY,"1.25","0","0","synthetic-new");
         assert!(matches!(blackchpok_project(raw.as_bytes(),&blackchpok_sha256(raw.as_bytes())),
             Err(BlackchpokPublicFeedError::InvalidAccounting)));
+    }
+    #[test]
+    fn blackchpok_legacy_signature_decimal_vectors_preserve_python_numeric_types(){
+        for (micro,expected) in [(0,"0.0"),(1,"1e-06"),(10,"1e-05"),(12,"1.2e-05"),(99,"9.9e-05"),
+            (100,"0.0001"),(1_000_000,"1.0"),(1_250_000,"1.25"),(21_000_000_000_000,"21000000.0")]{
+            assert_eq!(blackchpok_legacy_float_micro(micro),expected);
+        }
+        assert_eq!(blackchpok_legacy_proof_amount("1",1_000_000),"1");
+        assert_eq!(blackchpok_legacy_proof_amount("1e0",1_000_000),"1.0");
+    }
+
+    #[test]
+    fn blackchpok_signature_adapter_matches_independent_python_ed25519_vectors(){
+        // Three test-only signatures actually created and verified with
+        // Python cryptography. This callback checks exact vector inputs,
+        // not Ed25519 itself; the production provider is still absent.
+        const PUBLIC:&str="962436d278d71d44391bd6c8cc1d48d88237cd825b7f6ecb612bd540912c9213";
+        const MEMBER:&str="chpok1f185325ffbff8d4f3b245d8e9556a949212d61";
+        const RECIPIENT:&str="chpok1cccccccccccccccccccccccccccccccccccccc";
+        const P1:&str="3e7fdcc48f1263fd9b0fcd1ce6d05aea9214d7047418fc7d56b4ae13653a5d84";
+        const P2:&str="8f3d2f81d60f4c2a441c28239d4cb5e3c45f6b686403bd7264b166e4048cce88";
+        const S1:&str="43a90643415b4ea1810b7e18df0530d8c3bdb482112708506a4dcb77aff46ee88f9b99d6f01cc0b5c5a044a2afbb377c6fd267b60df079c2af1b2f0188b7d309";
+        const S2:&str="b8244c9a7118e18cb415c7eba9d0e7a67892f04139d8df99bfef7202e756a4dd857b5ca928ef422c9d2f74fb068651c71aeacf33adf86c06871844afd6678e0c";
+        const S3:&str="837aab6b8459a73afa05a26720e156251a22e51b4957e5441ad835fae8c5be8300e8aff8fc0926022dc079e9afc568549eed4e6930eaad7cb237673f4fb38701";
+        const PROOF:&str="2f3b98abd37aebd044a6c2e9b52056b8034f9460d7d3116384cf92832aedd7b8";
+        let fingerprint=format!("2FA_COMMIT_V2:{}","d".repeat(64));
+        let s1=format!("ed25519:{PUBLIC}:{S1}");
+        let s2=format!("ed25519:{PUBLIC}:{S2}");
+        let s3=format!("ed25519:{PUBLIC}:{S3}|2FA:{PROOF}");
+        let expected=[
+            (format!("POI:1:{GENESIS}:{MEMBER}:0.01:0.001:0.0005:1000"),S1),
+            (format!("TX:2:{P1}:{MEMBER}:CHPOK_2FA_BIND:0.0:0.0:0.0:{fingerprint}"),S2),
+            (format!("TX:3:{P2}:{MEMBER}:{RECIPIENT}:1e-06:0.0001:0.0"),S3),
+        ];
+        let mut calls=0;
+        let mut verifier=|pk:&[u8;32],message:&[u8],sig:&[u8;64]|{
+            let matched=expected.get(calls).is_some_and(|(text,signature)|
+                pk==&blackchpok_signature_hex::<32>(PUBLIC).unwrap()&&message==text.as_bytes()
+                &&sig==&blackchpok_signature_hex::<64>(signature).unwrap());
+            calls+=1;matched
+        };
+        let mut state=BlackchpokLegacySignatureState::default();
+        state.blackchpok_check(BlackchpokLegacySignature{
+            height:1,parent:GENESIS,sender:"COINBASE_POI",recipient:MEMBER,amount:10_000,fee:1_000,burn:500,
+            amount_raw:"0.01",tokens:1000,fingerprint:"fixture|ALLOC:100%",signature:&s1,
+        },&mut verifier).unwrap();
+        state.blackchpok_check(BlackchpokLegacySignature{
+            height:2,parent:P1,sender:MEMBER,recipient:"CHPOK_2FA_BIND",amount:0,fee:0,burn:0,
+            amount_raw:"0.0",tokens:0,fingerprint:&fingerprint,signature:&s2,
+        },&mut verifier).unwrap();
+        state.blackchpok_check(BlackchpokLegacySignature{
+            height:3,parent:P2,sender:MEMBER,recipient:RECIPIENT,amount:1,fee:100,burn:0,
+            amount_raw:"1e-06",tokens:0,fingerprint:"fixture",signature:&s3,
+        },&mut verifier).unwrap();
+        assert_eq!(calls,3);
+        let mut never=|_:&[u8;32],_:&[u8],_:&[u8;64]|panic!("invalid row reached verifier");
+        for (sender,signature) in [(MEMBER,format!("ed25519:{PUBLIC}:{S3}")),(RECIPIENT,s3.clone())]{
+            assert_eq!(state.blackchpok_check(BlackchpokLegacySignature{
+                height:3,parent:P2,sender,recipient:RECIPIENT,amount:1,fee:100,burn:0,
+                amount_raw:"1e-06",tokens:0,fingerprint:"fixture",signature:&signature,
+            },&mut never),Err(BlackchpokPublicFeedError::InvalidSignature));
+        }
+        let legacy=fingerprint.replace("2FA_COMMIT_V2:","2FA_COMMIT:");
+        assert_eq!(state.blackchpok_check(BlackchpokLegacySignature{
+            height:2,parent:P1,sender:MEMBER,recipient:"CHPOK_2FA_BIND",amount:0,fee:0,burn:0,
+            amount_raw:"0.0",tokens:0,fingerprint:&legacy,signature:&s2,
+        },&mut never),Err(BlackchpokPublicFeedError::UnsupportedLegacyBinding));
+    }
+
+    #[test]
+    fn blackchpok_signature_candidate_refuses_unsigned_archive_and_noncanonical_owner(){
+        let mut calls=0;
+        let result=blackchpok_prepare_historical_signature_candidate(ARCHIVE,DIGEST,GENESIS,&"b".repeat(64),
+            1,1_700_000_010_000,1_700_000_070_000,|_,_,_|{calls+=1;true});
+        assert!(matches!(result,Err(BlackchpokPublicFeedError::InvalidSignature)));
+        assert_eq!(calls,0);
+        let signature=format!("owner_ed25519:{}:{}","a".repeat(64),"b".repeat(128));
+        assert_eq!(BlackchpokLegacySignatureState::default().blackchpok_check(BlackchpokLegacySignature{
+            height:1,parent:GENESIS,sender:BLACKCHPOK_TREASURY,recipient:"chpok1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            amount:1,fee:0,burn:0,amount_raw:"1e-06",tokens:0,fingerprint:"fixture",signature:&signature,
+        },&mut |_,_,_|panic!("noncanonical owner reached verifier")),Err(BlackchpokPublicFeedError::InvalidSignature));
+        assert!(blackchpok_governance_signature_shape("GOV:w=90:t=7:b=3:r=0.5"));
+        for invalid in ["GOV:w=90:t=7:b=3:r=NaN","GOV:w=90:t=7:b=3:w=90","GOV:w=90:t=7:b=3:secret=1"]{
+            assert!(!blackchpok_governance_signature_shape(invalid));
+        }
     }
     #[test]
     fn blackchpok_public_money_is_exact_and_bounded(){
