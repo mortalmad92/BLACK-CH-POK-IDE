@@ -83,3 +83,7 @@ The [native Ed25519 provider candidate](../rust/blackchpok_ed25519/README.md) re
 ### 2026-12-24 — scoped signing candidate feature update
 
 Existing isolated Ed25519 candidate now additionally uses `SigningKey`/`Signer` and explicitly enables upstream `zeroize` for secret-key lifetime. No new direct library or root dependency. The changed feature graph (including transitive zeroize version/checksum/notices) must be locked and independently reviewed before admission. Windows system CSPRNG and current-user WinVault remain platform adapters; no custom primitive, wallet signing service or production authority. Official contracts: https://docs.rs/ed25519-dalek/3.0.0/ed25519_dalek/struct.SigningKey.html and https://docs.rs/crate/ed25519-dalek/3.0.0/features .
+
+### 2026-12-24 — isolated provider build compatibility repair
+
+Actual CI run 51460880442 resolved the Ed25519 candidate graph but failed Windows/Linux/macOS before tests because `sha2 0.11.3` requires Rust 1.88. Correct only the isolated provider MSRV/toolchain to 1.88/1.88.0 (already the native menu's minimum), use MSRV-aware resolver 3, retain exact direct crypto pins, serial backend and locked offline tests on all three platforms. Upload the existing resolved metadata as a separate review artifact alongside the candidate lock. No downgrade, root MSRV change, production link, security admission or new library. Corrected exact-run lock and metadata, advisories, notices, actual tests and independent acceptance are still required.

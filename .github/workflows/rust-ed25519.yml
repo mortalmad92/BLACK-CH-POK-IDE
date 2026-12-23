@@ -11,6 +11,7 @@ on:
 permissions:
   contents: read
 env:
+  BLACKCHPOK_ED25519_TOOLCHAIN: '1.88.0'
   RUSTFLAGS: '--cfg curve25519_dalek_backend="serial"'
 # Coalesce only repeated STABLE push verification. Let a running
 # check finish and keep the newest pending revision. Other events and
@@ -28,18 +29,24 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: rustup toolchain install 1.85.1 --profile minimal
+      - run: rustup toolchain install ${{ env.BLACKCHPOK_ED25519_TOOLCHAIN }} --profile minimal
       - name: Resolve only if no reviewed lock exists
         run: |
           if [ ! -f rust/blackchpok_ed25519/Cargo.lock ]; then
-            cargo +1.85.1 generate-lockfile --manifest-path rust/blackchpok_ed25519/Cargo.toml
+            cargo +${{ env.BLACKCHPOK_ED25519_TOOLCHAIN }} generate-lockfile --manifest-path rust/blackchpok_ed25519/Cargo.toml
           fi
-          cargo +1.85.1 fetch --locked --manifest-path rust/blackchpok_ed25519/Cargo.toml
-          cargo +1.85.1 metadata --locked --offline --format-version 1 --manifest-path rust/blackchpok_ed25519/Cargo.toml > ed25519-candidate-metadata.json
+          cargo +${{ env.BLACKCHPOK_ED25519_TOOLCHAIN }} fetch --locked --manifest-path rust/blackchpok_ed25519/Cargo.toml
+          cargo +${{ env.BLACKCHPOK_ED25519_TOOLCHAIN }} metadata --locked --offline --format-version 1 --manifest-path rust/blackchpok_ed25519/Cargo.toml > ed25519-candidate-metadata.json
       - uses: actions/upload-artifact@v4
         with:
           name: ed25519-candidate-lock
           path: rust/blackchpok_ed25519/Cargo.lock
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ed25519-candidate-metadata
+          path: ed25519-candidate-metadata.json
           if-no-files-found: error
           retention-days: 7
   vectors:
@@ -59,8 +66,8 @@ jobs:
         with:
           name: ed25519-candidate-lock
           path: rust/blackchpok_ed25519
-      - run: rustup toolchain install 1.85.1 --profile minimal
+      - run: rustup toolchain install ${{ env.BLACKCHPOK_ED25519_TOOLCHAIN }} --profile minimal
       - name: Fetch exact candidate dependencies
-        run: cargo +1.85.1 fetch --locked --manifest-path rust/blackchpok_ed25519/Cargo.toml
+        run: cargo +${{ env.BLACKCHPOK_ED25519_TOOLCHAIN }} fetch --locked --manifest-path rust/blackchpok_ed25519/Cargo.toml
       - name: Verify synthetic vectors offline
-        run: cargo +1.85.1 test --locked --offline --release --manifest-path rust/blackchpok_ed25519/Cargo.toml
+        run: cargo +${{ env.BLACKCHPOK_ED25519_TOOLCHAIN }} test --locked --offline --release --manifest-path rust/blackchpok_ed25519/Cargo.toml

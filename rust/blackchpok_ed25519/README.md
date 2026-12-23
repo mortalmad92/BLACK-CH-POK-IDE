@@ -17,7 +17,7 @@ signatures; this is a conservative candidate, not a claim of full historical
 compatibility. The previous Python validator remains read-only reference.
 
 The dedicated read-only CI workflow resolves a candidate lock once with
-Rust 1.85.1 and uploads that lock, then tests its exact graph on Windows,
+Rust 1.88.0 (candidate MSRV 1.88, resolver 3) and uploads that lock and a separate resolved metadata artifact, then tests its exact graph on Windows,
 Linux and macOS using locked offline execution after fetch. The lock is NOT
 yet checked in or admitted: local Cargo is unavailable, and resolution,
 all transitive versions/checksums/licenses, current RustSec/OSV audit and
@@ -48,3 +48,5 @@ sequence, transport, cross-repository acceptance and owner deployment
 approval remain open. No public website or real transfer change.
 
 2026-12-24: Added exact-byte Publisher signing and explicit offline enrollment wrappers. Native CSPRNG supplies the 32-byte seed; separate WinVault seed and public pin, existing trusted private directory and cooperating lock required. No real enrollment or secret export; partial enrollment blocks, not atomic CAS. RFC 8032 TEST 2 independently reproduced using Python cryptography; Rust tests and native custody tests pending. Updated feature graph requires lock review. No transport or production admission.
+
+2026-12-24 CI diagnosis: run [51460880442](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/51460880442) resolved a candidate lock but all three vector jobs failed before tests: transitive sha2 0.11.3 requires rustc 1.88. The isolated candidate now uses Rust 1.88.0 consistently and Cargo resolver 3; direct cryptographic versions, serial backend, strict checks, locked offline matrix and root MSRV remain unchanged. No downgrade or --ignore-rust-version. The new lock and metadata must be reviewed from the exact corrected CI run; earlier failed lock is not accepted. Official sources: https://docs.rs/crate/sha2/0.11.3/source/Cargo.toml and https://doc.rust-lang.org/cargo/reference/resolver.html . New CI pending; no production dependency admission.

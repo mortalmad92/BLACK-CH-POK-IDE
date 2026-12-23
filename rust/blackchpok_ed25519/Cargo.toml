@@ -2,13 +2,14 @@
 name = "blackchpok-ed25519-candidate"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.88"
 publish = false
 license-file = "../../LICENSE"
 
 # Isolated security exception candidate. Never a product dependency.
 [workspace]
-resolver = "2"
+# Respect the candidate MSRV when resolving transitive versions.
+resolver = "3"
 
 [lib]
 path = "src/blackchpok_ed25519.rs"
