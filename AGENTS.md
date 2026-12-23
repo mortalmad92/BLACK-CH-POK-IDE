@@ -7,7 +7,7 @@ later explicit owner decisions supersede conflicting older provisions. Do not tr
 
 ## Start every task
 - Pin actual STABLE; inspect current code, callers, tests, dependencies, prior work and local changes. Work in STABLE only; MAIN/COMMUNITY remain gated.
-- Read this file, then `python tools/project_state.py --resume` (or only the active work item in [PROJECT_STATUS.md](docs/PROJECT_STATUS.md)); use `--find-work QUERY`, `--work-context ID`, `--record COLLECTION ID` and `--sections` / `--section` for relevant [MASTER_ROADMAP.md](docs/MASTER_ROADMAP.md) content. `--details` and historical archives are on demand, never default prompt input.
+- Read this file, then `python tools/project_state.py --resume` (or only the active work item in [PROJECT_STATUS.md](docs/PROJECT_STATUS.md)); use `--find-work QUERY`, `--work-context ID`, `--work-overlap ID`, `--record COLLECTION ID` and `--sections` / `--section` for relevant [MASTER_ROADMAP.md](docs/MASTER_ROADMAP.md) content. `--details` and historical archives are on demand, never default prompt input.
 - Follow [current execution order](docs/MASTER_ROADMAP.md#current-execution-priority--owner-reprioritization-2026-12-23): original MEMBER/OWNER/history, independent CHPOK/Light Node and safe payments, truthful public feed; parallel dependency-ready shared migration/runtime; retain all other scope, running processes and evidence.
 - Capture only new or changed owner intent in [OWNER_IDEAS.md](docs/OWNER_IDEAS.md); one canonical record, no private material, no duplicated status. Ukrainian communication; English code; UA/EN product UI/errors.
 

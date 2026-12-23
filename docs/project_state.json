@@ -409,17 +409,17 @@
   },
   "rolling_component": {
     "id": "runtime-suite-manifest-repair",
-    "base": "19dfca54be557c25c65c669796d47e27960c6555",
+    "base": "143591b59d6bd0758375c6528d3c10d47bda05ee",
     "source": "5fc816e4fc3fa0d39b25bbeed4102b1f7a71698b",
     "commits": [
       "5fc816e4fc3fa0d39b25bbeed4102b1f7a71698b"
     ],
-    "candidate": "5fc816e4fc3fa0d39b25bbeed4102b1f7a71698b",
-    "tree": "0919db1a8887d0974ad472054b996b49f7cd6839",
+    "candidate": "1200d16426974749b952aaba1df3254f775ea75d",
+    "tree": "5209a3b315e3e70a9cb635034ad7265e5e3717c9",
     "paths": [
       "run_tests.py"
     ],
-    "scope": "Register the existing native queue selection parity test in the runtime suite; retain strict complete-manifest validation. Both pinned trees contain exactly 74 test modules, no duplicates, missing or unclassified entries after the fix. Prior Point Edit recipe has stale preimages; preserved in migration history; current canonical core already contains its matching optimization and newer direct-output ABI. No retrospective acceptance. Exact isolated CI and independent acceptance still required."
+    "scope": "Register the existing native queue selection parity test in the runtime suite; retain strict complete-manifest validation. Both pinned trees contain exactly 74 test modules, no duplicates, missing or unclassified entries after the fix. Prior Point Edit recipe has stale preimages; preserved in migration history; current canonical core already contains its matching optimization and newer direct-output ABI. No retrospective acceptance. Exact isolated CI and independent acceptance still required. Rebuilt on the new docs-only main base after the exact-base guard reported main moved (2026-12-23, [CI run 51414746646](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/51414746646)); unchanged runner preimage and selected postimage verified. Previous recipe retained in [checkpoint 71e9e0a](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/71e9e0aee7a51ac30d3bc4048acf5e52c341a544/docs/project_state.json). New candidate requires fresh exact CI; no publication or acceptance granted."
   },
   "rust_puzzles": [
     {"id":"point-edit","source_path":"blackchpok_ide/point_edit.py","source_sha":"f4b477f4619433736c92ddfb7a78d7e84e7ef3e3","source_blob":"7c731fdfeda755ad4c28a27c3b6a04a67b1aa720","status":"candidate","baseline_benchmark_id":"point-performance-baseline-f4b477f"},

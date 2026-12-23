@@ -1166,6 +1166,41 @@ def find_work(state, query):
             "note": "Discovery only; inspect work-context and applicable contracts before acting."}
 
 
+def work_overlap(state, identifier):
+    """Report recorded shared paths, not semantic duplicates or live file locks."""
+    require(isinstance(identifier, str) and IDENTIFIER.fullmatch(identifier),
+            "work overlap: invalid identifier")
+    rows = index_rows(state["work_items"], "work overlap")
+    require(identifier in rows, "work overlap: unknown work item")
+    by_task = {key: set(row.get("affected_paths", [])) for key, row in rows.items()}
+    for partial in state["partial_work"]:
+        by_task[partial["work_item"]].update(partial["paths"])
+    selected = by_task[identifier]
+    overlaps = []
+    for key, row in rows.items():
+        if key == identifier or row["status"] == "done":
+            continue
+        shared = sorted(selected.intersection(by_task[key]))
+        if shared:
+            overlaps.append({"id": key, "status": row["status"],
+                             "active": key == state["active_work_item"],
+                             "shared_path_count": len(shared), "shared_paths": shared[:30],
+                             "shared_scope": sorted(set(rows[identifier]["scope"]).intersection(row["scope"]))})
+    overlaps.sort(key=lambda row: (not row["active"], -row["shared_path_count"], row["id"]))
+    claim = state["coordination"]["claim"]
+    team = state["coordination"].get("automation_team")
+    return {"work_item": identifier, "recorded_path_count": len(selected),
+            "overlap_count": len(overlaps), "overlaps": overlaps[:20],
+            "unmapped_open_tasks": sorted(key for key, row in rows.items()
+                                          if row["status"] != "done" and not by_task[key]),
+            "claim_record_present": claim is not None,
+            "team_registry_state": team.get("state") if isinstance(team, dict) else None,
+            "advisory_only": True,
+            "note": ("Recorded path intersections only; no duplicate-function verdict, live lease, "
+                     "assignment, global lock or proof of disjoint changes. Missing paths are unknown. "
+                     "Inspect actual refs, working trees, contracts and any current peer receipts.")}
+
+
 def migration_context(root, source_path):
     """Select existing migration-plan routes and check the exact local preimage.
 
@@ -1431,6 +1466,7 @@ def main(argv=None):
     actions.add_argument("--resume", action="store_true")
     actions.add_argument("--work-context", metavar="ID", help="Print one work item and its scoped canonical criteria")
     actions.add_argument("--find-work", metavar="QUERY", help="Find up to 20 task IDs by text or scope")
+    actions.add_argument("--work-overlap", metavar="ID", help="Report recorded shared paths among unfinished work")
     actions.add_argument("--migration-context", metavar="PYTHON_PATH",
                          help="Print existing native migration routes and current source identities")
     actions.add_argument("--sections", metavar="DOCUMENT", help="List Markdown headings and exact line ranges")
@@ -1452,8 +1488,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         if args.if_digest is not None:
-            require(args.record or args.work_context or args.find_work or args.migration_context
-                    or args.sections or args.section,
+            require(args.record or args.work_context or args.find_work or args.work_overlap
+                    or args.migration_context or args.sections or args.section,
                     "--if-digest requires a context retrieval action")
         if args.expect_document_sha256 is not None:
             require(args.section and re.fullmatch(r"[0-9a-f]{64}", args.expect_document_sha256),
@@ -1472,6 +1508,9 @@ def main(argv=None):
         elif args.find_work:
             state, _roadmap = check()
             print_context(find_work(state, args.find_work), args.if_digest)
+        elif args.work_overlap:
+            state, _roadmap = check()
+            print_context(work_overlap(state, args.work_overlap), args.if_digest)
         elif args.migration_context:
             print_context(migration_context(ROOT, args.migration_context), args.if_digest)
         elif args.sections:

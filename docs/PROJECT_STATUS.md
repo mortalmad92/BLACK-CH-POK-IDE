@@ -139,9 +139,9 @@ CI snapshot `22bbe41244ba`: 3 successful, 0 failed, 0 cancelled, 0 pending. Obse
 
 ### Rolling main candidate (not accepted)
 
-- ID: `runtime-suite-manifest-repair`; main base: `19dfca54be557c25c65c669796d47e27960c6555`.
-- Candidate: `5fc816e4fc3fa0d39b25bbeed4102b1f7a71698b`; tree: `0919db1a8887d0974ad472054b996b49f7cd6839`.
-- Scope: Register the existing native queue selection parity test in the runtime suite; retain strict complete-manifest validation. Both pinned trees contain exactly 74 test modules, no duplicates, missing or unclassified entries after the fix. Prior Point Edit recipe has stale preimages; preserved in migration history; current canonical core already contains its matching optimization and newer direct-output ABI. No retrospective acceptance. Exact isolated CI and independent acceptance still required.
+- ID: `runtime-suite-manifest-repair`; main base: `143591b59d6bd0758375c6528d3c10d47bda05ee`.
+- Candidate: `1200d16426974749b952aaba1df3254f775ea75d`; tree: `5209a3b315e3e70a9cb635034ad7265e5e3717c9`.
+- Scope: Register the existing native queue selection parity test in the runtime suite; retain strict complete-manifest validation. Both pinned trees contain exactly 74 test modules, no duplicates, missing or unclassified entries after the fix. Prior Point Edit recipe has stale preimages; preserved in migration history; current canonical core already contains its matching optimization and newer direct-output ABI. No retrospective acceptance. Exact isolated CI and independent acceptance still required. Rebuilt on the new docs-only main base after the exact-base guard reported main moved (2026-12-23, [CI run 51414746646](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/51414746646)); unchanged runner preimage and selected postimage verified. Previous recipe retained in [checkpoint 71e9e0a](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/71e9e0aee7a51ac30d3bc4048acf5e52c341a544/docs/project_state.json). New candidate requires fresh exact CI; no publication or acceptance granted.
 - Candidate verification and independent functional acceptance required before any main update.
 
 ### Часткова / ще не опублікована робота

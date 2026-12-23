@@ -578,6 +578,31 @@ class ProjectStateTests(unittest.TestCase):
             with self.assertRaises(state_tool.StateError):
                 state_tool.focused_test_plan(root, "HEAD")
 
+    def test_work_overlap_uses_existing_paths_without_claiming_live_locks(self):
+        state = self.fixture()
+        state["work_items"][0]["affected_paths"] = ["a.py", "b.py"]
+        for identifier, status, paths in (("OTHER", "review", ["b.py", "c.py"]),
+                                           ("DONE", "done", ["b.py"]),
+                                           ("UNKNOWN", "todo", []),
+                                           ("PARTIAL", "todo", [])):
+            state["work_items"].append({**state["work_items"][0], "id": identifier,
+                                        "status": status, "affected_paths": paths})
+        state["partial_work"] = [{"work_item": "PARTIAL", "paths": ["a.py", "a.py"]}]
+        before = deepcopy(state)
+        result = state_tool.work_overlap(state, "FIXTURE")
+        self.assertEqual(result["recorded_path_count"], 2)
+        self.assertEqual(result["overlap_count"], 2)
+        self.assertEqual([row["id"] for row in result["overlaps"]], ["OTHER", "PARTIAL"])
+        self.assertEqual(result["overlaps"][0]["shared_paths"], ["b.py"])
+        self.assertEqual(result["overlaps"][1]["shared_path_count"], 1)
+        self.assertEqual(result["unmapped_open_tasks"], ["UNKNOWN"])
+        self.assertTrue(result["advisory_only"])
+        self.assertFalse(result["claim_record_present"])
+        self.assertEqual(state, before)
+        for identifier in ("missing", "../FIXTURE"):
+            with self.assertRaises(state_tool.StateError):
+                state_tool.work_overlap(state, identifier)
+
     def test_rolling_component_exact_candidate_and_conflicts(self):
         import shutil
         import subprocess
