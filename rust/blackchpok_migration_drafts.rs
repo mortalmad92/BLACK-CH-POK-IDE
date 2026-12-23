@@ -142,6 +142,16 @@ pub struct BlackchpokReviewAudit {
     pub stub_candidates:usize,
     pub missing_candidates:usize,
     pub diagnostics:std::collections::BTreeMap<String,usize>,
+    // Separate compiler state from advisory lexical review. In particular,
+    // a compiled candidate may still contain a serious review finding.
+    pub findings:std::collections::BTreeMap<&'static str,BlackchpokReviewFindingCounts>,
+}
+
+#[derive(Clone,Debug,Default,PartialEq,Eq)]
+pub struct BlackchpokReviewFindingCounts {
+    pub compiled:usize,
+    pub failed:usize,
+    pub unchecked:usize,
 }
 
 /// Read every exported candidate against the pinned Python inventory and
@@ -235,6 +245,25 @@ pub fn blackchpok_audit_review(path:&Path,revision:&str,sources:&[Source],image:
         let findings=crate::native_migration_contract::static_findings(&python,code);
         if findings.contains(&ReviewFinding::Stub){report.stub_candidates+=1;}
         if findings.contains(&ReviewFinding::Missing){report.missing_candidates+=1;}
+        // Preserve every family of the existing Python-derived static
+        // reviewer. Aggregate only fixed labels, never paths or raw code.
+        for finding in findings{
+            let key=match finding{
+                ReviewFinding::Stub=>"stub",
+                ReviewFinding::Unsafe=>"unsafe",
+                ReviewFinding::Platform=>"platform",
+                ReviewFinding::Panic=>"panic",
+                ReviewFinding::Missing=>"missing",
+                ReviewFinding::IncompleteSource=>"incomplete-source",
+            };
+            let counts=report.findings.entry(key).or_default();
+            match fields[4]{
+                "metadata-compiled"=>counts.compiled+=1,
+                "metadata-failed"=>counts.failed+=1,
+                "unchecked"=>counts.unchecked+=1,
+                _=>return Err(invalid()),
+            }
+        }
         if is_repair{report.repairs+=1;}else{report.originals+=1;}
     }
     for entry in fs::read_dir(path)?{
@@ -1388,11 +1417,13 @@ mod tests{
         use crate::native_migration_compiler::{Receipt,State,sha256};
         let p=Temp::new();let rev="c".repeat(40);let image=format!("sha256:{}","a".repeat(64));
         let python="def f(): return 1\n";
+        let incomplete="value = '''";
         let src=vec![Source{path:"a.py".into(),blob:crate::native_public_migration::git_blob(python.as_bytes())},
-            Source{path:"b.py".into(),blob:crate::native_public_migration::git_blob(python.as_bytes())}];
+            Source{path:"b.py".into(),blob:crate::native_public_migration::git_blob(python.as_bytes())},
+            Source{path:"c.py".into(),blob:crate::native_public_migration::git_blob(incomplete.as_bytes())}];
         let store=Store::open(&p.0,&rev,&src).unwrap();
         let original="fn f()->i32 { /* Placeholder */ false }";
-        let repaired="fn f()->i32 { 1 }";
+        let repaired="fn f()->i32 { Some(1).unwrap() }";
         let completion=|text:&str|Completion{text:text.into(),prompt_tokens:10,generated_tokens:10,output_budget:20};
         let receipt=|text:&str,state:State,codes:Vec<String>|Receipt{
             sha256:sha256(text.as_bytes()),image:image.clone(),state,codes,locations:vec![],suggestions:vec![]};
@@ -1400,22 +1431,30 @@ mod tests{
         store.save_compile_receipt(0,&receipt(original,State::Failed,vec!["E0308".into()])).unwrap();
         store.begin_repair(0,&image,1).unwrap();store.save_repair_draft(0,&image,1,&completion(repaired)).unwrap();
         store.finish_repair(0,&image,1,&receipt(repaired,State::Compiled,vec![])).unwrap();
-        store.begin(1).unwrap();store.finish(1,&completion("fn other() {}")).unwrap();
+        store.begin(1).unwrap();store.finish(1,&completion("use std::os::unix::fs::MetadataExt;\nfn other() { unsafe {} }")).unwrap();
+        store.begin(2).unwrap();store.finish(2,&completion("fn other() {}")).unwrap();
         let reader=BlackchpokReviewReader::blackchpok_open(&p.0,&rev,&src).unwrap();
-        let (dest,count,held)=reader.blackchpok_export(&image,"audit").unwrap();assert_eq!((count,held),(3,0));
+        let (dest,count,held)=reader.blackchpok_export(&image,"audit").unwrap();assert_eq!((count,held),(4,0));
         let mut checked=0;
-        let report=blackchpok_audit_review(&dest,&rev,&src,&image,|_|{checked+=1;Ok(python.into())}).unwrap();
-        assert_eq!(checked,3);assert_eq!((report.originals,report.repairs),(2,1));
-        assert_eq!((report.failed,report.compiled,report.unchecked),(1,1,1));
+        let load=|source:&Source|Ok(if source.path=="c.py"{incomplete.into()}else{python.into()});
+        let report=blackchpok_audit_review(&dest,&rev,&src,&image,|source|{checked+=1;load(source)}).unwrap();
+        assert_eq!(checked,4);assert_eq!((report.originals,report.repairs),(3,1));
+        assert_eq!((report.failed,report.compiled,report.unchecked),(1,1,2));
         assert_eq!((report.stub_candidates,report.missing_candidates),(1,1));
         assert_eq!(report.diagnostics.get("E0308"),Some(&1));
+        assert_eq!(report.findings.len(),6);
+        assert_eq!(report.findings["stub"],BlackchpokReviewFindingCounts{failed:1,..Default::default()});
+        assert_eq!(report.findings["panic"],BlackchpokReviewFindingCounts{compiled:1,..Default::default()});
+        for key in ["unsafe","platform","missing","incomplete-source"]{
+            assert_eq!(report.findings[key],BlackchpokReviewFindingCounts{unchecked:1,..Default::default()});
+        }
         assert!(blackchpok_audit_review(&dest,&rev,&src,&image,|_|Ok("wrong source".into())).is_err());
         fs::write(dest.join("unexpected"),b"x").unwrap();
-        assert!(blackchpok_audit_review(&dest,&rev,&src,&image,|_|Ok(python.into())).is_err());
+        assert!(blackchpok_audit_review(&dest,&rev,&src,&image,load).is_err());
         fs::remove_file(dest.join("unexpected")).unwrap();
         let file=dest.join(format!("blackchpok_000000_{}.rs",src[0].blob));
         fs::write(file,b"changed").unwrap();
-        assert!(blackchpok_audit_review(&dest,&rev,&src,&image,|_|Ok(python.into())).is_err());
+        assert!(blackchpok_audit_review(&dest,&rev,&src,&image,load).is_err());
         assert_eq!(store.verified_draft(0).unwrap(),original);
     }
     #[test]

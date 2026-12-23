@@ -695,6 +695,10 @@ fn blackchpok_audit_review(args:&[std::ffi::OsString])->Result<(),String>{
     println!("MIGRATION_REVIEW_AUDIT\tinventory={}\toriginals={}\trepairs={}\tcompiled={}\tfailed={}\tunchecked={}\theld={}\tstub_hints={}\tmissing_hints={}\taccepted=0",
         sources.len(),report.originals,report.repairs,report.compiled,report.failed,report.unchecked,report.held,report.stub_candidates,report.missing_candidates);
     for (code,count) in report.diagnostics{println!("MIGRATION_REVIEW_DIAGNOSTIC\tcode={code}\tcandidates={count}");}
+    for (kind,counts) in report.findings{
+        println!("MIGRATION_REVIEW_FINDING\tkind={kind}\tcompiled={}\tfailed={}\tunchecked={}\taccepted=0",
+            counts.compiled,counts.failed,counts.unchecked);
+    }
     Ok(())
 }
 fn verify_migration_handoff(args:&[std::ffi::OsString])->Result<(),String>{
