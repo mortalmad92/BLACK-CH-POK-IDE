@@ -231,6 +231,37 @@ fn blackchpok_review_repair(root:&Path,base:&Path,original:&crate::native_migrat
 /// lease acquisition, source execution, network action or acceptance credit.
 /// Trusted caller supplies the exact Git inventory, not a profile manifest.
 /// This remains a cooperative trusted-profile read, not a hostile-FS sandbox.
+fn blackchpok_round_path(root:&Path,image:&str)->io::Result<PathBuf>{
+        let id=image.strip_prefix("sha256:").filter(|s|s.len()==64&&oid(s)).ok_or_else(invalid)?;
+        Ok(root.join(format!("round-{id}.checkpoint")))
+    }
+fn blackchpok_round_record(root:&Path,image:&str,attempt:u64)->io::Result<String>{
+        let revision=root.file_name().and_then(|n|n.to_str()).and_then(|n|n.strip_prefix("native-drafts-")).filter(|s|oid(s)).ok_or_else(invalid)?;
+        if attempt==0{return Err(invalid());}
+        let body=format!("BC-MIGRATION-ROUND-1\n{revision}\n{image}\n{attempt}\n");
+        Ok(format!("{body}{}\n",crate::native_migration_compiler::sha256(body.as_bytes())))
+    }
+fn blackchpok_read_round(root:&Path,image:&str)->io::Result<Option<u64>>{
+        let Some(raw)=read(&blackchpok_round_path(root,image)?,1024)?else{return Ok(None);};
+        let text=std::str::from_utf8(&raw).map_err(|_|invalid())?;
+        let attempt=text.lines().nth(3).and_then(|s|s.parse::<u64>().ok()).ok_or_else(invalid)?;
+        if blackchpok_round_record(root,image,attempt)?.as_bytes()!=raw.as_slice(){return Err(invalid());}
+        Ok(Some(attempt))
+    }
+fn blackchpok_focus_record(root:&Path,sources:&[Source],image:&str,attempt:u64,(slot,turn):(usize,u8))->io::Result<String>{
+    if !(1..=5).contains(&turn){return Err(invalid());}
+    let source=sources.get(slot).ok_or_else(invalid)?;
+    let body=format!("{}BC-MIGRATION-FOCUS-1\n{slot}\t{turn}\n{}",blackchpok_round_record(root,image,attempt)?,blackchpok_original_identity(source));
+    Ok(format!("{body}{}\n",crate::native_migration_compiler::sha256(body.as_bytes())))
+}
+fn blackchpok_read_focus(root:&Path,sources:&[Source],image:&str,attempt:u64,path:&Path)->io::Result<Option<(usize,u8)>>{
+    let Some(raw)=read(path,65536)?else{return Ok(None);};
+    let text=std::str::from_utf8(&raw).map_err(|_|invalid())?;
+    let (slot,turn)=text.lines().nth(6).and_then(|s|s.split_once('\t')).ok_or_else(invalid)?;
+    let focus=(slot.parse::<usize>().map_err(|_|invalid())?,turn.parse::<u8>().map_err(|_|invalid())?);
+    if blackchpok_focus_record(root,sources,image,attempt,focus)?.as_bytes()!=raw.as_slice(){return Err(invalid());}
+    Ok(Some(focus))
+}
 pub struct BlackchpokReviewReader{root:PathBuf,revision:String,sources:Vec<Source>}
 impl BlackchpokReviewReader{
     pub fn blackchpok_open(profile:&Path,revision:&str,sources:&[Source])->io::Result<Self>{
@@ -239,6 +270,16 @@ impl BlackchpokReviewReader{
         let root=profile.join(format!("native-drafts-{revision}"));directory(&root)?;
         if read(&root.join("inventory.tsv"),MAX_MANIFEST)?.as_deref()!=Some(manifest.as_slice()){return Err(invalid());}
         Ok(Self{root,revision:revision.to_owned(),sources:sources.to_vec()})
+    }
+    /// Read only the committed focus, never the next-attempt intent.
+    /// A racing cursor change discards the hint; no writer lease is taken.
+    pub fn blackchpok_current_focus(&self,image:&str)->io::Result<Option<usize>>{
+        let Some(attempt)=blackchpok_read_round(&self.root,image)?else{return Ok(None);};
+        let id=image.strip_prefix("sha256:").filter(|s|s.len()==64&&oid(s)).ok_or_else(invalid)?;
+        let path=self.root.join(format!("blackchpok_focus-{id}-{attempt}.checkpoint"));
+        let focus=blackchpok_read_focus(&self.root,&self.sources,image,attempt,&path)?;
+        if blackchpok_read_round(&self.root,image)?!=Some(attempt){return Ok(None);}
+        Ok(focus.map(|(slot,_)|slot))
     }
     /// Export inert .rs files for independent review, not product integration.
     /// A new private directory is exclusively created; only a final manifest
@@ -412,23 +453,9 @@ impl Store{
         }
         Ok(counts)
     }
-    fn round_path(&self,image:&str)->io::Result<PathBuf>{
-        let id=image.strip_prefix("sha256:").filter(|s|s.len()==64&&oid(s)).ok_or_else(invalid)?;
-        Ok(self.root.join(format!("round-{id}.checkpoint")))
-    }
-    fn round_record(&self,image:&str,attempt:u64)->io::Result<String>{
-        let revision=self.root.file_name().and_then(|n|n.to_str()).and_then(|n|n.strip_prefix("native-drafts-")).filter(|s|oid(s)).ok_or_else(invalid)?;
-        if attempt==0{return Err(invalid());}
-        let body=format!("BC-MIGRATION-ROUND-1\n{revision}\n{image}\n{attempt}\n");
-        Ok(format!("{body}{}\n",crate::native_migration_compiler::sha256(body.as_bytes())))
-    }
-    fn read_round(&self,image:&str)->io::Result<Option<u64>>{
-        let Some(raw)=read(&self.round_path(image)?,1024)?else{return Ok(None);};
-        let text=std::str::from_utf8(&raw).map_err(|_|invalid())?;
-        let attempt=text.lines().nth(3).and_then(|s|s.parse::<u64>().ok()).ok_or_else(invalid)?;
-        if self.round_record(image,attempt)?.as_bytes()!=raw.as_slice(){return Err(invalid());}
-        Ok(Some(attempt))
-    }
+    fn round_path(&self,image:&str)->io::Result<PathBuf>{blackchpok_round_path(&self.root,image)}
+    fn round_record(&self,image:&str,attempt:u64)->io::Result<String>{blackchpok_round_record(&self.root,image,attempt)}
+    fn read_round(&self,image:&str)->io::Result<Option<u64>>{blackchpok_read_round(&self.root,image)}
     /// Only the existing exclusive Store writer may advance the cursor.
     /// Flush a new record before atomic same-directory replacement.
     fn write_round(&self,image:&str,attempt:u64)->io::Result<()>{
@@ -461,19 +488,8 @@ impl Store{
     pub fn blackchpok_focus_for_attempt(&self,image:&str,attempt:u64,proposed:(usize,u8))->io::Result<(usize,u8)>{
         let id=image.strip_prefix("sha256:").filter(|s|s.len()==64&&oid(s)).ok_or_else(invalid)?;
         let path=self.root.join(format!("blackchpok_focus-{id}-{attempt}.checkpoint"));
-        let record=|(slot,turn):(usize,u8)|->io::Result<String>{
-            if !(1..=5).contains(&turn){return Err(invalid());}
-            let body=format!("{}BC-MIGRATION-FOCUS-1\n{slot}\t{turn}\n{}",self.round_record(image,attempt)?,self.identity(slot)?);
-            Ok(format!("{body}{}\n",crate::native_migration_compiler::sha256(body.as_bytes())))
-        };
-        if let Some(raw)=read(&path,65536)?{
-            let text=std::str::from_utf8(&raw).map_err(|_|invalid())?;
-            let (slot,turn)=text.lines().nth(6).and_then(|s|s.split_once('\t')).ok_or_else(invalid)?;
-            let focus=(slot.parse::<usize>().map_err(|_|invalid())?,turn.parse::<u8>().map_err(|_|invalid())?);
-            if record(focus)?.as_bytes()!=raw.as_slice(){return Err(invalid());}
-            return Ok(focus);
-        }
-        let body=record(proposed)?;
+        if let Some(focus)=blackchpok_read_focus(&self.root,&self.sources,image,attempt,&path)?{return Ok(focus);}
+        let body=blackchpok_focus_record(&self.root,&self.sources,image,attempt,proposed)?;
         let stamp=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|_|invalid())?.as_nanos();
         let temp=self.root.join(format!(".blackchpok_focus-{}-{stamp}.tmp",std::process::id()));
         write_new(&temp,body.as_bytes())?;
