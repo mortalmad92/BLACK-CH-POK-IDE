@@ -161,6 +161,12 @@ fn blackchpok_compiler_family_hints(codes:&[String])->String{
     let lifetime=if codes.iter().any(|c|c=="E0106"){
         " Express valid borrow lifetimes or use owned data where the original contract permits."
     }else{""};
+    let trait_scope=if codes.iter().any(|c|c=="E0405"){
+        " Resolve the trait from the real reviewed interface and its scope. Preserve required methods, state, permissions and error behavior. Do not invent an empty trait or replace a required admission check with unconditional success."
+    }else{""};
+    let borrowed_result=if codes.iter().any(|c|matches!(c.as_str(),"E0515"|"E0597"|"E0716")){
+        " Bind the actual owner before borrowing. Never return references to locals or temporaries; tie the result to a valid input lifetime or return owned data where the Python contract permits. Do not leak memory, introduce unsafe or change synchronization semantics."
+    }else{""};
     let generic=if codes.iter().any(|c|c=="E0107"){
         " Match the actual number of generic parameters in the type or method declaration."
     }else{""};
@@ -175,7 +181,7 @@ fn blackchpok_compiler_family_hints(codes:&[String])->String{
     let casts=if codes.iter().any(|c|c=="E0605"){
         " Invalid cast: do not cast between references to different integer types. Use the actual typed value or an explicit checked conversion, then borrow only if required by the signature. Preserve Python integer validation, sign, bounds and rejection behavior; do not wrap, truncate, or substitute defaults."
     }else{""};
-    format!("{duplicates}{exports}{dependencies}{consts}{types}{missing}{lifetime}{generic}{boundary}{unstable}{casts}")
+    format!("{duplicates}{exports}{dependencies}{consts}{types}{missing}{lifetime}{trait_scope}{borrowed_result}{generic}{boundary}{unstable}{casts}")
 }
 fn render_prompt(source:&str,draft:&str,receipt:&Receipt,include_suggestions:bool,view:Option<&str>)->Option<String>{
     let locations=ranked_locations(receipt).into_iter().map(|loc|format!("{} line {} column {}",loc.code,loc.line,loc.column)).collect::<Vec<_>>().join("; ");
@@ -732,6 +738,8 @@ mod tests{
             (&["E0133"][..],"never introduce unsafe"),
             (&["E0658"][..],"stable Rust 1.85.1 equivalents"),
             (&["E0605"][..],"do not cast between references to different integer types"),
+            (&["E0405"][..],"real reviewed interface and its scope"),
+            (&["E0515","E0597","E0716"][..],"Never return references to locals or temporaries"),
         ]{
             let mut r=failed(draft);
             r.codes=codes.iter().map(|code|(*code).to_owned()).collect();
@@ -768,6 +776,26 @@ mod tests{
         other.codes=vec!["E0308".into()];
         other.locations=vec![Location{code:"E0308".into(),line:3,column:15}];
         assert!(!blackchpok_line_repair(source,draft,&other).unwrap().prompt().contains("Invalid cast:"));
+    }
+    #[test]
+    fn blackchpok_trait_scope_guidance_preserves_admission_and_lifetime_boundaries(){
+        use crate::native_migration_compiler::Location;
+        let source="def allowed(gate): return gate.allowed()\n";
+        let draft="// unchanged\nfn allowed(gate:&dyn MissingGate)->bool { gate.allowed() }\n// gap\n// gap\n// gap\n// gap\n// gap\n// gap\n// gap\n// gap\nfn borrow()->&'static str { &String::from(\"temporary\") }\n";
+        let mut r=failed(draft);
+        r.codes=vec!["E0405".into(),"E0515".into()];
+        r.locations=vec![Location{code:"E0405".into(),line:2,column:22},
+            Location{code:"E0515".into(),line:11,column:29}];
+        let before=r.encode();
+        let full=prompt(source,draft,&r).unwrap();
+        assert!(full.contains("required admission check"));
+        assert!(full.contains("Never return references to locals or temporaries"));
+        let trial=blackchpok_line_repair(source,draft,&r).unwrap();
+        assert_eq!(trial.blackchpok_selected_codes(),&["E0405".to_owned()]);
+        assert!(trial.prompt().contains("required admission check"));
+        assert!(!trial.prompt().contains("Never return references to locals or temporaries"));
+        assert!(trial.prompt().contains(&r.sha256));
+        assert_eq!(r.encode(),before);
     }
     #[test]
     fn blackchpok_focused_repairs_receive_only_relevant_family_advice(){

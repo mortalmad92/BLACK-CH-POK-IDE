@@ -26,7 +26,7 @@ const CARDS:&[Card]=&[
         text:"Files: use Path/PathBuf and platform-specific semantics. Preserve encoding, atomic replacement, same-directory staging, fsync, permissions, path validation and recovery. Do not follow unexpected links or overwrite on failed verification."},
     Card{id:"concurrency",hints:&["async ","await ","threading","asyncio","subprocess","Lock(","Queue("],codes:&["E0277","E0373","E0382","E0597"],
         text:"Concurrency: preserve task ordering, cancellation and ownership; never block a UI thread or hold a lock across I/O/await. Use scoped threads or existing approved async runtime; bound queues and verify shutdown. No host command execution in generated candidates."},
-    Card{id:"dependencies",hints:&["import ","from "],codes:&["E0432","E0433","E0412","E0425","E0599"],
+    Card{id:"dependencies",hints:&["import ","from "],codes:&["E0432","E0433","E0405","E0412","E0425","E0599"],
         text:"Dependencies: inspect real existing Rust interfaces and source contracts. Do not invent imports, API methods, crates or stubs. If dependency context is missing, preserve the requirement for review rather than fake a successful implementation."},
     Card{id:"serialization",hints:&["json.","sqlite","struct.pack","pickle","base64"],codes:&[],
         text:"Data: preserve schema, integer ranges, null vs missing fields, key ordering where observable, wire format, versioning, and exact database transactions. Never replace persistence with in-memory state. Do not deserialize executable data."},
@@ -761,6 +761,8 @@ mod tests{
         assert!(!a.contains("private-marker-123"));
         assert!(a.find("Ownership:").unwrap()<a.find("Numbers:").unwrap());
         assert!(local_advice("",&[]).len()<1000);
+        assert!(blackchpok_focused_advice("",&["E0405".into()],None).unwrap().contains("Dependencies:"));
+        assert!(blackchpok_focused_advice("",&["E0515".into()],None).unwrap().contains("Lifetimes:"));
         assert_eq!(CARDS.len(),12);
     }
     #[test]
