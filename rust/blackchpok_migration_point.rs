@@ -181,6 +181,12 @@ fn blackchpok_compiler_family_hints(codes:&[String])->String{
     let missing=if codes.iter().any(|c|matches!(c.as_str(),"E0412"|"E0425")){
         " Resolve missing types and values from pinned dependency signatures and explicit inputs; never invent placeholder definitions."
     }else{""};
+    let record_scope=if codes.iter().any(|c|c=="E0422"){
+        " Resolve the actual struct or enum variant and its module before editing a record pattern or constructor. Preserve all required fields, validation and authorization checks; never invent a replacement record or remove a type check just to compile."
+    }else{""};
+    let associated_type=if codes.iter().any(|c|c=="E0271"){
+        " Check associated types, including Iterator::Item. Align the actual item types before chaining or collecting; preserve every element, identity, ordering and deduplication semantics. Do not filter out inconvenient values or substitute empty collections."
+    }else{""};
     let lifetime=if codes.iter().any(|c|c=="E0106"){
         " Express valid borrow lifetimes or use owned data where the original contract permits."
     }else{""};
@@ -204,7 +210,7 @@ fn blackchpok_compiler_family_hints(codes:&[String])->String{
     let casts=if codes.iter().any(|c|c=="E0605"){
         " Invalid cast: do not cast between references to different integer types. Use the actual typed value or an explicit checked conversion, then borrow only if required by the signature. Preserve Python integer validation, sign, bounds and rejection behavior; do not wrap, truncate, or substitute defaults."
     }else{""};
-    format!("{duplicates}{exports}{dependencies}{consts}{types}{missing}{lifetime}{trait_scope}{borrowed_result}{generic}{boundary}{unstable}{casts}")
+    format!("{duplicates}{exports}{dependencies}{consts}{types}{missing}{record_scope}{associated_type}{lifetime}{trait_scope}{borrowed_result}{generic}{boundary}{unstable}{casts}")
 }
 fn render_prompt(source:&str,draft:&str,receipt:&Receipt,include_suggestions:bool,view:Option<&str>)->Option<String>{
     let locations=ranked_locations(receipt).into_iter().map(|loc|format!("{} line {} column {}",loc.code,loc.line,loc.column)).collect::<Vec<_>>().join("; ");
@@ -820,6 +826,8 @@ mod tests{
             (&["E0308","E0277","E0599"][..],"actual constructors"),
             (&["E0119"][..],"Keep one owner"),
             (&["E0412","E0425"][..],"pinned dependency signatures"),
+            (&["E0422"][..],"actual struct or enum variant"),
+            (&["E0271"][..],"Align the actual item types"),
             (&["E0106"][..],"valid borrow lifetimes"),
             (&["E0107"][..],"number of generic parameters"),
             (&["E0133"][..],"never introduce unsafe"),
@@ -837,6 +845,27 @@ mod tests{
             assert_eq!(r.encode(),before);
             assert!(prompt("class Choice: pass","struct Other;",&r).is_none());
         }
+    }
+    #[test]
+    fn blackchpok_record_and_iterator_guidance_stays_with_selected_diagnostic(){
+        use crate::native_migration_compiler::Location;
+        let source="def eligible(peer): return peer.allowed\n";
+        let draft="// unchanged\nfn eligible(peer:&Peer)->bool { matches!(peer, Missing { .. }) }\n// gap\n// gap\n// gap\n// gap\n// gap\n// gap\n// gap\n// gap\nfn items() { let _ = [1].iter().chain([2].into_iter()); }\n";
+        let mut r=failed(draft);
+        r.codes=vec!["E0271".into(),"E0422".into()];
+        r.locations=vec![Location{code:"E0422".into(),line:2,column:47},
+            Location{code:"E0271".into(),line:11,column:35}];
+        r.locations.sort();
+        let before=r.encode();
+        let full=prompt(source,draft,&r).unwrap();
+        assert!(full.contains("validation and authorization checks"));
+        assert!(full.contains("Align the actual item types"));
+        let trial=blackchpok_line_repair(source,draft,&r).unwrap();
+        assert_eq!(trial.blackchpok_selected_codes(),&["E0422".to_owned()]);
+        assert!(trial.prompt().contains("validation and authorization checks"));
+        assert!(!trial.prompt().contains("Align the actual item types"));
+        assert!(trial.prompt().contains(&r.sha256));
+        assert_eq!(r.encode(),before);
     }
     #[test]
     fn blackchpok_cast_guidance_preserves_range_validation_and_exact_evidence(){

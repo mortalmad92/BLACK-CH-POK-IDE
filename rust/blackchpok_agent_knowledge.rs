@@ -18,7 +18,7 @@ const CARDS:&[Card]=&[
         text:"Numbers: Python int is arbitrary precision; choose a verified range, checked arithmetic or an approved big-integer type. Signed Rust division truncates toward zero; Python // floors and remainder follows divisor sign. Handle zero, negative divisors, overflow, NaN, rounding and conversions explicitly."},
     Card{id:"text",hints:&["encode(","decode(","len(",".split(",".strip(",".lower(","re."],codes:&["E0277","E0608"],
         text:"Text: Rust str length is bytes, Python str length is code points. Respect Unicode boundaries and character vs byte indices. Preserve exact newline, encoding, error handling and normalization. Avoid indexing UTF-8 by arbitrary byte offsets."},
-    Card{id:"collections",hints:&["dict(","set(","sorted(",".items(",".get(","defaultdict","OrderedDict"],codes:&["E0277","E0599"],
+    Card{id:"collections",hints:&["dict(","set(","sorted(",".items(",".get(","defaultdict","OrderedDict"],codes:&["E0271","E0277","E0599"],
         text:"Collections: Python dict preserves insertion order; HashMap does not, BTreeMap sorts. Match ordering and duplicate/update behavior. Use explicit membership and missing-key handling; test stable sorting and empty inputs."},
     Card{id:"errors",hints:&["try:","except ","finally:","raise ","assert "],codes:&["E0277","E0308"],
         text:"Errors: map exception branches to explicit Result/error variants. Preserve cleanup with RAII or explicit finally-equivalent logic; distinguish validation, cancellation, permission and I/O failures. No silent defaults or success on error."},
@@ -26,7 +26,7 @@ const CARDS:&[Card]=&[
         text:"Files: use Path/PathBuf and platform-specific semantics. Preserve encoding, atomic replacement, same-directory staging, fsync, permissions, path validation and recovery. Do not follow unexpected links or overwrite on failed verification."},
     Card{id:"concurrency",hints:&["async ","await ","threading","asyncio","subprocess","Lock(","Queue("],codes:&["E0277","E0373","E0382","E0597"],
         text:"Concurrency: preserve task ordering, cancellation and ownership; never block a UI thread or hold a lock across I/O/await. Use scoped threads or existing approved async runtime; bound queues and verify shutdown. No host command execution in generated candidates."},
-    Card{id:"dependencies",hints:&["import ","from "],codes:&["E0432","E0433","E0405","E0412","E0425","E0599"],
+    Card{id:"dependencies",hints:&["import ","from "],codes:&["E0432","E0433","E0405","E0412","E0422","E0425","E0599"],
         text:"Dependencies: inspect real existing Rust interfaces and source contracts. Do not invent imports, API methods, crates or stubs. If dependency context is missing, preserve the requirement for review rather than fake a successful implementation."},
     Card{id:"serialization",hints:&["json.","sqlite","struct.pack","pickle","base64"],codes:&[],
         text:"Data: preserve schema, integer ranges, null vs missing fields, key ordering where observable, wire format, versioning, and exact database transactions. Never replace persistence with in-memory state. Do not deserialize executable data."},
@@ -763,6 +763,8 @@ mod tests{
         assert!(local_advice("",&[]).len()<1000);
         assert!(blackchpok_focused_advice("",&["E0405".into()],None).unwrap().contains("Dependencies:"));
         assert!(blackchpok_focused_advice("",&["E0515".into()],None).unwrap().contains("Lifetimes:"));
+        assert!(blackchpok_focused_advice("",&["E0422".into()],None).unwrap().contains("Dependencies:"));
+        assert!(blackchpok_focused_advice("",&["E0271".into()],None).unwrap().contains("Collections:"));
         assert_eq!(CARDS.len(),12);
     }
     #[test]
