@@ -514,7 +514,8 @@ fn run_mode(store:&Store,schedule:&SourceSchedule,model:&impl Model,compiler:&mu
         report.visited+=1;
         let mut event=|phase|emit(Event{index:i+1,total:store.sources().len(),path:s.path.clone(),phase});
         // Invalid per-file evidence is quarantined without discarding other
-        // source work. Permission, lease, and physical I/O errors remain fatal.
+        // source work, on reads and writes. Permission, lease, and physical
+        // I/O errors remain fatal; compiler adapter failures are not storage errors.
         macro_rules! evidence {
             ($read:expr) => {match $read{
                 Ok(v)=>v,
@@ -545,10 +546,10 @@ fn run_mode(store:&Store,schedule:&SourceSchedule,model:&impl Model,compiler:&mu
                     _=>{report.held+=1;event(Phase::Held);continue;},
                 };
                 if stop(){report.stopped=true;break;}
-                if !resume{store.begin(i)?;}
+                if !resume{evidence!(store.begin(i));}
                 event(Phase::Generating);
                 match translate_source(store,i,&code,model,GenerationStrategy::for_attempt(attempt),&stop,&mut event){
-                    Ok(Some(result))=>{store.finish(i,&result)?;crate::native_migration_contract::emit_static_review(&code,&result.text);report.drafted+=1;event(Phase::Drafted);},
+                    Ok(Some(result))=>{evidence!(store.finish(i,&result));crate::native_migration_contract::emit_static_review(&code,&result.text);report.drafted+=1;event(Phase::Drafted);},
                     Ok(None) if stop()=>{report.stopped=true;break;},
                     Ok(None)=>{report.held+=1;event(Phase::Held);continue;},
                     // A torn part is confined to this file, not a reason to
@@ -566,7 +567,7 @@ fn run_mode(store:&Store,schedule:&SourceSchedule,model:&impl Model,compiler:&mu
             None=>{
                 event(Phase::Compiling);
                 match compiler.check(&draft){
-                    Ok(r) if r.state!=State::Blocked=>{store.save_compile_receipt(i,&r)?;r},
+                    Ok(r) if r.state!=State::Blocked=>{evidence!(store.save_compile_receipt(i,&r));r},
                     Ok(_)|Err(CompilerError::Policy)=>{report.held+=1;event(Phase::Held);continue;},
                     Err(CompilerError::CandidateIncomplete)=>{report.held+=1;event(Phase::CompilerIncomplete);continue;},
                     Err(e)=>return Err(Error::Compiler(e)),
@@ -631,9 +632,9 @@ fn run_mode(store:&Store,schedule:&SourceSchedule,model:&impl Model,compiler:&mu
             };
             if stop(){report.stopped=true;break;}
             let machine=evidence!(fresh_machine_trial(store,i,&image,&draft,&receipt));
-            if !resume{store.begin_repair(i,&image,attempt)?;}
+            if !resume{evidence!(store.begin_repair(i,&image,attempt));}
             if let Some(ordinal)=machine{
-                let text=store.save_machine_repair_draft(i,&image,attempt,ordinal)?;
+                let text=evidence!(store.save_machine_repair_draft(i,&image,attempt,ordinal));
                 crate::native_migration_contract::emit_static_review(&code,&text);
                 event(Phase::MachineRepairDrafted);event(Phase::RepairDrafted);
                 text
@@ -650,7 +651,7 @@ fn run_mode(store:&Store,schedule:&SourceSchedule,model:&impl Model,compiler:&mu
                 Err(ModelError::DependencyReady)=>{report.held+=1;event(Phase::DependencyReview);event(Phase::Held);continue;},
                 Err(e)=>{report.held+=1;event(model_phase(e));event(Phase::Held);continue;},
             };
-            store.save_repair_draft(i,&image,attempt,&repaired)?;
+            evidence!(store.save_repair_draft(i,&image,attempt,&repaired));
             crate::native_migration_contract::emit_static_review(&code,&repaired.text);
             event(Phase::RepairDrafted);
             repaired.text
@@ -659,14 +660,14 @@ fn run_mode(store:&Store,schedule:&SourceSchedule,model:&impl Model,compiler:&mu
         if let Some(previous)=evidence!(store.known_failure(i,&image,&repaired)){
             // Same candidate + same compiler image + verified failed
             // receipt: do not burn another compile on identical bytes.
-            store.finish_repair(i,&image,attempt,&previous)?;
+            evidence!(store.finish_repair(i,&image,attempt,&previous));
             report.held+=1;event(Phase::DuplicateRepair);continue;
         }
         if stop(){report.stopped=true;break;}
         event(Phase::Compiling);
         match compiler.check(&repaired){
             Ok(r) if r.state!=State::Blocked=>{
-                store.finish_repair(i,&image,attempt,&r)?;
+                evidence!(store.finish_repair(i,&image,attempt,&r));
                 if r.state==State::Compiled{report.repaired+=1;report.metadata_ready+=1;event(Phase::MetadataReady);}
                 else{report.failed+=1;event(Phase::Failed);}
             },
@@ -1349,6 +1350,67 @@ mod tests{
         let next=run_repeated(&store,&model,&mut compiler,1,read,||false,|_|{},|_,_|{}).unwrap();
         assert!(next.complete());assert_eq!((model.calls.get(),compiler.calls),(2,2));
         assert_eq!(store.verified_draft(0).unwrap(),"fn f()->i32 { false }");
+    }
+    #[test]
+    fn blackchpok_invalid_generated_evidence_holds_one_file_and_allows_next(){
+        struct Mixed;
+        impl Model for Mixed{
+            fn translate(&self,s:&str)->Result<Completion,ModelError>{
+                let mut c=completion("fn good()->i32 { 1 }");
+                if s.contains("broken"){c.generated_tokens=c.output_budget+1;}
+                Ok(c)
+            }
+            fn repair(&self,_:&str,_:&str,_:&Receipt)->Result<Completion,ModelError>{panic!("repair")}
+        }
+        let temp=Temp::new();
+        let src=vec![Source{path:"a.py".into(),blob:"a".repeat(40)},Source{path:"b.py".into(),blob:"b".repeat(40)}];
+        let store=Store::open(&temp.0,&"c".repeat(40),&src).unwrap();
+        let schedule=SourceSchedule::inventory(&src);
+        let mut compiler=checker();
+        let mut events=vec![];
+        let r=run_mode(&store,&schedule,&Mixed,&mut compiler,1,
+            |s|Ok(if s.path=="a.py"{"def broken(): return 1"}else{"def good(): return 1"}.into()),
+            ||false,|e|events.push(e),true,true,None).unwrap();
+        assert_eq!((r.visited,r.held,r.metadata_ready,compiler.calls),(2,1,1,1));
+        assert!(events.iter().any(|e|e.index==1&&e.phase==Phase::EvidenceHeld));
+        assert!(events.iter().any(|e|e.index==2&&e.phase==Phase::MetadataReady));
+        assert_eq!(store.status(0).unwrap(),Status::ReviewRequired);
+        assert_eq!(store.status(1).unwrap(),Status::VerifiedDraft);
+    }
+    #[test]
+    fn blackchpok_invalid_repair_output_holds_only_the_affected_slot(){
+        struct Mixed;
+        impl Model for Mixed{
+            fn translate(&self,s:&str)->Result<Completion,ModelError>{
+                Ok(completion(if s.contains("broken"){"fn f()->i32 { false }"}else{"fn good()->i32 { 1 }"}))
+            }
+            fn repair(&self,_:&str,_:&str,_:&Receipt)->Result<Completion,ModelError>{
+                let mut result=completion("fn f()->i32 { 1 }");
+                result.generated_tokens=result.output_budget+1;
+                Ok(result)
+            }
+        }
+        let p=Temp::new();
+        let src=vec![Source{path:"a.py".into(),blob:"a".repeat(40)},Source{path:"b.py".into(),blob:"b".repeat(40)}];
+        let rev="c".repeat(40);
+        let store=Store::open(&p.0,&rev,&src).unwrap();
+        let schedule=SourceSchedule::inventory(&src);
+        let mut compiler=checker();
+        let image=compiler.image.clone();
+        let mut events=vec![];
+        let result=run_mode(&store,&schedule,&Mixed,&mut compiler,1,
+            |s|Ok(if s.path=="a.py"{"def broken(): return 1"}else{"def good(): return 1"}.into()),
+            ||false,|e|events.push(e),true,true,None).unwrap();
+        assert_eq!((result.visited,result.held,result.metadata_ready,compiler.calls),(2,1,1,2));
+        assert_eq!(store.verified_draft(0).unwrap(),"fn f()->i32 { false }");
+        assert_eq!(store.compile_receipt(0,&image).unwrap().unwrap().state,State::Failed);
+        assert!(store.retryable_repair_intent(0,&image,1).unwrap());
+        assert!(store.compiled_repair(0,&image).unwrap().is_none());
+        assert!(events.iter().any(|e|e.index==1&&e.phase==Phase::EvidenceHeld));
+        assert!(events.iter().any(|e|e.index==2&&e.phase==Phase::MetadataReady));
+        // Invalid repair output did not replace the original or acquire
+        // a receipt. A later lap can choose another strategy.
+        assert_eq!(store.status(1).unwrap(),Status::VerifiedDraft);
     }
     #[test]
     fn corrupt_compiler_receipt_holds_one_file_and_keeps_working(){
