@@ -71,3 +71,9 @@
 - Base: `42f6597a8b23d97acec63720b355d301ecbd6995`. Reuse shared lexical retention comparison before unchecked model repair compilation in the recurring whole/assembly lane. Preserve held candidate bytes, exact round evidence, existing receipts, deterministic proof and finite mode. Rust only.
 - Verification: new synthetic restart and subsequent-round recovery regression fixture, not executed; actual Rust CI and Guardian pending. REVIEW head unchanged. No acceptance credit.
 - Next: validate exact CI and representative repair outcomes; keep running owner overnight build untouched.
+
+## 2026-12-24 — local model repair lexical preflight
+
+- Base: `c75126b5378b5d484967d00040993ed3227672ca`. Share existing root-relative lexical review before unchecked local model repair compilation, including restart; origin is derived from verified generation or machine proof. Retain all exact held output, checked evidence, deterministic proofs and existing round rotation. Rust only.
+- Verification: restart and later-round synthetic regression added, not executed; local Rust compiler unavailable. CI and real Guardian pending. REVIEW head unchanged at inspection. No acceptance credit.
+- Next: verify exact CI and actual repair outcomes; keep owner overnight build unchanged.

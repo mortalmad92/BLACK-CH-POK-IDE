@@ -591,7 +591,7 @@ fn run_mode(store:&Store,schedule:&SourceSchedule,model:&impl Model,compiler:&mu
             report.metadata_ready+=1;report.repaired+=1;event(Phase::MetadataReady);continue;
         }
         let status=evidence!(store.repair_status(i,&image,attempt));
-        let saved=if recover&&status==Status::ReviewRequired{evidence!(store.recoverable_repair(i,&image,attempt))}else{None};
+        let saved=if recover&&status==Status::ReviewRequired{evidence!(store.blackchpok_recoverable_repair_with_origin(i,&image,attempt))}else{None};
         let resume=recover&&status==Status::ReviewRequired&&evidence!(store.retryable_repair_intent(i,&image,attempt));
         match status{
             Status::VerifiedDraft=>{report.failed+=1;event(Phase::Failed);continue;},
@@ -682,17 +682,17 @@ fn run_mode(store:&Store,schedule:&SourceSchedule,model:&impl Model,compiler:&mu
                 Some((text,meta))
             }else{prior}
         }else{None};
-        let repaired=if let Some(text)=saved{
+        let (repaired,model_generated)=if let Some(saved)=saved{
             event(Phase::RepairDrafted);
-            text
+            saved
         }else{
-            let code=match original{
-                Some(c)=>c,
-                None=>match source(s){
-                    Ok(c) if !c.trim().is_empty()&&!c.contains('\0')=>c,
+            if original.is_none(){
+                original=match source(s){
+                    Ok(c) if !c.trim().is_empty()&&!c.contains('\0')=>Some(c),
                     _=>{report.held+=1;event(Phase::Held);continue;},
-                },
-            };
+                };
+            }
+            let code=original.as_deref().expect("validated source");
             if stop(){report.stopped=true;break;}
             // Retain root machine priority and fresh-base rotation. When
             // root alternatives are exhausted, use the already reviewed
@@ -714,11 +714,11 @@ fn run_mode(store:&Store,schedule:&SourceSchedule,model:&impl Model,compiler:&mu
                     else{evidence!(store.blackchpok_save_seed_machine_repair(i,&image,attempt,seed,ordinal))};
                 crate::native_migration_contract::emit_static_review(&code,&text);
                 event(Phase::MachineRepairDrafted);event(Phase::RepairDrafted);
-                text
+                (text,false)
             }else{
             let strategy=RepairStrategy::for_attempt(attempt);
-            let (repair_input,repair_evidence)=if strategy.fresh_base(){(draft,receipt)}
-                else{prior.unwrap_or((draft,receipt))};
+            let (repair_input,repair_evidence)=if strategy.fresh_base(){(&draft,&receipt)}
+                else{prior.as_ref().map(|(text,meta)|(text,meta)).unwrap_or((&draft,&receipt))};
             let linked=prior_diagnostics.as_ref().filter(|v|v.view(&repair_evidence).is_some())
                 .or_else(||root_diagnostics.as_ref().filter(|v|v.view(&repair_evidence).is_some()));
             event(Phase::Repairing);event(strategy_phase(strategy));
@@ -731,7 +731,7 @@ fn run_mode(store:&Store,schedule:&SourceSchedule,model:&impl Model,compiler:&mu
             evidence!(store.save_repair_draft(i,&image,attempt,&repaired));
             crate::native_migration_contract::emit_static_review(&code,&repaired.text);
             event(Phase::RepairDrafted);
-            repaired.text
+            (repaired.text,true)
             }
         };
         if let Some(previous)=evidence!(store.known_failure(i,&image,&repaired)){
@@ -739,6 +739,28 @@ fn run_mode(store:&Store,schedule:&SourceSchedule,model:&impl Model,compiler:&mu
             // receipt: do not burn another compile on identical bytes.
             evidence!(store.finish_repair(i,&image,attempt,&previous));
             report.held+=1;event(Phase::DuplicateRepair);continue;
+        }
+        if stop(){report.stopped=true;break;}
+        if model_generated{
+            // Apply the same root-relative lexical regression guard used
+            // by recurring public repair, including interrupted model
+            // output. Preserve the exact proposal and its generation proof.
+            // Deterministic machine proofs and prior receipts are unchanged.
+            if original.is_none(){
+                original=match source(s){
+                    Ok(c) if !c.trim().is_empty()&&!c.contains('\0')=>Some(c),
+                    _=>{report.held+=1;event(Phase::Held);continue;},
+                };
+            }
+            let code=original.as_deref().expect("validated source");
+            use crate::native_migration_contract::{blackchpok_static_review_snapshot,blackchpok_static_review_retained,ReviewFinding};
+            let baseline=blackchpok_static_review_snapshot(code,&draft);
+            if !baseline.0.contains(&ReviewFinding::IncompleteSource)&&
+                !blackchpok_static_review_retained(&baseline,&blackchpok_static_review_snapshot(code,&repaired)){
+                crate::native_migration_contract::emit_static_review(code,&repaired);
+                println!("MIGRATION_REPAIR_REVIEW\tstate=regression_held\taccepted=0");
+                report.held+=1;event(Phase::Held);continue;
+            }
         }
         if stop(){report.stopped=true;break;}
         event(Phase::Compiling);
@@ -1570,6 +1592,45 @@ mod tests{
         let next=run_repeated(&store,&model,&mut compiler,1,read,||false,|_|{},|_,_|{}).unwrap();
         assert!(next.complete());assert_eq!((model.calls.get(),compiler.calls),(2,2));
         assert_eq!(store.verified_draft(0).unwrap(),"fn f()->i32 { false }");
+    }
+    #[test]
+    fn blackchpok_local_model_regression_is_held_across_restart(){
+        const ROOT:&str="fn f()->i32 { false }";
+        const GOOD:&str="fn f()->i32 { 1 }";
+        struct Local{reply:Cell<&'static str>,calls:Cell<usize>}
+        impl Model for Local{
+            fn translate(&self,_:&str)->Result<Completion,ModelError>{panic!("saved root")}
+            fn repair(&self,_:&str,draft:&str,receipt:&Receipt)->Result<Completion,ModelError>{
+                assert_eq!(draft,ROOT);assert_eq!(receipt.sha256,sha256(ROOT.as_bytes()));
+                self.calls.set(self.calls.get()+1);Ok(completion(self.reply.get()))
+            }
+        }
+        for bad in ["fn unrelated()->i32 { 1 }","fn f()->i32 { todo!() }"]{
+            let temp=Temp::new();let rev="c".repeat(40);let src=sources();
+            let schedule=SourceSchedule::inventory(&src);
+            let mut compiler=checker();let image=compiler.image.clone();
+            let root=Receipt{sha256:sha256(ROOT.as_bytes()),image:image.clone(),state:State::Failed,
+                codes:vec!["E0308".into()],locations:vec![],suggestions:vec![]};
+            let model=Local{reply:Cell::new(bad),calls:Cell::new(0)};
+            let store=Store::open(&temp.0,&rev,&src).unwrap();
+            store.begin(0).unwrap();store.finish(0,&completion(ROOT)).unwrap();
+            store.save_compile_receipt(0,&root).unwrap();
+            let first=run_ready_round_ordered(&store,&schedule,&model,&mut compiler,1,read,||false,|_|{}).unwrap();
+            assert_eq!((first.held,first.metadata_ready,compiler.calls,model.calls.get()),(1,0,0,1));
+            assert_eq!(store.blackchpok_recoverable_repair_with_origin(0,&image,1).unwrap(),Some((bad.to_owned(),true)));
+            assert!(store.repair_receipt(0,&image,1).is_err());
+            drop(store);
+            let store=Store::open(&temp.0,&rev,&src).unwrap();
+            model.reply.set(GOOD);
+            let replay=run_ready_round_ordered(&store,&schedule,&model,&mut compiler,1,read,||false,|_|{}).unwrap();
+            assert_eq!((replay.held,replay.metadata_ready,compiler.calls,model.calls.get()),(1,0,0,1));
+            let next=run_ready_round_ordered(&store,&schedule,&model,&mut compiler,2,read,||false,|_|{}).unwrap();
+            assert_eq!((next.metadata_ready,next.repaired,compiler.calls,model.calls.get()),(1,1,1,2));
+            assert_eq!(store.verified_draft(0).unwrap(),ROOT);
+            assert_eq!(store.compile_receipt(0,&image).unwrap(),Some(root));
+            assert_eq!(store.blackchpok_recoverable_repair_with_origin(0,&image,1).unwrap(),Some((bad.to_owned(),true)));
+            assert_eq!(store.compiled_repair(0,&image).unwrap(),Some(2));
+        }
     }
     #[test]
     fn blackchpok_invalid_generated_evidence_holds_one_file_and_allows_next(){

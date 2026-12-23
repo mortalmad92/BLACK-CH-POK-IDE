@@ -801,6 +801,12 @@ impl Store{
     /// Old/partial attempts lacking this proof stay held. The real compiler
     /// must independently clear its environment/uncertain-effect fence.
     pub fn recoverable_repair(&self,index:usize,image:&str,attempt:u64)->io::Result<Option<String>>{
+        Ok(self.blackchpok_recoverable_repair_with_origin(index,image,attempt)?.map(|(text,_)|text))
+    }
+    /// Return the verified bytes and whether their exact durable proof
+    /// records model generation rather than a deterministic machine edit.
+    pub(crate) fn blackchpok_recoverable_repair_with_origin(&self,index:usize,image:&str,attempt:u64)
+        ->io::Result<Option<(String,bool)>>{
         let (intent,draft,evidence)=self.repair_paths(index,image,attempt)?;
         if plain_file(&evidence)?{return Ok(None);}
         let identity=self.repair_identity(index,image,attempt)?;
@@ -814,7 +820,7 @@ impl Store{
             let original=self.verified_draft(index)?;
             let meta=self.compile_receipt(index,image)?.ok_or_else(invalid)?;
             let expected=crate::native_migration_compiler::blackchpok_machine_candidate(&original,&meta,ordinal);
-            return Ok(expected.filter(|s|s.as_bytes()==raw.as_slice()));
+            return Ok(expected.filter(|s|s.as_bytes()==raw.as_slice()).map(|text|(text,false)));
         }
         // New proofs bind the exact earlier failed attempt and its complete
         // compiler receipt. Older readers safely hold this unknown format.
@@ -829,7 +835,7 @@ impl Store{
             };
             if crate::native_migration_compiler::sha256(meta.encode().as_bytes())!=parts[1]{return Ok(None);}
             let expected=crate::native_migration_compiler::blackchpok_machine_candidate(&source,&meta,ordinal);
-            return Ok(expected.filter(|s|s.as_bytes()==raw.as_slice()));
+            return Ok(expected.filter(|s|s.as_bytes()==raw.as_slice()).map(|text|(text,false)));
         }
         let prefix=format!("BC-REPAIR-GENERATED-1\n{identity}{}\t{}\t",raw.len(),crate::native_migration_compiler::sha256(&raw));
         let Some(tail)=std::str::from_utf8(&proof).ok().and_then(|s|s.strip_prefix(&prefix)).and_then(|s|s.strip_suffix('\n'))else{return Ok(None);};
@@ -838,7 +844,7 @@ impl Store{
         if n.len()!=3||n.iter().any(|x|*x==0)||n[1]>n[2]{return Ok(None);}
         let Ok(text)=String::from_utf8(raw)else{return Ok(None);};
         if text.trim().is_empty()||text.contains('\0'){return Ok(None);}
-        Ok(Some(text))
+        Ok(Some((text,true)))
     }
     /// Persist the proposed repair before compilation. Preserve failed and
     /// interrupted attempts for review; a new explicit attempt never
