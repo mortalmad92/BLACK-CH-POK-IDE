@@ -1844,6 +1844,16 @@ mod tests{
         fs::write(draft,b"fn f()->i32 { 2 }").unwrap();
         assert_eq!(s.recoverable_repair(0,&image,2).unwrap(),None);
         assert!(!s.retryable_repair_intent(0,&image,2).unwrap());
+        s.begin_repair(0,&image,3).unwrap();
+        s.save_repair_draft(0,&image,3,&c("fn f()->i32 { 3 }")).unwrap();
+        s.begin_repair(0,&image,4).unwrap();
+        s.save_repair_draft(0,&image,4,&c("fn f()->i32 { 4 }")).unwrap();
+        let (_,draft,_)=s.repair_paths(0,&image,4).unwrap();
+        fs::write(draft,b"changed").unwrap();
+        assert!(s.blackchpok_earlier_recoverable_repair(0,&image,3).unwrap().is_none());
+        assert_eq!(s.blackchpok_earlier_recoverable_repair(0,&image,5).unwrap(),
+            Some((3,"fn f()->i32 { 3 }".into())));
+        assert_eq!(fs::read_to_string(s.repair_paths(0,&image,4).unwrap().1).unwrap(),"changed");
     }
     #[test]
     fn inventory_mismatch_and_orphan_directory_are_refused(){

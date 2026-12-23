@@ -876,13 +876,44 @@ pub fn blackchpok_run_focused(store:&Store,schedule:&SourceSchedule,index:usize,
 /// Prefer finishing an already generated candidate, then a saved chunk
 /// plan, before starting another file. Keep dependency order within a class.
 pub fn blackchpok_initial_focus(store:&Store,schedule:&SourceSchedule,image:&str)->Result<usize,Error>{
+    blackchpok_initial_focus_with_recovery(store,schedule,image,None)
+}
+/// A newly initialized focus can finish a previously saved repair before
+/// spending more inference on a failed original. Persisted focus remains
+/// authoritative; never select a proof from a future global attempt.
+pub fn blackchpok_initial_focus_with_recovery(store:&Store,schedule:&SourceSchedule,image:&str,attempt:Option<u64>)->Result<usize,Error>{
+    if attempt==Some(0){return Err(Error::InvalidConfig);}
     let order=schedule.indices_for(store.sources()).ok_or(Error::InvalidConfig)?;
     let mut draft=None;let mut chunk=None;let mut pending=None;
     for &i in order{
         let status=match store.status(i){Ok(v)=>v,Err(e) if e.kind()==io::ErrorKind::InvalidData=>continue,Err(e)=>return Err(e.into())};
         match status{
             Status::VerifiedDraft=>match store.compiled_candidate(i,image){
-                Ok(None)=>{draft.get_or_insert(i);},
+                Ok(None)=>{
+                    if let Some(n)=attempt{
+                        let recoverable=(||->io::Result<bool>{
+                            if !store.compile_receipt(i,image)?.is_some_and(|r|r.state==State::Failed){return Ok(false);}
+                            // Respect a held current attempt. The normal
+                            // per-file pipeline owns its evidence policy.
+                            match store.repair_status(i,image,n)?{
+                                Status::VerifiedDraft=>return Ok(false),
+                                Status::ReviewRequired=>{
+                                    if store.recoverable_repair(i,image,n)?.is_some(){return Ok(true);}
+                                    if !store.retryable_repair_intent(i,image,n)?{return Ok(false);}
+                                },
+                                Status::Pending=>(),
+                            }
+                            Ok(store.blackchpok_earlier_recoverable_repair(i,image,n)?.is_some())
+                        })();
+                        match recoverable{
+                            Ok(true)=>return Ok(i),
+                            Ok(false)=>(),
+                            Err(e) if e.kind()==io::ErrorKind::InvalidData=>continue,
+                            Err(e)=>return Err(e.into()),
+                        }
+                    }
+                    draft.get_or_insert(i);
+                },
                 Ok(Some(_))=>(),
                 Err(e) if e.kind()==io::ErrorKind::InvalidData=>(),
                 Err(e)=>return Err(e.into()),
@@ -1538,6 +1569,36 @@ mod tests{
         let next=run_repeated(&store,&model,&mut compiler,1,read,||false,|_|{},|_,_|{}).unwrap();
         assert!(next.complete());assert_eq!((model.calls.get(),compiler.calls),(2,2));
         assert_eq!(store.verified_draft(0).unwrap(),"fn f()->i32 { false }");
+    }
+    #[test]
+    fn blackchpok_initial_focus_prefers_verified_saved_repair_not_future_or_torn_bytes(){
+        let p=Temp::new();
+        let src=vec![Source{path:"a.py".into(),blob:"a".repeat(40)},Source{path:"b.py".into(),blob:"b".repeat(40)}];
+        let store=Store::open(&p.0,&"c".repeat(40),&src).unwrap();
+        let schedule=SourceSchedule::inventory(&src);
+        let mut compiler=checker();let image=compiler.image.clone();
+        let original="fn f()->i32 { false }";
+        for i in 0..2{
+            store.begin(i).unwrap();store.finish(i,&completion(original)).unwrap();
+            store.save_compile_receipt(i,&compiler.check(original).unwrap()).unwrap();
+        }
+        store.begin_repair(1,&image,3).unwrap();
+        store.save_repair_draft(1,&image,3,&completion("fn f()->i32 { 1 }")).unwrap();
+        assert_eq!(blackchpok_initial_focus(&store,&schedule,&image).unwrap(),0);
+        assert_eq!(blackchpok_initial_focus_with_recovery(&store,&schedule,&image,Some(2)).unwrap(),0);
+        assert_eq!(blackchpok_initial_focus_with_recovery(&store,&schedule,&image,Some(3)).unwrap(),1);
+        assert_eq!(blackchpok_initial_focus_with_recovery(&store,&schedule,&image,Some(4)).unwrap(),1);
+        // An existing durable focus checkpoint is never replaced by the
+        // newly computed priority, even if another file has saved output.
+        assert_eq!(store.blackchpok_focus_for_attempt(&image,4,(0,2)).unwrap(),(0,2));
+        let proposed=blackchpok_initial_focus_with_recovery(&store,&schedule,&image,Some(4)).unwrap();
+        assert_eq!(store.blackchpok_focus_for_attempt(&image,4,(proposed,1)).unwrap(),(0,2));
+        // A completed proof no longer requires recovery. Neither the
+        // metadata result nor the priority can be counted as acceptance.
+        let checked=compiler.check("fn f()->i32 { 1 }").unwrap();
+        store.finish_repair(1,&image,3,&checked).unwrap();
+        assert_eq!(blackchpok_initial_focus_with_recovery(&store,&schedule,&image,Some(4)).unwrap(),0);
+        assert!(blackchpok_initial_focus_with_recovery(&store,&schedule,&image,Some(0)).is_err());
     }
     #[test]
     fn blackchpok_later_focus_recovers_saved_repair_after_incomplete_compile(){
