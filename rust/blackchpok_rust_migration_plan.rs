@@ -425,6 +425,14 @@ impl Plan{
             stale_functions:rows.len()-functions.len(),functions}
     }
 }
+// Reviewed exact canonical context implementation: optional budget and
+// exact passage projection additions at 57ff35d, with unchanged required
+// retention/budget API. Never derive this pin from the runtime input.
+pub(crate) const BLACKCHPOK_REVIEWED_CONTEXT_SHA256:&str="5fdfbb13d58c1434ebd06a478843f91929c643332efe962c7b728c499c9309e7";
+fn blackchpok_reviewed_context_source(raw:&str)->Option<String>{
+    let target=raw.replace("\r\n","\n");
+    (crate::native_migration_compiler::sha256(target.as_bytes())==BLACKCHPOK_REVIEWED_CONTEXT_SHA256).then_some(target)
+}
 /// Bounded SR-09 trial. Only ship the compiled-in, reviewed implementation
 /// to local Guardian. No target path from a draft or workspace is opened.
 pub(crate) fn blackchpok_interface_snapshot(consumer:&Source,draft:&str)->Option<String>{
@@ -480,8 +488,7 @@ pub(crate) fn blackchpok_interface_snapshot(consumer:&Source,draft:&str)->Option
         if !pins.is_empty(){pins.push(' ');}
         pins.push_str(blob);
     }
-    let target=include_str!("blackchpok_context_policy.rs").replace("\r\n","\n");
-    if sha256(target.as_bytes())!="5712d324e64c978e9ae9093b412bb251c0fd3306a6f8e3056571401ef80fdc07"{return None;}
+    let target=blackchpok_reviewed_context_source(include_str!("blackchpok_context_policy.rs"))?;
     // Only the reviewed budget API and its parameter/result types are re-exported.
     let alias=if budget{"pub mod context_budget { pub use crate::context_policy::{BudgetRequest,Budget,BudgetError,WindowMode,bounded_output_tokens,working_window,plan}; }\n"}else{""};
     let snapshot=format!("// SR09 {} {pins} {}\npub mod context_policy {{\n{target}\n}}\n{alias}pub mod agent {{\n{draft}\n}}\n",consumer.blob,sha256(draft.as_bytes()));
@@ -611,6 +618,15 @@ mod tests{
         assert!(interface_diagnostics(&src,draft,&meta,&wrong).is_none());
         wrong=linked;wrong.locations[0].column=65536;
         assert!(interface_diagnostics(&src,draft,&meta,&wrong).is_none());
+    }
+    #[test]
+    fn blackchpok_context_source_pin_rejects_unreviewed_changes_and_accepts_line_endings(){
+        let raw=include_str!("blackchpok_context_policy.rs").replace("\r\n","\n");
+        assert_eq!(blackchpok_reviewed_context_source(&raw).as_deref(),Some(raw.as_str()));
+        let windows=raw.replace('\n',"\r\n");
+        assert_eq!(blackchpok_reviewed_context_source(&windows).as_deref(),Some(raw.as_str()));
+        assert!(blackchpok_reviewed_context_source(&format!("{raw}\n// unreviewed")).is_none());
+        assert!(blackchpok_reviewed_context_source(&raw.replace("pub fn bounded_output_tokens(","pub fn changed_output_tokens(")).is_none());
     }
     #[test]
     fn context_budget_linkage_requires_reviewed_routes(){

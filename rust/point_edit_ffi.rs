@@ -636,7 +636,7 @@ mod original_name_compatibility_tests {
         // Verify the exact reviewed SR-09 source pins after the physical move.
         let ctx = include_str!("blackchpok_context_policy.rs").replace("\r\n", "\n");
         let auto = include_str!("blackchpok_autonomous_policy.rs").replace("\r\n", "\n");
-        assert_eq!(blackchpok_verification_compiler::blackchpok_sha256(ctx.as_bytes()), "5712d324e64c978e9ae9093b412bb251c0fd3306a6f8e3056571401ef80fdc07");
+        assert_eq!(blackchpok_verification_compiler::blackchpok_sha256(ctx.as_bytes()), blackchpok_rust_migration_plan::BLACKCHPOK_REVIEWED_CONTEXT_SHA256);
         assert_eq!(blackchpok_verification_compiler::blackchpok_sha256(auto.as_bytes()), "2bd034419d90255450f809fa06d7cd77ed0f66bad3b025501778f01c0d96fcdf");
         assert_eq!(blackchpok_context_policy::blackchpok_retention(0, 0, 0, 0), context_policy::retention(0, 0, 0, 0));
         assert_eq!(blackchpok_autonomous_policy::blackchpok_decision(&[0; 6]), autonomous_policy::decision(&[0; 6]));
