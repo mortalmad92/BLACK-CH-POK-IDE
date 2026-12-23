@@ -1419,8 +1419,8 @@ fn draw_file_map(ui:&mut egui::Ui,local:&Snapshot,cloud:Option<&Snapshot>,uk:boo
     let rows=file_map_rows(local,cloud);
     if !rows.is_empty(){
     egui::CollapsingHeader::new(tr("Live file map","Жива карта файлів")).default_open(true).show(ui,|ui|{
-        ui.small(tr("Green: verified · red: failed · blue: working · amber: saved/held · dark: waiting or unused. Progress: checkpoints + saved local chunks.",
-            "Зелений: перевірено · червоний: помилка · синій: робота · жовтий: збережено/відкладено · темний: очікування або порожня клітинка. Прогрес: етапи + збережені фрагменти."));
+        ui.small(tr("Green: verified · red: failed · blue: working · amber: saved · brown: held · dark: waiting or unused. Progress: checkpoints + saved local chunks.",
+            "Зелений: перевірено · червоний: помилка · синій: робота · жовтий: збережено · коричневий: відкладено · темний: очікування або порожня клітинка. Прогрес: етапи + збережені фрагменти."));
         let mut grouped:BTreeMap<(&str,&str),Vec<FileDot>>=BTreeMap::new();
         if let Some(s)=cloud{
             for ((path,blob,_),dot) in &s.cloud_points{
@@ -1477,7 +1477,6 @@ fn draw_file_map(ui:&mut egui::Ui,local:&Snapshot,cloud:Option<&Snapshot>,uk:boo
                     let cols=heat_columns(inner.width());
                     let capacity=HEAT_ROWS*cols;
                     let origin=egui::pos2(inner.left(),inner.top()+16.);
-                    let grid=egui::Rect::from_min_size(origin,egui::vec2(cols as f32*(HEAT_CELL+HEAT_GAP)-HEAT_GAP,HEAT_HEIGHT));
                     // The cell/label tooltips own their own hit regions. Only
                     // use the card background response in the empty margins.
                     let mut cell_hovered=false;
@@ -1504,7 +1503,7 @@ fn draw_file_map(ui:&mut egui::Ui,local:&Snapshot,cloud:Option<&Snapshot>,uk:boo
                         .on_hover_ui(|ui|blackchpok_heat_hover(ui,&format!("{path}\n{}",tr("L: saved local parts · C: cloud tasks · passed checkpoints / 4","L: збережені локальні фрагменти · C: хмарні завдання · пройдені етапи / 4")),uk));
                     if !cell_hovered&&card_hover.hover_pos().is_some_and(|pos|{
                         // Exclude title/footer (including preview button).
-                        pos.y>=origin.y&&pos.y<bottom&&(!grid.contains(pos)||!cell_hovered)
+                        pos.y>=origin.y&&pos.y<bottom
                     }){
                         card_hover.on_hover_ui(|ui|blackchpok_heat_hover(ui,path,uk));
                     }
