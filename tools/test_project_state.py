@@ -527,6 +527,57 @@ class ProjectStateTests(unittest.TestCase):
             self.assertTrue(set(row["secondary_modules"]).issubset(modules))
             self.assertEqual(submodules[row["submodule"]]["module"], row["primary_module"])
 
+    def test_focused_test_plan_transitive_imports_and_conservative_fallback(self):
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(state_tool, "ROOT", Path(directory)):
+            root = Path(directory)
+
+            def git(*args):
+                return subprocess.check_output(["git", "-C", str(root), *args],
+                                               stderr=subprocess.DEVNULL).decode().strip()
+
+            git("init")
+            git("config", "user.name", "Fixture")
+            git("config", "user.email", "fixture@example.invalid")
+            files = {
+                "run_tests.py": "GROUPS = {'runtime': ('test_sample.py',), 'ui': ('test_other.py',)}\n",
+                "pkg/__init__.py": "",
+                "pkg/core.py": "VALUE = 1\n",
+                "pkg/adapter.py": "from .core import VALUE\n",
+                "tests/test_sample.py": "from pkg import adapter\nraise RuntimeError('must not import')\n",
+                "tests/test_other.py": "import unittest\n",
+            }
+            for name, content in files.items():
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(content, encoding="utf-8")
+            git("add", ".")
+            git("commit", "-m", "fixture")
+            base = git("rev-parse", "HEAD")
+            self.assertEqual(state_tool.focused_test_plan(root, base)["mode"], "full_review")
+            (root / "pkg/core.py").write_text("VALUE = 2\n", encoding="utf-8")
+            with redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(state_tool.main(["--test-plan", base]), 0)
+            plan = json.loads(output.getvalue())
+            self.assertEqual(plan["mode"], "focused_candidates")
+            self.assertEqual(plan["candidate_tests"], ["tests/test_sample.py"])
+            self.assertEqual(plan["candidate_groups"], ["runtime"])
+            self.assertTrue(plan["full_acceptance_unchanged"])
+            self.assertEqual(plan["declared_test_modules"], 2)
+            self.assertEqual(plan["full_suite_command"][-3:], ["run_tests.py", "all", "-v"])
+            self.assertEqual(plan["commands"][0][-2:], ["test_sample.py", "-v"])
+            (root / "pkg/core.py").write_text("INVALID (\n", encoding="utf-8")
+            self.assertEqual(state_tool.focused_test_plan(root, base)["mode"], "full_review")
+            (root / "pkg/core.py").write_text("VALUE = 3\n", encoding="utf-8")
+            (root / "extra.py").write_text("raise RuntimeError('untracked')\n", encoding="utf-8")
+            self.assertEqual(state_tool.focused_test_plan(root, base)["mode"], "full_review")
+            (root / "extra.py").unlink()
+            (root / "pkg/__init__.py").write_text("VALUE = 4\n", encoding="utf-8")
+            self.assertEqual(state_tool.focused_test_plan(root, base)["mode"], "full_review")
+            with self.assertRaises(state_tool.StateError):
+                state_tool.focused_test_plan(root, "HEAD")
+
     def test_rolling_component_exact_candidate_and_conflicts(self):
         import shutil
         import subprocess

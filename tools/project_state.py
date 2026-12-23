@@ -1250,6 +1250,149 @@ def migration_context(root, source_path):
     }
 
 
+def focused_test_plan(root, base):
+    """Suggest early tests from the existing suite manifest and static imports.
+
+    No tests run here. Dynamic loading, native calls, fixtures and behavior
+    still require independent review and the existing full acceptance gates.
+    """
+    import ast
+
+    sha(base, "test plan base")
+    root = Path(root).resolve()
+
+    def git(*args):
+        return subprocess.check_output(["git", "-C", str(root), *args])
+
+    def paths(raw):
+        result = sorted(set(part.decode("utf-8") for part in raw.split(b"\0") if part))
+        for path in result:
+            repo_path(path, "test plan path")
+        return result
+
+    require(git("cat-file", "-t", base).strip() == b"commit", "test plan base: expected commit")
+    head = git("rev-parse", "--verify", "HEAD").decode("ascii").strip()
+    sha(head, "test plan HEAD")
+    changed = paths(git("diff", "--no-ext-diff", "--no-renames", "--name-only", "-z", base, "--"))
+    untracked = paths(git("ls-files", "--others", "--exclude-standard", "-z"))
+    tracked = paths(git("ls-files", "--cached", "-z"))
+    python_paths = [path for path in tracked if path.endswith(".py")]
+    result = {"base": base, "head": head, "changed_paths": changed,
+              "untracked_count": len(untracked), "candidate_tests": [],
+              "candidate_groups": [], "full_suite_command": [sys.executable, "run_tests.py", "all", "-v"],
+              "advisory_only": True, "full_acceptance_unchanged": True,
+              "limitations": ("Static imports are not a complete dependency graph. Dynamic imports, "
+                              "mock targets, external files, native ABI and behavior need independent review. "
+                              "Never use this plan to skip mandatory tests or infer acceptance.")}
+    reasons = []
+    if untracked:
+        reasons.append("Untracked files require review; no narrowing.")
+    if any(path not in tracked or not path.endswith(".py")
+           or path in {"run_tests.py", "main.py"} or path.endswith("/__init__.py")
+           or path.endswith("/conftest.py") for path in changed):
+        reasons.append("Deleted, non-Python, shared entrypoint or package-initialization change.")
+    if not changed:
+        reasons.append("No tracked changes detected; no inferred test coverage.")
+    if len(python_paths) > 2000:
+        reasons.append("Static analysis file-count budget exceeded.")
+    if reasons:
+        return {**result, "mode": "full_review", "reasons": reasons}
+
+    parsed = {}
+    total_bytes = 0
+    try:
+        for path in python_paths:
+            candidate = root / path
+            require(candidate.resolve(strict=True) == candidate and candidate.is_file(),
+                    "Nonregular or linked Python source")
+            require(candidate.stat().st_size <= 2 * 1024 * 1024, "Python source size budget exceeded")
+            raw = candidate.read_bytes()
+            total_bytes += len(raw)
+            require(len(raw) <= 2 * 1024 * 1024 and total_bytes <= 64 * 1024 * 1024,
+                    "Static analysis byte budget exceeded")
+            parsed[path] = ast.parse(raw, filename=path)
+        manifest = parsed.get("run_tests.py")
+        require(manifest is not None, "Existing test suite manifest missing")
+        assignments = [node.value for node in manifest.body if isinstance(node, ast.Assign)
+                       and any(isinstance(target, ast.Name) and target.id == "GROUPS" for target in node.targets)]
+        require(len(assignments) == 1, "Ambiguous test suite manifest")
+        groups = ast.literal_eval(assignments[0])
+        require(isinstance(groups, dict) and groups and
+                all(isinstance(group, str) and isinstance(names, (tuple, list))
+                    and all(isinstance(name, str) for name in names)
+                    for group, names in groups.items()), "Invalid suite manifest")
+        test_groups = {}
+        for group, names in groups.items():
+            for name in names:
+                path = "tests/" + name
+                repo_path(path, "suite module")
+                require(path not in test_groups, "Duplicate suite module")
+                test_groups[path] = group
+        require(set(test_groups) == {path for path in python_paths if path.startswith("tests/")
+                                    and Path(path).name.startswith("test_")},
+                "Suite manifest does not cover tracked test modules")
+    except (SyntaxError, ValueError, TypeError, OSError, UnicodeError, RecursionError) as exc:
+        return {**result, "mode": "full_review",
+                "reasons": [f"Static analysis or manifest unavailable ({type(exc).__name__})."]}
+
+    modules = {}
+    for path in python_paths:
+        module = path[:-3].replace("/", ".")
+        if module.endswith(".__init__"):
+            module = module[:-9]
+        modules.setdefault(module, set()).add(path)
+        # unittest discovery also imports test modules by bare basename.
+        if path.startswith("tests/"):
+            modules.setdefault(Path(path).stem, set()).add(path)
+
+    def resolve(name):
+        found = set()
+        while name:
+            found.update(modules.get(name, ()))
+            name = name.rpartition(".")[0]
+        return found
+
+    reverse = {}
+    for path, syntax in parsed.items():
+        package = path.rpartition("/")[0].replace("/", ".")
+        dependencies = set()
+        for node in ast.walk(syntax):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    dependencies.update(resolve(alias.name))
+            elif isinstance(node, ast.ImportFrom):
+                prefix = node.module or ""
+                if node.level:
+                    parts = package.split(".") if package else []
+                    if node.level > len(parts):
+                        continue
+                    prefix = ".".join(parts[:len(parts) - node.level + 1] + ([prefix] if prefix else []))
+                dependencies.update(resolve(prefix))
+                for alias in node.names:
+                    if alias.name != "*":
+                        dependencies.update(resolve(f"{prefix}.{alias.name}" if prefix else alias.name))
+        for dependency in dependencies:
+            reverse.setdefault(dependency, set()).add(path)
+
+    affected = set(changed)
+    pending = list(changed)
+    while pending:
+        for importer in reverse.get(pending.pop(), ()):
+            if importer not in affected:
+                affected.add(importer)
+                pending.append(importer)
+    selected = sorted(affected.intersection(test_groups))
+    if not selected:
+        return {**result, "mode": "full_review",
+                "reasons": ["No static path to a declared test; inspect actual callers and run the full suite."]}
+    return {**result, "mode": "focused_candidates", "candidate_tests": selected,
+            "candidate_groups": sorted({test_groups[path] for path in selected}),
+            "declared_test_modules": len(test_groups),
+            "commands": [[sys.executable, "-m", "unittest", "discover", "-s",
+                          str(Path(path).parent.as_posix()), "-p", Path(path).name, "-v"] for path in selected],
+            "reasons": ["Changed tests and reverse transitive static import paths."]}
+
+
 def context_json(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
@@ -1297,6 +1440,8 @@ def main(argv=None):
     actions.add_argument("--check-component", action="store_true")
     actions.add_argument("--check-component-ci", action="store_true")
     actions.add_argument("--progress", action="store_true")
+    actions.add_argument("--test-plan", metavar="BASE_SHA",
+                         help="Suggest focused Python tests against a full Git base SHA; never runs tests")
     parser.add_argument("--if-digest", metavar="INITIAL_OR_SHA256",
                         help="Conditional context retrieval: initial or retained response digest")
     parser.add_argument("--expect-document-sha256", metavar="SHA256",
@@ -1313,7 +1458,9 @@ def main(argv=None):
         if args.expect_document_sha256 is not None:
             require(args.section and re.fullmatch(r"[0-9a-f]{64}", args.expect_document_sha256),
                     "--expect-document-sha256 requires --section and a lowercase SHA-256")
-        if args.progress:
+        if args.test_plan:
+            print_context(focused_test_plan(ROOT, args.test_plan))
+        elif args.progress:
             state, _roadmap = check()
             print(json.dumps(release_progress(state), ensure_ascii=True, sort_keys=True))
         elif args.record:
