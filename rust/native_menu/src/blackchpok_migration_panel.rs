@@ -1643,7 +1643,7 @@ fn progress_panel(ui:&mut egui::Ui,s:Option<&Snapshot>,elapsed:Option<Duration>,
         let (rect,response)=ui.allocate_exact_size(egui::vec2(ui.available_width().max(1.),7.),egui::Sense::hover());
         ui.painter().rect_filled(rect,0.,p.border);
         if fraction>0.{ui.painter().rect_filled(egui::Rect::from_min_size(rect.min,egui::vec2(rect.width()*fraction,rect.height())),0.,p.success);}
-        response.on_hover_text(tr("Unique source slots with a terminal event in this session, including held or failed. Not integration.","Унікальні файли з кінцевою подією сеансу, включно з помилками та відкладеними. Не інтеграція."));
+        response.on_hover_text(tr("Unique source slots with restored evidence or a terminal event, including held or failed. Not integration.","Унікальні файли з відновленими доказами або кінцевою подією, включно з помилками та відкладеними. Не інтеграція."));
         if let Some((phase,index,total,path))=s.and_then(|s|s.active_file.as_ref()){
             let ended=s.is_some_and(|v|v.process_exited);
             let prefix=if ended{tr("Last event · ","Остання подія · ")}else{""};
@@ -3330,6 +3330,27 @@ mod tests{
             assert_eq!(frame.inner_margin,egui::Margin::same(0));
             assert_eq!(frame.outer_margin,egui::Margin::same(0));
         }
+    }
+    #[test]
+    fn blackchpok_startup_inventory_line_restores_metrics_before_first_focus(){
+        use blackchpok_point_edit::native_migration_pipeline::Report;
+        let mut s=Snapshot::default();
+        s.line(b"Eligible Python source files: 367",false,false);
+        assert_eq!(s.metadata_ready,None);
+        let report=Report{total:367,visited:148,metadata_ready:1,failed:142,held:5,pending:219,..Default::default()};
+        s.line(report.blackchpok_inventory_round_line(734).as_bytes(),false,false);
+        assert_eq!(coverage(&s),Some((1,367)));
+        assert_eq!(s.round,Some(734));
+        assert_eq!(s.round_counts,Some((5,142)));
+        assert_eq!(s.pending_drafts,Some(219));
+        assert_eq!(s.accepted,Some(0));
+        assert!(s.active_file.is_none());
+        assert!(s.processed.is_empty()); // summary does not forge per-file events
+        s.line(b"MIGRATION_CONTRACT_SUMMARY\tpassed=0\tfailed=0\tpending=1\theld=0\taccepted=0",false,false);
+        assert_eq!(s.contract,Some([0,0,1,0]));
+        s.line(b"PIPELINE\tChunking\t213/367\tfixture.py",false,false);
+        assert_eq!(s.metadata_ready,Some(1));
+        assert_eq!(s.round_counts,Some((5,142)));
     }
     #[test]
     fn monitor_role_rehearsal_progress_unknown_and_verified_counts(){

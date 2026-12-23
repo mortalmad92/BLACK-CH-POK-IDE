@@ -16,6 +16,12 @@ pub struct Report { pub total:usize,pub visited:usize,pub drafted:usize,pub meta
     pub repaired:usize,pub held:usize,pub pending:usize,pub failed:usize,pub stopped:bool }
 impl Report{
     pub fn complete(&self)->bool{!self.stopped&&self.visited==self.total&&self.metadata_ready==self.total}
+    /// Same inventory-wide projection before the first focus and after
+    /// subsequent turns. A one-file report must not be substituted here.
+    pub fn blackchpok_inventory_round_line(&self,attempt:u64)->String{
+        format!("PIPELINE_ROUND\tattempt={attempt}\tmetadata_ready={}\theld={}\tfailed={}\tpending={}\taccepted=0",
+            self.metadata_ready,self.held,self.failed,self.pending)
+    }
 }
 /// Local per-focus observations, not counts of model API requests or
 /// accepted modules. Keep the stages separate: a repair may be planned,
@@ -1239,6 +1245,8 @@ mod tests{
         assert_eq!(two.metadata_ready,1);assert_eq!(model.calls.get(),1);
         let inventory=blackchpok_inventory_report(&store,&image).unwrap();
         assert_eq!((inventory.metadata_ready,inventory.pending,inventory.visited),(1,1,1));
+        assert_eq!(inventory.blackchpok_inventory_round_line(2),
+            "PIPELINE_ROUND\tattempt=2\tmetadata_ready=1\theld=0\tfailed=0\tpending=1\taccepted=0");
         assert_eq!(store.status(1).unwrap(),Status::Pending);
         assert_eq!(blackchpok_next_focus(order,(0,2),false).unwrap(),(1,1));
         assert_eq!(blackchpok_next_focus(order,(0,5),true).unwrap(),(1,1));

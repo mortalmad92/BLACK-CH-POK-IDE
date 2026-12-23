@@ -901,6 +901,19 @@ fn migration_snapshot(store:&blackchpok_point_edit::native_migration_drafts::Sto
         Err(e)=>{eprintln!("Local handoff incomplete: {e}");false}
     }
 }
+// The aggregate is a projection of distinct slots, not a sum of turns.
+fn blackchpok_contract_totals(by_slot:&std::collections::BTreeMap<usize,[usize;4]>)->[usize;4]{
+    let mut counts=[0usize;4];
+    for value in by_slot.values(){for (i,n) in value.iter().enumerate(){counts[i]+=n;}}
+    counts
+}
+fn blackchpok_restored_contract_slot(supported:bool,screen:Option<blackchpok_point_edit::native_migration_drafts::Screen>)->Option<[usize;4]>{
+    use blackchpok_point_edit::native_migration_drafts::Screen;
+    if !supported{return None;}
+    let mut count=[0;4];
+    count[match screen?{Screen::Passed=>0,Screen::Failed=>1,Screen::Pending=>2,Screen::Unsupported=>3}]=1;
+    Some(count)
+}
 fn screen_local_candidates(store:&blackchpok_point_edit::native_migration_drafts::Store,
     compiler:&mut impl blackchpok_point_edit::blackchpok_migration_pipeline::Compiler,stop:&impl Fn()->bool,
     repair:Option<(&dyn blackchpok_point_edit::blackchpok_migration_pipeline::Model,u64)>,
@@ -1208,6 +1221,7 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
             self.checked(|compiler,cancel|compiler.check_dependency(source,meta,&||cancel.load(Ordering::Acquire)))
         }
     }
+    let mut restored_contract_by_slot=std::collections::BTreeMap::<usize,[usize;4]>::new();
     println!("Eligible Python source files: {}",sources.len());
     for (index,s) in store.sources().iter().enumerate(){
         println!("UI_FILE_INVENTORY\t{}\t{}\t{}",index+1,s.path,s.blob);
@@ -1217,6 +1231,13 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
                 use blackchpok_point_edit::{native_migration_drafts::Screen,native_migration_compiler::State};
                 let (metadata,contract)=match store.blackchpok_saved_file_stages(index,image){
                     Ok((state,screen))=>{
+                        // Use the same exact reviewed contract eligibility
+                        // as screen_local_candidates. Unsupported ordinary
+                        // files and unchecked drafts do not become contracts.
+                        if let Some(count)=blackchpok_restored_contract_slot(
+                            blackchpok_point_edit::native_migration_contract::cases(&s.path,&s.blob).is_some(),screen){
+                            restored_contract_by_slot.insert(index,count);
+                        }
                         let metadata=match state{Some(State::Compiled)=>"compiled",Some(State::Failed)=>"failed",
                             Some(State::Blocked)=>"held",None=>"unchecked"};
                         let contract=match screen{Some(Screen::Passed)=>"passed",Some(Screen::Failed)=>"failed",
@@ -1259,7 +1280,11 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
     #[cfg(not(windows))]
     if paced{println!("MIGRATION_POWER\tidle_sleep_inhibited=unknown");}
     let snapshot_slots=std::sync::Mutex::new(std::collections::BTreeSet::<usize>::new());
-    let snapshot_contract=std::sync::Mutex::new(None::<[usize;4]>);
+    let snapshot_contract=std::sync::Mutex::new(
+        if repeated&&image.is_some()&&!planning_stop(){Some(blackchpok_contract_totals(&restored_contract_by_slot))}else{None});
+    if let Some(counts)=*snapshot_contract.lock().unwrap_or_else(|e|e.into_inner()){
+        println!("MIGRATION_CONTRACT_SUMMARY\tpassed={}\tfailed={}\tpending={}\theld={}\taccepted=0",counts[0],counts[1],counts[2],counts[3]);
+    }
     let result=std::thread::scope(|scope|->Result<pipeline::Report,String>{
         let _done=Done(&done);
         let stopped_report=||pipeline::Report{total:sources.len(),stopped:true,..Default::default()};
@@ -1404,8 +1429,11 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
             let mut report=pipeline::blackchpok_inventory_report(&store,image_id).map_err(|e|format!("Inventory evidence: {e:?}"))?;
             let mut previous_ready=report.metadata_ready;
             let mut lap_progress=false;
-            let mut contract_by_slot=std::collections::BTreeMap::<usize,[usize;4]>::new();
+            let mut contract_by_slot=restored_contract_by_slot;
             println!("MIGRATION_ROUND_RESUME\tattempt={next}");
+            // Publish the already verified inventory before the first
+            // potentially long model request. No extra scan or inference.
+            println!("{}",report.blackchpok_inventory_round_line(next));
             println!("MIGRATION_LOCAL_PRIMARY\tgeneration=direct\tcloud_required=0\twindow=1\tfocus=file");
             'rounds:loop{
                 if stop(){report.stopped=true;break Ok(report);}
@@ -1436,8 +1464,7 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
                 if focused.metadata_ready>0{
                     let contract=screen_local_candidates(&store,&mut compiler,&stop,Some((&local,next)),&read,Some(slot))?;
                     contract_by_slot.insert(slot,contract);
-                    let mut counts=[0usize;4];
-                    for value in contract_by_slot.values(){for (i,n) in value.iter().enumerate(){counts[i]+=n;}}
+                    let counts=blackchpok_contract_totals(&contract_by_slot);
                     *snapshot_contract.lock().unwrap_or_else(|e|e.into_inner())=Some(counts);
                     println!("MIGRATION_CONTRACT_SUMMARY\tpassed={}\tfailed={}\tpending={}\theld={}\taccepted=0",counts[0],counts[1],counts[2],counts[3]);
                     if contract[1]>0{retry.set(true);}
@@ -1460,7 +1487,7 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
                 if stop(){report.stopped=true;break Ok(report);}
                 report=pipeline::blackchpok_inventory_report(&store,image_id).map_err(|e|format!("Inventory evidence: {e:?}"))?;
                 report.drafted=focused.drafted;report.repaired=focused.repaired;
-                println!("PIPELINE_ROUND\tattempt={next}\tmetadata_ready={}\theld={}\tfailed={}\tpending={}\taccepted=0",report.metadata_ready,report.held,report.failed,report.pending);
+                println!("{}",report.blackchpok_inventory_round_line(next));
                 lap_progress|=focused.drafted>0||report.metadata_ready>previous_ready;
                 previous_ready=report.metadata_ready;
                 let retry_same=!park.get()&&(retry.get()||focused.failed>0);
@@ -2279,6 +2306,22 @@ fn main()->ExitCode{match run(){Ok(())=>ExitCode::SUCCESS,Err(e)=>{eprintln!("{e
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn blackchpok_restored_contract_totals_survive_unrelated_focus_and_replace_same_slot(){
+        use blackchpok_point_edit::native_migration_drafts::Screen;
+        let mut by_slot=std::collections::BTreeMap::new();
+        assert_eq!(blackchpok_restored_contract_slot(false,Some(Screen::Unsupported)),None);
+        assert_eq!(blackchpok_restored_contract_slot(true,None),None);
+        by_slot.insert(4,blackchpok_restored_contract_slot(true,Some(Screen::Passed)).unwrap());
+        by_slot.insert(8,blackchpok_restored_contract_slot(true,Some(Screen::Pending)).unwrap());
+        assert_eq!(blackchpok_contract_totals(&by_slot),[1,0,1,0]);
+        by_slot.insert(12,[0,0,0,0]);
+        assert_eq!(blackchpok_contract_totals(&by_slot),[1,0,1,0]);
+        by_slot.insert(8,[0,1,0,0]);
+        assert_eq!(blackchpok_contract_totals(&by_slot),[1,1,0,0]);
+        by_slot.insert(8,[1,0,0,0]);
+        assert_eq!(blackchpok_contract_totals(&by_slot),[2,0,0,0]);
+    }
     #[test]
     fn native_diagnostic_selects_only_existing_reference_files(){
         use blackchpok_point_edit::native_migration::Source;
