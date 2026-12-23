@@ -1922,7 +1922,7 @@ class LedgerAuditTests(unittest.TestCase):
         with patch.object(mesh, "OWNER_PUBLIC_KEY_HEX", self.public):
             chain, receipt, _, _, _ = self._transition_fixture()
             raw = self.path.read_bytes()
-            pin = {"archive_sha256": hashlib.sha256(raw).hexdigest(), "rotation": None}
+            pin = {"archive_sha256": ledger_disk.digest(raw), "rotation": None}
             changed_pin = dict(pin, archive_sha256="0"*64)
             for scenario, archive_reads, receipts, pins in (
                     ("archive", [raw, raw + b" "], [receipt, receipt], [pin, pin]),
