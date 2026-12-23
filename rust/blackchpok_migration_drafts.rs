@@ -337,6 +337,9 @@ fn blackchpok_repair_identity(receipt:&crate::native_migration_compiler::Receipt
     Ok(format!("BC-REPAIR-1\n{}{}\n",receipt.encode(),attempt))
 }
 fn blackchpok_repair_attempts(root:&Path,base:&Path)->io::Result<Vec<u64>>{
+    blackchpok_repair_attempts_with_suffix(root,base,".receipt")
+}
+fn blackchpok_repair_attempts_with_suffix(root:&Path,base:&Path,suffix:&str)->io::Result<Vec<u64>>{
     let (_,_,example)=blackchpok_repair_paths(base,1)?;
     let name=example.file_name().and_then(|s|s.to_str()).ok_or_else(invalid)?;
     let prefix=name.strip_suffix("1.receipt").ok_or_else(invalid)?;
@@ -344,7 +347,7 @@ fn blackchpok_repair_attempts(root:&Path,base:&Path)->io::Result<Vec<u64>>{
     for entry in fs::read_dir(root)?{
         let entry=entry?;let name=entry.file_name();
         let Some(name)=name.to_str()else{continue;};
-        let Some(n)=name.strip_prefix(prefix).and_then(|s|s.strip_suffix(".receipt"))else{continue;};
+        let Some(n)=name.strip_prefix(prefix).and_then(|s|s.strip_suffix(suffix))else{continue;};
         let Ok(attempt)=n.parse::<u64>()else{continue;};
         if attempt!=0&&attempt.to_string()==n{rows.push(attempt);}
     }
@@ -1009,6 +1012,22 @@ impl Store{
     /// A complete generation proof is separate from a compiler receipt.
     /// Old/partial attempts lacking this proof stay held. The real compiler
     /// must independently clear its environment/uncertain-effect fence.
+    pub(crate) fn blackchpok_earlier_recoverable_repair(&self,index:usize,image:&str,before:u64)
+        ->io::Result<Option<(u64,String)>>{
+        // Only complete generation proofs, not intent-only or torn files.
+        // The existing exact verifier binds the bytes to the root receipt,
+        // compiler image and original attempt. Never relabel old output.
+        for attempt in blackchpok_repair_attempts_with_suffix(&self.root,&self.compile_path(index,image)?,".generated")?
+            .into_iter().rev().filter(|n|*n<before){
+            match self.recoverable_repair(index,image,attempt){
+                Ok(Some(text))=>return Ok(Some((attempt,text))),
+                Ok(None)=>(),
+                Err(e) if e.kind()==io::ErrorKind::InvalidData=>continue,
+                Err(e)=>return Err(e),
+            }
+        }
+        Ok(None)
+    }
     pub fn recoverable_repair(&self,index:usize,image:&str,attempt:u64)->io::Result<Option<String>>{
         let (intent,draft,evidence)=self.repair_paths(index,image,attempt)?;
         if plain_file(&evidence)?{return Ok(None);}
