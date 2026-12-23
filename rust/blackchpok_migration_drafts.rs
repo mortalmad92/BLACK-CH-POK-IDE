@@ -128,6 +128,123 @@ pub fn blackchpok_verify_handoff(path:&Path,revision:&str,sources:&[Source],imag
     if !expected.is_empty(){return Err(invalid());}
     Ok(count)
 }
+/// An audit of one immutable review export, not of an entire product.
+/// Counts refer to candidate rows; originals and repair alternatives are
+/// deliberately separate. No source or model text enters this report.
+#[derive(Clone,Debug,Default,PartialEq,Eq)]
+pub struct BlackchpokReviewAudit {
+    pub originals:usize,
+    pub repairs:usize,
+    pub compiled:usize,
+    pub failed:usize,
+    pub unchecked:usize,
+    pub held:usize,
+    pub stub_candidates:usize,
+    pub missing_candidates:usize,
+    pub diagnostics:std::collections::BTreeMap<String,usize>,
+}
+
+/// Read every exported candidate against the pinned Python inventory and
+/// actual original source, using the same receipt and static-review logic
+/// as migration. No writer lease, compilation, model call or acceptance.
+/// No partial report is returned if an entry or its evidence is invalid.
+pub fn blackchpok_audit_review(path:&Path,revision:&str,sources:&[Source],image:&str,
+    mut source_text:impl FnMut(&Source)->io::Result<String>)->io::Result<BlackchpokReviewAudit>{
+    use crate::native_migration_compiler::{Receipt,State,sha256};
+    use crate::native_migration_contract::ReviewFinding;
+    Store::inventory_record(revision,sources)?;
+    if !image.strip_prefix("sha256:").is_some_and(|s|s.len()==64&&oid(s)){return Err(invalid());}
+    directory(path)?;
+    let manifest=read(&path.join("blackchpok_review.tsv"),MAX_MANIFEST)?.ok_or_else(invalid)?;
+    let body=std::str::from_utf8(&manifest).map_err(|_|invalid())?
+        .strip_prefix(&format!("BC-LOCAL-REVIEW-1\n{revision}\n{image}\n")).ok_or_else(invalid)?
+        .strip_suffix('\n').ok_or_else(invalid)?;
+    let mut lines=body.split('\n');
+    let mut expected=std::collections::BTreeSet::from(["blackchpok_review.tsv".to_owned()]);
+    let mut report=BlackchpokReviewAudit::default();
+    let mut previous:Option<(usize,bool,bool)>=None; // slot, root failed, repair seen
+    let mut total=0usize;
+    loop{
+        let row=lines.next().ok_or_else(invalid)?;
+        let fields=row.split('\t').collect::<Vec<_>>();
+        if fields.first()==Some(&"COMPLETE"){
+            if fields.len()!=4||fields[1]!=(report.originals+report.repairs).to_string()
+                ||fields[3]!="accepted=0"||lines.next().is_some(){return Err(invalid());}
+            let held=fields[2].strip_prefix("held=").ok_or_else(invalid)?;
+            report.held=held.parse::<usize>().map_err(|_|invalid())?;
+            if held!=report.held.to_string(){return Err(invalid());}
+            break;
+        }
+        if fields.len()!=6{return Err(invalid());}
+        let index=fields[0].parse::<usize>().map_err(|_|invalid())?;
+        let source=sources.get(index).ok_or_else(invalid)?;
+        if fields[0]!=index.to_string()||fields[1]!=source.blob||fields[2]!=source.path{return Err(invalid());}
+        let root_name=format!("blackchpok_{index:06}_{}",source.blob);
+        let original_name=format!("{root_name}.rs");
+        let is_repair=fields[5]!=original_name;
+        if is_repair{
+            let prefix=format!("{root_name}_repair_");
+            let suffix=fields[5].strip_prefix(&prefix).and_then(|s|s.strip_suffix(".rs")).ok_or_else(invalid)?;
+            let attempt=suffix.parse::<u64>().map_err(|_|invalid())?;
+            if attempt==0||suffix!=attempt.to_string()||previous!=Some((index,true,false)){
+                return Err(invalid());
+            }
+            previous=Some((index,true,true));
+        }else{
+            if previous.is_some_and(|(i,_,_)|i>=index){return Err(invalid());}
+            previous=Some((index,fields[4]=="metadata-failed",false));
+        }
+        let name=fields[5];
+        if !expected.insert(name.to_owned()){return Err(invalid());}
+        let raw=read(&path.join(name),MAX_DRAFT)?.ok_or_else(invalid)?;
+        let code=std::str::from_utf8(&raw).map_err(|_|invalid())?;
+        if raw.is_empty()||code.contains('\0')||sha256(&raw)!=fields[3]{return Err(invalid());}
+        total=total.checked_add(raw.len()).ok_or_else(invalid)?;
+        match fields[4]{
+            "unchecked" if !is_repair=>report.unchecked+=1,
+            status @ ("metadata-compiled"|"metadata-failed")=>{
+                let receipt_name=format!("{name}.receipt");
+                if !expected.insert(receipt_name.clone()){return Err(invalid());}
+                let bytes=read(&path.join(receipt_name),65536)?.ok_or_else(invalid)?;
+                total=total.checked_add(bytes.len()).ok_or_else(invalid)?;
+                let receipt=Receipt::decode(&bytes,code,image).map_err(|_|invalid())?;
+                match (status,receipt.state){
+                    ("metadata-compiled",State::Compiled)=>report.compiled+=1,
+                    ("metadata-failed",State::Failed)=>report.failed+=1,
+                    _=>return Err(invalid()),
+                }
+                // Count a diagnostic at most once per candidate.
+                for diagnostic in receipt.codes.into_iter().collect::<std::collections::BTreeSet<_>>(){
+                    *report.diagnostics.entry(diagnostic).or_default()+=1;
+                }
+            },
+            _=>return Err(invalid()),
+        }
+        if total>64*1024*1024{return Err(invalid());}
+        let python=source_text(source)?;
+        if python.len()>1024*1024{return Err(invalid());}
+        // Recheck the actual callback bytes, not just the manifest path.
+        let blob=if source.blob.len()==40{
+            crate::native_public_migration::git_blob(python.as_bytes())
+        }else{
+            let mut object=format!("blob {}\0",python.len()).into_bytes();
+            object.extend_from_slice(python.as_bytes());
+            sha256(&object)
+        };
+        if blob!=source.blob{return Err(invalid());}
+        let findings=crate::native_migration_contract::static_findings(&python,code);
+        if findings.contains(&ReviewFinding::Stub){report.stub_candidates+=1;}
+        if findings.contains(&ReviewFinding::Missing){report.missing_candidates+=1;}
+        if is_repair{report.repairs+=1;}else{report.originals+=1;}
+    }
+    for entry in fs::read_dir(path)?{
+        let name=entry?.file_name().into_string().map_err(|_|invalid())?;
+        if !expected.remove(&name){return Err(invalid());}
+    }
+    if !expected.is_empty(){return Err(invalid());}
+    Ok(report)
+}
+
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Status{Pending,VerifiedDraft,ReviewRequired}
 fn blackchpok_original_paths(root:&Path,index:usize,s:&Source)->(PathBuf,PathBuf,PathBuf){
@@ -1265,6 +1382,41 @@ mod tests{
         assert_eq!((count,held),(0,2));
         let mut wrong=src.clone();wrong[0].blob="d".repeat(40);
         assert!(BlackchpokReviewReader::blackchpok_open(&p.0,&rev,&wrong).is_err());
+    }
+    #[test]
+    fn blackchpok_audit_review_checks_every_original_and_repair_against_python(){
+        use crate::native_migration_compiler::{Receipt,State,sha256};
+        let p=Temp::new();let rev="c".repeat(40);let image=format!("sha256:{}","a".repeat(64));
+        let python="def f(): return 1\n";
+        let src=vec![Source{path:"a.py".into(),blob:crate::native_public_migration::git_blob(python.as_bytes())},
+            Source{path:"b.py".into(),blob:crate::native_public_migration::git_blob(python.as_bytes())}];
+        let store=Store::open(&p.0,&rev,&src).unwrap();
+        let original="fn f()->i32 { /* Placeholder */ false }";
+        let repaired="fn f()->i32 { 1 }";
+        let completion=|text:&str|Completion{text:text.into(),prompt_tokens:10,generated_tokens:10,output_budget:20};
+        let receipt=|text:&str,state:State,codes:Vec<String>|Receipt{
+            sha256:sha256(text.as_bytes()),image:image.clone(),state,codes,locations:vec![],suggestions:vec![]};
+        store.begin(0).unwrap();store.finish(0,&completion(original)).unwrap();
+        store.save_compile_receipt(0,&receipt(original,State::Failed,vec!["E0308".into()])).unwrap();
+        store.begin_repair(0,&image,1).unwrap();store.save_repair_draft(0,&image,1,&completion(repaired)).unwrap();
+        store.finish_repair(0,&image,1,&receipt(repaired,State::Compiled,vec![])).unwrap();
+        store.begin(1).unwrap();store.finish(1,&completion("fn other() {}")).unwrap();
+        let reader=BlackchpokReviewReader::blackchpok_open(&p.0,&rev,&src).unwrap();
+        let (dest,count,held)=reader.blackchpok_export(&image,"audit").unwrap();assert_eq!((count,held),(3,0));
+        let mut checked=0;
+        let report=blackchpok_audit_review(&dest,&rev,&src,&image,|_|{checked+=1;Ok(python.into())}).unwrap();
+        assert_eq!(checked,3);assert_eq!((report.originals,report.repairs),(2,1));
+        assert_eq!((report.failed,report.compiled,report.unchecked),(1,1,1));
+        assert_eq!((report.stub_candidates,report.missing_candidates),(1,1));
+        assert_eq!(report.diagnostics.get("E0308"),Some(&1));
+        assert!(blackchpok_audit_review(&dest,&rev,&src,&image,|_|Ok("wrong source".into())).is_err());
+        fs::write(dest.join("unexpected"),b"x").unwrap();
+        assert!(blackchpok_audit_review(&dest,&rev,&src,&image,|_|Ok(python.into())).is_err());
+        fs::remove_file(dest.join("unexpected")).unwrap();
+        let file=dest.join(format!("blackchpok_000000_{}.rs",src[0].blob));
+        fs::write(file,b"changed").unwrap();
+        assert!(blackchpok_audit_review(&dest,&rev,&src,&image,|_|Ok(python.into())).is_err());
+        assert_eq!(store.verified_draft(0).unwrap(),original);
     }
     #[test]
     fn blackchpok_review_exports_compiled_repair_alongside_failed_original(){
