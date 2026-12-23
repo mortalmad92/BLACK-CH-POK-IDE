@@ -339,29 +339,61 @@ fn blackchpok_repair_identity(receipt:&crate::native_migration_compiler::Receipt
 fn blackchpok_repair_attempts(root:&Path,base:&Path)->io::Result<Vec<u64>>{
     blackchpok_repair_attempts_with_suffix(root,base,".receipt")
 }
-fn blackchpok_repair_attempts_with_suffix(root:&Path,base:&Path,suffix:&str)->io::Result<Vec<u64>>{
+fn blackchpok_repair_prefix(base:&Path)->io::Result<String>{
     let (_,_,example)=blackchpok_repair_paths(base,1)?;
     let name=example.file_name().and_then(|s|s.to_str()).ok_or_else(invalid)?;
-    let prefix=name.strip_suffix("1.receipt").ok_or_else(invalid)?;
+    Ok(name.strip_suffix("1.receipt").ok_or_else(invalid)?.to_owned())
+}
+fn blackchpok_attempt_number(raw:&str)->Option<u64>{
+    let n=raw.parse::<u64>().ok()?;
+    (n!=0&&n.to_string()==raw).then_some(n)
+}
+fn blackchpok_repair_attempts_with_suffix(root:&Path,base:&Path,suffix:&str)->io::Result<Vec<u64>>{
+    let prefix=blackchpok_repair_prefix(base)?;
     let mut rows=Vec::new();
     for entry in fs::read_dir(root)?{
         let entry=entry?;let name=entry.file_name();
         let Some(name)=name.to_str()else{continue;};
-        let Some(n)=name.strip_prefix(prefix).and_then(|s|s.strip_suffix(suffix))else{continue;};
-        let Ok(attempt)=n.parse::<u64>()else{continue;};
-        if attempt!=0&&attempt.to_string()==n{rows.push(attempt);}
+        let Some(n)=name.strip_prefix(prefix.as_str()).and_then(|s|s.strip_suffix(suffix)).and_then(blackchpok_attempt_number)else{continue;};
+        rows.push(n);
     }
     rows.sort_unstable();Ok(rows)
+}
+/// A transient filename index for inventory-wide readers. No file bytes,
+/// permissions or receipt validity are inferred from directory entries.
+/// A concurrently published receipt can be picked up on the next scan;
+/// each selected entry must still pass the original exact proof reader.
+struct BlackchpokRepairIndex(std::collections::BTreeMap<String,Vec<u64>>);
+impl BlackchpokRepairIndex{
+    fn blackchpok_scan(root:&Path,image_id:&str)->io::Result<Self>{
+        let mut rows=std::collections::BTreeMap::<String,Vec<u64>>::new();
+        let expected=format!(".compile-{image_id}");
+        for entry in fs::read_dir(root)?{
+            let entry=entry?;
+            let name=entry.file_name();
+            let Some(name)=name.to_str()else{continue;};
+            let Some((stem,raw))=name.rsplit_once(".repair-")else{continue;};
+            if !stem.ends_with(&expected){continue;}
+            let Some(n)=raw.strip_suffix(".receipt").and_then(blackchpok_attempt_number)else{continue;};
+            rows.entry(format!("{stem}.repair-")).or_default().push(n);
+        }
+        for attempts in rows.values_mut(){attempts.sort_unstable();}
+        Ok(Self(rows))
+    }
+    fn blackchpok_attempts(&self,base:&Path)->io::Result<&[u64]>{
+        let prefix=blackchpok_repair_prefix(base)?;
+        Ok(self.0.get(&prefix).map(Vec::as_slice).unwrap_or(&[]))
+    }
 }
 /// Prefer the same earliest compiled alternative as the writer; otherwise
 /// send the latest fully evidenced failed repair for independent diagnosis.
 /// A malformed or torn repair never displaces a valid original.
-fn blackchpok_review_repair(root:&Path,base:&Path,original:&crate::native_migration_compiler::Receipt,image:&str)
+fn blackchpok_review_repair(index:&BlackchpokRepairIndex,base:&Path,original:&crate::native_migration_compiler::Receipt,image:&str)
     ->io::Result<Option<(u64,Vec<u8>,crate::native_migration_compiler::Receipt)>>{
     use crate::native_migration_compiler::State;
     if original.state!=State::Failed{return Ok(None);}
     let mut failed=None;
-    for attempt in blackchpok_repair_attempts(root,base)?{
+    for &attempt in index.blackchpok_attempts(base)?{
         let (intent,draft,evidence)=blackchpok_repair_paths(base,attempt)?;
         let identity=blackchpok_repair_identity(original,attempt)?;
         let proof=match blackchpok_read_repair_proof(&intent,&draft,&evidence,&identity,image){
@@ -384,6 +416,7 @@ fn blackchpok_verified_repair_experience(root:&Path,sources:&[Source],current:Op
     let id=image.strip_prefix("sha256:").filter(|s|s.len()==64&&oid(s)).ok_or_else(invalid)?;
     if current.is_some_and(|n|n>=sources.len()){return Err(invalid());}
     let mut learned=std::collections::BTreeSet::new();
+    let repairs=BlackchpokRepairIndex::blackchpok_scan(root,id)?;
     for (index,source) in sources.iter().enumerate(){
         if current==Some(index)||crate::native_migration_contract::cases(&source.path,&source.blob).is_none(){continue;}
         let verified=(||->io::Result<Vec<String>>{
@@ -400,7 +433,7 @@ fn blackchpok_verified_repair_experience(root:&Path,sources:&[Source],current:Op
             let mut observations=vec![(failed.sha256.clone(),failed.codes.clone())];
             // Select the same earliest compiled alternative used by export.
             // Every contributing earlier receipt must be fully verified.
-            for attempt in blackchpok_repair_attempts(root,&base)?{
+            for &attempt in repairs.blackchpok_attempts(&base)?{
                 let (intent,draft,evidence)=blackchpok_repair_paths(&base,attempt)?;
                 let identity=blackchpok_repair_identity(&failed,attempt)?;
                 let (_,proof)=blackchpok_read_repair_proof(&intent,&draft,&evidence,&identity,image)?;
@@ -475,6 +508,7 @@ impl BlackchpokReviewReader{
         let mut manifest=format!("BC-LOCAL-REVIEW-1\n{}\n{image}\n",self.revision);
         let mut count=0usize;let mut held=0usize;
         let mut total=0usize;
+        let repairs=BlackchpokRepairIndex::blackchpok_scan(&self.root,id)?;
         for (index,source) in self.sources.iter().enumerate(){
             let (status,bytes)=match blackchpok_read_original(&self.root,index,source){
                 Ok(v)=>v,Err(e) if matches!(e.kind(),io::ErrorKind::InvalidData|io::ErrorKind::NotFound)=>{held+=1;continue;},
@@ -507,7 +541,7 @@ impl BlackchpokReviewReader{
             manifest.push_str(&format!("{index}\t{}\t{}\t{digest}\t{state}\t{filename}\n",source.blob,source.path));
             count+=1;
             if let Some(original)=receipt.as_ref(){
-                if let Some((attempt,repair,proof))=blackchpok_review_repair(&self.root,&receipt_path,original,image)?{
+                if let Some((attempt,repair,proof))=blackchpok_review_repair(&repairs,&receipt_path,original,image)?{
                     let encoded=proof.encode();
                     let next=total.saturating_add(repair.len()).saturating_add(encoded.len());
                     if next<=64*1024*1024{
@@ -1543,6 +1577,38 @@ mod tests{
         fs::write(file,b"changed").unwrap();
         assert!(blackchpok_audit_review(&dest,&rev,&src,&image,load).is_err());
         assert_eq!(store.verified_draft(0).unwrap(),original);
+    }
+    #[test]
+    fn blackchpok_inventory_repair_index_matches_exact_per_slot_discovery(){
+        let p=Temp::new();let src=sources();let rev="c".repeat(40);
+        let store=Store::open(&p.0,&rev,&src).unwrap();
+        let image=format!("sha256:{}","a".repeat(64));
+        let other=format!("sha256:{}","b".repeat(64));
+        let first=store.compile_path(0,&image).unwrap();
+        let second=store.compile_path(1,&image).unwrap();
+        let foreign=store.compile_path(0,&other).unwrap();
+        for (base,attempt) in [(&first,10),(&first,2),(&second,7),(&foreign,3)]{
+            let (_,_,receipt)=blackchpok_repair_paths(base,attempt).unwrap();
+            fs::write(receipt,b"untrusted filename only").unwrap();
+        }
+        let prefix=blackchpok_repair_prefix(&first).unwrap();
+        for suffix in ["0.receipt","02.receipt","-1.receipt","5.generated","6.pending","8.receipt.tmp"]{
+            fs::write(store.root().join(format!("{prefix}{suffix}")),b"ignored").unwrap();
+        }
+        let id=image.strip_prefix("sha256:").unwrap();
+        let index=BlackchpokRepairIndex::blackchpok_scan(store.root(),id).unwrap();
+        assert_eq!(index.blackchpok_attempts(&first).unwrap(),&[2,10]);
+        assert_eq!(index.blackchpok_attempts(&second).unwrap(),&[7]);
+        assert_eq!(index.blackchpok_attempts(&first).unwrap(),blackchpok_repair_attempts(store.root(),&first).unwrap().as_slice());
+        assert!(index.blackchpok_attempts(&foreign).unwrap().is_empty());
+        let (_,_,later)=blackchpok_repair_paths(&first,11).unwrap();
+        fs::write(later,b"next scan").unwrap();
+        assert_eq!(index.blackchpok_attempts(&first).unwrap(),&[2,10]);
+        assert_eq!(BlackchpokRepairIndex::blackchpok_scan(store.root(),id).unwrap().blackchpok_attempts(&first).unwrap(),&[2,10,11]);
+        // Names alone cannot authorize a repair or expose source bytes.
+        let reader=BlackchpokReviewReader::blackchpok_open(&p.0,&rev,&src).unwrap();
+        let (_,count,_)=reader.blackchpok_export(&image,"names-only").unwrap();
+        assert_eq!(count,0);
     }
     #[test]
     fn blackchpok_review_exports_compiled_repair_alongside_failed_original(){
