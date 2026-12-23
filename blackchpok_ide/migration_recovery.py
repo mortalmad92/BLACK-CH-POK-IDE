@@ -141,7 +141,7 @@ def main(argv=None) -> int:
             result = status(local, address)
         else:
             cloud = mesh.find_desktop_gdrive_vault()
-            if cloud is None:
+            if cloud is None and args.mode != "verify":
                 raise PermissionError("Configured vault unavailable.")
             if args.mode == "backup" and checkpoint.load(address) is not None:
                 raise PermissionError("A backup is already selected; verify or repair it.")
@@ -186,9 +186,11 @@ def main(argv=None) -> int:
                         or checkpoint.load(address) != pin
                         or device.load_review_receipt(address) != receipt):
                     raise PermissionError("Recovery copies or selection changed.")
-                result = {"status": "BACKUP_VERIFIED" if copies == 2 else "BACKUP_COPY_MISSING",
+                result = {"status": ("BACKUP_LOCAL_VERIFIED_CLOUD_UNAVAILABLE" if cloud is None
+                                     else "BACKUP_VERIFIED" if copies == 2 else "BACKUP_COPY_MISSING"),
                           "block_count": len(ledger_disk.decode_rows(raw)),
-                          "verified_copies": copies, "native_checkpoint_verified": True}
+                          "verified_copies": copies, "native_checkpoint_verified": True,
+                          "cloud_copy_checked": cloud is not None}
             elif args.mode == "extract":
                 _,receipt,pin=checkpoint.recover_pinned(address,phrase,local,cloud)
                 if checkpoint.load(address)!=pin or device.load_review_receipt(address)!=receipt:

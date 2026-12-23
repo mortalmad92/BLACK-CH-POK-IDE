@@ -1696,6 +1696,37 @@ class LedgerAuditTests(unittest.TestCase):
                     expected_receipt=receipt, consent=True)
             self.assertEqual(self.path.read_bytes(), raw)
 
+    def test_local_only_history_rejects_missing_conflicting_or_linked_replica(self):
+        from blackchpok_ide import history_backup as backup
+        local = self.path.parent / "local-only"
+        local.mkdir()
+        backup_id = "a"*64
+        path = backup._paths(local, None, backup_id, local_only=True)[0]
+        self.assertEqual(backup.verified_copy_count(local, None, backup_id), 0)
+        with self.assertRaises(FileNotFoundError):
+            backup.recover_backup(backup_id, "synthetic history phrase", local, None,
+                                  expected_receipt={})
+        path.parent.mkdir()
+        path.write_bytes(b"conflicting ciphertext")
+        with self.assertRaises(PermissionError):
+            backup.recover_backup(backup_id, "synthetic history phrase", local, None,
+                                  expected_receipt={})
+        with self.assertRaises(PermissionError):
+            backup.verified_copy_count(local, None, backup_id)
+        self.assertEqual(path.read_bytes(), b"conflicting ciphertext")
+        with self.assertRaises(PermissionError):
+            backup._paths(local, None, backup_id, create=True, local_only=True)
+        # Symlink creation may be unavailable on Windows without privileges.
+        alias = local / "alias"
+        try:
+            alias.symlink_to(path)
+        except (OSError, NotImplementedError):
+            return
+        path.unlink()
+        path.symlink_to(alias)
+        with self.assertRaises(ValueError):
+            backup.verified_copy_count(local, None, backup_id)
+
     def test_live_backup_export_requires_pinned_receipt_and_keeps_wallet_unchanged(self):
         from blackchpok_ide import history_backup as backup, device_key_store as device
         with patch.object(mesh, "OWNER_PUBLIC_KEY_HEX", self.public):
@@ -1742,6 +1773,17 @@ class LedgerAuditTests(unittest.TestCase):
                 pin = checkpoint.pin_backup(chain.address, backup_id, hp, local, cloud, consent=True)
                 self.assertIsNone(pin["rotation"])
                 self.assertFalse(pin["activation_authorized"])
+                # Offline authentication retains the exact independent native pin.
+                with patch.object(mesh, "find_desktop_gdrive_vault", return_value=None):
+                    self.assertEqual(checkpoint.recover_pinned(chain.address, hp, local, None),
+                                     (raw, receipt, pin))
+                    self.assertEqual(backup.verified_copy_count(local, None, backup_id), 1)
+                    with self.assertRaises(PermissionError):
+                        checkpoint.recover_pinned(chain.address, hp, local, None, repair=True)
+                    with self.assertRaises(ValueError):
+                        checkpoint.recover_pinned(chain.address, "wrong synthetic phrase", local, None)
+                self.assertEqual(checkpoint.load(chain.address), pin)
+                self.assertEqual(right.read_bytes(), ciphertext)
                 staged = rotation.stage_rotation(chain, encrypted_owner=("revision", "checkpoint", "phrase"),
                     recovery_passphrase=rp, totp_code="123456", consent=True)
                 roots = rotation._staging_dirs(local, cloud)
@@ -1852,6 +1894,14 @@ class LedgerAuditTests(unittest.TestCase):
                     self.assertNotIn(phrase, output.getvalue())
                     return result
                 self.assertEqual(invoke("verify", 0)["verified_copies"], 2)
+                with patch.object(mesh, "find_desktop_gdrive_vault", return_value=None), patch.object(
+                        history, "_publish") as publish:
+                    offline = invoke("verify", 0)
+                    self.assertEqual(offline["status"], "BACKUP_LOCAL_VERIFIED_CLOUD_UNAVAILABLE")
+                    self.assertEqual(offline["verified_copies"], 1)
+                    self.assertFalse(offline["cloud_copy_checked"])
+                    self.assertEqual(invoke("repair", 2)["status"], "BLOCKED")
+                    publish.assert_not_called()
                 right.unlink()
                 degraded = invoke("verify", 0)
                 self.assertEqual(degraded["status"], "BACKUP_COPY_MISSING")

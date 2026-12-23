@@ -115,8 +115,10 @@ def pin_backup(address: str, backup_id: str, passphrase: str, local: Path, cloud
     return _store(address, doc, receipt, expected_previous=current)
 
 
-def recover_pinned(address: str, passphrase: str, local: Path, cloud: Path, *,
+def recover_pinned(address: str, passphrase: str, local: Path, cloud: Path | None, *,
                    repair: bool = False) -> tuple[bytes, dict, dict]:
+    if cloud is None and repair is not False:
+        raise PermissionError("Cloud provider required for backup repair.")
     pin = load(address)
     receipt = device.load_review_receipt(address)
     if pin is None or receipt is None or transition._hash(receipt) != pin["receipt_sha256"]:

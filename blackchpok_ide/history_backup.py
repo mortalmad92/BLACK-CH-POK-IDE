@@ -64,16 +64,25 @@ def _id(blob: bytes) -> str:
     return hashlib.sha256(blob).hexdigest()
 
 
-def _paths(local: Path, cloud: Path, backup_id: str, *, create: bool = False):
+def _paths(local: Path, cloud: Path | None, backup_id: str, *, create: bool = False,
+           local_only: bool = False):
     if not isinstance(backup_id, str) or not HEX64.fullmatch(backup_id):
         raise ValueError("Invalid backup identifier.")
-    local, cloud = Path(local), Path(cloud)
-    if (not local.is_dir() or not cloud.is_dir() or local.is_symlink() or cloud.is_symlink()
-            or local.resolve() == cloud.resolve()):
+    if local_only is True:
+        if cloud is not None or create:
+            raise PermissionError("Local-only history verification cannot publish copies.")
+        directories = (Path(local),)
+    else:
+        if cloud is None:
+            raise PermissionError("Independent backup directories required.")
+        directories = (Path(local), Path(cloud))
+    if any(not p.is_dir() or p.is_symlink() for p in directories):
         raise ValueError("Independent backup directories required.")
-    if any(getattr(p.lstat(),"st_file_attributes",0)&0x400 for p in (local,cloud)):
+    if len(directories) == 2 and directories[0].resolve() == directories[1].resolve():
+        raise ValueError("Independent backup directories required.")
+    if any(getattr(p.lstat(),"st_file_attributes",0)&0x400 for p in directories):
         raise ValueError("Reparse-point backup directory refused.")
-    roots = (local / ROOT, cloud / ROOT)
+    roots = tuple(p / ROOT for p in directories)
     for root in roots:
         if root.is_symlink():
             raise ValueError("Symbolic-link backup root refused.")
@@ -81,12 +90,12 @@ def _paths(local: Path, cloud: Path, backup_id: str, *, create: bool = False):
             root.mkdir(mode=0o700, exist_ok=True)
         if root.exists() and (not root.is_dir() or getattr(root.lstat(),"st_file_attributes",0)&0x400):
             raise ValueError("Invalid backup root.")
-    if roots[0].resolve() == roots[1].resolve():
+    if len(roots) == 2 and roots[0].resolve() == roots[1].resolve():
         raise ValueError("Independent backup roots required.")
     paths = tuple(root / (backup_id + ".chpok-history.enc") for root in roots)
     if any(path.is_symlink() for path in paths):
         raise ValueError("Symbolic-link backup copy refused.")
-    if all(path.exists() for path in paths) and os.path.samefile(*paths):
+    if len(paths) == 2 and all(path.exists() for path in paths) and os.path.samefile(*paths):
         raise ValueError("Backup copies must not reference the same file.")
     return paths
 
@@ -100,14 +109,14 @@ def _read(path: Path) -> bytes:
     return blob
 
 
-def verified_copy_count(local: Path, cloud: Path, backup_id: str) -> int:
+def verified_copy_count(local: Path, cloud: Path | None, backup_id: str) -> int:
     """Count readable exact ciphertext replicas, not remote durability or trust.
 
     Call only after authenticated archive recovery. A missing path is degraded;
     a present but unreadable, aliased or conflicting path is an error.
     """
     count = 0
-    for path in _paths(local, cloud, backup_id):
+    for path in _paths(local, cloud, backup_id, local_only=cloud is None):
         try:
             path.lstat()
         except FileNotFoundError:
@@ -148,17 +157,26 @@ def create_backup(raw: bytes, receipt: dict, passphrase: str,
     return backup_id
 
 
-def recover_backup(backup_id: str, passphrase: str, local: Path, cloud: Path, *,
+def recover_backup(backup_id: str, passphrase: str, local: Path, cloud: Path | None, *,
                    expected_receipt: dict, repair: bool = False) -> tuple[bytes, dict]:
-    """An independently retained ID and receipt are mandatory; never pick latest."""
-    paths = _paths(local, cloud, backup_id)
+    """An independently retained ID and receipt are mandatory; never pick latest.
+
+    A missing cloud provider permits only read-only authentication of the local
+    replica. It does not establish independent replication or authorize repair.
+    """
+    if cloud is None and repair is not False:
+        raise PermissionError("Cloud provider required for backup repair.")
+    paths = _paths(local, cloud, backup_id, local_only=cloud is None)
     copies = []
     for path in paths:
-        if path.exists() or path.is_symlink():
-            blob = _read(path)
-            if not hmac.compare_digest(_id(blob), backup_id):
-                raise PermissionError("Backup differs from trusted identifier.")
-            copies.append(blob)
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            continue
+        blob = _read(path)
+        if not hmac.compare_digest(_id(blob), backup_id):
+            raise PermissionError("Backup differs from trusted identifier.")
+        copies.append(blob)
     if not copies:
         raise FileNotFoundError("Both encrypted backup copies missing.")
     if any(not hmac.compare_digest(copies[0], c) for c in copies[1:]):
