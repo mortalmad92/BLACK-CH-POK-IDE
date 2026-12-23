@@ -452,8 +452,10 @@ pub(crate) fn blackchpok_interface_snapshot(consumer:&Source,draft:&str)->Option
     // Only the pure scoped selection port is offered, never dispatch or
     // storage authority. The local native queue still owns reservation.
     if consumer.path=="blackchpok_ide/task_executor.py"{
+        let prefixed=mentions("crate::blackchpok_autonomous_policy");
         if consumer.blob!="ad81885d56b72a9ee603245e97d2b5006f9a7cd8"
-            ||!mentions("crate::autonomous_policy")||!mentions("next_ready"){return None;}
+            ||(!mentions("crate::autonomous_policy")&&!prefixed)
+            ||(!mentions("next_ready")&&!(prefixed&&mentions("blackchpok_next_ready"))){return None;}
         let plan=Plan::shared().ok()?;
         let mapped=plan.mapped_source(consumer)?;
         if mapped.primary_module!="M17"||mapped.disposition!="product_reference"
@@ -466,12 +468,19 @@ pub(crate) fn blackchpok_interface_snapshot(consumer:&Source,draft:&str)->Option
             &&f.action=="extend_review"&&f.target_path=="rust/blackchpok_autonomous_policy.rs").count()!=1{return None;}
         let target=include_str!("blackchpok_autonomous_policy.rs").replace("\r\n","\n");
         if sha256(target.as_bytes())!="2bd034419d90255450f809fa06d7cd77ed0f66bad3b025501778f01c0d96fcdf"{return None;}
-        let snapshot=format!("// SR09 {} {} {}\npub mod autonomous_policy {{\n{target}\n}}\npub mod task_executor {{\n{draft}\n}}\n",consumer.blob,dependency.blob,sha256(draft.as_bytes()));
+        // Match only the existing reviewed queue-selection alias in
+        // point_edit_ffi. Other prefixed APIs remain outside this trial.
+        let alias=if prefixed{"pub mod blackchpok_autonomous_policy { pub use super::autonomous_policy::{QueueTask,QueueGate,TaskStatus,next_ready,next_ready as blackchpok_next_ready}; }\n"}else{""};
+        let snapshot=format!("// SR09 {} {} {}\npub mod autonomous_policy {{\n{target}\n}}\n{alias}pub mod task_executor {{\n{draft}\n}}\n",consumer.blob,dependency.blob,sha256(draft.as_bytes()));
         return (snapshot.len()<=65536).then_some(snapshot);
     }
     if consumer.path!="blackchpok_ide/agent.py"||consumer.blob!="e15bd5e1740aa76d4fb0380f5523af20367ed7ab"{return None;}
-    let retention=mentions("crate::context_policy");
-    let budget=mentions("crate::context_budget")||["bounded_output_tokens","working_window","plan"]
+    let prefixed=mentions("crate::blackchpok_context_policy");
+    let retention=mentions("crate::context_policy")||prefixed;
+    // The canonical prefixed module owns both reviewed context capabilities.
+    // Require both existing route pins before exposing their narrow aliases;
+    // do not infer an API from the spelling of an untrusted draft.
+    let budget=prefixed||mentions("crate::context_budget")||["bounded_output_tokens","working_window","plan"]
         .iter().any(|name|retention&&mentions(name));
     if !retention&&!budget{return None;}
     let plan=Plan::shared().ok()?;
@@ -496,7 +505,10 @@ pub(crate) fn blackchpok_interface_snapshot(consumer:&Source,draft:&str)->Option
     let target=blackchpok_reviewed_context_source(include_str!("blackchpok_context_policy.rs"))?;
     // Only the reviewed budget API and its parameter/result types are re-exported.
     let alias=if budget{"pub mod context_budget { pub use crate::context_policy::{BudgetRequest,Budget,BudgetError,WindowMode,bounded_output_tokens,working_window,plan}; }\n"}else{""};
-    let snapshot=format!("// SR09 {} {pins} {}\npub mod context_policy {{\n{target}\n}}\n{alias}pub mod agent {{\n{draft}\n}}\n",consumer.blob,sha256(draft.as_bytes()));
+    let canonical=if prefixed{
+        "pub mod blackchpok_context_policy { pub use super::context_policy::{Retention,RetentionMode,TaskFacts,select_retention,select_retention as blackchpok_select_retention,BudgetRequest,Budget,BudgetError,WindowMode,bounded_output_tokens,bounded_output_tokens as blackchpok_bounded_output_tokens,working_window,working_window as blackchpok_working_window,plan,plan as blackchpok_plan}; }\n"
+    }else{""};
+    let snapshot=format!("// SR09 {} {pins} {}\npub mod context_policy {{\n{target}\n}}\n{alias}{canonical}pub mod agent {{\n{draft}\n}}\n",consumer.blob,sha256(draft.as_bytes()));
     (snapshot.len()<=65536).then_some(snapshot)
 }
 /// SR-09: a linked diagnostic is a prompt-only projection, never a
@@ -591,6 +603,62 @@ mod tests{
         src.path="blackchpok_ide/other.py".into();
         src.blob="ad81885d56b72a9ee603245e97d2b5006f9a7cd8".into();
         assert!(interface_snapshot(&src,code).is_none());
+    }
+    #[test]
+    fn blackchpok_prefixed_interface_uses_existing_reviewed_owners(){
+        use crate::native_migration_compiler::{sha256,Receipt,State,Location};
+        let agent=Source{path:"blackchpok_ide/agent.py".into(),blob:"e15bd5e1740aa76d4fb0380f5523af20367ed7ab".into()};
+        let draft="use crate::blackchpok_context_policy::{Retention,RetentionMode,TaskFacts,blackchpok_select_retention};\npub fn depth(steps:i32)->Retention { blackchpok_select_retention(RetentionMode::Auto,TaskFacts { steps,..Default::default() }) }";
+        let snapshot=interface_snapshot(&agent,draft).unwrap();
+        assert!(snapshot.contains(crate::native_migration_contract::BLOB));
+        assert!(snapshot.contains(crate::native_migration_contract::BUDGET_BLOB));
+        assert!(snapshot.contains("select_retention as blackchpok_select_retention"));
+        assert!(snapshot.contains("bounded_output_tokens as blackchpok_bounded_output_tokens"));
+        assert_eq!(snapshot.matches("pub fn select_retention(").count(),1);
+        assert_eq!(snapshot.matches("pub fn bounded_output_tokens(").count(),1);
+        assert!(snapshot.ends_with(&format!("{draft}\n}}\n")));
+        assert!(!snapshot.contains("estimate_kv as blackchpok_estimate_kv"));
+        // These are real aliases of the canonical library, not generated APIs.
+        let _:fn(crate::context_policy::RetentionMode,crate::context_policy::TaskFacts)->crate::context_policy::Retention=
+            crate::blackchpok_context_policy::blackchpok_select_retention;
+        let _:fn(u32,u32,u32,Option<u32>)->Result<u32,crate::context_policy::BudgetError>=
+            crate::blackchpok_context_policy::blackchpok_bounded_output_tokens;
+        let budget="use crate::blackchpok_context_policy::{BudgetError,blackchpok_bounded_output_tokens};\npub fn cap(w:u32,p:u32,r:u32)->Result<u32,BudgetError>{blackchpok_bounded_output_tokens(w,p,r,None)}";
+        assert!(interface_snapshot(&agent,budget).unwrap().ends_with(&format!("{budget}\n}}\n")));
+        // Preserve legacy snapshot format and avoid false prefix matches.
+        let legacy=interface_snapshot(&agent,"use crate::context_policy::Retention;").unwrap();
+        assert!(!legacy.contains("pub mod blackchpok_context_policy {"));
+        assert!(interface_snapshot(&agent,"use crate::blackchpok_context_policy_extra::Retention;").is_none());
+        assert!(interface_snapshot(&Source{blob:"a".repeat(40),..agent.clone()},draft).is_none());
+        assert!(interface_snapshot(&agent,&draft.repeat(500)).is_none());
+
+        let queue=Source{path:"blackchpok_ide/task_executor.py".into(),blob:"ad81885d56b72a9ee603245e97d2b5006f9a7cd8".into()};
+        let selection="use crate::blackchpok_autonomous_policy::{QueueTask,QueueGate,blackchpok_next_ready};\npub fn select(tasks:&[QueueTask<'_>],chat:&str,gate:QueueGate)->Result<Option<usize>,&'static str>{blackchpok_next_ready(tasks,chat,gate)}";
+        let linked=interface_snapshot(&queue,selection).unwrap();
+        assert!(linked.contains("next_ready as blackchpok_next_ready"));
+        assert_eq!(linked.matches("pub fn next_ready(").count(),1);
+        assert!(linked.ends_with(&format!("{selection}\n}}\n")));
+        assert!(!linked.contains("pub mod native_queue"));
+        assert_eq!(crate::blackchpok_autonomous_policy::blackchpok_next_ready(&[],"chat",Default::default()),Ok(None));
+        assert!(interface_snapshot(&queue,"use crate::blackchpok_autonomous_policy::blackchpok_next_ready_other;").is_none());
+        assert!(interface_snapshot(&queue,"use crate::blackchpok_autonomous_policy_extra::blackchpok_next_ready;").is_none());
+        assert!(interface_snapshot(&queue,"use crate::blackchpok_autonomous_policy::blackchpok_decide;").is_none());
+        assert!(interface_snapshot(&Source{blob:"b".repeat(40),..queue.clone()},selection).is_none());
+
+        // New alias lines are outside the candidate. Project only exact
+        // draft-relative diagnostics and leave the standalone META intact.
+        let offset=snapshot.strip_suffix(&format!("{draft}\n}}\n")).unwrap().lines().count() as u32;
+        let image=format!("sha256:{}","a".repeat(64));
+        let meta=Receipt{sha256:sha256(draft.as_bytes()),image:image.clone(),state:State::Failed,
+            codes:vec!["E0432".into()],locations:vec![],suggestions:vec![]};
+        let linked=Receipt{sha256:sha256(snapshot.as_bytes()),image,state:State::Failed,
+            codes:vec!["E0308".into(),"E0432".into()],locations:vec![
+                Location{code:"E0308".into(),line:offset+2,column:1},
+                Location{code:"E0432".into(),line:offset-1,column:1}],suggestions:vec![]};
+        let view=interface_diagnostics(&agent,draft,&meta,&linked).unwrap();
+        assert_eq!(view.view(&meta).unwrap().locations,vec![Location{code:"E0308".into(),line:2,column:1}]);
+        assert_eq!(meta.codes,vec!["E0432"]);
+        assert!(interface_diagnostics(&agent,&format!("{draft} "),&meta,&linked).is_none());
     }
     #[test]
     fn linked_diagnostic_projection_is_exact_and_excludes_dependency_positions(){
