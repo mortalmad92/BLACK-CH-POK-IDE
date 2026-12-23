@@ -16,3 +16,4 @@ path = "src/blackchpok_vault_kdf.rs"
 [dependencies]
 argon2 = { version = "=0.5.3", default-features = false, features = ["zeroize"] }
 zeroize = { version = "=1.8.1", default-features = false }
+subtle = { version = "=2.6.1", default-features = false }

@@ -24,6 +24,7 @@ name = "blackchpok-vault-kdf-candidate"
 version = "0.1.0"
 dependencies = [
  "argon2",
+ "subtle",
  "zeroize",
 ]
 

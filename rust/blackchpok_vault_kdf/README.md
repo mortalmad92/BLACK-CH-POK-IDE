@@ -5,13 +5,17 @@ wallet. No product crate depends on it; root, menu and bridge lockfiles are
 unchanged. No credentials, filesystem, networking or authorization.
 
 Fixed 64 MiB, three passes, four lanes, salt16, output32. Accepts raw passphrase
-bytes or already-serialized Python password/PIN JSON bytes. No fallback.
+bytes or already-serialized Python password/PIN JSON bytes. The factor
+verifier reproduces Python stripping and JSON escaping, accepts only exact
+argon2id-v1 metadata, and compares fixed 32-byte verifiers with subtle 2.6.1.
+No fallback, no login authority.
 A process-local derivation slot limits concurrent work; call from a dedicated
 worker. Working memory and output zeroized on Drop, not a guarantee against
 RAM/swap/crash exposure. Input limit 16 KiB requires compatibility acceptance.
 
 Proposed security exception: RustCrypto argon2 0.5.3 (tag argon2-v0.5.3,
-MIT OR Apache-2.0) and zeroize 1.8.1 (MIT OR Apache-2.0). Default features off,
+MIT OR Apache-2.0), zeroize 1.8.1 (MIT OR Apache-2.0), and subtle 2.6.1
+(BSD-3-Clause, already pinned transitively; now used directly). Default features off,
 zeroize enabled; PHC/password-hash/random not required. Selected reproducible
 compatibility baseline, not the newest or independently audited. Evaluate
 0.6.x before admission. No upstream source copied into this project.

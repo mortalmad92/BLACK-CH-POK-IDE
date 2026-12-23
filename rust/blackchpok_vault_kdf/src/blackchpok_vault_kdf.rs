@@ -5,6 +5,7 @@
 use argon2::{Algorithm, Argon2, Block, Params, Version};
 use std::sync::Mutex;
 use zeroize::Zeroize;
+use subtle::ConstantTimeEq;
 
 const BLACKCHPOK_MEMORY_KIB: u32 = 65_536;
 const BLACKCHPOK_ITERATIONS: u32 = 3;
@@ -65,6 +66,109 @@ pub fn blackchpok_derive_vault_key(
     Ok(key)
 }
 
+// Python str.strip() includes four ASCII information separators that
+// Rust char::is_whitespace() excludes. Use the exact Python whitespace set.
+fn blackchpok_python_whitespace(c: char) -> bool {
+    matches!(c, '\u{0009}'..='\u{000D}' | '\u{001C}'..='\u{0020}' |
+        '\u{0085}' | '\u{00A0}' | '\u{1680}' | '\u{2000}'..='\u{200A}' |
+        '\u{2028}' | '\u{2029}' | '\u{202F}' | '\u{205F}' | '\u{3000}')
+}
+
+// No Debug or Clone. A fixed-size allocation avoids moving populated
+// credential bytes during growth. Wipe every initialized byte on Drop.
+struct BlackchpokCredentialInput {
+    bytes: Vec<u8>,
+    used: usize,
+}
+impl BlackchpokCredentialInput {
+    fn blackchpok_new() -> Result<Self, BlackchpokKdfError> {
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(BLACKCHPOK_MAX_INPUT)
+            .map_err(|_| BlackchpokKdfError::Unavailable)?;
+        bytes.resize(BLACKCHPOK_MAX_INPUT, 0);
+        Ok(Self { bytes, used: 0 })
+    }
+    fn blackchpok_push(&mut self, bytes: &[u8]) -> Result<(), BlackchpokKdfError> {
+        let end = self.used.checked_add(bytes.len())
+            .filter(|end| *end <= self.bytes.len())
+            .ok_or(BlackchpokKdfError::InvalidInput)?;
+        self.bytes[self.used..end].copy_from_slice(bytes);
+        self.used = end;
+        Ok(())
+    }
+    fn blackchpok_json_string(&mut self, input: &str) -> Result<(), BlackchpokKdfError> {
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        self.blackchpok_push(b"\"")?;
+        for &byte in input.trim_matches(blackchpok_python_whitespace).as_bytes() {
+            match byte {
+                b'"' => self.blackchpok_push(b"\\\"")?,
+                b'\\' => self.blackchpok_push(b"\\\\")?,
+                8 => self.blackchpok_push(b"\\b")?,
+                9 => self.blackchpok_push(b"\\t")?,
+                10 => self.blackchpok_push(b"\\n")?,
+                12 => self.blackchpok_push(b"\\f")?,
+                13 => self.blackchpok_push(b"\\r")?,
+                0..=31 => self.blackchpok_push(&[b'\\', b'u', b'0', b'0',
+                    HEX[(byte >> 4) as usize], HEX[(byte & 15) as usize]])?,
+                _ => self.blackchpok_push(&[byte])?,
+            }
+        }
+        self.blackchpok_push(b"\"")
+    }
+    fn blackchpok_as_bytes(&self) -> &[u8] {
+        &self.bytes[..self.used]
+    }
+}
+impl Drop for BlackchpokCredentialInput {
+    fn drop(&mut self) { self.bytes.as_mut_slice().zeroize(); }
+}
+
+fn blackchpok_password_pin_input(
+    password: &str, pin: &str,
+) -> Result<BlackchpokCredentialInput, BlackchpokKdfError> {
+    if password.len().saturating_add(pin.len()) > BLACKCHPOK_MAX_INPUT {
+        return Err(BlackchpokKdfError::InvalidInput);
+    }
+    let mut input = BlackchpokCredentialInput::blackchpok_new()?;
+    input.blackchpok_push(b"[")?;
+    input.blackchpok_json_string(password)?;
+    input.blackchpok_push(b", ")?;
+    input.blackchpok_json_string(pin)?;
+    input.blackchpok_push(b"]")?;
+    Ok(input)
+}
+
+fn blackchpok_decode_lower_hex<const N: usize>(text: &str) -> Result<[u8; N], BlackchpokKdfError> {
+    fn blackchpok_nibble(byte: u8) -> Result<u8, BlackchpokKdfError> {
+        match byte {
+            b'0'..=b'9' => Ok(byte - b'0'),
+            b'a'..=b'f' => Ok(byte - b'a' + 10),
+            _ => Err(BlackchpokKdfError::InvalidInput),
+        }
+    }
+    if text.len() != N * 2 { return Err(BlackchpokKdfError::InvalidInput); }
+    let mut output = [0u8; N];
+    for (i, pair) in text.as_bytes().chunks_exact(2).enumerate() {
+        output[i] = (blackchpok_nibble(pair[0])? << 4) | blackchpok_nibble(pair[1])?;
+    }
+    Ok(output)
+}
+
+/// Check only the existing argon2id-v1 credential factor, after the
+/// caller has authenticated wallet metadata. No missing-verifier bypass,
+/// legacy fallback, enrollment, lockout changes or session authority.
+/// Python's legacy PBKDF2 and unbound states remain on the existing path.
+pub fn blackchpok_verify_password_pin(
+    password: &str, pin: &str, salt_hex: &str, verifier_hex: &str, scheme: &str,
+) -> Result<bool, BlackchpokKdfError> {
+    if scheme != "argon2id-v1" { return Err(BlackchpokKdfError::InvalidInput); }
+    let salt = blackchpok_decode_lower_hex::<16>(salt_hex)?;
+    let expected = BlackchpokDerivedKey(blackchpok_decode_lower_hex::<32>(verifier_hex)?);
+    let input = blackchpok_password_pin_input(password, pin)?;
+    let derived = blackchpok_derive_vault_key(input.blackchpok_as_bytes(), &salt)?;
+    Ok(bool::from(derived.blackchpok_bytes().as_slice().ct_eq(expected.blackchpok_bytes().as_slice())))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -94,6 +198,25 @@ mod tests {
         }
         assert!(matches!(blackchpok_derive_vault_key(b"", &salt), Err(BlackchpokKdfError::InvalidInput)));
         assert!(matches!(blackchpok_derive_vault_key(&vec![b'x'; BLACKCHPOK_MAX_INPUT + 1], &salt),
+            Err(BlackchpokKdfError::InvalidInput)));
+        let salt_hex = "000102030405060708090a0b0c0d0e0f";
+        let verifier = vectors[1].1;
+        let scheme = "argon2id-v1";
+        assert_eq!(blackchpok_verify_password_pin("old synthetic password", "1234", salt_hex, verifier, scheme), Ok(true));
+        assert_eq!(blackchpok_verify_password_pin("old synthetic password", "5678", salt_hex, verifier, scheme), Ok(false));
+        assert_eq!(blackchpok_verify_password_pin("\u{001c}\u{00a0}synthetic password Д!\"\\\nnext\u{3000}",
+            "\u{001f}1234\u{001e}", salt_hex, vectors[3].1, scheme), Ok(true));
+        assert_eq!(blackchpok_verify_password_pin("a\0\u{0008}\u{000c}\t\r\n\u{001f}z😀", " 0042 ", salt_hex,
+            "6d3dffe0ab5035ea02e856b9257dee93bc6c952d8e0997fafa11711519e5c6af", scheme), Ok(true));
+        assert_eq!(blackchpok_verify_password_pin("\u{0085}\u{2000}", "\t", salt_hex,
+            "2e06043a95775ceb7c1e1c5409c743741e4734faebe436b57f0fb3d07f6f9484", scheme), Ok(true));
+        for (s, v, k) in [("", verifier, scheme), (salt_hex, "", scheme),
+            (salt_hex, verifier, ""), (salt_hex, verifier, "pbkdf2"),
+            ("000102030405060708090A0b0c0d0e0f", verifier, scheme)] {
+            assert_eq!(blackchpok_verify_password_pin("fixture", "1234", s, v, k),
+                Err(BlackchpokKdfError::InvalidInput));
+        }
+        assert!(matches!(blackchpok_password_pin_input(&"\0".repeat(3000), "1234"),
             Err(BlackchpokKdfError::InvalidInput)));
         let _busy = BLACKCHPOK_DERIVATION_SLOT.lock().unwrap();
         assert!(matches!(blackchpok_derive_vault_key(b"synthetic", &salt), Err(BlackchpokKdfError::Busy)));
