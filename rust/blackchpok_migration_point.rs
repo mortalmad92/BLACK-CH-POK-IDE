@@ -54,8 +54,13 @@ pub(crate) fn blackchpok_prompt_mode(source:&str,draft:&str,receipt:&Receipt,inc
 /// Fixture: syntax_first_diagnostics_preserve_exact_receipt_and_fallback.
 fn ranked_locations(receipt:&Receipt)->Vec<&crate::native_migration_compiler::Location>{
     let mut locations=receipt.locations.iter().collect::<Vec<_>>();
-    locations.sort_by(|a,b|(a.code!="syntax",a.line,a.column,&a.code)
-        .cmp(&(b.code!="syntax",b.line,b.column,&b.code)));
+    // Syntax first, then structural conflicts which can invalidate
+    // downstream types/imports. Within each class retain source order.
+    // Narrow trials already exclude structural lines; this priority
+    // principally protects the exact-edit excerpt budget.
+    let rank=|code:&str|if code=="syntax"{0}else if blackchpok_structural_location(code){1}else{2};
+    locations.sort_by(|a,b|(rank(&a.code),a.line,a.column,&a.code)
+        .cmp(&(rank(&b.code),b.line,b.column,&b.code)));
     locations
 }
 /// A location-only hint, never a diagnosis that a crate is approved or
@@ -147,10 +152,11 @@ pub(crate) fn blackchpok_diagnostic_prompt(source:&str,draft:&str,receipt:&Recei
     merged.sort_by_key(|r|(r.2,r.0,r.1));
     let ordered=ranked_locations(receipt);
     let mut view=String::new();
+    let mut shown=std::collections::BTreeSet::new();
     for (first,last,_) in merged{
         let body=lines[first..last].concat();
         let row=format!("\nLines {}..{}: {}",first+1,last,quote(&body));
-        if view.len()+row.len()<=8192{view.push_str(&row);continue;}
+        if view.len()+row.len()<=8192{view.push_str(&row);shown.extend(first..last);continue;}
         // An oversized merged neighborhood can contain several independent
         // verified locations. Keep each exact diagnostic line that fits,
         // in existing syntax-first order, not only the best-ranked line.
@@ -161,7 +167,23 @@ pub(crate) fn blackchpok_diagnostic_prompt(source:&str,draft:&str,receipt:&Recei
             let index=line.checked_sub(1)?;
             if index<first||index>=last||!seen.insert(line){continue;}
             let row=format!("\nLines {line}..{line}: {}",quote(lines.get(index)?));
-            if view.len()+row.len()<=8192{view.push_str(&row);}
+            if view.len()+row.len()<=8192{view.push_str(&row);shown.insert(index);}
+        }
+    }
+    // Oversized merged neighborhoods may have been reduced to bare
+    // diagnostic lines. Use any remaining excerpt budget to show exact
+    // nearby ownership context for structural conflicts. Never displace
+    // a diagnostic already included, repeat a line or copy a long neighbor.
+    for distance in 1..=2{
+        for loc in ordered.iter().filter(|v|blackchpok_structural_location(&v.code)){
+            let index=(loc.line as usize).checked_sub(1)?;
+            if !shown.contains(&index){continue;}
+            for neighbor in [index.checked_sub(distance),index.checked_add(distance)]{
+                let Some(n)=neighbor.filter(|&n|n<lines.len()&&!shown.contains(&n))else{continue;};
+                if lines[n].len()>512{continue;}
+                let row=format!("\nLines {}..{}: {}",n+1,n+1,quote(lines[n]));
+                if view.len()+row.len()<=8192{view.push_str(&row);shown.insert(n);}
+            }
         }
     }
     if view.is_empty()||view.len()>=quote(draft).len(){return None;}
@@ -891,6 +913,58 @@ mod tests{
         assert!(partial.contains(&quote(source))&&partial.contains(&r.sha256));
         assert_eq!(r.encode(),before);
         assert!(blackchpok_diagnostic_prompt(source,&draft.replace("false","true"),&r).is_none());
+    }
+    #[test]
+    fn blackchpok_exact_excerpt_prioritizes_structural_conflicts_without_losing_syntax(){
+        use crate::native_migration_compiler::Location;
+        let source="class Choice: pass\ndef f(): return 1";
+        let mut lines=(0..60).map(|_|format!("// {}\n","x".repeat(500))).collect::<Vec<_>>();
+        lines[5]="fn f()->i32 { false }\n".into();
+        lines[25]="fn g()->i32 { true }\n".into();
+        lines[44]="struct Choice;\n".into();
+        lines[45]="struct Choice;\n".into();
+        let draft=lines.concat();
+        let mut r=failed(&draft);
+        r.codes=vec!["E0308".into(),"E0428".into()];
+        r.locations=vec![Location{code:"E0308".into(),line:6,column:1},
+            Location{code:"E0308".into(),line:26,column:1},
+            Location{code:"E0428".into(),line:46,column:1}];
+        r.locations.sort();
+        let before=r.encode();
+        let partial=blackchpok_diagnostic_prompt(source,&draft,&r).unwrap();
+        assert!(partial.contains("Lines 41..51:"));
+        assert!(partial.find("Lines 41..51:").unwrap()<partial.find("Lines 6..6:").unwrap());
+        assert!(partial.contains("Lines 26..26:"));
+        assert!(partial.contains(&quote(source))&&partial.contains(&r.sha256));
+        assert_eq!(r.encode(),before);
+        assert_eq!(line_repair(source,&draft,&r).unwrap().line,6);
+        // Syntax still wins over structural and type errors.
+        r.locations.push(Location{code:"syntax".into(),line:60,column:1});r.locations.sort();
+        let partial=blackchpok_diagnostic_prompt(source,&draft,&r).unwrap();
+        let structural=partial.find("Lines 41..51:").or_else(||partial.find("Lines 46..46:")).unwrap();
+        assert!(partial.find("Lines 55..60:").unwrap()<structural);
+        assert!(partial.find("syntax line 60").unwrap()<partial.find("E0428 line 46").unwrap());
+        assert!(blackchpok_diagnostic_prompt(source,&draft.replace("false","true"),&r).is_none());
+    }
+    #[test]
+    fn blackchpok_oversized_structural_neighborhood_keeps_exact_owner_context(){
+        use crate::native_migration_compiler::Location;
+        let source="class Choice: pass\ndef f(): return 1";
+        let draft=format!("// {}\nstruct Choice;\nstruct Choice;\n// {}\nfn f()->i32 {{ false }}\n// keep\n","x".repeat(8500),"y".repeat(8500));
+        let mut r=failed(&draft);
+        r.codes=vec!["E0308".into(),"E0428".into()];
+        r.locations=vec![Location{code:"E0428".into(),line:3,column:1},
+            Location{code:"E0308".into(),line:5,column:1}];r.locations.sort();
+        let before=r.encode();
+        let partial=blackchpok_diagnostic_prompt(source,&draft,&r).unwrap();
+        assert_eq!(partial.matches("Lines 3..3:").count(),1);
+        assert_eq!(partial.matches("Lines 5..5:").count(),1);
+        assert_eq!(partial.matches("Lines 2..2:").count(),1);
+        assert!(partial.contains(&quote("struct Choice;\n")));
+        assert!(!partial.contains(&"x".repeat(100)));
+        assert!(!partial.contains(&"y".repeat(100)));
+        assert!(partial.contains(&r.sha256));
+        assert_eq!(r.encode(),before);
     }
     #[test]
     fn observed_duplicate_and_stub_diagnostics_are_explicit_review_hints(){
