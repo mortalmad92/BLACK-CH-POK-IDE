@@ -30,6 +30,7 @@ later explicit owner decisions supersede conflicting older provisions. Do not tr
 - Before coding, follow the binding [task preflight](docs/BLACKCHPOK_AGENT_TASK_GUIDE.md). Append exact source/blob evidence, actual inspected symbols, test basis and parity mapping (`reference_review`) to the existing [ledger](docs/BLACKCHPOK_REFERENCE_EVIDENCE.jsonl). See [checker](tools/blackchpok_check_agent_rules.py); CI validates evidence shape and identity, not actual reading or parity.
 
 ## Names, architecture and safety
+- Universal programmatic AI and every memory source are demand-driven, language-independent, shared native capabilities; follow the [bounded augmentation contract](docs/ADAPTIVE_AI_ENGINE.md#universal-demand-driven-augmentation--owner-decision-2026-12-23) for every current and future module, including standalone hosts and migration.
 - New first-party Rust filenames, modules and own symbols use blackchpok_; keep required trait/ABI/framework names and reviewed legacy aliases compatible.
 - Generated Rust names are host-owned, deterministic, prefixed once; preserve original drafts and receipts. See [NAME_REGISTER.md](docs/NAME_REGISTER.md).
 - Keep Windows/Linux/macOS adapters, independent security verification, pinned contracts, owner identity, data and rollback.

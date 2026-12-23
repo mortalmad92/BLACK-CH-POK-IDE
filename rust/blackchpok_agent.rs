@@ -45,6 +45,11 @@ pub struct Prompt<'a> {
 pub trait LocalModel {
     fn context_window(&self) -> u32;
     fn prompt_tokens(&mut self, prompt: &Prompt<'_>) -> Result<u32, ModelError>;
+    /// Existing adapters retain their counting contract. Adapters that
+    /// offer optional knowledge must preserve the actual requested reply.
+    fn blackchpok_prompt_tokens_for(&mut self,prompt:&Prompt<'_>,_requested:u32)->Result<u32,ModelError>{
+        self.prompt_tokens(prompt)
+    }
     fn generate(&mut self, prompt: &Prompt<'_>, max_tokens: u32,
                 stop: &AtomicBool) -> Result<Action, ModelError>;
 }
@@ -186,7 +191,7 @@ impl Agent {
         let a = self.active.as_ref().ok_or(AgentError::InvalidState)?;
         let prompt = Prompt { goal: &a.goal, events: &a.events, mode: self.tools.mode() };
         let window = model.context_window();
-        let used = model.prompt_tokens(&prompt).map_err(AgentError::Model)?;
+        let used = model.blackchpok_prompt_tokens_for(&prompt,requested_tokens).map_err(AgentError::Model)?;
         let output = bounded_output_tokens(window, used, requested_tokens, None)
             .map_err(|_| AgentError::ContextFull)?;
         if stop.load(Ordering::Acquire) { self.stop()?; return Ok(Step::Stopped); }
