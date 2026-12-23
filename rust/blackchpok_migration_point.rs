@@ -107,23 +107,40 @@ pub(crate) fn blackchpok_diagnostic_prompt(source:&str,draft:&str,receipt:&Recei
         }else{merged.push((first,last,rank));}
     }
     merged.sort_by_key(|r|(r.2,r.0,r.1));
+    // Reserve exact diagnostic lines globally before spending any space
+    // on neighboring code. Otherwise an early wide neighborhood can
+    // hide a later short diagnostic despite both exact lines fitting.
+    const EXCERPT_LIMIT:usize=8192;
+    let mut seen=std::collections::BTreeSet::new();
+    let mut exact=Vec::<(usize,String)>::new();
+    let mut used=0usize;
+    for loc in &ordered{
+        let line=loc.line as usize;
+        let Some(i)=line.checked_sub(1)else{continue;};
+        if i>=lines.len()||!seen.insert(i){continue;}
+        let row=format!("\nLines {line}..{line}: {}",quote(lines[i]));
+        if used+row.len()<=EXCERPT_LIMIT{
+            used+=row.len();exact.push((i,row));
+        }
+    }
     let mut view=String::new();
     for (first,last,_) in merged{
         let body=lines[first..last].concat();
         let row=format!("\nLines {}..{}: {}",first+1,last,quote(&body));
-        if view.len()+row.len()<=8192{view.push_str(&row);continue;}
-        // A wide merged neighborhood can contain several independent
-        // diagnostics. Offer each distinct exact line in diagnostic order;
-        // a long or unavailable line must not discard the others.
-        let mut seen=std::collections::BTreeSet::new();
-        for loc in &ordered{
-            let line=loc.line as usize;
-            let Some(i)=line.checked_sub(1)else{continue;};
-            if i<first||i>=last||!seen.insert(i){continue;}
-            let row=format!("\nLines {line}..{line}: {}",quote(lines[i]));
-            if view.len()+row.len()<=8192{view.push_str(&row);}
+        let reserved=exact.iter().filter(|(i,_)|*i>=first&&*i<last)
+            .map(|(_,row)|row.len()).sum::<usize>();
+        // Replace the reserved rows with their complete neighborhood
+        // only if the other groups retain their reserved space.
+        if used-reserved+row.len()<=EXCERPT_LIMIT{
+            used=used-reserved+row.len();
+            view.push_str(&row);
+        }else{
+            for (_,row) in exact.iter().filter(|(i,_)|*i>=first&&*i<last){
+                view.push_str(row);
+            }
         }
     }
+    debug_assert_eq!(used,view.len());
     if view.is_empty()||view.len()>=quote(draft).len(){return None;}
     render_prompt(source,draft,receipt,false,Some(&view))
 }
@@ -579,6 +596,24 @@ mod tests{
         assert!(!p.contains(&wide));
         assert_eq!(r.encode(),before);
         assert!(diagnostic_prompt(source,&draft.replace("false","true"),&r).is_none());
+    }
+    #[test]
+    fn blackchpok_diagnostic_excerpt_reserves_separated_exact_lines_before_context(){
+        use crate::native_migration_compiler::Location;
+        let wide="x".repeat(8100);
+        let gap="// gap\n".repeat(18);
+        let draft=format!("// {wide}\nfn first( {{\n{gap}fn later()->i32 {{ false }}\n// tail\n");
+        let mut r=failed(&draft);
+        r.locations=vec![Location{code:"syntax".into(),line:2,column:1},
+            Location{code:"E0308".into(),line:21,column:1}];
+        r.locations.sort();
+        let before=r.encode();
+        let p=diagnostic_prompt("def f(): return 1",&draft,&r).unwrap();
+        assert!(p.contains(&quote("fn first( {\n")));
+        assert!(p.contains(&format!("Lines 16..22: {}",quote(&format!("{}fn later()->i32 {{ false }}\n// tail\n","// gap\n".repeat(5))))));
+        assert!(!p.contains(&wide));
+        assert_eq!(r.encode(),before);
+        assert!(diagnostic_prompt("def f(): return 1",&draft.replace("false","true"),&r).is_none());
     }
     #[test]
     fn blackchpok_diagnostic_excerpt_skips_unavailable_positions_without_inventing_bytes(){
