@@ -6,6 +6,7 @@ Paths inside that preserved document are relative to the repository root. Its de
 later explicit owner decisions supersede conflicting older provisions. Do not treat this short index as a repeal.
 
 ## Start every task
+- During relevant owner conversations, maintain the compact project-specific [owner ideas register](docs/OWNER_IDEAS.md): capture and deduplicate ideas and decisions, link canonical requirements, preserve unique content/history, and never confuse proposals with acceptance or publish private material.
 - Read this file, compact [PROJECT_STATUS.md](docs/PROJECT_STATUS.md) (or `python tools/project_state.py --resume`), only applicable [MASTER_ROADMAP.md](docs/MASTER_ROADMAP.md) sections and detailed rules below. Full historical state: `--details`; exact record: `--record COLLECTION ID`; never load entire archives into every AI prompt. Follow linked full sections for applicable contracts; compact indexes do not replace detailed requirements.
 - Pin the actual STABLE revision; inspect current code, callers, tests, dependencies, prior work and local changes.
 - Work in STABLE only; no new development branches or MAIN/COMMUNITY changes without the existing authorization and publication gates.
@@ -30,6 +31,7 @@ later explicit owner decisions supersede conflicting older provisions. Do not tr
 - Before coding, follow the binding [task preflight](docs/BLACKCHPOK_AGENT_TASK_GUIDE.md). Append exact source/blob evidence, actual inspected symbols, test basis and parity mapping (`reference_review`) to the existing [ledger](docs/BLACKCHPOK_REFERENCE_EVIDENCE.jsonl). See [checker](tools/blackchpok_check_agent_rules.py); CI validates evidence shape and identity, not actual reading or parity.
 
 ## Names, architecture and safety
+- Progressively replace all replaceable third-party product libraries, dependencies and implementations with original shared first-party modules across the whole product; follow the binding [IP and dependency transition](docs/IP_DEPENDENCY_TRANSITION.md), audited necessary exceptions, parity, security, provenance and rollback before retirement.
 - Universal programmatic AI and every memory source are demand-driven, language-independent, shared native capabilities; follow the [bounded augmentation contract](docs/ADAPTIVE_AI_ENGINE.md#universal-demand-driven-augmentation--owner-decision-2026-12-23) for every current and future module, including standalone hosts and migration.
 - New first-party Rust filenames, modules and own symbols use blackchpok_; keep required trait/ABI/framework names and reviewed legacy aliases compatible.
 - Generated Rust names are host-owned, deterministic, prefixed once; preserve original drafts and receipts. See [NAME_REGISTER.md](docs/NAME_REGISTER.md).
