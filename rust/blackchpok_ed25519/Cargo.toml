@@ -1,0 +1,20 @@
+[package]
+name = "blackchpok-ed25519-candidate"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+publish = false
+license-file = "../../LICENSE"
+
+# Isolated security exception candidate. Never a product dependency.
+[workspace]
+resolver = "2"
+
+[lib]
+path = "src/blackchpok_ed25519.rs"
+
+[dependencies]
+blackchpok-point-edit = { path = "../.." }
+ed25519-dalek = { version = "=3.0.0", default-features = false }
+# Explicit patched dependency and canonical point checks.
+curve25519-dalek = { version = "=5.1.0", default-features = false }

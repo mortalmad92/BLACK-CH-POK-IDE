@@ -1,0 +1,59 @@
+name: Rust Ed25519 isolation candidate
+on:
+  push:
+    branches: [STABLE]
+    paths:
+      - 'rust/blackchpok_ed25519/**'
+      - 'rust/blackchpok_public_feed.rs'
+      - 'rust/blackchpok_chain_client.rs'
+      - '.github/workflows/rust-ed25519.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  RUSTFLAGS: '--cfg curve25519_dalek_backend="serial"'
+jobs:
+  resolve:
+    name: Resolve candidate lock for review
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.85.1 --profile minimal
+      - name: Resolve only if no reviewed lock exists
+        run: |
+          if [ ! -f rust/blackchpok_ed25519/Cargo.lock ]; then
+            cargo +1.85.1 generate-lockfile --manifest-path rust/blackchpok_ed25519/Cargo.toml
+          fi
+          cargo +1.85.1 fetch --locked --manifest-path rust/blackchpok_ed25519/Cargo.toml
+          cargo +1.85.1 metadata --locked --offline --format-version 1 --manifest-path rust/blackchpok_ed25519/Cargo.toml > ed25519-candidate-metadata.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ed25519-candidate-lock
+          path: rust/blackchpok_ed25519/Cargo.lock
+          if-no-files-found: error
+          retention-days: 7
+  vectors:
+    needs: resolve
+    name: Ed25519 synthetic parity (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: ed25519-candidate-lock
+          path: rust/blackchpok_ed25519
+      - run: rustup toolchain install 1.85.1 --profile minimal
+      - name: Fetch exact candidate dependencies
+        run: cargo +1.85.1 fetch --locked --manifest-path rust/blackchpok_ed25519/Cargo.toml
+      - name: Verify synthetic vectors offline
+        run: cargo +1.85.1 test --locked --offline --release --manifest-path rust/blackchpok_ed25519/Cargo.toml

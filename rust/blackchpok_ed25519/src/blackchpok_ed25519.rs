@@ -1,0 +1,132 @@
+//! Isolated local Ed25519 verification candidate. Not linked into the IDE.
+//! No private keys, signing, network calls, credential storage or authority.
+#![forbid(unsafe_code)]
+
+use blackchpok_point_edit::blackchpok_public_feed::{
+    blackchpok_prepare_historical_signature_candidate, BlackchpokPublicFeedError,
+    BlackchpokUnsignedHistoricalCandidate,
+};
+use curve25519_dalek::edwards::CompressedEdwardsY;
+use ed25519_dalek::{Signature, VerifyingKey};
+
+/// Reject ambiguous encodings and points outside the prime-order subgroup
+/// before using the maintained strict verifier. No custom curve arithmetic.
+fn blackchpok_canonical_point(bytes: &[u8; 32]) -> bool {
+    let Some(point) = CompressedEdwardsY(*bytes).decompress() else {
+        return false;
+    };
+    point.compress().to_bytes() == *bytes && point.is_torsion_free() && !point.is_small_order()
+}
+
+/// Plain Ed25519 (not Ed25519ph). Exact bytes, no normalization or fallback.
+/// A true result is cryptographic verification only, never authorization.
+pub fn blackchpok_verify_ed25519(
+    public: &[u8; 32],
+    message: &[u8],
+    signature: &[u8; 64],
+) -> bool {
+    let mut r = [0u8; 32];
+    r.copy_from_slice(&signature[..32]);
+    if !blackchpok_canonical_point(public) || !blackchpok_canonical_point(&r) {
+        return false;
+    }
+    let Ok(key) = VerifyingKey::from_bytes(public) else {
+        return false;
+    };
+    key.verify_strict(message, &Signature::from_bytes(signature)).is_ok()
+}
+
+/// Connect the actual native provider to the existing shared ledger adapter.
+/// No caller-selected verifier, process/network adapter or Python fallback.
+/// The result remains an unsigned offline candidate: reward/governance audit,
+/// authenticated receipt, publication approval and transport are separate.
+pub fn blackchpok_prepare_verified_signature_candidate(
+    raw: &[u8],
+    expected_archive: &str,
+    expected_genesis: &str,
+    network: &str,
+    sequence: u64,
+    issued_ms: u64,
+    expires_ms: u64,
+) -> Result<BlackchpokUnsignedHistoricalCandidate, BlackchpokPublicFeedError> {
+    blackchpok_prepare_historical_signature_candidate(
+        raw, expected_archive, expected_genesis, network,
+        sequence, issued_ms, expires_ms, blackchpok_verify_ed25519,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use blackchpok_point_edit::blackchpok_verification_compiler::blackchpok_sha256;
+
+    fn blackchpok_hex<const N: usize>(raw: &str) -> [u8; N] {
+        assert_eq!(raw.len(), N * 2);
+        let mut bytes = [0u8; N];
+        for (index, byte) in bytes.iter_mut().enumerate() {
+            *byte = u8::from_str_radix(&raw[index * 2..index * 2 + 2], 16).unwrap();
+        }
+        bytes
+    }
+
+    #[test]
+    fn blackchpok_rfc8032_and_negative_vectors() {
+        // RFC 8032 section 7.1, TEST 1, empty message.
+        let public = blackchpok_hex::<32>("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a");
+        let signature = blackchpok_hex::<64>(concat!(
+            "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155",
+            "5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"
+        ));
+        assert!(blackchpok_verify_ed25519(&public, b"", &signature));
+        assert!(!blackchpok_verify_ed25519(&public, b"x", &signature));
+        let mut tampered = signature;
+        tampered[0] ^= 1;
+        assert!(!blackchpok_verify_ed25519(&public, b"", &tampered));
+        assert!(!blackchpok_verify_ed25519(&[0; 32], b"", &signature));
+        let mut identity = [0; 32];
+        identity[0] = 1;
+        assert!(!blackchpok_verify_ed25519(&identity, b"", &signature));
+        let mut weak_r = signature;
+        weak_r[..32].copy_from_slice(&identity);
+        assert!(!blackchpok_verify_ed25519(&public, b"", &weak_r));
+        let mut noncanonical_s = signature;
+        noncanonical_s[32..].fill(255);
+        assert!(!blackchpok_verify_ed25519(&public, b"", &noncanonical_s));
+        // Noncanonical encoding of the identity (y = p + 1).
+        let mut noncanonical = [255u8; 32];
+        noncanonical[0] = 0xee;
+        noncanonical[31] = 0x7f;
+        assert!(!blackchpok_canonical_point(&noncanonical));
+    }
+
+    // Independently generated Python cryptography fixture; not a real ledger.
+    // Both signatures were verified independently before adding this vector.
+    const ARCHIVE: &str = r#"[{"index":0,"timestamp":1700000000.125,"prev_hash":"0000000000000000000000000000000000000000000000000000000000000000","sender":"GENESIS","recipient":"chpok1owner044705e7ad01b86cbf6bd656e0e2379f","amount_chpok":1000000.0,"fee_treasury":0.0,"burned_chpok":0.0,"gpu_fingerprint":"GENESIS","tokens_computed":0,"signature":"test-genesis-only","block_hash":"32d6b3982be68b28510ba2e06332138765a470beff73dd22105335bed1534969"},{"index":1,"timestamp":1700000001.125,"prev_hash":"32d6b3982be68b28510ba2e06332138765a470beff73dd22105335bed1534969","sender":"COINBASE_POI","recipient":"chpok1286d8ad3ed572d81cd7d8e5e7073854d60af56","amount_chpok":0.01,"fee_treasury":0.001,"burned_chpok":0.0005,"gpu_fingerprint":"synthetic-private-canary|ALLOC:100%","tokens_computed":1000,"signature":"ed25519:f119b1a99bba0b0e0b6f1d4b95537cfe2f24ab97eb00bc8a6a3cff49c7652a74:4d9e79ca109baf624b64703525e3ff55aaff948277c223a6920c9d389915af02f94a5565a60d1dd12fa3cca78eb4f37812be0ba5c5c46dd2cf99c97999ccc907","block_hash":"7a00f43239f766e451ae3940ff34336e4d19b1e790889d70bde1fc91603aa15c"},{"index":2,"timestamp":1700000002.125,"prev_hash":"7a00f43239f766e451ae3940ff34336e4d19b1e790889d70bde1fc91603aa15c","sender":"chpok1286d8ad3ed572d81cd7d8e5e7073854d60af56","recipient":"chpok1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","amount_chpok":0.001,"fee_treasury":0.0,"burned_chpok":0.0,"gpu_fingerprint":"fixture","tokens_computed":0,"signature":"ed25519:f119b1a99bba0b0e0b6f1d4b95537cfe2f24ab97eb00bc8a6a3cff49c7652a74:a2399731fe9e16380485c32026a1ae465cd09becc6808b821ac587177d5e6d039092b57a43a3e19a54a721c57ccfe8a2c48763c9204ac5610f9d045fa1ce0c0d","block_hash":"0eea443b4a91364fe2b6d48ea1537df6606e4caa7cee36c0a5d61093b8ebac40"}]"#;
+    const GENESIS: &str = "32d6b3982be68b28510ba2e06332138765a470beff73dd22105335bed1534969";
+    const DIGEST: &str = "26b7169f2b24797c3d50b98a361a4a41466616466d8edb651cb416c615f293fd";
+
+    fn blackchpok_project(raw: &str, digest: &str) -> Result<BlackchpokUnsignedHistoricalCandidate, BlackchpokPublicFeedError> {
+        blackchpok_prepare_verified_signature_candidate(
+            raw.as_bytes(), digest, GENESIS, &"b".repeat(64),
+            1, 1_700_000_010_000, 1_700_000_070_000,
+        )
+    }
+
+    #[test]
+    fn blackchpok_real_provider_is_connected_to_existing_projection() {
+        assert_eq!(blackchpok_sha256(ARCHIVE.as_bytes()), DIGEST);
+        let candidate = blackchpok_project(ARCHIVE, DIGEST).unwrap();
+        let output = std::str::from_utf8(candidate.blackchpok_bytes_for_review()).unwrap();
+        assert!(output.contains("\"amount_micro\":\"1000\""));
+        assert!(!output.contains("synthetic-private-canary"));
+        assert!(!output.contains("ed25519:"));
+        assert!(!output.contains("gpu_fingerprint"));
+        // Rehash a forged signature so hash and accounting checks still pass.
+        let changed = ARCHIVE.replace(":a2399731", ":b2399731").replace(
+            "0eea443b4a91364fe2b6d48ea1537df6606e4caa7cee36c0a5d61093b8ebac40",
+            "723d395517d565dd4b15e5c9092e3507f81e8b89bd1b8c59d0ab060423c35922",
+        );
+        assert!(matches!(blackchpok_project(&changed, &blackchpok_sha256(changed.as_bytes())),
+            Err(BlackchpokPublicFeedError::InvalidSignature)));
+    }
+}

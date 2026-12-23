@@ -75,3 +75,7 @@ Owner clarification: no branding-only Python code changes. Apply original screen
 ## 2026-12-23 — isolated Argon2id migration candidate
 
 The single [native KDF candidate](../rust/blackchpok_vault_kdf/README.md) uses a separate exact-version/checksum lock graph and bounded, zeroized caller-owned working memory. Proposed security exception only; no production linkage or upstream code copied. Root, menu and bridge graphs unchanged. Exact Cargo validation, current RustSec/OSV audit, complete licenses/notices, parity and independent physical acceptance remain mandatory before admission.
+
+## 2026-12-23 — isolated Ed25519 verification candidate
+
+The [native Ed25519 provider candidate](../rust/blackchpok_ed25519/README.md) reuses the existing historical signature projection, with exact ed25519-dalek 3.0.0 and patched curve25519-dalek 5.1.0 (RUSTSEC-2026-0620). It is a proposed security exception only, not a product dependency. Dedicated CI resolves a candidate lock and tests it on three platforms; pin and review the resolved graph, upstream notices, current RustSec/OSV, parity, performance and physical acceptance before admission. No signing or publication authority. Root, menu and bridge graphs unchanged.
