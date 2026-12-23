@@ -92,6 +92,17 @@ pub fn blackchpok_prepare_verified_public_wire_rehearsal(
     )
 }
 
+/// Windows offline candidate bound to existing native review metadata.
+/// The provider is fixed, never selected by UI or a remote service.
+#[cfg(windows)]
+pub fn blackchpok_prepare_verified_native_history_candidate(
+    raw:&[u8],expected_genesis:&str,network:&str,sequence:u64,issued_ms:u64,expires_ms:u64,
+)->Result<BlackchpokUnsignedHistoricalCandidate,blackchpok_point_edit::blackchpok_chain_client::Error>{
+    blackchpok_point_edit::blackchpok_chain_client::blackchpok_prepare_native_pinned_history_candidate(
+        raw,expected_genesis,network,sequence,issued_ms,expires_ms,blackchpok_verify_ed25519,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

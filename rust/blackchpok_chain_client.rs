@@ -594,6 +594,86 @@ pub fn blackchpok_authenticate_current_revision_envelopes(
             pin,&material.manifest,&material.cipher,&mut derive))
 }
 
+// Match migration_checkpoint._parse without exposing historical data.
+// A recovery pin is review metadata, not a wallet or publication grant.
+#[cfg(any(windows,test))]
+#[derive(PartialEq,Eq)]
+struct BlackchpokHistoryPin{
+    archive:String,receipt:String,backup:String,rotation:Option<(String,String,String)>,
+}
+#[cfg(any(windows,test))]
+fn blackchpok_parse_history_pin(raw:&[u8])->Result<BlackchpokHistoryPin,Error>{
+    let E=Error::InvalidResponse;
+    if raw.is_empty()||raw.len()>8192{return Err(E);}
+    let Json::Object(fields)=decode_json(raw).map_err(|_|E)? else{return Err(E)};
+    if fields.len()!=6||fields.get("format").and_then(Json::text)!=Some("blackchpok-migration-recovery-checkpoint-v1")
+        ||fields.get("activation_authorized")!=Some(&Json::Bool(false)){return Err(E);}
+    let hex=|key:&str,len:usize|fields.get(key).and_then(Json::text)
+        .filter(|v|blackchpok_is_hex(v,len)).map(str::to_owned).ok_or(E);
+    let rotation=match fields.get("rotation"){
+        Some(Json::Null)=>None,
+        Some(Json::Object(item)) if item.len()==3=>{
+            let value=|key:&str,len:usize|item.get(key).and_then(Json::text)
+                .filter(|v|blackchpok_is_hex(v,len)).map(str::to_owned).ok_or(E);
+            Some((value("revision",32)?,value("checkpoint",64)?,value("staged_sha256",64)?))
+        },
+        _=>return Err(E),
+    };
+    Ok(BlackchpokHistoryPin{archive:hex("archive_sha256",64)?,receipt:hex("receipt_sha256",64)?,
+        backup:hex("backup_id",64)?,rotation})
+}
+#[cfg(any(windows,test))]
+fn blackchpok_with_pinned_history<T>(
+    raw:&[u8],
+    mut load:impl FnMut()->Result<(BlackchpokHistoryPin,Vec<u8>),Error>,
+    consume:impl FnOnce(&str,&[u8],&str)->Result<T,Error>,
+)->Result<T,Error>{
+    use crate::blackchpok_public_feed::BlackchpokReviewReceipt;
+    use crate::blackchpok_verification_compiler::blackchpok_sha256;
+    let (pin,receipt)=load()?;
+    if raw.is_empty()||raw.len()>4*1024*1024||blackchpok_sha256(raw)!=pin.archive{
+        return Err(Error::InvalidResponse);
+    }
+    BlackchpokReviewReceipt::blackchpok_parse(&receipt,&pin.receipt).map_err(|_|Error::InvalidResponse)?;
+    let candidate=consume(&pin.archive,&receipt,&pin.receipt)?;
+    let (after,after_receipt)=load()?;
+    if after!=pin||after_receipt!=receipt{return Err(Error::ControlUnavailable);}
+    Ok(candidate)
+}
+
+/// Read only the selected encrypted-startup wallet's independently retained
+/// historical-review and migration-recovery metadata from WinVault.
+/// Recheck startup, pin and receipt around the shared offline verification.
+/// No backup repair, unlock, credential write, publication consent or grant.
+/// The supplied archive must already be available in authorized local memory.
+#[cfg(windows)]
+pub fn blackchpok_prepare_native_pinned_history_candidate(
+    raw:&[u8],expected_genesis:&str,network:&str,sequence:u64,issued_ms:u64,expires_ms:u64,
+    verify:impl FnMut(&[u8;32],&[u8],&[u8;64])->bool,
+)->Result<crate::blackchpok_public_feed::BlackchpokUnsignedHistoricalCandidate,Error>{
+    let local=blackchpok_chain_directory().ok_or(Error::ControlUnavailable)?;
+    let startup=blackchpok_load_pin_snapshot(&local).map_err(|_|Error::ControlUnavailable)?
+        .ok_or(Error::ControlUnavailable)?;
+    let address=&startup.policy.address;
+    blackchpok_with_pinned_history(raw,||{
+        let current=blackchpok_load_pin_snapshot(&local).map_err(|_|Error::ControlUnavailable)?
+            .ok_or(Error::ControlUnavailable)?;
+        if current!=startup{return Err(Error::ControlUnavailable);}
+        let pin=windows::blackchpok_read_history_metadata(&format!("migration-recovery:{address}"))?
+            .ok_or(Error::ControlUnavailable)?;
+        let receipt=windows::blackchpok_read_history_metadata(&format!("historical-review:{address}"))?
+            .ok_or(Error::ControlUnavailable)?;
+        let after=blackchpok_load_pin_snapshot(&local).map_err(|_|Error::ControlUnavailable)?
+            .ok_or(Error::ControlUnavailable)?;
+        if after!=startup{return Err(Error::ControlUnavailable);}
+        Ok((blackchpok_parse_history_pin(&pin)?,receipt))
+    },|archive,receipt,digest|{
+        crate::blackchpok_public_feed::blackchpok_prepare_historical_review_candidate(
+            raw,archive,expected_genesis,network,sequence,issued_ms,expires_ms,receipt,digest,verify)
+            .map_err(|_|Error::InvalidResponse)
+    })
+}
+
 /// Redacted local observation. The native pin is sampled again afterwards.
 /// Never grants rights or proves remote durability or successful decryption.
 pub fn blackchpok_inspect_drive_replicas()->BlackchpokVaultStatus{
@@ -968,6 +1048,45 @@ mod tests{
             }),expected);
         }
         assert!(blackchpok_owner_development_grant().is_none());
+    }
+    #[test]
+    fn blackchpok_history_pin_rejects_missing_ambiguous_and_activation_metadata(){
+        let raw=format!(r#"{{"format":"blackchpok-migration-recovery-checkpoint-v1","archive_sha256":"{}","receipt_sha256":"{}","backup_id":"{}","rotation":null,"activation_authorized":false}}"#,
+            "a".repeat(64),"b".repeat(64),"c".repeat(64));
+        assert!(blackchpok_parse_history_pin(raw.as_bytes()).is_ok());
+        for changed in [raw.replace("false","true"),raw.replace("null","{}"),
+            raw.replace(r#""rotation":null"#,r#""rotation":null,"rotation":null"#),
+            raw.replace(&"a".repeat(64),"not-a-digest")]{
+            assert!(blackchpok_parse_history_pin(changed.as_bytes()).is_err());
+        }
+        let rotation=format!(r#"{{"revision":"{}","checkpoint":"{}","staged_sha256":"{}"}}"#,
+            "d".repeat(32),"e".repeat(64),"f".repeat(64));
+        assert!(blackchpok_parse_history_pin(raw.replace("null",&rotation).as_bytes()).is_ok());
+    }
+    #[test]
+    fn blackchpok_history_candidate_rechecks_exact_native_selection(){
+        use crate::blackchpok_verification_compiler::blackchpok_sha256;
+        let raw=b"synthetic archive";
+        let receipt=format!(r#"{{"activation_authorized":false,"format":"blackchpok-signed-state-review-v1","proposal_sha256":"{}","signature":"{}"}}"#,
+            "d".repeat(64),"e".repeat(128)).into_bytes();
+        let archive=blackchpok_sha256(raw);
+        let digest=blackchpok_sha256(&receipt);
+        let make_pin=|backup:&str|BlackchpokHistoryPin{
+            archive:archive.clone(),receipt:digest.clone(),backup:backup.repeat(64),rotation:None,
+        };
+        let mut reads=0;
+        assert_eq!(blackchpok_with_pinned_history(raw,||{
+            reads+=1;Ok((make_pin("a"),receipt.clone()))
+        },|a,r,d|{assert_eq!(a,archive);assert_eq!(r,receipt);assert_eq!(d,digest);Ok(7)}),Ok(7));
+        assert_eq!(reads,2);
+        let mut reads=0;
+        assert_eq!(blackchpok_with_pinned_history(raw,||{
+            reads+=1;Ok((make_pin(if reads==1{"a"}else{"b"}),receipt.clone()))
+        },|_,_,_|Ok(7)),Err(Error::ControlUnavailable));
+        assert_eq!(blackchpok_with_pinned_history(b"changed",||Ok((make_pin("a"),receipt.clone())),
+            |_,_,_|->Result<(),Error>{panic!("wrong archive reached verifier")}),Err(Error::InvalidResponse));
+        assert_eq!(blackchpok_with_pinned_history(raw,||Ok((make_pin("a"),b"{}".to_vec())),
+            |_,_,_|->Result<(),Error>{panic!("wrong receipt reached verifier")}),Err(Error::InvalidResponse));
     }
     #[test]
     fn blackchpok_v2_envelope_rejects_malformed_and_downgraded_input(){

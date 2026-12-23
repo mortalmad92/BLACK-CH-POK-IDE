@@ -101,6 +101,21 @@ pub(super) fn blackchpok_read_pin_metadata(account:&str)->Result<Option<Vec<u8>>
     if let Some(value)=blackchpok_read_account(SERVICE,account,blackchpok_parse_metadata_blob)?{return Ok(Some(value));}
     blackchpok_read_account(&format!("{account}@{SERVICE}"),account,blackchpok_parse_metadata_blob)
 }
+// Historical review metadata only. Check both WinVault keyring layouts.
+// Conflicting copies must not silently select one history over another.
+pub(super) fn blackchpok_read_history_metadata(account:&str)->Result<Option<Vec<u8>>,Error>{
+    let valid=account.strip_prefix("historical-review:")
+        .or_else(||account.strip_prefix("migration-recovery:"))
+        .is_some_and(super::blackchpok_valid_address);
+    if !valid{return Err(Error::ControlUnavailable);}
+    let primary=blackchpok_read_account(SERVICE,account,blackchpok_parse_metadata_blob)?;
+    let alternate=blackchpok_read_account(&format!("{account}@{SERVICE}"),account,blackchpok_parse_metadata_blob)?;
+    match (primary,alternate){
+        (Some(a),Some(b)) if a!=b=>Err(Error::InvalidResponse),
+        (Some(a),_)|(_,Some(a))=>Ok(Some(a)),
+        _=>Ok(None),
+    }
+}
 pub(super) fn blackchpok_normcase(path:&str)->Option<String>{
     #[link(name="kernel32")]
     extern "system"{

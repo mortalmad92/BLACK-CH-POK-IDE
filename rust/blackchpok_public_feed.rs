@@ -357,12 +357,12 @@ impl<'a> BlackchpokRewardAudit<'a>{
 // Bind the canonical four-field receipt to a separately retained digest.
 // The caller must obtain that digest from trusted local review metadata,
 // not derive it from the untrusted imported receipt.
-struct BlackchpokReviewReceipt{
+pub(crate) struct BlackchpokReviewReceipt{
     proposal_sha256:String,
     signature:[u8;64],
 }
 impl BlackchpokReviewReceipt{
-    fn blackchpok_parse(raw:&[u8],expected_digest:&str)->BlackchpokResult<Self>{
+    pub(crate) fn blackchpok_parse(raw:&[u8],expected_digest:&str)->BlackchpokResult<Self>{
         use BlackchpokPublicFeedError::InvalidReviewReceipt as E;
         if raw.is_empty()||raw.len()>8192||!blackchpok_hex(expected_digest,64){return Err(E);}
         let Json::Object(fields)=decode_json(raw).map_err(|_|E)? else{return Err(E)};
