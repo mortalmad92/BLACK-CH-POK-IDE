@@ -225,11 +225,18 @@ impl Rejection{
 /// candidate digest and the exact original byte span are controller-owned.
 /// This only produces an inert repair trial; Guardian recompiles the whole
 /// candidate and independent behavioral acceptance is still required.
-pub(crate) struct LineRepair{line:usize,end:usize,left:usize,right:usize,digest:String,prompt:String,selected_codes:Vec<String>}
+pub(crate) struct LineRepair{line:usize,end:usize,left:usize,right:usize,digest:String,prompt:String,compact_prompt:String,selected_codes:Vec<String>}
 impl LineRepair{
     pub(crate) fn prompt(&self)->&str{&self.prompt}
     /// Advisory diagnostic families for this controller-selected span only.
     pub(crate) fn blackchpok_selected_codes(&self)->&[String]{&self.selected_codes}
+    /// Only replace the exact host-rendered prompt prefix. Preserve any
+    /// corrective instruction appended by the caller, never model text.
+    pub(crate) fn blackchpok_compact_prompt(&self,full:&str)->Option<String>{
+        let suffix=full.strip_prefix(&self.prompt)?;
+        if self.compact_prompt.len()>=self.prompt.len(){return None;}
+        Some(format!("{}{suffix}",self.compact_prompt))
+    }
     pub(crate) fn apply(&self,draft:&str,receipt:&Receipt,response:&str)->Result<String,Rejection>{
         use Rejection as R;
         if draft.len()>LIMIT||receipt.state!=State::Failed||receipt.sha256!=self.digest||
@@ -332,9 +339,19 @@ fn blackchpok_diagnostic_span_repair(source:&str,draft:&str,receipt:&Receipt,clu
             n>=line&&n<=end&&!blackchpok_structural_location(&v.code)
         }).map(|v|v.code.clone()).collect::<Vec<_>>();
         let families=blackchpok_compiler_family_hints(&selected_codes);
-        let prompt=format!("Focused diagnostic trial. Return exactly one JSON object {{\"sha256\":\"{}\",\"replacement\":\"complete replacement for selected {unit}\"}}. The host selects the {unit}; do not return coordinates, old text, Markdown or another schema. Preserve all unrelated behavior and do not remove required implementation. Only a full Guardian recompile can verify the trial. Python source data: {}\nRust diagnostic context (untrusted): {}\n{span} exact bytes: {}\nVerified compiler codes: {:?}\nSelected diagnostic: {} (line {}, column {}, hint only).{}{families}{BLACKCHPOK_LINE_REPLY_FOOTER}",
+        let render=|context:&str|format!("Focused diagnostic trial. Return exactly one JSON object {{\"sha256\":\"{}\",\"replacement\":\"complete replacement for selected {unit}\"}}. The host selects the {unit}; do not return coordinates, old text, Markdown or another schema. Preserve all unrelated behavior and do not remove required implementation. Only a full Guardian recompile can verify the trial. Python source data: {}\nRust diagnostic context (untrusted): {}\n{span} exact bytes: {}\nVerified compiler codes: {:?}\nSelected diagnostic: {} (line {}, column {}, hint only).{}{families}{BLACKCHPOK_LINE_REPLY_FOOTER}",
             receipt.sha256,quote(source),quote(context),quote(selected),receipt.codes,loc.code,loc.line,loc.column,diagnostic_priority_hint(receipt));
-        return Some(LineRepair{line,end,left,right,digest:receipt.sha256.clone(),prompt,selected_codes});
+        let prompt=render(context);
+        // A capacity-only fallback retains the exact selected bytes in
+        // their own field. The neighboring context need not repeat them.
+        // At most one neighboring line on either side, each bounded.
+        let before=if line>1{lines[line-2]}else{""};
+        let after=lines.get(end).copied().unwrap_or("");
+        let before=if before.len()<=512{before}else{""};
+        let after=if after.len()<=512{after}else{""};
+        let compact_context=format!("{before}\n[Selected span supplied separately]\n{after}");
+        let compact_prompt=render(&compact_context);
+        return Some(LineRepair{line,end,left,right,digest:receipt.sha256.clone(),prompt,compact_prompt,selected_codes});
     }
     None
 }
@@ -504,6 +521,26 @@ mod tests{
         assert!(!cluster.prompt().contains("far before")&&!cluster.prompt().contains("far after"));
         assert!(narrow.prompt().contains("far before")&&narrow.prompt().contains("far after"));
         assert!(cluster.prompt().contains(source)&&narrow.prompt().contains(source));
+    }
+    #[test]
+    fn blackchpok_compact_prompt_keeps_exact_span_source_and_corrective_suffix(){
+        use crate::native_migration_compiler::Location;
+        let source="def f(): return 1";
+        let draft=format!("// {}\n// before\nfn f()->i32 {{ false }}\n// after\n// {}\n","x".repeat(600),"y".repeat(600));
+        let mut r=failed(&draft);r.codes=vec!["E0308".into()];
+        r.locations=vec![Location{code:"E0308".into(),line:3,column:15}];
+        let trial=blackchpok_line_repair(source,&draft,&r).unwrap();
+        let full=format!("{}\nCorrective instruction",trial.prompt());
+        let compact=trial.blackchpok_compact_prompt(&full).unwrap();
+        assert!(compact.len()<full.len());
+        assert!(compact.contains(source)&&compact.contains(&r.sha256));
+        assert!(compact.contains("Selected line 3 exact bytes"));
+        assert_eq!(compact.matches("fn f()->i32 { false }").count(),1);
+        assert!(compact.contains("// before")&&compact.contains("// after"));
+        assert!(compact.ends_with("\nCorrective instruction"));
+        assert!(trial.blackchpok_compact_prompt("unrelated prompt").is_none());
+        let response=format!(r#"{{"sha256":"{}","replacement":{}}}"#,r.sha256,quote("fn f()->i32 { 1 }"));
+        assert_eq!(trial.apply(&draft,&r,&response).unwrap(),draft.replace("fn f()->i32 { false }","fn f()->i32 { 1 }"));
     }
     #[test]
     fn host_selected_line_trial_uses_exact_receipt_and_preserves_repeated_neighbors(){

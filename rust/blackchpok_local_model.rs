@@ -789,10 +789,18 @@ impl Client{
             let lesson=crate::native_migration_knowledge::blackchpok_migration_lessons(codes,learned);
             let card=self.focused_migration_advice(source,codes);
             let references=blackchpok_line_reference_options(prompt,&lesson,card);
-            select_repair_context(self.window,budget,
+            let prepared=select_repair_context(self.window,budget,
                 self.blackchpok_prepare_reference_options(&system,prompt,
                     references.iter().map(|s|(system.as_str(),s.as_str())),budget,stop),
-                ||self.prepare(&required_system,prompt,stop))
+                ||self.prepare(&required_system,prompt,stop));
+            // Only capacity rejection allows another tokenization. Never
+            // replay inference or change the selected-span validator.
+            select_repair_context(self.window,budget,prepared,||{
+                let compact=trial.blackchpok_compact_prompt(prompt).ok_or(Error::ContextFull)?;
+                let ids=self.prepare(&required_system,&compact,stop)?;
+                println!("MIGRATION_REPAIR_CONTEXT\tmode=compact_neighbors\tprompt_tokens={}",ids.len());
+                Ok(ids)
+            })
         };
         // Python Point Edit starts with a controller-selected small span.
         // Keep a distinct exact-edit strategy on other turns. Do not spend
