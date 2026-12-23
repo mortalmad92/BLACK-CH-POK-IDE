@@ -151,7 +151,12 @@ fn blackchpok_compiler_family_hints(codes:&[String])->String{
     let unstable=if codes.iter().any(|c|c=="E0658"){
         " Replace unstable features with stable Rust 1.85.1 equivalents."
     }else{""};
-    format!("{duplicates}{exports}{dependencies}{consts}{types}{missing}{lifetime}{generic}{boundary}{unstable}")
+    // An invalid cast is not proof that a narrowing numeric conversion is
+    // valid. Keep Python's input-domain validation before conversion.
+    let casts=if codes.iter().any(|c|c=="E0605"){
+        " Invalid cast: do not cast between references to different integer types. Use the actual typed value or an explicit checked conversion, then borrow only if required by the signature. Preserve Python integer validation, sign, bounds and rejection behavior; do not wrap, truncate, or substitute defaults."
+    }else{""};
+    format!("{duplicates}{exports}{dependencies}{consts}{types}{missing}{lifetime}{generic}{boundary}{unstable}{casts}")
 }
 fn render_prompt(source:&str,draft:&str,receipt:&Receipt,include_suggestions:bool,view:Option<&str>)->Option<String>{
     let locations=ranked_locations(receipt).into_iter().map(|loc|format!("{} line {} column {}",loc.code,loc.line,loc.column)).collect::<Vec<_>>().join("; ");
@@ -653,6 +658,7 @@ mod tests{
             (&["E0107"][..],"number of generic parameters"),
             (&["E0133"][..],"never introduce unsafe"),
             (&["E0658"][..],"stable Rust 1.85.1 equivalents"),
+            (&["E0605"][..],"do not cast between references to different integer types"),
         ]{
             let mut r=failed(draft);
             r.codes=codes.iter().map(|code|(*code).to_owned()).collect();
@@ -663,6 +669,32 @@ mod tests{
             assert_eq!(r.encode(),before);
             assert!(prompt("class Choice: pass","struct Other;",&r).is_none());
         }
+    }
+    #[test]
+    fn blackchpok_cast_guidance_preserves_range_validation_and_exact_evidence(){
+        use crate::native_migration_compiler::Location;
+        let source="def f(n):\n    if type(n) is not int or not 0 <= n <= 100:\n        raise ValueError('invalid')\n    return n\n";
+        let draft="fn f(n:u32)->Result<u64,()> {\n    if n>100 { return Err(()); }\n    let value=&n as &u64;\n    Ok(*value)\n}\n";
+        let mut r=failed(draft);
+        r.codes=vec!["E0605".into()];
+        r.locations=vec![Location{code:"E0605".into(),line:3,column:15}];
+        let before=r.encode();
+        let full=prompt(source,draft,&r).unwrap();
+        let trial=blackchpok_line_repair(source,draft,&r).unwrap();
+        for p in [full.as_str(),trial.prompt()]{
+            assert!(p.contains("explicit checked conversion"));
+            assert!(p.contains("sign, bounds and rejection behavior"));
+            assert!(p.contains(&r.sha256));
+        }
+        assert_eq!(r.encode(),before);
+        let response=format!(r#"{{"sha256":"{}","replacement":{}}}"#,r.sha256,quote("    let value=&u64::from(n);"));
+        let patched=trial.apply(draft,&r,&response).unwrap();
+        assert_eq!(patched,draft.replace("    let value=&n as &u64;","    let value=&u64::from(n);"));
+        assert!(patched.contains("if n>100 { return Err(()); }"));
+        let mut other=failed(draft);
+        other.codes=vec!["E0308".into()];
+        other.locations=vec![Location{code:"E0308".into(),line:3,column:15}];
+        assert!(!blackchpok_line_repair(source,draft,&other).unwrap().prompt().contains("Invalid cast:"));
     }
     #[test]
     fn blackchpok_focused_repairs_receive_only_relevant_family_advice(){
