@@ -1057,12 +1057,34 @@ def resume(state, now=None):
     ])
 
 
+def select_record(state, roadmap, collection, identifier):
+    """Return one exact canonical record, never the whole ledger or a guessed match."""
+    allowed = {"work_items", "evidence", "requirements", "stages", "gates", "rust_puzzles"}
+    require(collection in allowed, "record: unknown collection")
+    require(isinstance(identifier, str) and IDENTIFIER.fullmatch(identifier),
+            "record: invalid identifier")
+    matches = [row for row in state.get(collection, []) if row["id"] == identifier]
+    require(len(matches) == 1, "record: unknown or ambiguous identifier")
+    result = {"collection": collection, "id": identifier,
+              "checkpoint": state["updated_at"], "code_sha": state["last_code_sha"],
+              "record": matches[0]}
+    if collection in {"requirements", "stages", "gates"}:
+        result["criteria"] = getattr(roadmap, collection)[identifier]
+    if collection == "work_items":
+        result["partial_work"] = [row for row in state["partial_work"]
+                                  if row["work_item"] == identifier]
+        result["active"] = state["active_work_item"] == identifier
+    return result
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_mutually_exclusive_group(required=True)
     actions.add_argument("--check", action="store_true")
     actions.add_argument("--render", action="store_true")
     actions.add_argument("--details", action="store_true", help="Print the complete historical dashboard without writing files")
+    actions.add_argument("--record", nargs=2, metavar=("COLLECTION", "ID"),
+                         help="Print one exact work_items/evidence/requirements/stages/gates/rust_puzzles record")
     actions.add_argument("--resume", action="store_true")
     actions.add_argument("--check-public-release", action="store_true")
     actions.add_argument("--check-component", action="store_true")
@@ -1076,6 +1098,10 @@ def main(argv=None):
         if args.progress:
             state, _roadmap = check()
             print(json.dumps(release_progress(state), ensure_ascii=True, sort_keys=True))
+        elif args.record:
+            state, roadmap = check()
+            print(json.dumps(select_record(state, roadmap, *args.record),
+                             ensure_ascii=True, sort_keys=True, separators=(",", ":")))
         elif args.details:
             state, roadmap = check()
             if hasattr(sys.stdout, "reconfigure"):

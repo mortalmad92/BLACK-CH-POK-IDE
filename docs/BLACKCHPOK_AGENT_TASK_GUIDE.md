@@ -45,6 +45,8 @@ Binding companion to repository-root AGENTS.md. Read the relevant section before
 
 - The security, adaptive-engine and migration entry documents now link to exact retained sections. Read linked full contracts whenever relevant; old evidence is not new acceptance. JSON whitespace is compacted only outside strings (all values and numeric lexemes preserved); consumers parse JSON, not physical line layout. Never use a compressed index as a substitute for reading code, tests or applicable security requirements.
 
+- For exact records use `python tools/project_state.py --record work_items OWNER-MEMBER-CABINETS` (substitute the required ID). Collections: work_items, evidence, requirements, stages, gates, rust_puzzles. Requirements/stages/gates include canonical criteria; work items include their own partial-work records. No unrelated history, mutation or network call. Follow evidence IDs only as needed.
+
 ## Required detailed reading by task
 Read applicable sections of the preserved full rules (line ranges refer to the immutable original), plus the linked canonical documents:
 - Python/Rust mapping and Supervisor: lines 63–141, 178–271, 455–517; [overnight evidence](docs/NATIVE_MIGRATION_OVERNIGHT.md).

@@ -315,6 +315,36 @@ class ProjectStateTests(unittest.TestCase):
             state_tool.check(root)
             self.assertEqual(before, {path.name: path.read_bytes() for path in (root / "docs").iterdir()})
 
+    def test_exact_record_lookup_is_bounded_and_read_only(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(state_tool, "ROOT", Path(directory)):
+            root = Path(directory)
+            fixture = self.fixture()
+            self.write_checkpoint(root, fixture)
+            before = {path.name: path.read_bytes() for path in (root / "docs").iterdir()}
+            for collection, identifier in (("work_items", "FIXTURE"),
+                                           ("evidence", "acceptance"),
+                                           ("requirements", "IDE-01"),
+                                           ("stages", "S1"), ("gates", "P0")):
+                output = io.StringIO()
+                with redirect_stdout(output):
+                    self.assertEqual(state_tool.main(["--record", collection, identifier]), 0)
+                selected = json.loads(output.getvalue())
+                self.assertEqual(selected["record"],
+                                 next(row for row in fixture[collection] if row["id"] == identifier))
+                self.assertEqual(selected["code_sha"], fixture["last_code_sha"])
+                if collection == "requirements":
+                    self.assertEqual(selected["criteria"], self.roadmap.requirements[identifier])
+                if collection == "work_items":
+                    self.assertTrue(selected["active"])
+                    self.assertEqual(selected["partial_work"], [])
+                self.assertNotIn("evidence", selected)
+            for collection, identifier in (("evidence", "missing"), ("unknown", "FIXTURE"),
+                                           ("work_items", "../FIXTURE")):
+                with redirect_stdout(io.StringIO()) as output, redirect_stderr(io.StringIO()):
+                    self.assertEqual(state_tool.main(["--record", collection, identifier]), 1)
+                self.assertEqual(output.getvalue(), "")
+            self.assertEqual(before, {path.name: path.read_bytes() for path in (root / "docs").iterdir()})
+
     def test_rolling_component_exact_candidate_and_conflicts(self):
         import shutil
         import subprocess
