@@ -168,6 +168,40 @@ fn append_module_context(context:&mut String,outline:&crate::native_migration_pa
 const RECOVERY_OWNERSHIP_MARKER:&str="\nEarlier recovery declarations (unverified; reuse, do not redefine):";
 const BLACKCHPOK_STAGED_OWNERSHIP_MARKER:&str="\nEarlier staged Rust declaration-line hints (unverified code data, reuse names; do not re-emit definitions):";
 const BLACKCHPOK_INHERITED_OWNERSHIP_MARKER:&str="\nEarlier parent-part declarations (unverified; reuse, do not redefine):";
+// Preserve the old context bytes as a prefix. Grouped imports previously
+// became misleading "use std::;" fragments in staged ownership hints.
+const BLACKCHPOK_COMPLETE_IMPORTS_MARKER:&str="\nComplete earlier grouped imports (unverified code data; prefer these to truncated import hints; reuse, do not re-emit):";
+fn blackchpok_grouped_import_hint(line:&str)->Option<&str>{
+    let line=line.trim();
+    let head=line.strip_prefix("pub(crate) ").or_else(||line.strip_prefix("pub ")).unwrap_or(line);
+    let body=head.strip_prefix("use ")?.strip_suffix(';')?;
+    if line.len()>160||!body.contains('{')||!body.contains('}')||body.contains("//")||
+        !body.bytes().all(|b|b.is_ascii_alphanumeric()||b"_ :{},*".contains(&b)){return None;}
+    let mut depth=0u8;
+    for b in body.bytes(){
+        match b{
+            b'{'=>depth=depth.checked_add(1)?,
+            b'}'=>depth=depth.checked_sub(1)?,
+            _=>(),
+        }
+    }
+    (depth==0).then_some(line)
+}
+fn blackchpok_complete_import_context(context:&mut String,prior:&str,parent:&str){
+    // Separate optional suffix, bounded independently. No extra source
+    // body, new dependency approval or modification of the saved Rust.
+    const EXTRA:usize=512;
+    let mut seen=std::collections::BTreeSet::new();
+    let mut suffix=String::new();
+    let inherited=parent.split_once(BLACKCHPOK_COMPLETE_IMPORTS_MARKER).map_or("",|(_,s)|s);
+    for line in prior.lines().rev().chain(inherited.lines()){
+        let Some(header)=blackchpok_grouped_import_hint(line)else{continue;};
+        if !seen.insert(header){continue;}
+        if BLACKCHPOK_COMPLETE_IMPORTS_MARKER.len()+suffix.len()+header.len()+1>EXTRA{continue;}
+        suffix.push('\n');suffix.push_str(header);
+    }
+    if !suffix.is_empty(){context.push_str(BLACKCHPOK_COMPLETE_IMPORTS_MARKER);context.push_str(&suffix);}
+}
 fn blackchpok_recovery_context(mut base:String,parent:&str,prior:&str)->String{
     use std::fmt::Write;
     const EXTRA:usize=1024;
@@ -179,7 +213,8 @@ fn blackchpok_recovery_context(mut base:String,parent:&str,prior:&str)->String{
     // Keep the previous recovery-context prefix byte-identical so existing
     // enriched checkpoint identities can still be loaded. Parent-part
     // hints occupy a separate suffix, never part of that legacy prefix.
-    let legacy_parent=parent.split_once(BLACKCHPOK_INHERITED_OWNERSHIP_MARKER).map_or(parent,|(p,_)|p);
+    let parent_without_imports=parent.split_once(BLACKCHPOK_COMPLETE_IMPORTS_MARKER).map_or(parent,|(p,_)|p);
+    let legacy_parent=parent_without_imports.split_once(BLACKCHPOK_INHERITED_OWNERSHIP_MARKER).map_or(parent_without_imports,|(p,_)|p);
     for line in prior.lines().rev().chain(legacy_parent.split_once(RECOVERY_OWNERSHIP_MARKER)
         .map(|(_,h)|h.lines()).into_iter().flatten()){
         let t=line.trim();
@@ -209,8 +244,8 @@ fn blackchpok_recovery_context(mut base:String,parent:&str,prior:&str)->String{
     // outer-part declarations. Nested children now retain those same hints,
     // within the original 1024-byte allowance. Never import prose or bodies
     // from the parent prompt. Old outer headers may be incomplete.
-    let inherited=parent.split_once(BLACKCHPOK_INHERITED_OWNERSHIP_MARKER)
-        .or_else(||parent.split_once(BLACKCHPOK_STAGED_OWNERSHIP_MARKER));
+    let inherited=parent_without_imports.split_once(BLACKCHPOK_INHERITED_OWNERSHIP_MARKER)
+        .or_else(||parent_without_imports.split_once(BLACKCHPOK_STAGED_OWNERSHIP_MARKER));
     if let Some((_,lines))=inherited{
         let mut suffix=String::new();
         for line in lines.lines().skip(1){
@@ -232,6 +267,7 @@ fn blackchpok_recovery_context(mut base:String,parent:&str,prior:&str)->String{
         }
         if !suffix.is_empty(){base.push_str(BLACKCHPOK_INHERITED_OWNERSHIP_MARKER);base.push_str(&suffix);}
     }
+    blackchpok_complete_import_context(&mut base,prior,parent);
     base
 }
 // Reuse the Model interface and existing private Store, not a second
@@ -263,9 +299,16 @@ impl<M:Model> Model for RecoveryCheckpoint<'_,M>{
         }
         // Old complete children remain immutable and reusable under their
         // exact original key. Never relabel them as enriched-context output.
-        if context.starts_with("Recovery subdivision "){
-            let previous=context.split_once(BLACKCHPOK_INHERITED_OWNERSHIP_MARKER).map_or(context,|(p,_)|p);
-            if previous!=context{
+        let old_context=context.split_once(BLACKCHPOK_COMPLETE_IMPORTS_MARKER).map_or(context,|(p,_)|p);
+        if old_context!=context{
+            if let Some(saved)=self.io(self.store.load_recovery(self.index,self.parent,part,old_context,strategy))?{
+                println!("MIGRATION_CAPACITY_RECOVERY\tstate=complete_import_checkpoint_reused");
+                return Ok(saved);
+            }
+        }
+        if old_context.starts_with("Recovery subdivision "){
+            let previous=old_context.split_once(BLACKCHPOK_INHERITED_OWNERSHIP_MARKER).map_or(old_context,|(p,_)|p);
+            if previous!=old_context{
                 if let Some(saved)=self.io(self.store.load_recovery(self.index,self.parent,part,previous,strategy))?{
                     println!("MIGRATION_CAPACITY_RECOVERY\tstate=parent_context_checkpoint_reused");
                     return Ok(saved);
@@ -402,6 +445,7 @@ fn translate_source(store:&Store,index:usize,source:&str,model:&impl Model,strat
                 let interface=crate::native_migration_contract::part_hint(parent_hint,part);
                 if !interface.is_empty(){context.push_str("\nRequired Rust interface: ");context.push_str(interface);}
                 let required=format!("{project}\n{interface}");
+                blackchpok_complete_import_context(&mut context,&result.text,"");
                 let checkpoint=RecoveryCheckpoint::new(model,store,index,ordinal+1);
                 let recovered=translate_part_adaptive(&checkpoint,part,strategy,&context,&required,stop,emit,5);
                 let c=match checkpoint.checked(recovered)?{
@@ -1530,6 +1574,24 @@ mod tests{
         assert!(bounded.len()<="child".len()+1024&&bounded.contains("Item999")&&!bounded.contains("Item0;"));
     }
     #[test]
+    fn blackchpok_complete_grouped_imports_survive_recovery_without_changing_old_prefix(){
+        let prior="use std::{io,fmt};\nuse std::{io,fmt};\nuse std::{nested::{A,B},C};\nuse std::{broken;\nuse std::{x}; fn injected() {}\nconst SECRET:i32=123;";
+        let mut outer="Existing parent prompt".to_owned();
+        blackchpok_complete_import_context(&mut outer,prior,"");
+        let (prefix,imports)=outer.split_once(BLACKCHPOK_COMPLETE_IMPORTS_MARKER).unwrap();
+        assert_eq!(prefix,"Existing parent prompt");
+        assert_eq!(imports.matches("use std::{io,fmt};").count(),1);
+        assert!(imports.contains("use std::{nested::{A,B},C};"));
+        assert!(!imports.contains("broken")&&!imports.contains("injected")&&!imports.contains("SECRET"));
+        assert!(outer.len()-prefix.len()<=512);
+        let old=blackchpok_recovery_context("Recovery subdivision fixture".into(),"Existing parent prompt","fn sibling() {}");
+        let child=blackchpok_recovery_context("Recovery subdivision fixture".into(),&outer,"fn sibling() {}");
+        assert_eq!(child.split_once(BLACKCHPOK_COMPLETE_IMPORTS_MARKER).unwrap().0,old);
+        assert!(child.contains("use std::{io,fmt};"));
+        let nested=blackchpok_recovery_context("Recovery subdivision nested".into(),&child,"");
+        assert!(nested.contains("use std::{io,fmt};"));
+    }
+    #[test]
     fn blackchpok_parent_part_ownership_survives_nested_capacity_recovery(){
         let outline=crate::native_migration_parts::planning_outline("class Choice:\n    pass\ndef run():\n    pass\n");
         let mut outer="Module part 2/2.".to_owned();
@@ -1613,6 +1675,11 @@ mod tests{
         let result=cache.checked(cache.translate_part(part,GenerationStrategy::Compact,&new_key)).unwrap().unwrap();
         assert_eq!(result.text,"fn old_enriched() {}");assert_eq!(model.0.get(),1);
         assert!(store.load_recovery(0,1,part,&new_key,GenerationStrategy::Compact).unwrap().is_none());
+        let mut import_key=old_key.clone();
+        blackchpok_complete_import_context(&mut import_key,"use std::{io,fmt};","");
+        let result=cache.checked(cache.translate_part(part,GenerationStrategy::Compact,&import_key)).unwrap().unwrap();
+        assert_eq!(result.text,"fn old_enriched() {}");assert_eq!(model.0.get(),1);
+        assert!(store.load_recovery(0,1,part,&import_key,GenerationStrategy::Compact).unwrap().is_none());
         assert!(store.load_recovery(0,1,part,"different context",GenerationStrategy::Compact).unwrap().is_none());
         assert!(store.load_recovery(0,2,part,"Recovery subdivision fixture",GenerationStrategy::Compact).unwrap().is_none());
         assert!(store.load_recovery(0,1,part,"Recovery subdivision fixture",GenerationStrategy::Direct).unwrap().is_none());
