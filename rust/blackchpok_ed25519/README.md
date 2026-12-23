@@ -1,15 +1,17 @@
-# Native Ed25519 verification candidate — not admitted
+# Native Ed25519 verification and scoped Publisher signing candidate — not admitted
 
-A single local Rust verifier for the existing CHPOK signature adapter.
-No custom cryptographic arithmetic, secrets, signing keys, signing service,
-network or production authority. The root IDE, menu and bridge dependency
+A single local Rust crypto provider for the existing CHPOK signature adapter.
+No custom cryptographic arithmetic, generic signing service, network or
+production authority. The Windows-only Publisher enrollment/signing candidate
+uses a separately scoped native seed and existing typed payload. The root IDE, menu and bridge dependency
 graphs are unchanged; the candidate is a separate one-way consumer.
 
 Proposed security exception: exact ed25519-dalek 3.0.0 and curve25519-dalek
 5.1.0 (BSD-3-Clause upstream; exact artifact and transitive notices pending).
 The latter is the patched release identified by RustSec/OSV RUSTSEC-2026-0620
 (2026-11-29). CI additionally selects the serial backend for the candidate.
-Default features disabled. Strict verification plus canonical encoding and
+Default features disabled; upstream `zeroize` explicitly enabled for signing.
+Strict verification plus canonical encoding and
 prime-order subgroup checks intentionally reject ambiguous/weak keys and
 signatures; this is a conservative candidate, not a claim of full historical
 compatibility. The previous Python validator remains read-only reference.
@@ -44,3 +46,5 @@ Actual PoI economics, governance state, native independently pinned review
 receipt, public-field approval, separate publication signing key, durable
 sequence, transport, cross-repository acceptance and owner deployment
 approval remain open. No public website or real transfer change.
+
+2026-12-24: Added exact-byte Publisher signing and explicit offline enrollment wrappers. Native CSPRNG supplies the 32-byte seed; separate WinVault seed and public pin, existing trusted private directory and cooperating lock required. No real enrollment or secret export; partial enrollment blocks, not atomic CAS. RFC 8032 TEST 2 independently reproduced using Python cryptography; Rust tests and native custody tests pending. Updated feature graph requires lock review. No transport or production admission.

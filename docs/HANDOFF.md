@@ -58,3 +58,10 @@
 - Base: `e12b730c1c7c7c6a09db68b493da2c6000db9110`. Distinguish compiler source limit from exact reconstructed assembly evidence length; retain artifact identity, receipt verification and fail-closed storage rules. Rust only.
 - Verification: 500-part restart/corruption/recovery fixture added; size arithmetic 11280 Rust bytes / 70387 manifest bytes checked independently. Actual Rust CI and Guardian pending. No acceptance credit. REVIEW head unchanged at inspection.
 - Next: verify exact CI and representative real assembly results; keep running owner overnight build untouched.
+
+## 2026-12-24 — dedicated Publisher enrollment and signing candidate
+
+- Base: `175a84a1aa021fa76e6ff9716ca6388af0a62bfa`. Separate system-generated Publisher seed in native OS credential storage, explicit offline enrollment with initial immutable journal/pin, fixed isolated Ed25519 signer bound to pinned public key and typed payload. Python untouched, no new direct library; enable existing provider zeroize feature. Root graphs unchanged. No live key enrollment or site writes.
+- Verification: independently matched RFC 8032 TEST 2 public key/signature with Python cryptography; one Rust regression added, not executed. Local Rust toolchain unavailable. See [reference evidence](BLACKCHPOK_REFERENCE_EVIDENCE.jsonl). Prior concurrent migration work preserved.
+- Blockers: exact locked dependency graph/advisories/notices and CI, actual Windows lock/store and partial enrollment recovery, trusted public projection and consent, authenticated pending-clear/expiry reconciliation, HTTPS and owner-approved deployment. No real credentials, transaction activation or owner PC update. Two-record enrollment not atomic; no same-user isolation guarantee.
+- Next: verify build and native custody; complete authenticated reconciliation and fixed-destination HTTPS. Website first, then OWNER/MEMBER login.

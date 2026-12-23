@@ -15,6 +15,6 @@ path = "src/blackchpok_ed25519.rs"
 
 [dependencies]
 blackchpok-point-edit = { path = "../.." }
-ed25519-dalek = { version = "=3.0.0", default-features = false }
+ed25519-dalek = { version = "=3.0.0", default-features = false, features = ["zeroize"] }
 # Explicit patched dependency and canonical point checks.
 curve25519-dalek = { version = "=5.1.0", default-features = false }

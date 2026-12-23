@@ -60,6 +60,9 @@ fn parse_blob(blob:&[u8])->Result<SessionKey,Error>{
     for(i,p)in blob.chunks_exact(4).enumerate(){result.0[i]=nibble(&p[..2])?*16+nibble(&p[2..])?;}Ok(result)
 }
 fn blackchpok_read_account<T>(target:&str,account:&str,parse:impl FnOnce(&[u8])->Result<T,Error>)->Result<Option<T>,Error>{
+    blackchpok_read_account_inner(target,account,false,parse)
+}
+fn blackchpok_read_account_inner<T>(target:&str,account:&str,strict:bool,parse:impl FnOnce(&[u8])->Result<T,Error>)->Result<Option<T>,Error>{
     let target=wide(target);let account=wide(account);let mut raw=ptr::null_mut();
     // SAFETY: NUL-terminated target and valid out pointer, CRED_TYPE_GENERIC.
     let ok=unsafe{CredReadW(target.as_ptr(),1,0,&mut raw)};
@@ -73,7 +76,7 @@ fn blackchpok_read_account<T>(target:&str,account:&str,parse:impl FnOnce(&[u8])-
     if cred.kind!=1||cred.username.is_null(){return Err(Error::ControlUnavailable);}
     // Compare username BEFORE accessing the credential blob. Service target
     // can belong to another keyring account; never copy that account's bytes.
-    for(i,expected)in account.iter().enumerate(){if unsafe{*cred.username.add(i)}!=*expected{return Ok(None);}}
+    for(i,expected)in account.iter().enumerate(){if unsafe{*cred.username.add(i)}!=*expected{return if strict{Err(Error::ControlUnavailable)}else{Ok(None)};}}
     if cred.blob_size==0||cred.blob_size>2048||cred.blob.is_null(){return Err(Error::ControlUnavailable);}
     let bytes=unsafe{std::slice::from_raw_parts(cred.blob,cred.blob_size as usize)};
     parse(bytes).map(Some)
@@ -123,7 +126,7 @@ pub(super) fn blackchpok_read_publication_pin(network:&str)->Result<Option<Vec<u
     if !super::blackchpok_is_hex(network,64){return Err(Error::ControlUnavailable);}
     let account=format!("publisher:{network}");
     let target=format!("BlackChpokIDE.PublicPublisher.v1:{network}");
-    blackchpok_read_account(&target,&account,blackchpok_parse_metadata_blob)
+    blackchpok_read_account_inner(&target,&account,true,blackchpok_parse_metadata_blob)
 }
 // Only an existing network-bound Publisher record can be advanced.
 // The caller holds the fixed local publisher lease and has validated the
@@ -147,6 +150,76 @@ pub(super) fn blackchpok_advance_publication_pin(network:&str,prior:&[u8],next:&
     if blackchpok_read_publication_pin(network)?.as_deref()!=Some(next){return Err(Error::ControlUnavailable);}
     Ok(())
 }
+// Separate binary credential: no wallet key, passphrase or raw seed file.
+// Secret lifetime is limited to the native operation and its in-process
+// trusted crypto provider. No Debug, Clone, public export or logging.
+pub(super) struct BlackchpokPublisherSeed([u8;32]);
+impl BlackchpokPublisherSeed{
+    pub(super) fn blackchpok_bytes(&self)->&[u8;32]{&self.0}
+}
+impl Drop for BlackchpokPublisherSeed{
+    fn drop(&mut self){
+        for byte in &mut self.0{unsafe{ptr::write_volatile(byte,0);}}
+        std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+    }
+}
+pub(super) fn blackchpok_generate_publisher_seed()->Result<BlackchpokPublisherSeed,Error>{
+    let mut seed=BlackchpokPublisherSeed([0;32]);
+    // SAFETY: system-preferred RNG, valid owned writable 32-byte buffer.
+    if unsafe{BCryptGenRandom(ptr::null_mut(),seed.0.as_mut_ptr(),32,2)}!=0||seed.0==[0;32]{
+        return Err(Error::ControlUnavailable);
+    }
+    Ok(seed)
+}
+pub(super) fn blackchpok_read_publisher_seed(network:&str)->Result<Option<BlackchpokPublisherSeed>,Error>{
+    if !super::blackchpok_is_hex(network,64){return Err(Error::ControlUnavailable);}
+    blackchpok_read_account_inner(&format!("BlackChpokIDE.PublicPublisherSeed.v1:{network}"),
+        &format!("publisher-seed:{network}"),true,|bytes|{
+            let mut seed=BlackchpokPublisherSeed([0;32]);
+            if bytes.len()!=32{return Err(Error::InvalidResponse);}
+            seed.0.copy_from_slice(bytes);
+            if seed.0==[0;32]{return Err(Error::InvalidResponse);}
+            Ok(seed)
+        })
+}
+fn blackchpok_create_publisher_record(network:&str,is_seed:bool,bytes:&[u8])->Result<(),Error>{
+    if !super::blackchpok_is_hex(network,64){return Err(Error::InvalidResponse);}
+    let (target,account)=if is_seed{
+        if bytes.len()!=32||blackchpok_read_publisher_seed(network)?.is_some(){return Err(Error::ControlUnavailable);}
+        (format!("BlackChpokIDE.PublicPublisherSeed.v1:{network}"),format!("publisher-seed:{network}"))
+    }else{
+        if bytes.is_empty()||bytes.len()>1024||!bytes.iter().all(|b|matches!(b,0x20..=0x7e))||
+            blackchpok_read_publication_pin(network)?.is_some(){return Err(Error::ControlUnavailable);}
+        (format!("BlackChpokIDE.PublicPublisher.v1:{network}"),format!("publisher:{network}"))
+    };
+    let mut target=wide(&target);let mut username=wide(&account);
+    // Only public metadata is encoded; seed borrowed directly from its
+    // zeroizing owner. WinVault stores it under current-user OS protection.
+    let mut metadata=Vec::new();
+    let (blob,size)=if is_seed{(bytes.as_ptr() as *mut u8,bytes.len())}else{
+        metadata.extend(bytes.iter().flat_map(|&b|[b,0]));
+        (metadata.as_mut_ptr(),metadata.len())
+    };
+    let credential=Credential{flags:0,kind:1,target:target.as_mut_ptr(),comment:ptr::null_mut(),
+        last_written:[0;2],blob_size:size as u32,blob,persist:2,attribute_count:0,
+        attributes:ptr::null_mut(),target_alias:ptr::null_mut(),username:username.as_mut_ptr()};
+    // SAFETY: bounded input-only buffers alive during synchronous CredWriteW.
+    // Cooperating writer lease required; OS API is not an atomic create-only CAS.
+    if unsafe{CredWriteW(&credential,0)}==0{return Err(Error::ControlUnavailable);}
+    Ok(())
+}
+pub(super) fn blackchpok_enroll_publisher_seed(network:&str,seed:&BlackchpokPublisherSeed)->Result<(),Error>{
+    blackchpok_create_publisher_record(network,true,seed.blackchpok_bytes())?;
+    let saved=blackchpok_read_publisher_seed(network)?.ok_or(Error::ControlUnavailable)?;
+    if saved.blackchpok_bytes()!=seed.blackchpok_bytes(){return Err(Error::ControlUnavailable);}
+    Ok(())
+}
+pub(super) fn blackchpok_enroll_publication_pin(network:&str,pin:&[u8])->Result<(),Error>{
+    blackchpok_create_publisher_record(network,false,pin)?;
+    if blackchpok_read_publication_pin(network)?.as_deref()!=Some(pin){return Err(Error::ControlUnavailable);}
+    Ok(())
+}
+
 pub(super) fn blackchpok_normcase(path:&str)->Option<String>{
     #[link(name="kernel32")]
     extern "system"{

@@ -719,6 +719,61 @@ pub fn blackchpok_reserve_native_publisher_candidate(
         verify).map_err(|_|Error::ControlUnavailable)
 }
 
+/// Offline enrollment candidate, intentionally not called by the product.
+/// Requires explicit local consent, a prepared private directory, and
+/// absence of BOTH native records. A partial enrollment stays blocked;
+/// no silent key replacement, recovery or deletion. Public key only exits.
+#[cfg(windows)]
+pub fn blackchpok_enroll_native_publisher_candidate(
+    network:&str,consent:bool,
+    derive:impl Fn(&[u8;32])->[u8;32],
+)->Result<[u8;32],Error>{
+    if !consent||!blackchpok_is_hex(network,64){return Err(Error::ControlUnavailable);}
+    let root=blackchpok_chain_directory().ok_or(Error::ControlUnavailable)?.join("public_publisher");
+    let _lease=crate::blackchpok_durable::blackchpok_open_publication_writer(&root).map_err(|_|Error::ControlUnavailable)?;
+    if windows::blackchpok_read_publication_pin(network)?.is_some()||
+        windows::blackchpok_read_publisher_seed(network)?.is_some(){return Err(Error::ControlUnavailable);}
+    let seed=windows::blackchpok_generate_publisher_seed()?;
+    let public=derive(seed.blackchpok_bytes());
+    let pin=crate::blackchpok_public_feed::blackchpok_initial_publication_pin(&root,network,&public)
+        .map_err(|_|Error::InvalidResponse)?;
+    windows::blackchpok_enroll_publisher_seed(network,&seed)?;
+    windows::blackchpok_enroll_publication_pin(network,&pin)?;
+    let saved=windows::blackchpok_read_publisher_seed(network)?.ok_or(Error::ControlUnavailable)?;
+    if derive(saved.blackchpok_bytes())!=public||
+        windows::blackchpok_read_publication_pin(network)?.as_deref()!=Some(pin.as_slice()){
+        return Err(Error::ControlUnavailable);
+    }
+    Ok(public)
+}
+
+/// Sign only the existing typed offline projection using the separately
+/// enrolled native Publisher seed. No generic message signing endpoint,
+/// no seed return, no wallet access and no implicit publication grant.
+/// Trusted in-process provider callback; not an untrusted plugin boundary.
+#[cfg(windows)]
+pub fn blackchpok_sign_native_publisher_candidate(
+    candidate:&crate::blackchpok_public_feed::BlackchpokUnsignedHistoricalCandidate,
+    network:&str,now_ms:u64,consent:bool,
+    sign:impl FnOnce(&[u8;32],&[u8;32],&[u8])->Option<[u8;64]>,
+    verify:impl FnMut(&[u8;32],&[u8],&[u8;64])->bool,
+)->Result<crate::blackchpok_public_feed::BlackchpokPublicWireRehearsal,Error>{
+    if !consent||!blackchpok_is_hex(network,64){return Err(Error::ControlUnavailable);}
+    let root=blackchpok_chain_directory().ok_or(Error::ControlUnavailable)?.join("public_publisher");
+    let _lease=crate::blackchpok_durable::blackchpok_open_publication_writer(&root).map_err(|_|Error::ControlUnavailable)?;
+    let raw=windows::blackchpok_read_publication_pin(network)?.ok_or(Error::ControlUnavailable)?;
+    let public=crate::blackchpok_public_feed::blackchpok_pinned_publication_key(&raw,network).map_err(|_|Error::InvalidResponse)?;
+    let seed=windows::blackchpok_read_publisher_seed(network)?.ok_or(Error::ControlUnavailable)?;
+    let signature=sign(seed.blackchpok_bytes(),&public,candidate.blackchpok_bytes_for_review()).ok_or(Error::InvalidResponse)?;
+    drop(seed);
+    let wire=crate::blackchpok_public_feed::blackchpok_prepare_public_wire_rehearsal(
+        candidate,network,now_ms,&public,&signature,verify).map_err(|_|Error::InvalidResponse)?;
+    if windows::blackchpok_read_publication_pin(network)?.as_deref()!=Some(raw.as_slice()){
+        return Err(Error::ControlUnavailable);
+    }
+    Ok(wire)
+}
+
 /// Redacted local observation. The native pin is sampled again afterwards.
 /// Never grants rights or proves remote durability or successful decryption.
 pub fn blackchpok_inspect_drive_replicas()->BlackchpokVaultStatus{

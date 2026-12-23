@@ -79,3 +79,7 @@ The single [native KDF candidate](../rust/blackchpok_vault_kdf/README.md) uses a
 ## 2026-12-23 — isolated Ed25519 verification candidate
 
 The [native Ed25519 provider candidate](../rust/blackchpok_ed25519/README.md) reuses the existing historical signature projection, with exact ed25519-dalek 3.0.0 and patched curve25519-dalek 5.1.0 (RUSTSEC-2026-0620). It is a proposed security exception only, not a product dependency. Dedicated CI resolves a candidate lock and tests it on three platforms; pin and review the resolved graph, upstream notices, current RustSec/OSV, parity, performance and physical acceptance before admission. No signing or publication authority. Root, menu and bridge graphs unchanged.
+
+### 2026-12-24 — scoped signing candidate feature update
+
+Existing isolated Ed25519 candidate now additionally uses `SigningKey`/`Signer` and explicitly enables upstream `zeroize` for secret-key lifetime. No new direct library or root dependency. The changed feature graph (including transitive zeroize version/checksum/notices) must be locked and independently reviewed before admission. Windows system CSPRNG and current-user WinVault remain platform adapters; no custom primitive, wallet signing service or production authority. Official contracts: https://docs.rs/ed25519-dalek/3.0.0/ed25519_dalek/struct.SigningKey.html and https://docs.rs/crate/ed25519-dalek/3.0.0/features .

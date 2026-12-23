@@ -1,5 +1,5 @@
 //! Isolated local Ed25519 verification candidate. Not linked into the IDE.
-//! No private keys, signing, network calls, credential storage or authority.
+//! Offline Publisher signing candidate uses scoped native custody; no network or production authority.
 #![forbid(unsafe_code)]
 
 use blackchpok_point_edit::blackchpok_public_feed::{
@@ -8,7 +8,7 @@ use blackchpok_point_edit::blackchpok_public_feed::{
     BlackchpokUnsignedHistoricalCandidate,
 };
 use curve25519_dalek::edwards::CompressedEdwardsY;
-use ed25519_dalek::{Signature, VerifyingKey};
+use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 
 /// Reject ambiguous encodings and points outside the prime-order subgroup
 /// before using the maintained strict verifier. No custom curve arithmetic.
@@ -128,6 +128,36 @@ pub fn blackchpok_reserve_verified_native_publisher_candidate(
     )
 }
 
+// Plain Ed25519 over exact R6 payload bytes, using the existing maintained
+// primitive and zeroize feature. Refuse mismatch before signing.
+fn blackchpok_publisher_public(seed:&[u8;32])->[u8;32]{
+    SigningKey::from_bytes(seed).verifying_key().to_bytes()
+}
+fn blackchpok_publisher_sign(seed:&[u8;32],expected:&[u8;32],message:&[u8])->Option<[u8;64]>{
+    if *seed==[0;32]||message.is_empty()||message.len()>384*1024{return None;}
+    let key=SigningKey::from_bytes(seed);
+    if key.verifying_key().to_bytes()!=*expected{return None;}
+    let signature=key.sign(message).to_bytes();
+    blackchpok_verify_ed25519(expected,message,&signature).then_some(signature)
+}
+/// Explicit local offline enrollment. Only the publication public key is returned.
+#[cfg(windows)]
+pub fn blackchpok_enroll_verified_native_publisher_candidate(
+    network:&str,consent:bool,
+)->Result<[u8;32],blackchpok_point_edit::blackchpok_chain_client::Error>{
+    blackchpok_point_edit::blackchpok_chain_client::blackchpok_enroll_native_publisher_candidate(
+        network,consent,blackchpok_publisher_public)
+}
+/// Sign the existing typed projection using the dedicated enrolled key.
+#[cfg(windows)]
+pub fn blackchpok_sign_verified_native_publisher_candidate(
+    candidate:&BlackchpokUnsignedHistoricalCandidate,network:&str,now_ms:u64,consent:bool,
+)->Result<blackchpok_point_edit::blackchpok_public_feed::BlackchpokPublicWireRehearsal,
+    blackchpok_point_edit::blackchpok_chain_client::Error>{
+    blackchpok_point_edit::blackchpok_chain_client::blackchpok_sign_native_publisher_candidate(
+        candidate,network,now_ms,consent,blackchpok_publisher_sign,blackchpok_verify_ed25519)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -140,6 +170,22 @@ mod tests {
             *byte = u8::from_str_radix(&raw[index * 2..index * 2 + 2], 16).unwrap();
         }
         bytes
+    }
+
+    #[test]
+    fn blackchpok_publisher_signing_is_exact_and_key_bound(){
+        // RFC 8032 TEST 2 synthetic seed, public key, one-byte message.
+        let seed=blackchpok_hex::<32>("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb");
+        let public=blackchpok_hex::<32>("3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c");
+        let expected=blackchpok_hex::<64>(concat!(
+            "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da",
+            "085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00"));
+        assert_eq!(blackchpok_publisher_public(&seed),public);
+        assert_eq!(blackchpok_publisher_sign(&seed,&public,&[0x72]),Some(expected));
+        assert!(blackchpok_publisher_sign(&seed,&[1;32],&[0x72]).is_none());
+        assert!(blackchpok_publisher_sign(&[0;32],&public,&[0x72]).is_none());
+        assert!(blackchpok_publisher_sign(&seed,&public,b"").is_none());
+        assert!(!blackchpok_verify_ed25519(&public,&[0x73],&expected));
     }
 
     #[test]

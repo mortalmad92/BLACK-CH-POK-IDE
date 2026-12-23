@@ -742,6 +742,25 @@ pub(crate) fn blackchpok_reserve_native_pinned_publication(
     Ok(digest)
 }
 
+// Enrollment candidate is deliberately separate from reservation. Only
+// a newly generated, independently scoped key may initialize an empty
+// journal. An existing pin/seed must never be replaced by this operation.
+#[cfg(windows)]
+pub(crate) fn blackchpok_initial_publication_pin(
+    root:&std::path::Path,network:&str,public:&[u8;32],
+)->BlackchpokResult<Vec<u8>>{
+    let journal=BlackchpokPublicationJournal::blackchpok_new_rehearsal(network)?;
+    let pin=BlackchpokPublicationPin{network:network.into(),publication_public:*public,
+        bundle_sha256:"0".repeat(64),committed_sequence:None,pending_sequence:None};
+    BlackchpokPublicationPin::blackchpok_parse(&pin.blackchpok_bytes(),network)?;
+    let pin=BlackchpokPublicationPin{bundle_sha256:journal.blackchpok_save_rehearsal(root,None)?,..pin};
+    Ok(pin.blackchpok_bytes())
+}
+#[cfg(windows)]
+pub(crate) fn blackchpok_pinned_publication_key(raw:&[u8],network:&str)->BlackchpokResult<[u8;32]>{
+    Ok(BlackchpokPublicationPin::blackchpok_parse(raw,network)?.publication_public)
+}
+
 impl BlackchpokPublicationJournal{
     /// Explicit synthetic initialization only, not production enrollment.
     pub fn blackchpok_new_rehearsal(network:&str)->BlackchpokResult<Self>{
