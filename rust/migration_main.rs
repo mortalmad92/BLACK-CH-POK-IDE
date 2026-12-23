@@ -1382,8 +1382,10 @@ fn pipeline_pass(args:&[std::ffi::OsString])->Result<(),String>{
             let mut compiler=Recovering{compiler:None,profile:&profile,image:image_id.clone(),cancel:&cancel,reserve,load:&load};
             let mut next=store.resume_round(image_id,attempt).map_err(|e|format!("Repair checkpoint requires review: {e}"))?;
             let order=schedule.indices_for(store.sources()).ok_or("Schedule inventory mismatch")?;
-            let initial=pipeline::blackchpok_initial_focus_with_recovery(&store,&schedule,image_id,Some(next)).map_err(|e|format!("Focus inspection: {e:?}"))?;
-            let mut focus=store.blackchpok_focus_for_attempt(image_id,next,(initial,1)).map_err(|e|format!("File focus checkpoint requires review: {e}"))?;
+            let mut focus=store.blackchpok_focus_for_attempt_with(image_id,next,||{
+                pipeline::blackchpok_initial_focus_with_recovery(&store,&schedule,image_id,Some(next))
+                    .map(|initial|(initial,1))
+            }).map_err(|e|format!("File focus checkpoint or initial inspection requires review: {e:?}"))?;
             let mut idle=30u64;
             let mut report=pipeline::blackchpok_inventory_report(&store,image_id).map_err(|e|format!("Inventory evidence: {e:?}"))?;
             let mut previous_ready=report.metadata_ready;

@@ -680,6 +680,13 @@ impl Store{
     /// A next-attempt intent is published BEFORE the round cursor advances.
     /// If interrupted between the two writes, the old cursor remains valid.
     pub fn blackchpok_focus_for_attempt(&self,image:&str,attempt:u64,proposed:(usize,u8))->io::Result<(usize,u8)>{
+        self.blackchpok_focus_for_attempt_with(image,attempt,||Ok(proposed))
+    }
+    /// A valid durable cursor is authoritative. Only evaluate the initial
+    /// inventory/repair search if no checkpoint exists. A corrupt cursor
+    /// must fail closed before evaluating or publishing a new proposal.
+    pub fn blackchpok_focus_for_attempt_with<E:From<io::Error>>(&self,image:&str,attempt:u64,
+        propose:impl FnOnce()->Result<(usize,u8),E>)->Result<(usize,u8),E>{
         let id=image.strip_prefix("sha256:").filter(|s|s.len()==64&&oid(s)).ok_or_else(invalid)?;
         let path=self.root.join(format!("blackchpok_focus-{id}-{attempt}.checkpoint"));
         let record=|(slot,turn):(usize,u8)|->io::Result<String>{
@@ -691,16 +698,17 @@ impl Store{
             let text=std::str::from_utf8(&raw).map_err(|_|invalid())?;
             let (slot,turn)=text.lines().nth(6).and_then(|s|s.split_once('\t')).ok_or_else(invalid)?;
             let focus=(slot.parse::<usize>().map_err(|_|invalid())?,turn.parse::<u8>().map_err(|_|invalid())?);
-            if record(focus)?.as_bytes()!=raw.as_slice(){return Err(invalid());}
+            if record(focus)?.as_bytes()!=raw.as_slice(){return Err(invalid().into());}
             return Ok(focus);
         }
+        let proposed=propose()?;
         let body=record(proposed)?;
         let stamp=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|_|invalid())?.as_nanos();
         let temp=self.root.join(format!(".blackchpok_focus-{}-{stamp}.tmp",std::process::id()));
         write_new(&temp,body.as_bytes())?;
         crate::native_durable::publish_replace(&temp,&path)?;
         sync_directory(&self.root)?;
-        if read(&path,65536)?.as_deref()!=Some(body.as_bytes()){return Err(invalid());}
+        if read(&path,65536)?.as_deref()!=Some(body.as_bytes()){return Err(invalid().into());}
         Ok(proposed)
     }
     pub fn root(&self)->&Path{&self.root}
@@ -1334,6 +1342,37 @@ mod tests{
             assert!(verify_handoff(&out,&rev,&src,&image).is_err());
             assert_eq!(s.verified_draft(0).unwrap(),code);
         }
+    }
+    #[test]
+    fn blackchpok_focus_resume_does_not_rescan_or_replace_saved_checkpoint(){
+        let p=Temp::new();let src=sources();let rev="c".repeat(40);
+        let image=format!("sha256:{}","a".repeat(64));
+        let store=Store::open(&p.0,&rev,&src).unwrap();
+        let mut calls=0;
+        let chosen=store.blackchpok_focus_for_attempt_with::<io::Error>(&image,1,||{
+            calls+=1;Ok((0,2))
+        }).unwrap();
+        assert_eq!(chosen,(0,2));assert_eq!(calls,1);
+        let path=store.root().join(format!("blackchpok_focus-{}-1.checkpoint","a".repeat(64)));
+        let original=fs::read(&path).unwrap();
+        drop(store);
+        let store=Store::open(&p.0,&rev,&src).unwrap();
+        let restored=store.blackchpok_focus_for_attempt_with::<io::Error>(&image,1,||{
+            calls+=1;Err(io::Error::other("inventory scan should not run"))
+        }).unwrap();
+        assert_eq!(restored,chosen);assert_eq!(calls,1);
+        assert_eq!(fs::read(&path).unwrap(),original);
+        fs::write(&path,b"corrupt").unwrap();
+        let result=store.blackchpok_focus_for_attempt_with::<io::Error>(&image,1,||{
+            calls+=1;Ok((0,1))
+        });
+        assert_eq!(result.unwrap_err().kind(),io::ErrorKind::InvalidData);
+        assert_eq!(calls,1);assert_eq!(fs::read(&path).unwrap(),b"corrupt");
+        let result=store.blackchpok_focus_for_attempt_with::<io::Error>(&image,2,||{
+            calls+=1;Err(io::Error::other("inventory scan failed"))
+        });
+        assert!(result.is_err());assert_eq!(calls,2);
+        assert!(!store.root().join(format!("blackchpok_focus-{}-2.checkpoint","a".repeat(64))).exists());
     }
     #[test]
     fn round_checkpoint_is_image_bound_monotonic_and_recovers_after_reopen(){
