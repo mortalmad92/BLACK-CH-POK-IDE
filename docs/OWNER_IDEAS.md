@@ -21,6 +21,8 @@ Owner directive: 2026-12-23. Project scope: BLACK CH·POK IDE and its existing p
 
 | OI-004 | 2026-12-23 | OWNER-DIRECTIVE | Owner approved documentation and AI context optimization: concise active rules; reuse unchanged actually inspected source/contract context with revision checks; automate risk-proportionate verification and generated reporting; archive repeated/historical material without losing any unique current/future requirement, evidence or legal notice; preserve all security and acceptance gates. Canonical execution: [agent task guide](BLACKCHPOK_AGENT_TASK_GUIDE.md#owner-approved-documentation-and-verification-economy--2026-12-23). |
 
+| OI-005 | 2026-12-23 | ROUTED | Owner authorized concise synchronized Ukrainian/English public README descriptions and docs-only publication to main. Preserve full prior descriptions in Git history, canonical scope, truthful development status, setup and license; no code merge or site deployment authorized by this documentation edit. See [README.md](../README.md) and [README_UA.md](../README_UA.md). |
+
 ## Existing canonical scope (do not duplicate)
 
 Earlier project ideas and decisions remain in [MASTER_ROADMAP.md](MASTER_ROADMAP.md), its [history](MASTER_ROADMAP_HISTORY.md), the [task guide](BLACKCHPOK_AGENT_TASK_GUIDE.md), and the linked canonical policies. Use [PROJECT_STATUS.md](PROJECT_STATUS.md) and [project_state.json](project_state.json) for evidence and readiness. This initial index does not claim an exhaustive historical conversation audit.
