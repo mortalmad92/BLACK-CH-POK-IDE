@@ -1,240 +1,103 @@
-# BLACK·CH·POK IDE
+# BLACK CH·POK IDE
 
-**Website documentation:** [License](https://blackchpok.pages.dev/en/license/) · [Roadmap](https://blackchpok.pages.dev/en/roadmap/) · [Security](https://blackchpok.pages.dev/en/security/) · [Updates](https://blackchpok.pages.dev/en/updates/) (R4 candidate, deployment pending). [Binding maintenance rules](docs/PUBLIC_WEBSITE_MAINTENANCE.md).
+**Local-first autonomous AI development environment & distributed intelligence platform**
 
-**Official website:** [blackchpok.pages.dev](https://blackchpok.pages.dev/) · [Public block and monetary transaction explorer](https://blackchpok.pages.dev/en/explorer/) · [Installation](https://blackchpok.pages.dev/en/install/) · [Voluntary support](https://blackchpok.pages.dev/en/support/). The explorer is being deployed as a read-only public interface; verified live chain data, full-history search and global participant counts are not yet available. It is not a wallet or exchange and does not authorize payments. The website is an optional discovery mirror, not a consensus dependency.
+*Think. Plan. Build. Test. Evolve.*
 
-**Component naming transition:** BlackChpok Memory (NEUROMESH), BlackChpok PieceGrid (CodeMesh), BlackChpok GPU Grid (NeuralMesh), BlackChpok Verification (Guardian), BlackChpok Workbench Live (Live Studio), BlackChpok Models (Model Hub). These are preliminarily screened working presentation labels in STABLE, not registered marks. Legacy code, protocol and data identifiers remain valid. [Name register](docs/NAME_REGISTER.md).
+[English](README.md) · [Українська](README_UA.md) · [Official website](https://blackchpok.pages.dev/) · [Explorer](https://blackchpok.pages.dev/en/explorer/)
 
-**License: [BCCL-1.0](LICENSE) — Source-Available.** Free personal, educational and noncommercial use, including local modification. Commercial use, resale and commercial hosting require a separate written license. [Commercial licensing](COMMERCIAL_LICENSE.md) · [Український переклад](LICENSE_UA.md) · [Copyright](COPYRIGHT.md). Third-party licenses remain in force.
+[![Active development](https://img.shields.io/badge/Status-Active%20development-E59E36)](#roadmap-and-release-status) [![License BCCL-1.0](https://img.shields.io/badge/License-BCCL--1.0-blue)](LICENSE) [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB)](#system-requirements)
 
-**Community Development:** public ideas, bug reports and reproducible test reports are welcome. See [participation rules](CONTRIBUTING.md) and [COMMUNITY](https://github.com/mortalmad92/BLACK-CH-POK-IDE/tree/COMMUNITY). External code merges are on hold pending rights and security review.
+BLACK CH·POK IDE brings local AI models, coding agents, project tools and persistent knowledge into one workspace. Its long-term goal is to make autonomous software development accessible on personal computers, with optional peer-to-peer assistance and independently verified results.
 
-## Voluntary support for development
-
-If you would like to support the ongoing development of BLACK CH·POK IDE and its author, you can make a completely voluntary contribution via PayPal.
-
-**PayPal recipient: `mortalmad92@gmail.com`**
-
-Contributions are optional, in any amount. By contributing, you acknowledge that the author and developer may use the funds at their discretion for project development, equipment, infrastructure, time spent developing, or personal needs. Contributions do not purchase software, services, priority, ownership, intellectual property, tokens, investment returns or any other entitlement. No payment is required to participate in the community. This is personal voluntary support, not a charitable fundraising claim or a promise of delivery. Thank you for supporting the project!
-
-### Autonomous AI Development Environment & Distributed Intelligence Platform
-
-**CH·POK — Context Hub & Peer-to-Peer Orchestration Kernel**
-
-**Think. Plan. Build. Test. Evolve.**
-
-[![Python 3.11 or newer](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](#system-requirements) [![Target platforms](https://img.shields.io/badge/Target-Windows%20%7C%20Linux%20%7C%20macOS-5865F2)](#system-requirements) [![Active development](https://img.shields.io/badge/Status-Active%20development-E59E36)](#roadmap-and-release-status) [![License BCCL-1.0](https://img.shields.io/badge/License-BCCL--1.0-blue)](LICENSE)
-
-[English](README.md) · [Українська](README_UA.md) · [Third-party software notices](docs/THIRD_PARTY_NOTICES.md)
-
-[Master roadmap and release gates (UA)](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/STABLE/docs/MASTER_ROADMAP.md) · [Light Node prototype](light_node/README.md) · [Security architecture](docs/SECURITY_ARCHITECTURE.md)
-
-**Resume development:** read [AGENTS.md](AGENTS.md), the [current project status](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/STABLE/docs/PROJECT_STATUS.md), then the relevant roadmap sections. Verify the recorded branch, commit and CI before continuing. [Coordination issue #17](https://github.com/mortalmad92/BLACK-CH-POK-IDE/issues/17) is the fallback pointer if this checkout is stale; no previous chat memory is required.
-
-**BLACK CH·POK IDE** is a local-first AI development environment with an ambitious goal: unite autonomous coding agents, personal AI models and a voluntary peer-to-peer computing network in one intuitive workspace. Build, test, review and evolve software using your own hardware — or request help from a network when you need more intelligence.
-
-The architecture combines three complementary AI capabilities:
-
-| Capability | Purpose |
-| --- | --- |
-| **Local AI** | Run your own model and work with local files and tools. |
-| **BlackChpok PieceGrid** | Delegate bounded tasks to independent agents running compatible models on other computers. |
-| **BlackChpok GPU Grid** | Distribute the computation of one large model across many compatible computers. |
-
-A unified chat, owner-first resource scheduling and a proposed CHPOK service economy connect these capabilities. The long-term goal is to make advanced AI accessible to both powerful workstations and modest CPU-only computers, without requiring users to share resources.
-
-**Active development — not production-ready.** MAIN contains published source, not a fully accepted release. STABLE holds the ongoing development candidates; consult [current status](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/STABLE/docs/PROJECT_STATUS.md) and [roadmap](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/STABLE/docs/MASTER_ROADMAP.md). No public network activation, live payments or exchange services are authorized.
-
-## Development update — 2026-12-23
-
-| Area | Current development status |
-|---|---|
-| Shared native AI | Demand-driven, bounded context and precise knowledge passages in STABLE; wider integration and regression closure pending. |
-| Development tooling | Compact status, lossless policy indexes and exact record lookup in STABLE; 23/23 checkpoint tests passed. See [agent guide](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/STABLE/docs/BLACKCHPOK_AGENT_TASK_GUIDE.md). |
-| OWNER / MEMBER / history | Existing identity recovery is the active priority. Encrypted backup and QR/TOTP/PIN recovery contracts; independent transaction-bound mobile approval is required before protected spending. |
-| Independent Chain / Light Node | Target: shared native components, one host identity, truthful online counts, verified useful-work rewards and autonomous transaction support with opt-out. Not a live production claim. |
-| Public explorer | Read-only monetary view, authenticated data feed, no private records. Live verified feed and global counts remain pending. |
-| Knowledge and networking | Private-by-default learning, verified consented knowledge, transaction-first measured routing, encrypted replicas and crash-safe resume. Policy and review work; physical transport/acceptance pending. |
-
-Canonical rules: [security](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/STABLE/docs/SECURITY_ARCHITECTURE.md) · [resilient recovery](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/STABLE/docs/RESILIENT_RECOVERY_POLICY.md) · [transaction-first delivery](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/STABLE/docs/TRANSACTION_FIRST_DELIVERY.md) · [native migration](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/STABLE/docs/NATIVE_MIGRATION_OVERNIGHT.md) · [adaptive AI](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/STABLE/docs/ADAPTIVE_AI_ENGINE.md). These are development directions, not newly activated MAIN product features.
-
-## Contents
-
-- [Development update](#development-update--2026-12-23)
-- [Meaning behind the name](#meaning-behind-the-name)
-- [One ecosystem, three products](#one-ecosystem-three-products)
-- [Execution modes](#execution-modes)
-- [The development experience](#the-development-experience)
-- [Target architecture](#target-architecture)
-- [Distributed intelligence and quality](#distributed-intelligence-and-quality)
-- [BlackChpok GPU Grid: collective AI models](#blackchpok-gpu-grid-collective-ai-models)
-- [Security and privacy](#security--privacy)
-- [BlackChpok Chain and CHPOK](#blackchpok-chain-and-chpok)
-- [Light Node](#light-node)
-- [Current capabilities](#current-capabilities)
-- [System requirements](#system-requirements)
-- [Installation and quick start](#installation--quick-start)
-- [AI models and providers](#ai-models-and-providers)
-- [Roadmap and release status](#roadmap-and-release-status)
-- [Contributing](#contributing)
-
-## Meaning behind the name
-
-**BLACK CH·POK IDE** combines the BLACK brand identity with an architectural name for an Integrated Development Environment.
-
-| Component | Meaning |
-| --- | --- |
-| BLACK | Brand identity |
-| C — Context | Project-aware knowledge and relevant working context |
-| H — Hub | Unified context management, local RAG and BlackChpok Memory memory |
-| P — Peer-to-Peer | Optional distributed compute across authorized network participants |
-| O — Orchestration | Coordination of models, agents, tools, tasks and resources |
-| K — Kernel | The logical orchestration core, not an operating-system kernel |
-| IDE | Integrated Development Environment |
-
-CH·POK is the architectural identity shared by the IDE and the proposed $CHPOK utility-token ecosystem. It is not the name of an implemented consensus or cryptographic proof algorithm.
+**Development source, not a production release.** `main` contains published source; `STABLE` contains ongoing candidates. Distributed inference, live monetary settlement, public network activation and full native parity are not accepted production capabilities. [Current evidence](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/STABLE/docs/PROJECT_STATUS.md) · [Master roadmap](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/STABLE/docs/MASTER_ROADMAP.md).
 
 ## One ecosystem, three products
 
-*Target — independently installable products in one repository with shared, versioned protocols.*
-
 | Product | Purpose |
 | --- | --- |
-| **BLACKCHPOK IDE** | Developer workspace, autonomous AI agents, local inference, optional network-based AI execution and opt-in compute provision |
-| **BlackChpok Chain** | Independent headless network/ledger service, wallet RPC, consensus and settlement; no IDE or GPU required |
-| **BlackChpok Light Node** | Lightweight CPU-only network service and optional wallet cabinet, independently installable without the IDE or model runtime |
+| **BLACK CH·POK IDE** | Autonomous developer workspace, editor, AI models, tools and optional network assistance. |
+| **BlackChpok Chain** | Independent headless ledger, authenticated wallet RPC, consensus and settlement — target architecture. |
+| **BlackChpok Light Node** | Lightweight independent network service, diagnostics and optional wallet cabinet; no GPU required — target architecture. |
 
-The architecture targets Windows, Linux and macOS. Common protocol, wallet and cryptographic logic must remain interoperable across operating systems. Support for older hardware and architectures depends on practical validation.
+Independent installation and interoperable shared protocols across Windows, Linux and macOS are engineering targets. See [Chain](chain_node/README.md) and [Light Node](light_node/README.md).
 
-## Execution modes
+## Current capabilities
 
-*Target — one workspace and chat history, three ways to work.*
-
-| Mode | Main agent | Optional network assistance |
-| --- | --- | --- |
-| Local Only | Your local model | Off; no network inference charges |
-| Hybrid | Your local model | BlackChpok PieceGrid **or** BlackChpok GPU Grid, one at a time |
-| Network Only | A chosen network model | Direct network inference with a lightweight local tool controller; no local model or GPU required |
-
-Choose a local model, open a project folder, create a chat and describe a task. In Hybrid, a compact selector beside the message field enables one type of network helper and its model list. The primary agent can delegate a scoped task through a tool, report which helper it uses and why, independently review the result and integrate accepted changes. No extra chat or mandatory configuration wizard.
-
-Network Only is designed for users who want to purchase computing services without providing their own hardware. They may obtain CHPOK through a future supported transfer or exchange deposit and spend within a preapproved budget. A trusted local controller mediates tools and approvals; a remote model never receives unrestricted local file, terminal or desktop access. No silent fallback to a different model, privacy scope or local inference.
-
-### Owner-first resource sharing
-
-Optional compute sharing reuses compatible models and approved weight parts within host-wide limits. Owner requests preempt external work; isolation, safe drain/resume and verified rewards remain mandatory. Sharing compute is off by default. [Detailed resource contract](docs/PRODUCT_FEATURES_EN.md#owner-first-resource-sharing).
+The published IDE source includes a workspace editor, chat and task workflows, permission-aware tools, terminal, Git and MCP integrations, local model management, RAG, persistent context, browser/live preview and compatible Vision workflows. Actual results depend on the selected revision, hardware and model; experimental paths are not full acceptance.
 
 ## The development experience
 
-*Target — a complete, intuitive, futuristic workspace, not a separate dashboard.*
-
 ### Autonomous agent workflow
 
-Describe a goal in chat. The agent inspects the workspace, retrieves relevant context, plans numbered tasks, selects tools and compatible models, edits permitted files, runs checks, evaluates failures, repairs candidates and presents evidence for review. Long-running work should support pause, resume, cancellation and recovery without losing the user's changes.
+Target: describe a goal once; the agent plans, navigates real files, writes code, runs tests, repairs failures and continues toward evidence-based completion. Accept live corrections, preserve manual edits, resume after interruptions and retain explicit Stop/Cancel and permission boundaries.
 
 ### BlackChpok Workbench Live
 
-The creation process is visualized directly inside the main IDE and chat. An embedded, collapsible Studio will show:
-
-- A living dependency graph of the planner, coding, reasoning, vision, image-generation, builder and verification agents.
-- A real event timeline, live file changes, scoped diffs, previews, visual defects and authorized image assets.
-- Actual states for waiting, execution, review, verification, delivery, failure and cancellation, with no fabricated thinking or progress.
-- Transparent model selection, privacy and consent, effort, budgets and resource measurements when available.
-- Integrated review, approval and recovery controls with real actions behind every enabled control.
-
-The left-hand chat list and main editor remain accessible. BlackChpok Models, Terminal, Tasks and Search retain independently manageable panels or windows; BlackChpok Workbench Live itself never becomes a separate floating window. Layout, geometry and preferences persist. The target is responsive, accessible rendering, optional reduced motion, and full Ukrainian/English localization with extensible language catalogs.
+Target: real-time code changes, dependency graphs, agent/model activity, previews, diffs, test results and review inside the main IDE. No simulated typing or invented progress. Responsive accessible UA/EN UI, minimal settings and automatic safe defaults.
 
 ### Multimodal creation
 
-The intended agent team can combine software engineering, image generation and editing, vision-based inspection and visual QA. A web project can be built with generated assets, previewed at different viewport sizes, independently inspected and repaired where necessary. Outputs are bound to the exact candidate revision and approved before integration. Model capabilities, provenance, privacy and quality checks matter more than catalog labels.
+Target: software, image assets, vision-based inspection and visual QA in one workflow, with revision-bound artifacts, consent, provenance and independent verification.
+
+## Execution modes
+
+| Mode | Intended behavior |
+| --- | --- |
+| Local Only | Local model and approved local tools; no network inference charges. |
+| Hybrid | Local coordinator with optional authorized network assistance. |
+| Network Only | Selected network model and lightweight local tool controller; no local GPU required. |
+
+The distributed design distinguishes independent agent tasks from one distributed model; no silent model or privacy downgrade. Anonymous free routes and owner-configured free tiers are preferred for autonomous migration; optional paid routes require explicit budget and consent. Network work must remain scoped and independently checked.
+
+### Owner-first resource sharing
+
+Opt-in only, off by default. Owner work preempts external jobs; resource limits, isolated sessions, safe drain/resume and verified useful service are mandatory. [Full contract](docs/PRODUCT_FEATURES_EN.md#owner-first-resource-sharing).
 
 ## Target architecture
 
-The following conceptual diagram includes components that are not yet fully integrated or production-ready.
+| Component | Role |
+| --- | --- |
+| BlackChpok Memory (NEUROMESH) | Persistent knowledge, local RAG, verified experience and selective retrieval. |
+| BlackChpok PieceGrid (CodeMesh) | Bounded parallel tasks, independent agents and verified artifact assembly. |
+| BlackChpok GPU Grid (NeuralMesh) | One large model across compatible machines, verified partial weights and elastic serving. |
+| BlackChpok Verification (Guardian) | Independent security, correctness and quality checks. |
+| BlackChpok Workbench Live (Live Studio) | Embedded development and review experience. |
+| BlackChpok Models (Model Hub) | Model discovery, compatible runtime and model management. |
 
-~~~mermaid
-flowchart TD
-    U[Developer] --> W[IDE workspace and embedded BlackChpok Workbench Live]
-    W --> A[Agent and task orchestration]
-    A <--> C[Context Hub: BlackChpok Memory and Local RAG]
-    A --> T[Permission-aware tools and MCP]
-    A --> M{Execution mode}
-    M --> L[Local models]
-    M --> N[Authorized network execution]
-    N --> X{Select one network mode}
-    X --> D[BlackChpok PieceGrid: independent agents]
-    X --> F[BlackChpok GPU Grid: one distributed model]
-    D --> P[Compatible compute providers]
-    F --> Q[Verified partial weights and elastic GPU groups]
-    Q --> P
-    P --> V[Independent code and visual verification]
-    L --> V
-    T --> V
-    V --> I[Staged integration and user review]
-    I --> W
-    V --> S[Accepted-work settlement gate]
-    S --> B[BlackChpok Chain and wallet RPC]
-    H[Light Node service] --> B
-~~~
+These are preliminary presentation labels, not registered marks. Existing protocol/data/code identifiers remain valid. [Name register](docs/NAME_REGISTER.md).
 
 ### Context Hub
 
-BlackChpok Memory persistent memory, local RAG, workspace indexing, code navigation, contextual retrieval and lazy tool-schema routing form the foundation for handling large projects. The goal is bounded, relevant context and crash-safe continuity rather than a claim of an unlimited model context window. Model context capacity and actual retrieval quality depend on the configured backend and validation.
+Bounded demand-driven context, lazy tools, revision-aware retrieval and durable encrypted history are the design direction; no claim of unlimited model context. [Adaptive AI engine](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/STABLE/docs/ADAPTIVE_AI_ENGINE.md).
 
 ## Distributed intelligence and quality
 
-BlackChpok PieceGrid targets dependency-aware delegation, resumable verified artifacts and remote builds. Provider choice uses measured performance, trust and budget; Proof of Quality and incremental checks gate accepted work, not consensus. [Full execution and settlement design](docs/PRODUCT_FEATURES_EN.md#distributed-intelligence-and-quality).
+PieceGrid targets scoped dependency-aware delegation, measured routing, resumable transfers and independently accepted results. Proof of Quality is an acceptance concept, not a consensus algorithm. [Detailed design](docs/PRODUCT_FEATURES_EN.md#distributed-intelligence-and-quality).
 
 <a id="neuralmesh-collective-ai-models"></a>
 
 ## BlackChpok GPU Grid: collective AI models
 
-Target: compatible machines cooperate on one large model, with approved partial weights, measured scheduling, independent reserves and isolated elastic serving groups. This is not physically unified VRAM; real distributed execution remains unaccepted. [Full GPU Grid design](docs/PRODUCT_FEATURES_EN.md#blackchpok-gpu-grid-collective-ai-models).
+Target: partial-weight provisioning, measured resource scheduling and resilient multi-host inference — not physically unified VRAM. Real distributed inference remains unaccepted. [Full design](docs/PRODUCT_FEATURES_EN.md#blackchpok-gpu-grid-collective-ai-models).
 
 ## Security & Privacy
 
-*Existing foundations and mandatory target safeguards.*
+Local-first is not a promise of offline operation: approved external tools, providers and downloads can use the network. Remote workers must never receive unrestricted local access. Private cross-host execution is blocked until independent confidential-execution and key-release gates pass; TLS or ordinary containers alone are insufficient. Current review paths use public/synthetic fixtures where required.
 
-Local-first processing does not mean that every operation is offline. Users choose models and integrations; external providers, downloads, browsing and network tools may communicate outside the machine. Configurable tool permissions and confirmation boundaries remain essential.
-
-The distributed design requires explicit disclosure of exact job scope, authorized recipients, data classification, deadlines and revocable consent. Remote workers must not gain unrestricted access to the user's workspace, shell, credentials or wallet. Transport uses authenticated signed messages and encrypted channels; storage, keys, logs and artifacts require bounded access and lifecycle controls.
-
-TLS and ordinary containers do not protect plaintext against a privileged remote host. Private distributed execution must remain blocked until a separately audited confidential execution layer, compatible hardware-backed attestation, verified key release and provider isolation satisfy the roadmap. No silent privacy downgrade. Current BlackChpok PieceGrid review/testnet work is limited to public or synthetic fixtures.
-
-The chain and wallet design requires standard cryptography, protected keys, authenticated recovery, explicit owner/member authorization and preservation of existing balances, history and 2FA. No automatic migration or mainnet activation is authorized. See [Security architecture](docs/SECURITY_ARCHITECTURE.md) and [development rules](AGENTS.md).
+Mandatory design: per-wallet isolation, encrypted data and backups, authenticated OWNER/MEMBER recovery, QR/TOTP/PIN access, independent transaction-bound approval for spending, post-quantum transition, no private data on the public chain and no silent downgrade. [Security architecture](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/STABLE/docs/SECURITY_ARCHITECTURE.md) · [Recovery](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/STABLE/docs/RESILIENT_RECOVERY_POLICY.md).
 
 ## BlackChpok Chain and CHPOK
 
-*Target — a utility economy for verified AI services; no live market or production settlement is claimed.*
+CHPOK is intended as a utility unit for authorized computing services, not an investment promise. Proposed settlement: signed quote → reserve existing funds → verify useful work → accept delivery → pay eligible providers or release unused funds. No rewards merely for uptime, configured capacity, duplicate or failed work.
 
-BlackChpok Chain is intended to coordinate shared wallet identity, finalized ledger state, authenticated RPC and accepted-service settlement. CHPOK is designed as a unit of payment for authorized computing services, not a promise of investment returns.
+The proposed 21 million lifetime cap (including historical issuance) and historical 20-protocol-year allocation remain proposals, not live monetary policy. Existing history, identity and balances must be audited and preserved. No mainnet, live rewards, public relay, real payments or exchange listing is authorized.
 
-**Circulation:** a consumer spends existing CHPOK → funds are reserved under an agreed quote → verified work is accepted → eligible providers receive payment → providers spend or transfer those same units. A future exchange integration may allow external acquisition and withdrawal, subject to legal, security and liquidity checks.
-
-| Provider role | Proposed payable service |
-| --- | --- |
-| BlackChpok PieceGrid | Accepted independent inference or task results |
-| BlackChpok GPU Grid | Verified useful computation in an accepted complete result |
-| Full / Partial Seed | Unique verified useful delivery of permitted weights |
-| Storage / reserve | Necessary verified retention or availability under a separately funded contract |
-| Light Node / verifier | Independently verified network or review service |
-
-Configured disk capacity, idle hardware, online time alone and failed or duplicate computation do not generate automatic rewards. Pricing must account for verified accepted work, with signed quotes, aggregate caps, atomic reservations, bounded fees, refund of unused funds, replay protection and conservation. A reserve or recovery service must have its own explicit funding, rather than creating tokens or secretly charging a buyer.
-
-The roadmap retains a proposed lifetime cap of 21 million CHPOK, including historical issuance, and a historical 20-protocol-year allocation proposal; neither establishes live monetary policy. The unified service economy requires supply and ledger audit, economic simulation and separate governance approval of any tariffs, fees, issuance or incentives. No guaranteed income, price, exchange listing or liquidity.
+The [public explorer](https://blackchpok.pages.dev/en/explorer/) is read-only by design; verified live data, full history and global counts remain pending. It is not a wallet or exchange; the site is not a consensus dependency.
 
 ## Light Node
 
-*Target — network participation without a powerful GPU or installed IDE.*
-
-A lightweight client is intended to support authenticated reachability, bounded synchronization, independently verified useful network service, reconnection and an optional wallet cabinet. The design aims to let supported low-resource computers contribute useful services without inference. Rewards, where approved, must depend on verified qualifying service and protocol-wide budgets, not merely uptime or a local timer.
-
-The [current Light Node prototype](light_node/README.md) provides a separate CLI and experimental signed reachability, diagnostics, discovery and wallet-draft features. It is not a live consensus participant or reward-earning client.
-
-## Current capabilities
-
-The existing IDE provides a workspace editor, AI agent and task workflows, configurable tools and permissions, local-model management, RAG, persistent context, browser and live preview, compatible Vision workflows, terminal, Git and MCP integrations. Actual behavior depends on the checked-out revision, model and system. See the roadmap for evidence and integration progress; experimental code is not equivalent to a complete released workflow.
+The [current prototype](light_node/README.md) includes a separate CLI and experimental signed reachability, diagnostics, discovery and wallet drafts. Target: bounded low-resource operation, verified network service and optional authenticated cabinet. It is not an accepted live consensus or reward-earning client.
 
 ## System requirements
 
@@ -354,22 +217,40 @@ Actual capabilities depend on the selected model and backend. Tool calling, cont
 
 ## Roadmap and release status
 
-The [Master Roadmap](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/STABLE/docs/MASTER_ROADMAP.md) retains all S0–S7 engineering stages, requirements and release gates. Current execution order: preserve existing data and code; restore OWNER/MEMBER and history; finish independent CHPOK/Light Node and safe payments; connect verified public data; complete shared Rust migration; then resilient knowledge and remaining features. Independent safe runtime fixes continue in parallel. Real model, platform, network, resource, recovery and security evidence is required; CI alone is not acceptance.
+1. Preserve original data, history, Python reference and accepted work.
+2. Restore existing OWNER/MEMBER cabinets and authenticated recovery.
+3. Complete independent Chain/Light Node, safe payments and verified read-only public data.
+4. Complete shared first-party Rust migration, local agent and model runtime; safe independent fixes continue in parallel.
+5. Extend resilient encrypted knowledge, distributed intelligence and the remaining ecosystem (mobile, messaging, plugins, multimodal and cross-platform releases).
 
-**Mainnet, real rewards, public relay, live transfers and migration are not authorized.** The final product vision does not establish current production readiness or a release date.
+Python is the functional and visual reference until accepted replacement. Replace avoidable dependencies progressively, preserve tested compatibility and document justified exceptions. [Native migration](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/STABLE/docs/NATIVE_MIGRATION_OVERNIGHT.md) · [First-party transition](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/STABLE/docs/IP_DEPENDENCY_TRANSITION.md) · [Transaction-first delivery](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/STABLE/docs/TRANSACTION_FIRST_DELIVERY.md).
+
+For developers: [STABLE agent rules](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/STABLE/AGENTS.md), [current status](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/STABLE/docs/PROJECT_STATUS.md), [canonical roadmap](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/STABLE/docs/MASTER_ROADMAP.md). Read only applicable requirements; verify actual refs and CI. Full release needs all applicable acceptance gates and separate authorization; CI alone is insufficient. No release date promised.
 
 ### Licensing and pre-releases
 
-First-party material is available under the [BLACK CH·POK Community & Commercial License 1.0 (BCCL-1.0)](LICENSE), a custom source-available license, not an OSI-approved open-source license. Free noncommercial use and private modification are permitted; redistribution and commercial use are limited as specified in the license. See [commercial terms and inquiries](COMMERCIAL_LICENSE.md), [copyright](COPYRIGHT.md), [name and logo policy](TRADEMARK_POLICY.md), and [third-party notices](docs/THIRD_PARTY_NOTICES.md). The publication of this license is not a release or third-party dependency clearance. The first public pre-release should identify its exact commit, verified capabilities, setup steps and known limitations. Publishing a pre-release does not authorize network activation or real settlement.
+[**BCCL-1.0**](LICENSE) is a custom source-available license, not OSI-approved open source. Free personal, educational and noncommercial use and private modification are permitted under its terms. Commercial use, resale and commercial hosting require separate written permission; redistribution is restricted. Third-party licenses remain in force. [Commercial terms](COMMERCIAL_LICENSE.md) · [UA translation](LICENSE_UA.md) · [Copyright](COPYRIGHT.md) · [Name/logo policy](TRADEMARK_POLICY.md) · [Third-party notices](docs/THIRD_PARTY_NOTICES.md).
 
 ### Optional analyzer components
 
-The IDE uses its own BlackChpok Verification security policy and is preparing optional Ruff (MIT) and Biome (MIT OR Apache-2.0) integrations. Reviewed release assets may be staged in the background; this revision does not automatically execute or activate them. See [third-party software notices](docs/THIRD_PARTY_NOTICES.md) for upstream attribution and remaining distribution requirements.
+Optional Ruff (MIT) and Biome (MIT OR Apache-2.0) integrations are development candidates; no automatic activation is claimed. See [third-party notices](docs/THIRD_PARTY_NOTICES.md).
 
 ## Contributing
 
-Bug reports, reproducible test cases, and improvement suggestions are welcome. Review [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md) before contributing. Use synthetic fixtures; never commit private keys, credentials, personal data or model weights.
+Ideas, reproducible bug reports and test reports are welcome. [Participation rules](CONTRIBUTING.md) · [COMMUNITY](https://github.com/mortalmad92/BLACK-CH-POK-IDE/tree/COMMUNITY) · [Security reporting](SECURITY.md). External code merges remain subject to rights and security review. Never submit credentials, private keys, personal data or model weights.
 
----
+## Voluntary support for development
 
-**BLACKCHPOK IDE — Think. Plan. Build. Test. Evolve.**
+If you would like to support the ongoing development of BLACK CH·POK IDE and its author, you can make a completely voluntary contribution via PayPal.
+
+**PayPal recipient: `mortalmad92@gmail.com`**
+
+Contributions are optional, in any amount. By contributing, you acknowledge that the author and developer may use the funds at their discretion for project development, equipment, infrastructure, time spent developing, or personal needs. Contributions do not purchase software, services, priority, ownership, intellectual property, tokens, investment returns or any other entitlement. No payment is required to participate in the community. This is personal voluntary support, not a charitable fundraising claim or a promise of delivery. Thank you for supporting the project!
+
+## Meaning behind the name
+
+**CH·POK — Context Hub & Peer-to-Peer Orchestration Kernel.** Architectural identity, not a consensus algorithm or OS kernel.
+
+[Website license](https://blackchpok.pages.dev/en/license/) · [Roadmap](https://blackchpok.pages.dev/en/roadmap/) · [Security](https://blackchpok.pages.dev/en/security/) · [Updates](https://blackchpok.pages.dev/en/updates/) · [Install](https://blackchpok.pages.dev/en/install/) · [Support](https://blackchpok.pages.dev/en/support/) · [Website maintenance](docs/PUBLIC_WEBSITE_MAINTENANCE.md).
+
+[Detailed product vision](docs/PRODUCT_FEATURES_EN.md) · [Previous full description (historical)](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/a6c3592e94228019a191c6d6b77cd784efc952c1/README.md). Canonical roadmap and current evidence take precedence over historical descriptions.
