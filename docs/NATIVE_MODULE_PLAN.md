@@ -16,6 +16,10 @@ The owner-mandated [universal execution architecture](NATIVE_MODULAR_ARCHITECTUR
 
 Apply the [mandatory progress accounting and continuation standard](../AGENTS.md#mandatory-engineering-progress-accounting-and-continuation-anchors--owner-decision-2026-12-21) to every family and consumer. Freeze the scoped work breakdown and criteria first; track implementation, tests, live verification and formal acceptance independently. Record exact source/function/test permalinks, previous/current earned units or fixed weighted contributions, remaining work and concrete next action in the existing checkpoint. One common implementation earns one implementation unit; required adapters may earn distinct predeclared integration units, not duplicated credit. The 33 planning families are not equally sized work packages, and a partial native reference is not an accepted capability. Formal project accounting remains in `project_state.json` and the generated view. This overlay does not modify the 33-family catalog or grant acceptance.
 
+### Continuous autonomous developer overlay — 2026-12-23
+
+Apply the [continuous development and live correction contract](NATIVE_MODULAR_ARCHITECTURE.md#continuous-development-and-live-corrections--owner-contract-2026-12-23) to existing task graph/recovery, runtime, context, memory, exact edit, verification, resource and UI families. The ordinary agent progresses from goal to independently accepted application without conversational waits, consumes versioned owner corrections during active generation, and visibly streams actual code and point changes in the existing IDE. Reuse Supervisor evidence and the shared programmatic AI augmentation mechanisms. This overlay introduces no new capability ID or parallel runtime; existing machine-readable family identities and formal acceptance counters are unchanged. Map real source gaps and consumers per slice; retain safety/cancel/recovery and release gates.
+
 ## Logical building blocks and full-capability dependencies
 
 | ID | Family | Wave | Dependencies | Status |
