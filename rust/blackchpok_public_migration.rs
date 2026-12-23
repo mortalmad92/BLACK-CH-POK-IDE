@@ -826,6 +826,21 @@ impl Work{
         if stop(){return Ok(State::Blocked);}
         let checked=self.root.join(format!("{prefix}-repair-{digest}.checked"));
         let result=if plain_file(&checked)?{check_candidate(&digest)?.1}else{
+            // Do not spend another compiler trial on a model repair
+            // with an observable new regression. Keep its exact bytes
+            // and round evidence; the next round may try another repair.
+            // Existing checked receipts and deterministic proof trials
+            // retain their original validation and recovery semantics.
+            if machine_preimage.is_none(){
+                use crate::native_migration_contract::{blackchpok_static_review_snapshot,blackchpok_static_review_retained,ReviewFinding};
+                let baseline=blackchpok_static_review_snapshot(&f.text,original);
+                if !baseline.0.contains(&ReviewFinding::IncompleteSource)&&
+                    !blackchpok_static_review_retained(&baseline,&blackchpok_static_review_snapshot(&f.text,&code)){
+                    crate::native_migration_contract::emit_static_review(&f.text,&code);
+                    println!("PUBLIC_REPAIR_REVIEW\tstate=regression_held\taccepted=0");
+                    return Ok(State::Blocked);
+                }
+            }
             crate::native_migration_contract::emit_static_review(&f.text,&code);
             match compiler.check(&code){
                 Ok(r) if r.state!=State::Blocked=>{
@@ -1588,6 +1603,70 @@ mod tests{
             assert_eq!((checker.calls,model.0.get()),(2,if kind=="whole"{1}else{0}));
             assert_eq!(fs::read_to_string(&request).unwrap(),record);
             assert_eq!(fs::read_to_string(&path).unwrap(),fixed);
+        }
+    }
+    #[test]
+    fn blackchpok_cloud_round_holds_regressed_model_repair_and_recovers_next_round(){
+        use crate::native_migration_compiler::{Receipt,State,Error};
+        use crate::native_local_model::{Completion,Error as ModelError};
+        use std::cell::Cell;
+        const OLD:&str="fn f()->i32 { false }";
+        const GOOD:&str="fn f()->i32 { 1 }";
+        struct Local{calls:Cell<usize>,reply:Cell<&'static str>}
+        impl crate::native_migration_pipeline::Model for Local{
+            fn translate(&self,_:&str)->Result<Completion,ModelError>{panic!("unexpected translation")}
+            fn repair(&self,_:&str,draft:&str,meta:&Receipt)->Result<Completion,ModelError>{
+                assert_eq!(draft,OLD);
+                assert_eq!(meta.sha256,sha256(OLD.as_bytes()));
+                self.calls.set(self.calls.get()+1);
+                Ok(Completion{text:self.reply.get().into(),prompt_tokens:10,generated_tokens:10,output_budget:20})
+            }
+        }
+        struct Check{image:String,calls:usize}
+        impl crate::native_migration_pipeline::Compiler for Check{
+            fn image(&self)->&str{&self.image}
+            fn check(&mut self,code:&str)->Result<Receipt,Error>{
+                self.calls+=1;assert_eq!(code,GOOD);
+                Ok(Receipt{sha256:sha256(code.as_bytes()),image:self.image.clone(),state:State::Compiled,
+                    codes:vec![],locations:vec![],suggestions:vec![]})
+            }
+        }
+        let (m,s,raw)=fixture();let f=m.admit(&s,&raw).unwrap();
+        let root=std::env::temp_dir().join(format!("bc-public-regression-{}-{}",std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&root).unwrap();
+        struct Clean(PathBuf);impl Drop for Clean{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+        let _clean=Clean(root.clone());
+        for (kind,bad) in [("whole","fn unrelated()->i32 { 1 }"),("assembly","fn f()->i32 { todo!() }")]{
+            let base="b".repeat(64);
+            let image=format!("sha256:{}","a".repeat(64));
+            let prefix=format!("{kind}-{base}-{}","a".repeat(64));
+            let receipt=Receipt{sha256:sha256(OLD.as_bytes()),image:image.clone(),state:State::Failed,
+                codes:vec!["E0308".into()],locations:vec![],suggestions:vec![]};
+            let mut check=Check{image,calls:0};
+            let model=Local{calls:Cell::new(0),reply:Cell::new(bad)};
+            let work=Work::open(&root,vec![f.clone()]).unwrap();
+            assert_eq!(work.repair_candidate_round(kind,&base,&f,OLD,&receipt,&mut check,&model,1,&||false).unwrap(),State::Blocked);
+            assert_eq!((check.calls,model.calls.get()),(0,1));
+            let digest=sha256(bad.as_bytes());
+            let draft=work.root.join(format!("{prefix}-repair-{digest}.rs"));
+            let request=work.root.join(format!("{prefix}-round-1.repair-evidence"));
+            let record=fs::read(&request).unwrap();
+            assert_eq!(fs::read_to_string(&draft).unwrap(),bad);
+            assert!(!work.root.join(format!("{prefix}-repair-{digest}.checked")).exists());
+            drop(work);
+            let work=Work::open(&root,vec![f.clone()]).unwrap();
+            model.reply.set(GOOD);
+            // The exact held round is reproducible, without another
+            // inference or a compiler dispatch, even after restart.
+            assert_eq!(work.repair_candidate_round(kind,&base,&f,OLD,&receipt,&mut check,&model,1,&||false).unwrap(),State::Blocked);
+            assert_eq!((check.calls,model.calls.get()),(0,1));
+            assert_eq!(work.repair_candidate_round(kind,&base,&f,OLD,&receipt,&mut check,&model,2,&||false).unwrap(),State::Compiled);
+            assert_eq!((check.calls,model.calls.get()),(1,2));
+            assert_eq!(work.repair_candidate_round(kind,&base,&f,OLD,&receipt,&mut check,&model,3,&||false).unwrap(),State::Compiled);
+            assert_eq!((check.calls,model.calls.get()),(1,2));
+            assert_eq!(fs::read(&request).unwrap(),record);
+            assert_eq!(fs::read_to_string(&draft).unwrap(),bad);
         }
     }
     #[test]

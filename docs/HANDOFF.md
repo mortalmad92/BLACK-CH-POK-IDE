@@ -65,3 +65,9 @@
 - Verification: independently matched RFC 8032 TEST 2 public key/signature with Python cryptography; one Rust regression added, not executed. Local Rust toolchain unavailable. See [reference evidence](BLACKCHPOK_REFERENCE_EVIDENCE.jsonl). Prior concurrent migration work preserved.
 - Blockers: exact locked dependency graph/advisories/notices and CI, actual Windows lock/store and partial enrollment recovery, trusted public projection and consent, authenticated pending-clear/expiry reconciliation, HTTPS and owner-approved deployment. No real credentials, transaction activation or owner PC update. Two-record enrollment not atomic; no same-user isolation guarantee.
 - Next: verify build and native custody; complete authenticated reconciliation and fixed-destination HTTPS. Website first, then OWNER/MEMBER login.
+
+## 2026-12-24 — recurring public repair regression review
+
+- Base: `42f6597a8b23d97acec63720b355d301ecbd6995`. Reuse shared lexical retention comparison before unchecked model repair compilation in the recurring whole/assembly lane. Preserve held candidate bytes, exact round evidence, existing receipts, deterministic proof and finite mode. Rust only.
+- Verification: new synthetic restart and subsequent-round recovery regression fixture, not executed; actual Rust CI and Guardian pending. REVIEW head unchanged. No acceptance credit.
+- Next: validate exact CI and representative repair outcomes; keep running owner overnight build untouched.
