@@ -805,6 +805,7 @@ impl Client{
         // Python Point Edit starts with a controller-selected small span.
         // Keep a distinct exact-edit strategy on other turns. Do not spend
         // two full-file inference budgets before attempting a single line.
+        let mut line_capacity_rejected=false;
         if let Some(trial)=line.as_ref().filter(|_|blackchpok_prefer_line(strategy)){
             // Python's first bounded trial can cover a compact cluster.
             // The later alternative and capacity fallback stay single-line.
@@ -823,12 +824,26 @@ impl Client{
                     Err(e)=>return Err(e),
                 }
             }
-            println!("MIGRATION_REPAIR_PROTOCOL\tattempt=1\tmode=diagnostic_line_primary");
-            return blackchpok_run_line_trial(draft,receipt,trial,stop,requested,|prompt,budget|{
-                let ids=prepare_line(trial,prompt,budget)?;
-                self.generate_tokens_mode(&ids,budget,stop,None)
-            });
+            let budget=blackchpok_line_budget(requested);
+            match blackchpok_line_preparation(prepare_line(trial,trial.prompt(),budget))?{
+                Some(ids)=>{
+                    println!("MIGRATION_REPAIR_PROTOCOL\tattempt=1\tmode=diagnostic_line_primary");
+                    // Return directly even if inference later fails. Only
+                    // preparation rejection can select another protocol.
+                    return blackchpok_run_line_trial(draft,receipt,trial,stop,requested,|_,budget|
+                        self.generate_tokens_mode(&ids,budget,stop,None));
+                },
+                None=>{
+                    println!("MIGRATION_REPAIR_PROTOCOL\tmode=line_capacity_rejected\tnext=exact_preparation");
+                    line_capacity_rejected=true;
+                }
+            }
         }
+        // A line that could not be admitted before inference is not an
+        // eligible corrective schema on this turn. Try the existing exact
+        // protocol with its measured partial view, without attempting the
+        // known oversized line again or validating against its schema.
+        let line=line.filter(|_|!line_capacity_rejected);
         let mut line_attempted=false;
         let result=retry_point_edit(draft,receipt,stop,line.as_ref(),|corrective|{
             if let (Some(reason),Some(line))=(corrective,line.as_ref()){
@@ -889,6 +904,16 @@ fn blackchpok_prefer_line(strategy:crate::native_migration_point::RepairStrategy
     matches!(strategy,Focused|MinimalAlternative)
 }
 fn blackchpok_line_budget(requested:u32)->u32{requested.min(1024)}
+/// This decision is confined to preparation, never generation. A measured
+/// capacity rejection may select the already existing exact-edit protocol;
+/// cancellation, wrong model and all other failures must propagate.
+fn blackchpok_line_preparation(prepared:Result<Vec<u32>,Error>)->Result<Option<Vec<u32>>,Error>{
+    match prepared{
+        Ok(ids)=>Ok(Some(ids)),
+        Err(Error::ContextFull)=>Ok(None),
+        Err(e)=>Err(e),
+    }
+}
 /// Keep the verified lesson and fixed knowledge card as separate measured
 /// alternatives. Neither changes the exact base, schema or response budget.
 fn blackchpok_line_reference_options(prompt:&str,lesson:&str,card:Option<&str>)->Vec<String>{
@@ -1402,6 +1427,23 @@ mod tests{
             calls.push(corrective);stop.store(true,Ordering::Release);Ok(completion("bad"))
         }),Err(Error::Cancelled)));
         assert_eq!(calls,vec![None]);
+    }
+    #[test]
+    fn blackchpok_preparation_capacity_can_switch_protocol_but_inference_failure_cannot(){
+        let ids=vec![7;100];
+        assert_eq!(blackchpok_line_preparation(Ok(ids.clone())).unwrap(),Some(ids));
+        assert_eq!(blackchpok_line_preparation(Err(Error::ContextFull)).unwrap(),None);
+        for e in [Error::Cancelled,Error::WrongModel,Error::Truncated,Error::Unavailable]{
+            assert_eq!(blackchpok_line_preparation(Err(e)),Err(e));
+        }
+        // A smaller exact diagnostic view can be admitted while the
+        // line view cannot leave the full response reserve. No generation
+        // is invoked by either preparation decision.
+        let window=12288;
+        let line=select_repair_context(window,1024,Ok(vec![1;10593]),||Err(Error::ContextFull));
+        assert!(blackchpok_line_preparation(line).unwrap().is_none());
+        let exact=select_repair_context(window,4096,Err(Error::ContextFull),||Ok(vec![2;9500])).unwrap();
+        assert!(response_room(window,exact.len(),4096)>=crate::context_policy::MIN_ROOM);
     }
     #[test]
     fn blackchpok_primary_line_trial_bounds_inference_and_preserves_full_preimage(){
