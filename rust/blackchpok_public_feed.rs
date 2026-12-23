@@ -432,7 +432,7 @@ impl BlackchpokUnsignedHistoricalCandidate{
 /// Existing R6 Worker contract. No transport, token, private key, disk
 /// persistence or production publication is performed by this module.
 pub const BLACKCHPOK_PUBLIC_SNAPSHOT_URL:&str="https://blackchpok.pages.dev/api/snapshot.json";
-const BLACKCHPOK_PUBLIC_WIRE_LIMIT:usize=512*1024;
+pub(crate) const BLACKCHPOK_PUBLIC_WIRE_LIMIT:usize=512*1024;
 
 /// A wire-format rehearsal only, including when a real cryptographic
 /// signature verifies. No authority is implied by a caller-provided pin.
@@ -729,17 +729,67 @@ pub(crate) fn blackchpok_reserve_native_pinned_publication(
     // Verify against the independent native key before creating a bundle.
     // A caller-selected signature callback remains rehearsal-only.
     blackchpok_verify_pinned_pending(&stored,&pin,&mut verify)?;
+    blackchpok_commit_publication_bundle(root,network,&prior,pin,&stored,&mut load,&mut advance,&mut verify)
+}
+
+// The two allowed callers prepare their state transitions before invoking
+// this shared persistence path. Caller owns the cooperating native lease.
+// Any uncertain native update fails closed; previous bundles are retained.
+#[cfg(any(windows,test))]
+fn blackchpok_commit_publication_bundle(
+    root:&std::path::Path,network:&str,prior:&[u8],mut pin:BlackchpokPublicationPin,
+    stored:&BlackchpokStoredPublicationRehearsal,
+    load:&mut impl FnMut()->BlackchpokResult<Vec<u8>>,
+    advance:&mut impl FnMut(&[u8],&[u8])->BlackchpokResult<()>,
+    verify:&mut BlackchpokLocalSignatureVerifier<'_>,
+)->BlackchpokResult<String>{
+    use BlackchpokPublicFeedError as E;
+    if load()?.as_slice()!=prior{return Err(E::PublicationUnresolved);}
     let digest=stored.blackchpok_save(root)?;
     pin.bundle_sha256=digest.clone();
     let next=pin.blackchpok_bytes();
-    if load()?!=prior{return Err(E::PublicationUnresolved);}
-    advance(&prior,&next)?;
+    if load()?.as_slice()!=prior{return Err(E::PublicationUnresolved);}
+    advance(prior,&next)?;
     if load()?!=next{return Err(E::PublicationUnresolved);}
-    // Verify the selected revision again, not just the native write.
     let restored=BlackchpokPublicationJournal::blackchpok_restore_saved_rehearsal(root,&digest,network)?;
-    blackchpok_verify_pinned_pending(&restored,&pin,&mut verify)?;
+    blackchpok_verify_pinned_pending(&restored,&pin,verify)?;
     if load()?!=next{return Err(E::PublicationUnresolved);}
     Ok(digest)
+}
+
+/// Reconcile one already reserved packet through exact fresh readback.
+/// The read operation must be the trusted fixed-destination HTTPS adapter,
+/// not an arbitrary response provided by a UI or remote plugin. No PUT,
+/// sequence bump, automatic retry or expiry bypass. The returned digest
+/// denotes the committed local public-cache observation, not chain finality.
+#[cfg(any(windows,test))]
+pub(crate) fn blackchpok_reconcile_native_pinned_publication(
+    root:&std::path::Path,network:&str,expected_bundle:&str,
+    mut clock:impl FnMut()->BlackchpokResult<u64>,
+    mut readback:impl FnMut()->BlackchpokResult<(u16,Vec<u8>)>,
+    mut load:impl FnMut()->BlackchpokResult<Vec<u8>>,
+    mut advance:impl FnMut(&[u8],&[u8])->BlackchpokResult<()>,
+    mut verify:impl FnMut(&[u8;32],&[u8],&[u8;64])->bool,
+)->BlackchpokResult<String>{
+    use BlackchpokPublicFeedError as E;
+    let prior=load()?;
+    let mut pin=BlackchpokPublicationPin::blackchpok_parse(&prior,network)?;
+    if pin.bundle_sha256!=expected_bundle{return Err(E::PublicationUnresolved);}
+    let mut stored=BlackchpokPublicationJournal::blackchpok_restore_saved_rehearsal(root,&pin.bundle_sha256,network)?;
+    blackchpok_verify_pinned_pending(&stored,&pin,&mut verify)?;
+    let pending=stored.journal.pending.as_ref().ok_or(E::PublicationUnresolved)?;
+    let now=clock()?;
+    if now>BLACKCHPOK_SAFE_INTEGER||pending.issued_ms>now.saturating_add(5000)||pending.expires_ms<=now{
+        return Err(E::PublicationUnresolved);
+    }
+    if load()?!=prior{return Err(E::PublicationUnresolved);}
+    let (status,body)=readback()?;
+    let after=clock()?;
+    if after<now{return Err(E::PublicationUnresolved);}
+    stored.blackchpok_reconcile_saved_readback(status,&body,after)?;
+    pin.committed_sequence=stored.journal.blackchpok_committed_sequence();
+    pin.pending_sequence=None;
+    blackchpok_commit_publication_bundle(root,network,&prior,pin,&stored,&mut load,&mut advance,&mut verify)
 }
 
 // Enrollment candidate is deliberately separate from reservation. Only
@@ -1702,6 +1752,63 @@ mod tests{
         assert_eq!(pinned.blackchpok_pending_body(),Some(wire.body.as_slice()));
         assert_eq!(blackchpok_reserve_native_pinned_publication(&root.0,&network,&next,&wire,now,load,advance,verify),Err(E::PublicationUnresolved));
         assert_eq!(writes.get(),1);
+        assert!(root.0.join(blackchpok_publication_bundle_path(&digest).unwrap()).is_file());
+    }
+
+    #[test]
+    #[cfg(any(windows,target_os="macos",all(target_os="linux",any(target_arch="x86",target_arch="x86_64"))))]
+    fn blackchpok_native_publisher_readback_commits_only_exact_fresh_observation(){
+        use std::{cell::{Cell,RefCell},fs,sync::atomic::Ordering};
+        use BlackchpokPublicFeedError as E;
+        struct BlackchpokReadbackFixture(std::path::PathBuf);
+        impl Drop for BlackchpokReadbackFixture{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+        let path=std::env::temp_dir().join(format!("blackchpok-publication-readback-test-{}-{}",std::process::id(),
+            BLACKCHPOK_PUBLICATION_STAGE.fetch_add(1,Ordering::Relaxed)));
+        fs::create_dir(&path).unwrap();
+        let root=BlackchpokReadbackFixture(path);
+        let network="b".repeat(64);
+        let now=1_700_000_010_000;
+        let wire=blackchpok_journal_fixture(1);
+        let mut journal=BlackchpokPublicationJournal::blackchpok_new_rehearsal(&network).unwrap();
+        journal.blackchpok_reserve_rehearsal(&wire,now).unwrap();
+        let digest=journal.blackchpok_save_rehearsal(&root.0,Some(&wire)).unwrap();
+        let prior=BlackchpokPublicationPin{network:network.clone(),publication_public:[7;32],
+            bundle_sha256:digest.clone(),committed_sequence:None,pending_sequence:Some(1)}.blackchpok_bytes();
+        let state=RefCell::new(prior.clone());
+        let writes=Cell::new(0);
+        let load=||Ok(state.borrow().clone());
+        let advance=|previous:&[u8],next:&[u8]|{
+            assert_eq!(state.borrow().as_slice(),previous);
+            let pin=BlackchpokPublicationPin::blackchpok_parse(next,&network).unwrap();
+            let saved=BlackchpokPublicationJournal::blackchpok_restore_saved_rehearsal(&root.0,&pin.bundle_sha256,&network).unwrap();
+            assert!(saved.blackchpok_pending_body().is_none());
+            assert_eq!(pin.committed_sequence,Some(1));
+            assert_eq!(pin.pending_sequence,None);
+            writes.set(writes.get()+1);
+            *state.borrow_mut()=next.to_vec();
+            Ok(())
+        };
+        let verify=|key:&[u8;32],_:&[u8],sig:&[u8;64]|key==&[7;32]&&sig==&[9;64];
+        let exact=||Ok((200,wire.body.clone()));
+        for status in [302,401,409,503]{
+            assert_eq!(blackchpok_reconcile_native_pinned_publication(&root.0,&network,&digest,||Ok(now),
+                ||Ok((status,wire.body.clone())),load,advance,verify),Err(E::PublicationUnresolved));
+        }
+        assert_eq!(blackchpok_reconcile_native_pinned_publication(&root.0,&network,&digest,||Ok(now),
+            ||Ok((200,b"{}".to_vec())),load,advance,verify),Err(E::PublicationUnresolved));
+        let samples=Cell::new(0);
+        assert_eq!(blackchpok_reconcile_native_pinned_publication(&root.0,&network,&digest,||{
+            samples.set(samples.get()+1);Ok(if samples.get()==1{now}else{1_700_000_070_000})
+        },exact,load,advance,verify),Err(E::PublicationUnresolved));
+        assert_eq!(blackchpok_reconcile_native_pinned_publication(&root.0,&network,&digest,||Ok(1_700_000_070_000),
+            ||panic!("expired packet reached network"),load,advance,verify),Err(E::PublicationUnresolved));
+        assert_eq!(writes.get(),0);
+        assert_eq!(*state.borrow(),prior);
+        let next=blackchpok_reconcile_native_pinned_publication(&root.0,&network,&digest,||Ok(now),exact,load,advance,verify).unwrap();
+        assert_ne!(next,digest);
+        assert_eq!(writes.get(),1);
+        assert_eq!(blackchpok_reconcile_native_pinned_publication(&root.0,&network,&next,||Ok(now),
+            ||panic!("no pending packet"),load,advance,verify),Err(E::PublicationUnresolved));
         assert!(root.0.join(blackchpok_publication_bundle_path(&digest).unwrap()).is_file());
     }
 

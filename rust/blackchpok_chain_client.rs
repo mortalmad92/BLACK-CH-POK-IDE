@@ -774,6 +774,33 @@ pub fn blackchpok_sign_native_publisher_candidate(
     Ok(wire)
 }
 
+/// Read and reconcile the fixed Cloudflare public cache under the same
+/// publisher writer lease. No token, PUT or restored-packet resubmission.
+/// Uses the actual local wall clock before/after GET. An expired packet
+/// stays unresolved under the R6 contract. Run off the GUI thread.
+#[cfg(windows)]
+pub fn blackchpok_reconcile_native_publisher_candidate(
+    network:&str,expected_bundle:&str,consent:bool,
+    verify:impl FnMut(&[u8;32],&[u8],&[u8;64])->bool,
+)->Result<String,Error>{
+    use crate::blackchpok_public_feed::BlackchpokPublicFeedError as E;
+    if !consent||!blackchpok_is_hex(network,64)||!blackchpok_is_hex(expected_bundle,64){return Err(Error::ControlUnavailable);}
+    let root=blackchpok_chain_directory().ok_or(Error::ControlUnavailable)?.join("public_publisher");
+    let _lease=crate::blackchpok_durable::blackchpok_open_publication_writer(&root).map_err(|_|Error::ControlUnavailable)?;
+    let clock=||{
+        let ms=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_|E::InvalidClock)?.as_millis();
+        u64::try_from(ms).map_err(|_|E::InvalidClock)
+    };
+    crate::blackchpok_public_feed::blackchpok_reconcile_native_pinned_publication(
+        &root,network,expected_bundle,clock,
+        ||windows::blackchpok_read_publication_snapshot().map_err(|_|E::PublicationUnresolved),
+        ||windows::blackchpok_read_publication_pin(network).map_err(|_|E::PublicationStorageUnavailable)?
+            .ok_or(E::PublicationStorageUnavailable),
+        |prior,next|windows::blackchpok_advance_publication_pin(network,prior,next).map_err(|_|E::PublicationUnresolved),
+        verify).map_err(|_|Error::ControlUnavailable)
+}
+
 /// Redacted local observation. The native pin is sampled again afterwards.
 /// Never grants rights or proves remote durability or successful decryption.
 pub fn blackchpok_inspect_drive_replicas()->BlackchpokVaultStatus{

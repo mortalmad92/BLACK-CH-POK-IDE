@@ -158,6 +158,16 @@ pub fn blackchpok_sign_verified_native_publisher_candidate(
         candidate,network,now_ms,consent,blackchpok_publisher_sign,blackchpok_verify_ed25519)
 }
 
+/// Actual fixed-origin GET reconciliation candidate. This does not publish
+/// data or grant consensus authority; only the local pin can advance.
+#[cfg(windows)]
+pub fn blackchpok_reconcile_verified_native_publisher_candidate(
+    network:&str,expected_bundle:&str,consent:bool,
+)->Result<String,blackchpok_point_edit::blackchpok_chain_client::Error>{
+    blackchpok_point_edit::blackchpok_chain_client::blackchpok_reconcile_native_publisher_candidate(
+        network,expected_bundle,consent,blackchpok_verify_ed25519)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

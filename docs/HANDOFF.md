@@ -77,3 +77,10 @@
 - Base: `c75126b5378b5d484967d00040993ed3227672ca`. Share existing root-relative lexical review before unchecked local model repair compilation, including restart; origin is derived from verified generation or machine proof. Retain all exact held output, checked evidence, deterministic proofs and existing round rotation. Rust only.
 - Verification: restart and later-round synthetic regression added, not executed; local Rust compiler unavailable. CI and real Guardian pending. REVIEW head unchanged at inspection. No acceptance credit.
 - Next: verify exact CI and actual repair outcomes; keep owner overnight build unchanged.
+
+## 2026-12-24 — fixed-origin Publisher HTTPS readback candidate
+
+- Base: `79e81a1fc30bd34eed69899b3249ea90acc2b749`. Reuse actual Python bounded TLS/control transport references, current R6 GET contract, shared Rust journal/lease and verifier. Add Windows fixed-origin read-only WinHTTP and durable exact readback reconciliation. Refactor common pin commit path, retain all existing APIs and tests. No Python/dependency/site changes.
+- Verification: one filesystem synthetic regression added, not executed; no Rust compiler locally. Previous 42f6597 agent/source policy checks passed; builds/provider queued, Point Edit cancelled. Official Microsoft API docs reviewed. See [reference evidence](BLACKCHPOK_REFERENCE_EVIDENCE.jsonl). No live request or native writes.
+- Blockers: actual compile/CI, Windows TLS/timeouts (per-operation, not hard deadline), provider lock admission, authorized fixed PUT and separately scoped token, expired-state reconciliation, key lifecycle/partial enrollment, trusted projection and owner-approved deployment. No ordinary owner-PC update before gates.
+- Next: add authorized immutable-packet PUT path with no automatic resubmission of restored pending requests; retain GET exact readback and complete production gates. Website first, then OWNER/MEMBER login.

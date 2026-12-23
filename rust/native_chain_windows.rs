@@ -220,6 +220,117 @@ pub(super) fn blackchpok_enroll_publication_pin(network:&str,pin:&[u8])->Result<
     Ok(())
 }
 
+// Fixed-origin, read-only public cache transport. WinHTTP/Schannel perform
+// TLS and HTTP framing; no curl process, third-party TLS implementation,
+// credentials, redirects, proxy, cookies, user-controlled URL or retry.
+#[link(name="winhttp")]
+extern "system"{
+    fn WinHttpOpen(agent:*const u16,access:u32,proxy:*const u16,bypass:*const u16,flags:u32)->Handle;
+    fn WinHttpConnect(session:Handle,server:*const u16,port:u16,reserved:u32)->Handle;
+    fn WinHttpOpenRequest(connection:Handle,verb:*const u16,path:*const u16,version:*const u16,
+        referer:*const u16,accept:*const *const u16,flags:u32)->Handle;
+    fn WinHttpSetTimeouts(handle:Handle,resolve:i32,connect:i32,send:i32,receive:i32)->i32;
+    fn WinHttpSetOption(handle:Handle,option:u32,value:*mut c_void,length:u32)->i32;
+    fn WinHttpSendRequest(request:Handle,headers:*const u16,headers_len:u32,
+        optional:*mut c_void,optional_len:u32,total_len:u32,context:usize)->i32;
+    fn WinHttpReceiveResponse(request:Handle,reserved:*mut c_void)->i32;
+    fn WinHttpQueryHeaders(request:Handle,level:u32,name:*const u16,buffer:*mut c_void,
+        length:*mut u32,index:*mut u32)->i32;
+    fn WinHttpReadData(request:Handle,buffer:*mut c_void,size:u32,read:*mut u32)->i32;
+    fn WinHttpCloseHandle(handle:Handle)->i32;
+}
+struct BlackchpokHttpHandle(Handle);
+impl BlackchpokHttpHandle{
+    fn blackchpok_owned(handle:Handle)->Result<Self,Error>{
+        if handle.is_null(){Err(Error::Unavailable)}else{Ok(Self(handle))}
+    }
+    fn blackchpok_option(&self,option:u32,mut value:u32)->Result<(),Error>{
+        // SAFETY: live handle, correctly sized writable DWORD.
+        if unsafe{WinHttpSetOption(self.0,option,(&mut value as *mut u32).cast(),4)}==0{
+            return Err(Error::Unavailable);
+        }
+        Ok(())
+    }
+}
+impl Drop for BlackchpokHttpHandle{
+    fn drop(&mut self){unsafe{WinHttpCloseHandle(self.0);}}
+}
+pub(super) fn blackchpok_read_publication_snapshot()->Result<(u16,Vec<u8>),Error>{
+    use std::time::{Duration,Instant};
+    use crate::blackchpok_public_feed::BLACKCHPOK_PUBLIC_WIRE_LIMIT;
+    const ACCESS_NO_PROXY:u32=1;
+    const OPTION_CONNECT_RETRIES:u32=4;
+    const OPTION_RECEIVE_RESPONSE_TIMEOUT:u32=7;
+    const OPTION_DISABLE_FEATURE:u32=63;
+    const OPTION_ENABLE_FEATURE:u32=79;
+    const OPTION_SECURE_PROTOCOLS:u32=84;
+    const OPTION_MAX_RESPONSE_HEADER_SIZE:u32=91;
+    const DISABLE_COOKIES_REDIRECTS_AUTH_KEEPALIVE:u32=0x0f;
+    const ENABLE_SSL_REVOCATION:u32=1;
+    const TLS_1_2_AND_1_3:u32=0x0000_2800;
+    const FLAG_SECURE_REFRESH:u32=0x0080_0100;
+    const QUERY_STATUS_NUMBER:u32=0x2000_0013;
+    let started=Instant::now();
+    let check=||if started.elapsed()>=Duration::from_secs(15){Err(Error::Unavailable)}else{Ok(())};
+    let agent=wide("BLACK CH.POK Publisher");
+    // SAFETY: synchronous WinHTTP handles and owned NUL-terminated strings;
+    // null proxy/bypass is required for the explicit NO_PROXY access mode.
+    let session=BlackchpokHttpHandle::blackchpok_owned(unsafe{
+        WinHttpOpen(agent.as_ptr(),ACCESS_NO_PROXY,ptr::null(),ptr::null(),0)
+    })?;
+    if unsafe{WinHttpSetTimeouts(session.0,3000,3000,3000,3000)}==0{return Err(Error::Unavailable);}
+    session.blackchpok_option(OPTION_CONNECT_RETRIES,1)?;
+    session.blackchpok_option(OPTION_SECURE_PROTOCOLS,TLS_1_2_AND_1_3)?;
+    session.blackchpok_option(OPTION_MAX_RESPONSE_HEADER_SIZE,64*1024)?;
+    let host=wide("blackchpok.pages.dev");
+    let connection=BlackchpokHttpHandle::blackchpok_owned(unsafe{WinHttpConnect(session.0,host.as_ptr(),443,0)})?;
+    let verb=wide("GET");
+    let path=wide("/api/snapshot.json");
+    let json=wide("application/json");
+    let accept=[json.as_ptr(),ptr::null()];
+    let request=BlackchpokHttpHandle::blackchpok_owned(unsafe{
+        WinHttpOpenRequest(connection.0,verb.as_ptr(),path.as_ptr(),ptr::null(),ptr::null(),
+            accept.as_ptr(),FLAG_SECURE_REFRESH)
+    })?;
+    request.blackchpok_option(OPTION_DISABLE_FEATURE,DISABLE_COOKIES_REDIRECTS_AUTH_KEEPALIVE)?;
+    request.blackchpok_option(OPTION_ENABLE_FEATURE,ENABLE_SSL_REVOCATION)?;
+    request.blackchpok_option(OPTION_RECEIVE_RESPONSE_TIMEOUT,5000)?;
+    check()?;
+    // No authentication header and no optional body. Never disable any
+    // certificate/hostname verification flags or follow Location.
+    if unsafe{WinHttpSendRequest(request.0,ptr::null(),0,ptr::null_mut(),0,0,0)}==0{
+        return Err(Error::Unavailable);
+    }
+    check()?;
+    if unsafe{WinHttpReceiveResponse(request.0,ptr::null_mut())}==0{return Err(Error::Unavailable);}
+    check()?;
+    let mut status=0u32;
+    let mut size=4u32;
+    if unsafe{WinHttpQueryHeaders(request.0,QUERY_STATUS_NUMBER,ptr::null(),
+        (&mut status as *mut u32).cast(),&mut size,ptr::null_mut())}==0||
+        size!=4||!(100..=599).contains(&status){return Err(Error::InvalidResponse);}
+    if status!=200{return Ok((status as u16,Vec::new()));}
+    let mut body=Vec::new();
+    let mut buffer=[0u8;8192];
+    loop{
+        check()?;
+        // Read at most one byte beyond the budget to distinguish an exact
+        // maximum-sized response from truncation. Never parse partial data.
+        let wanted=(BLACKCHPOK_PUBLIC_WIRE_LIMIT+1-body.len()).min(buffer.len());
+        let mut received=0u32;
+        if unsafe{WinHttpReadData(request.0,buffer.as_mut_ptr().cast(),wanted as u32,&mut received)}==0{
+            return Err(Error::Unavailable);
+        }
+        check()?;
+        if received as usize>wanted{return Err(Error::InvalidResponse);}
+        if received==0{break;}
+        body.extend_from_slice(&buffer[..received as usize]);
+        if body.len()>BLACKCHPOK_PUBLIC_WIRE_LIMIT{return Err(Error::InvalidResponse);}
+    }
+    if body.is_empty(){return Err(Error::InvalidResponse);}
+    Ok((200,body))
+}
+
 pub(super) fn blackchpok_normcase(path:&str)->Option<String>{
     #[link(name="kernel32")]
     extern "system"{
