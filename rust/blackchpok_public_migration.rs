@@ -408,6 +408,9 @@ impl Work{
             if read(&intent,8192)?!=identity.as_bytes()
                 ||bytes!=format!("{identity}{}\t{}\n",raw.len(),sha256(&raw)).as_bytes(){return Err(invalid());}
             let source=String::from_utf8(raw).map_err(|_|invalid())?;
+            // Apply the same admission constraints as the original writer.
+            // A digest is integrity evidence, not content authorization.
+            if source.trim().is_empty()||source.contains('\0')||deny(&source)||source==f.text{return Err(invalid());}
             Ok(Some((f,source)))
     }
     /// Restore only exact saved evidence for this pinned source inventory.
@@ -697,14 +700,28 @@ impl Work{
             if stop(){out.stopped=true;break;}
             let name=entry.file_name();
             let Some(base)=name.to_str().and_then(|s|s.strip_suffix(".receipt")).filter(|s|hex(s,64))else{continue;};
-            let Some((f,source))=self.verified_whole(base,&entry.path())?else{
-                out.other_revision+=1;continue;
+            // Match the read-only replay and point-alternative isolation:
+            // a damaged individual receipt must not starve healthy peers.
+            // Keep physical I/O, permission and lease errors fatal.
+            let (f,source)=match self.verified_whole(base,&entry.path()){
+                Ok(Some(candidate))=>candidate,
+                Ok(None)=>{out.other_revision+=1;continue;},
+                Err(e) if matches!(e.kind(),io::ErrorKind::InvalidData|io::ErrorKind::NotFound)=>{
+                    out.held+=1;continue;
+                },
+                Err(e)=>return Err(e),
             };
             if focus.is_some_and(|path|path!=f.path.as_str()){continue;}
             let source=source.as_str();
             let path=self.root.join(format!("{base}.compile-{image_id}.receipt"));
             let r=if plain_file(&path)?{
-                Receipt::decode(&read(&path,65536)?,source,&image).map_err(|_|invalid())?
+                match read(&path,65536).and_then(|raw|Receipt::decode(&raw,source,&image).map_err(|_|invalid())){
+                    Ok(r)=>r,
+                    Err(e) if matches!(e.kind(),io::ErrorKind::InvalidData|io::ErrorKind::NotFound)=>{
+                        out.held+=1;emit(&f.path,State::Blocked);continue;
+                    },
+                    Err(e)=>return Err(e),
+                }
             }else{
                 if round.is_some()&&!compiled_this_round.insert(f.path.clone()){continue;}
                 crate::native_migration_contract::emit_static_review(&f.text,source);
@@ -1029,6 +1046,57 @@ mod tests{
         let w=Work::open(&root,vec![other]).unwrap();
         assert_eq!(w.replay_saved(&||false,|_,_,_,_|panic!("wrong source")).unwrap(),(0,0,0));
         assert!(pending.is_file());
+    }
+    #[test]
+    fn blackchpok_cloud_compile_isolates_bad_evidence_and_preserves_healthy_alternatives(){
+        use crate::native_migration_compiler::{Receipt,State,Error};
+        let (m,s,raw)=fixture();let f=m.admit(&s,&raw).unwrap();
+        let root=std::env::temp_dir().join(format!("bc-public-isolation-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&root).unwrap();
+        struct Clean(PathBuf);impl Drop for Clean{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+        let _clean=Clean(root.clone());
+        let w=Work::open(&root,vec![f.clone()]).unwrap();
+        let e=Endpoint::parse("https://example.org/v1").unwrap();
+        let image=format!("sha256:{}","a".repeat(64));
+        let mut preserved=Vec::new();
+        for (model,code,mode) in [
+            ("healthy","fn f()->i32 { 1 }",0),
+            ("damaged","fn f()->i32 { 2 }",1),
+            ("denied","// credential\nfn f()->i32 { 3 }",0),
+            ("cached","fn f()->i32 { 4 }",2),
+            ("missing","fn f()->i32 { 5 }",3),
+            ("unchanged",f.text.as_str(),0),
+        ]{
+            let identity=Work::identity(&f,&e,model);
+            let (intent,path,evidence)=w.paths(&identity);
+            write_new(&intent,identity.as_bytes()).unwrap();
+            if mode!=3{write_new(&path,code.as_bytes()).unwrap();}
+            let record=if mode==1{"broken".to_owned()}else{format!("{identity}{}\t{}\n",code.len(),sha256(code.as_bytes()))};
+            write_new(&evidence,record.as_bytes()).unwrap();
+            preserved.push((evidence,record.into_bytes()));
+            if mode==2{
+                let checked=w.root.join(format!("{}.compile-{}.receipt",sha256(identity.as_bytes()),"a".repeat(64)));
+                write_new(&checked,b"invalid cached receipt").unwrap();
+                preserved.push((checked,b"invalid cached receipt".to_vec()));
+            }
+        }
+        struct Checker{image:String,calls:usize}
+        impl crate::native_migration_pipeline::Compiler for Checker{
+            fn image(&self)->&str{&self.image}
+            fn check(&mut self,code:&str)->Result<Receipt,Error>{
+                self.calls+=1;assert_eq!(code,"fn f()->i32 { 1 }");
+                Ok(Receipt{sha256:sha256(code.as_bytes()),image:self.image.clone(),state:State::Compiled,codes:vec![],locations:vec![],suggestions:vec![]})
+            }
+        }
+        let mut checker=Checker{image,calls:0};
+        assert_eq!(w.replay_saved(&||false,|_,_,_,_|{}).unwrap(),(2,0,4));
+        for _ in 0..2{
+            let r=w.compile_saved(&mut checker,||false,|_,_|{}).unwrap();
+            assert_eq!((r.compiled,r.held,r.failed,checker.calls),(1,5,0,1));
+            for (path,raw) in &preserved{assert_eq!(&fs::read(path).unwrap(),raw);}
+        }
+        let r=w.compile_saved(&mut checker,||true,|_,_|panic!("stopped")).unwrap();
+        assert!(r.stopped);assert_eq!(checker.calls,1);
     }
     #[test]
     fn local_repair_of_cloud_candidate_is_resumable_and_never_resubmitted(){
