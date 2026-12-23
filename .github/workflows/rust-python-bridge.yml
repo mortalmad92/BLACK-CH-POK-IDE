@@ -65,8 +65,29 @@ jobs:
       - name: Prepare isolated CI build tooling
         run: |
           python -m pip install --only-binary=:all: --no-deps maturin==1.16.0
+      # Cache only public compressed crate archives and public sparse-index data.
+      # Never cache extracted source, target artifacts, toolchains or credentials.
+      - name: Restore locked public Cargo downloads
+        id: public-crates-cache
+        if: hashFiles('rust/python_bridge/Cargo.lock') != ''
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry/cache/index.crates.io-*
+            ~/.cargo/registry/index/index.crates.io-*
+          key: blackchpok-public-crates-v1-bridge-${{ runner.os }}-${{ runner.arch }}-rust-1.85.1-${{ hashFiles('rust/python_bridge/Cargo.lock', 'Cargo.lock') }}
       - name: Fetch exact locked candidate dependencies
         run: cargo +1.85.1 fetch --locked --manifest-path rust/python_bridge/Cargo.toml
+      - name: Save locked public Cargo downloads
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/STABLE' || github.ref == 'refs/heads/main') && steps.public-crates-cache.outcome == 'success' && steps.public-crates-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry/cache/index.crates.io-*
+            ~/.cargo/registry/index/index.crates.io-*
+          key: ${{ steps.public-crates-cache.outputs.cache-primary-key }}
       - name: Record locked dependency metadata for review
         shell: bash
         env:

@@ -64,6 +64,18 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libgl1-mesa-dev libegl1-mesa-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev xvfb xauth
       - name: Pinned Rust toolchain
         run: rustup toolchain install 1.95.0 --profile minimal
+      # Cache only public compressed crate archives and public sparse-index data.
+      # Never cache extracted source, target artifacts, toolchains or credentials.
+      - name: Restore locked public Cargo downloads
+        id: public-crates-cache
+        if: hashFiles('rust/native_menu/Cargo.lock') != ''
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry/cache/index.crates.io-*
+            ~/.cargo/registry/index/index.crates.io-*
+          key: blackchpok-public-crates-v1-native-menu-${{ runner.os }}-${{ runner.arch }}-rust-1.95.0-${{ hashFiles('rust/native_menu/Cargo.lock', 'Cargo.lock') }}
       - name: Resolve isolated candidate lock (review artifact, not release)
         shell: bash
         run: |
@@ -71,6 +83,15 @@ jobs:
             cargo +1.95.0 generate-lockfile --manifest-path rust/native_menu/Cargo.toml
           fi
           cargo +1.95.0 fetch --locked --manifest-path rust/native_menu/Cargo.toml
+      - name: Save locked public Cargo downloads
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/STABLE' || github.ref == 'refs/heads/main') && steps.public-crates-cache.outcome == 'success' && steps.public-crates-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry/cache/index.crates.io-*
+            ~/.cargo/registry/index/index.crates.io-*
+          key: ${{ steps.public-crates-cache.outputs.cache-primary-key }}
       - name: Record dependency metadata
         shell: bash
         run: cargo +1.95.0 metadata --locked --offline --format-version 1 --manifest-path rust/native_menu/Cargo.toml > menu-dependencies.json
