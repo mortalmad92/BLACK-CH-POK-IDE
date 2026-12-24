@@ -138,3 +138,9 @@
 - Base: `a821453c81bd8fd440c408237ac6b520d4173df1`. Actual owner telemetry: repeated timed quota errors on one model with no saved proposals. Reuse native endpoint History delay for bounded adaptive no-progress quota backoff (2/4/8/16/30 minutes from a 2-minute floor); larger provider Retry-After and configured intervals win. Existing explicit quota/authorization/interruption holds and other endpoint lanes unchanged. No Python changes.
 - Verification: durable reopen/backoff/floor/healthy reset/independent peer fixture authored, not executed; actual CI and physical verification pending. REVIEW 216 originals, 66 failed/150 unchecked, zero new unique drafts or receipts. No acceptance credit.
 - Next: validate exact CI, then compare actual quota retries and useful drafts on same model/source cohort; local owner build unchanged.
+
+## 2026-12-24 — issue-free member V2 historical receipt parity
+
+- Base: `076c9a44ab0627f0245457364b63f155967e20a5`. Reuse actual Python reconstruction and existing Rust signature/accounting/receipt/public projection to admit only issue-free member V2 control bindings. No public binding data or money leg. Other receipt control types, V1, owner-scheme bindings and historical issues remain blocked. Python unchanged, no dependencies or site changes.
+- Verification: synthetic member signature independently generated and verified with Python cryptography, archive/proposal/receipt digests independently computed; one new Rust regression with placeholder OWNER receipt callback, not executed (no local compiler). Exact base agent/source policy passed, Ed25519 pending. See [reference evidence](BLACKCHPOK_REFERENCE_EVIDENCE.jsonl).
+- Blockers: exact CI/provider admission, remaining receipt parity and real original-history scope, expired-state recovery, host integration, physical Windows and authorized site deployment. No real key/ledger access, acceptance credit or PC update. Website first then cabinet login.

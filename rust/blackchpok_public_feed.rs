@@ -1129,8 +1129,9 @@ pub fn blackchpok_prepare_historical_signature_candidate(
 
 /// Offline receipt-bound candidate for clean, ordinary monetary archives.
 /// Requires a separately retained canonical receipt digest, exact archive
-/// and genesis pins, and a trusted local signature provider. Histories with
-/// control events or historical review issues remain unsupported here.
+/// and genesis pins, and a trusted local signature provider. Issue-free
+/// member V2 bindings are supported; other control events and historical
+/// review issues remain unsupported here.
 /// Never grants publication, wallet access, recovery or activation.
 pub fn blackchpok_prepare_historical_review_candidate(
     raw:&[u8],expected_archive:&str,expected_genesis:&str,network:&str,
@@ -1245,7 +1246,16 @@ fn blackchpok_prepare_historical_with_prefix(
             timestamp_ms:ms.floor() as u64,transactions:Vec::new(),
         };
         if matches!(recipient,"CHPOK_GOVERNANCE"|"CHPOK_2FA_BIND"|"CHPOK_GLOBAL_CHAT"){
-            if receipt.is_some(){return Err(E::UnsupportedReviewHistory);}
+            // Python reconstruction accepts issue-free member V2 bindings:
+            // the commitment is signed, the embedded key derives the sender,
+            // and no value enters the control pseudo-address. Owner-scheme
+            // bindings fail Python's member_address MATCH requirement.
+            // Keep other control receipt classes blocked until their exact
+            // review parity is established. The shared signature audit below
+            // still rejects V1, malformed payloads and commitment conflicts.
+            if receipt.is_some()&&(recipient!="CHPOK_2FA_BIND"||!sig.starts_with("ed25519:")){
+                return Err(E::UnsupportedReviewHistory);
+            }
 
             // Never identify a chat author or publish its fee as a linked
             // transaction. Control blocks retain only public block metadata.
@@ -1565,6 +1575,58 @@ mod tests{
             &"b".repeat(64),1,1_700_000_010_000,1_700_000_070_000,receipt.as_bytes(),CLEAN_RECEIPT_DIGEST,|_,_,_|false);
         assert!(matches!(reject,Err(BlackchpokPublicFeedError::InvalidReviewReceipt)));
     }
+    #[test]
+    fn blackchpok_review_receipt_accepts_clean_member_v2_without_public_binding_data(){
+        use BlackchpokPublicFeedError as E;
+        // Independently generated Python Ed25519 member signature and
+        // canonical proposal hashes. The OWNER receipt is a synthetic
+        // placeholder verified only by the exact-message test callback.
+        const RAW:&[u8]=br#"[{"index":0,"timestamp":1700000000.125,"prev_hash":"0000000000000000000000000000000000000000000000000000000000000000","sender":"GENESIS","recipient":"chpok1owner044705e7ad01b86cbf6bd656e0e2379f","amount_chpok":1000000.0,"fee_treasury":0.0,"burned_chpok":0.0,"gpu_fingerprint":"GENESIS","tokens_computed":0,"signature":"synthetic-genesis","block_hash":"4683d02a7f44e0ab104d2c02fe9a68e9cf690a9c25f438f5631a4aa3a7a635c3"},{"index":1,"timestamp":1700000001.125,"prev_hash":"4683d02a7f44e0ab104d2c02fe9a68e9cf690a9c25f438f5631a4aa3a7a635c3","sender":"chpok1f185325ffbff8d4f3b245d8e9556a949212d61","recipient":"CHPOK_2FA_BIND","amount_chpok":0.0,"fee_treasury":0.0,"burned_chpok":0.0,"gpu_fingerprint":"2FA_COMMIT_V2:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd","tokens_computed":0,"signature":"ed25519:962436d278d71d44391bd6c8cc1d48d88237cd825b7f6ecb612bd540912c9213:8d4cbefa4d92a5a721c27850411fe2c042ccf18228be211d6cf25344a9032282799602745431fe130e5fd013a7789608e5a816df91b464d47c93e8443e849209","block_hash":"7762b9e6ddf8db296bbb7a0e17a9aa8c6d7158192ccbda85f5cb3aad47c6cbc9"}]"#;
+        const ARCHIVE_PIN:&str="159003d00adfc05902b4c4f6c80aecc0f34be07acc309d8719e47a9bed2b5705";
+        const PROPOSAL_PIN:&str="dd8033abab496daa5836658a9a84eb1ffce0718c71b4b095cc0bda9fb1c4dd33";
+        const RECEIPT_PIN:&str="2ea15334651b5f770c523f8a9c3e1b7fcd213fe9c6d16140bdc64c8bee859d77";
+        const PUBLIC:&str="962436d278d71d44391bd6c8cc1d48d88237cd825b7f6ecb612bd540912c9213";
+        const MEMBER:&str="chpok1f185325ffbff8d4f3b245d8e9556a949212d61";
+        const SIGNATURE:&str="8d4cbefa4d92a5a721c27850411fe2c042ccf18228be211d6cf25344a9032282799602745431fe130e5fd013a7789608e5a816df91b464d47c93e8443e849209";
+        let receipt=format!(r#"{{"activation_authorized":false,"format":"blackchpok-signed-state-review-v1","proposal_sha256":"{PROPOSAL_PIN}","signature":"{}"}}"#,"aa".repeat(64));
+        assert_eq!(blackchpok_sha256(RAW),ARCHIVE_PIN);
+        assert_eq!(blackchpok_sha256(receipt.as_bytes()),RECEIPT_PIN);
+        let commitment="d".repeat(64);
+        let message=format!("TX:1:{GENESIS}:{MEMBER}:CHPOK_2FA_BIND:0.0:0.0:0.0:2FA_COMMIT_V2:{commitment}");
+        let network="b".repeat(64);
+        let mut calls=0;
+        let out=blackchpok_prepare_historical_review_candidate(RAW,ARCHIVE_PIN,GENESIS,&network,
+            1,1_700_000_010_000,1_700_000_070_000,receipt.as_bytes(),RECEIPT_PIN,
+            |pk,bytes,sig|{
+                calls+=1;
+                match calls{
+                    1=>pk==&blackchpok_signature_hex::<32>(PUBLIC).unwrap()&&
+                        bytes==message.as_bytes()&&sig==&blackchpok_signature_hex::<64>(SIGNATURE).unwrap(),
+                    2=>pk==&blackchpok_signature_hex::<32>(crate::blackchpok_chain_client::BLACKCHPOK_OWNER_SIGNING_PUBLIC).unwrap()
+                        &&blackchpok_sha256(bytes)==PROPOSAL_PIN&&sig==&[0xaa;64],
+                    _=>false,
+                }
+            }).unwrap();
+        assert_eq!(calls,2);
+        let data=decode_json(out.blackchpok_bytes_for_review()).unwrap();
+        let blocks=data.field("blocks").unwrap().rows().unwrap();
+        assert_eq!(blocks.len(),2);
+        assert_eq!(blackchpok_uint(&blocks[1],"money_count").unwrap(),0);
+        assert_eq!(data.field("transactions").unwrap().rows().unwrap().len(),1);
+        let public=std::str::from_utf8(out.blackchpok_bytes_for_review()).unwrap();
+        for forbidden in [MEMBER,PUBLIC,SIGNATURE,commitment.as_str(),"CHPOK_2FA_BIND","2FA_COMMIT","proposal_sha256"]{
+            assert!(!public.contains(forbidden));
+        }
+        let rejected=blackchpok_prepare_historical_review_candidate(RAW,ARCHIVE_PIN,GENESIS,&network,
+            1,1_700_000_010_000,1_700_000_070_000,receipt.as_bytes(),RECEIPT_PIN,|_,_,_|false);
+        assert!(matches!(rejected,Err(E::InvalidSignature)));
+        let mut calls=0;
+        let rejected=blackchpok_prepare_historical_review_candidate(RAW,ARCHIVE_PIN,GENESIS,&network,
+            1,1_700_000_010_000,1_700_000_070_000,receipt.as_bytes(),RECEIPT_PIN,|_,_,_|{calls+=1;calls==1});
+        assert!(matches!(rejected,Err(E::InvalidReviewReceipt)));
+        assert_eq!(calls,2);
+    }
+
     #[test]
     fn blackchpok_review_receipt_refuses_changed_pin_archive_and_authorization(){
         let (raw,receipt)=blackchpok_clean_review_fixture();
