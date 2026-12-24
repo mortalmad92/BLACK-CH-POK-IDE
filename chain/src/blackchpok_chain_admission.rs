@@ -156,6 +156,69 @@ impl<V: BlackChpokReviewVerifier> BlackChpokReviewAdmission<V> {
         &self.ledger
     }
 
+
+    /// Isolated review fork; no storage, signing, live ledger or authority
+    /// is copied. A bounded block evaluator may stage a whole block once.
+    pub fn blackchpok_fork_review(&self) -> Self where V: Clone {
+        Self {
+            ledger: BlackChpokLedger {
+                network: self.ledger.network, limits: self.ledger.limits,
+                assets: self.ledger.assets.clone(), balances: self.ledger.balances.clone(),
+                nonces: self.ledger.nonces.clone(),
+            },
+            network: self.network, pins: self.pins.clone(), verifier: self.verifier.clone(),
+        }
+    }
+
+    /// Canonical, domain-separated review state stream, not a snapshot
+    /// decoder or proof tree. Includes all accounting and pinned authority
+    /// configuration. Fixed-width big-endian scalars and sorted maps;
+    /// no usize, Debug, platform layout or locale in the byte contract.
+    /// The trusted sink receives fragments in order and must concatenate
+    /// them (e.g. feed an approved incremental digest). No mutation.
+    pub fn blackchpok_visit_review_state(&self, mut visit: impl FnMut(&[u8]))
+        -> Result<(), BlackChpokLedgerError> {
+        self.ledger.blackchpok_audit()?;
+        let ledger = &self.ledger;
+        visit(b"BLACKCHPOK:CHAIN:REVIEW-STATE:v1\0");
+        visit(&self.network);
+        visit(&ledger.limits.assets.to_be_bytes());
+        visit(&ledger.limits.balances.to_be_bytes());
+        visit(&ledger.limits.actors.to_be_bytes());
+        visit(&(self.pins.len() as u32).to_be_bytes());
+        for (actor, key) in &self.pins {
+            visit(actor);
+            visit(key);
+        }
+        visit(&(ledger.assets.len() as u32).to_be_bytes());
+        for (asset, record) in &ledger.assets {
+            blackchpok_visit_asset(*asset, &mut visit);
+            visit(&[record.symbol.len() as u8]);
+            visit(record.symbol.as_bytes());
+            visit(&[record.decimals]);
+            match record.issuer {
+                None => visit(&[0]),
+                Some(actor) => { visit(&[1]); visit(&actor); }
+            }
+            visit(&record.maximum_issuance.to_be_bytes());
+            visit(&record.lifetime_issued.to_be_bytes());
+            visit(&record.burned.to_be_bytes());
+            visit(&[u8::from(record.mintable)]);
+        }
+        visit(&(ledger.balances.len() as u32).to_be_bytes());
+        for ((asset, actor), balance) in &ledger.balances {
+            blackchpok_visit_asset(*asset, &mut visit);
+            visit(actor);
+            visit(&balance.to_be_bytes());
+        }
+        visit(&(ledger.nonces.len() as u32).to_be_bytes());
+        for (actor, nonce) in &ledger.nonces {
+            visit(actor);
+            visit(&nonce.to_be_bytes());
+        }
+        Ok(())
+    }
+
     /// Explicit ingress adapter for the isolated review path. The caller
     /// owns one shared shield and obtains session/time from trusted transport.
     /// No network listener exists yet. Consensus validation must never
@@ -211,6 +274,18 @@ impl<V: BlackChpokReviewVerifier> BlackChpokReviewAdmission<V> {
         let request = self.blackchpok_verified_request(bytes)?;
         self.ledger.blackchpok_apply_after(&request, before_commit)
             .map_err(BlackChpokAdmissionError::Ledger)
+    }
+}
+
+
+fn blackchpok_visit_asset(asset: super::BlackChpokAssetId, visit: &mut impl FnMut(&[u8])) {
+    match asset {
+        super::BlackChpokAssetId::Native => visit(&[0]),
+        super::BlackChpokAssetId::Issued { creator, nonce } => {
+            visit(&[1]);
+            visit(&creator);
+            visit(&nonce.to_be_bytes());
+        }
     }
 }
 

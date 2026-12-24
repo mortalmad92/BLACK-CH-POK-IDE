@@ -59,3 +59,5 @@ Discovery is an off-chain networking function of every product role, never an im
 [Wallet protection](blackchpok_wallet_protection.md): owner-required encrypted remote backup and independent transaction approval for protected spend-capable wallet accounts. Public versioned authorization policy and transaction-bound signatures target Chain admission; TOTP/Google login alone never consensus authority. No live protocol change.
 
 [Review quorum certificate foundation](blackchpok_consensus_quorum.md) implements bounded equal-vote ML-DSA-65 verification with independently pinned membership. Verification-only, not finality or approved production validator configuration.
+
+[Review blocks](blackchpok_review_block.md) bind canonical ordered signed operations, prior/resulting state and pinned validator set to exact quorum statement. Volatile isolated evaluation only, not production finality.

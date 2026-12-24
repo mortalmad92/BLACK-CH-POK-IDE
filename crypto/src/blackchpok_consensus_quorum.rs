@@ -101,6 +101,8 @@ impl BlackChpokValidatorSet {
         Ok(Self { network, epoch, validators, commitment })
     }
 
+    pub fn blackchpok_network(&self) -> [u8;32] { self.network }
+
     pub fn blackchpok_commitment(&self) -> [u8;48] { self.commitment }
 
     pub fn blackchpok_required_votes(&self) -> usize {

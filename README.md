@@ -75,3 +75,5 @@ Revision Store supports explicit recovery of a complete interrupted inventory ca
 Revision publication has four private deterministic failure-test boundaries and two new tests for restart/reconciliation and torn authority records. Previous recovery CI passed all six native targets; new tests pending. See docs/blackchpok_revision_store.md.
 
 [Review consensus quorum](docs/blackchpok_consensus_quorum.md): canonical pinned membership and bounded exact ML-DSA-65 certificate verification, six tests authored; no production BFT/finality yet.
+
+[Review block execution](docs/blackchpok_review_block.md) adds canonical state commitments, bounded signed block evaluation and exact quorum-bound volatile acceptance. Five new tests authored, CI pending; no production finality.

@@ -243,3 +243,8 @@ Added four private observation points to the actual publication path, with no-op
 
 Exact base 2ec3c64d24d3226a639590ec7425139288e6d745: platform CI 51669282781 actual Crypto logs Windows x64 159717331145 and ARM64 159717331288 43/43 Debug/Release each; Linux x64 159717331242, ARM64 159717331215 and Apple Silicon 159717331351 44/44 each; 436 executions, zero failed/ignored. macOS Intel Crypto/IDE still running at inspection.
 Added bounded canonical trusted validator-set commitment and exact scoped ML-DSA-65 review quorum certificate verification. Six tests authored (49 Windows/50 Unix Crypto); pending CI. No new dependencies, unsafe, ledger changes or production consensus. Block execution, durable signer locks, round protocol and membership transitions remain open. See docs/blackchpok_consensus_quorum.md.
+
+## 2026-12-24 — canonical review blocks
+
+Exact base 3a21f39f8aa4abeec2791e5680e04b04bb22ef43: CI 51669952175 actual Crypto logs Windows ARM64 159719633663 and x64 159719634129 49/49 each Debug/Release; Linux x64 159719634054, ARM64 159719634106 and macOS Intel 159719634163 50/50 each, 496 executions, zero failures/ignored. Apple Silicon queued at inspection.
+Added canonical streaming state commitment and bounded isolated block fork/evaluation, exact quorum-bound block acceptance with full signed replay and state check before volatile swap. Five new Crypto tests authored (54 Windows/55 Unix); CI pending. No new dependencies, unsafe, live ledger, deployment or finality. Whole-state review copy per block, durable block integration and signer lock remain pending. See docs/blackchpok_review_block.md.

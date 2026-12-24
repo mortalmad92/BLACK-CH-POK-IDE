@@ -92,3 +92,5 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 - BlackChpok hardware recovery (`blackchpok_hardware_recovery` documentation): capability-based hardware signer/factor and offline archive integration requirements under existing Wallet Protection and Resilience; proposed, not a new cryptographic primitive or branded physical product.
 
 - BlackChpok Consensus Quorum (`blackchpok_consensus_quorum`, `BLACKCHPOK-CONSENSUS-QUORUM`): standard equal-vote threshold and scoped signed review certificates; implemented-unverified, no novel crypto or finality claim.
+
+- BlackChpok Review Block (`blackchpok_review_block`, `BLACKCHPOK-REVIEW-BLOCK`): bounded canonical block and deterministic isolated state evaluation through existing admission/quorum, implemented-unverified. No novel crypto or finality claim.

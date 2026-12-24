@@ -1,0 +1,348 @@
+//! First-party material under BCCL-1.0; see LICENSE. Third-party rights are preserved.
+//! BLACKCHPOK_AI: MODULE=BLACKCHPOK-REVIEW-BLOCK; STATE=IMPLEMENTED_UNVERIFIED
+//! PURPOSE: bounded canonical block evaluation and quorum-bound isolated accounting.
+//! INVARIANT: rejected block cannot change the current candidate ledger or head.
+//! BOUNDARY: review-only, volatile, fixed trusted membership and explicit genesis;
+//! no signing, finality, network, durable publication or native issuance authority.
+//! HANDOFF: docs/blackchpok_handoff.md
+
+use aws_lc_rs::digest::{Context, digest, SHA384};
+use blackchpok_chain_core::{
+    BlackChpokLedger, BlackChpokLedgerError, BlackChpokLedgerLimits, BlackChpokNetworkId,
+    blackchpok_chain_admission::{BlackChpokReviewAdmission, BlackChpokAdmissionError,
+        BLACKCHPOK_SIGNED_REVIEW_MAX_BYTES},
+};
+use crate::{
+    blackchpok_chain_crypto::BlackChpokMldsa65Verifier,
+    blackchpok_consensus_quorum::{BlackChpokValidatorSet, BlackChpokCommitStatement,
+        BlackChpokQuorumError},
+    blackchpok_wal_anchor::BlackChpokAnchorPin,
+};
+
+pub const BLACKCHPOK_BLOCK_DOMAIN: &[u8] = b"BLACKCHPOK:CHAIN:REVIEW-BLOCK:v1\0";
+pub const BLACKCHPOK_BLOCK_MAX_RECORDS: usize = 128;
+const BLACKCHPOK_BLOCK_HEADER_BYTES: usize = BLACKCHPOK_BLOCK_DOMAIN.len() + 32 + 48 + 8 + 48 + 48 + 48 + 2;
+pub const BLACKCHPOK_BLOCK_MAX_BYTES: usize = BLACKCHPOK_BLOCK_HEADER_BYTES
+    + BLACKCHPOK_BLOCK_MAX_RECORDS * (2 + BLACKCHPOK_SIGNED_REVIEW_MAX_BYTES);
+const BLACKCHPOK_BLOCK_MAX_ASSETS: u32 = 4096;
+const BLACKCHPOK_BLOCK_MAX_BALANCES: u32 = 16384;
+const BLACKCHPOK_BLOCK_MAX_ACTORS: u32 = 4096;
+
+type BlackChpokAdmission = BlackChpokReviewAdmission<BlackChpokMldsa65Verifier>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlackChpokBlockHead {
+    pub height: u64,
+    pub block: [u8;48],
+    pub state: [u8;48],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlackChpokBlockError {
+    Scope,
+    Capacity,
+    Framing,
+    StateMismatch,
+    Admission(BlackChpokAdmissionError),
+    Record { index: u16, error: BlackChpokAdmissionError },
+    Audit(BlackChpokLedgerError),
+    Quorum(BlackChpokQuorumError),
+}
+
+/// Owns a volatile isolated review ledger, not the durable/live chain.
+/// Fixed membership and account pins for the entire evaluation. No raw
+/// mutable ledger accessor or installation of external candidate state.
+pub struct BlackChpokReviewBlocks {
+    network: BlackChpokNetworkId,
+    set: BlackChpokValidatorSet,
+    admission: BlackChpokAdmission,
+    head: BlackChpokBlockHead,
+}
+
+fn blackchpok_state(admission: &BlackChpokAdmission) -> Result<[u8;48], BlackChpokBlockError> {
+    let mut context = Context::new(&SHA384);
+    admission.blackchpok_visit_review_state(|bytes| context.update(bytes))
+        .map_err(BlackChpokBlockError::Audit)?;
+    let mut result = [0;48];
+    result.copy_from_slice(context.finish().as_ref());
+    Ok(result)
+}
+
+fn blackchpok_block_digest(bytes: &[u8]) -> [u8;48] {
+    let mut result = [0;48];
+    result.copy_from_slice(digest(&SHA384, bytes).as_ref());
+    result
+}
+
+fn blackchpok_take<'a>(rest: &mut &'a [u8], count: usize) -> Result<&'a [u8], BlackChpokBlockError> {
+    if count > rest.len() { return Err(BlackChpokBlockError::Framing); }
+    let (part, tail) = rest.split_at(count);
+    *rest = tail;
+    Ok(part)
+}
+
+impl BlackChpokReviewBlocks {
+    pub fn blackchpok_new(network: BlackChpokNetworkId, decimals: u8,
+        limits: BlackChpokLedgerLimits, pins: &[BlackChpokAnchorPin],
+        set: BlackChpokValidatorSet, genesis_parent: [u8;48])
+        -> Result<Self, BlackChpokBlockError> {
+        use BlackChpokBlockError as E;
+        if set.blackchpok_network() != network || genesis_parent == [0;48] { return Err(E::Scope); }
+        if limits.assets > BLACKCHPOK_BLOCK_MAX_ASSETS || limits.balances > BLACKCHPOK_BLOCK_MAX_BALANCES
+            || limits.actors > BLACKCHPOK_BLOCK_MAX_ACTORS || pins.len() > BLACKCHPOK_BLOCK_MAX_ACTORS as usize {
+            return Err(E::Capacity);
+        }
+        let admission = BlackChpokReviewAdmission::blackchpok_new(network, decimals, limits,
+            pins, BlackChpokMldsa65Verifier).map_err(E::Admission)?;
+        let state = blackchpok_state(&admission)?;
+        Ok(Self { network, set, admission, head: BlackChpokBlockHead { height: 0,
+            block: genesis_parent, state } })
+    }
+
+    pub fn blackchpok_head(&self) -> BlackChpokBlockHead { self.head }
+
+    pub fn blackchpok_ledger(&self) -> &BlackChpokLedger { self.admission.blackchpok_ledger() }
+
+    fn blackchpok_prefix(&self) -> Result<Vec<u8>, BlackChpokBlockError> {
+        let height = self.head.height.checked_add(1).ok_or(BlackChpokBlockError::Capacity)?;
+        let mut bytes = BLACKCHPOK_BLOCK_DOMAIN.to_vec();
+        bytes.extend_from_slice(&self.network);
+        bytes.extend_from_slice(&self.set.blackchpok_commitment());
+        bytes.extend_from_slice(&height.to_be_bytes());
+        bytes.extend_from_slice(&self.head.block);
+        bytes.extend_from_slice(&self.head.state);
+        Ok(bytes)
+    }
+
+    fn blackchpok_stage(&self, frames: &[&[u8]]) -> Result<(BlackChpokAdmission,[u8;48]), BlackChpokBlockError> {
+        use BlackChpokBlockError as E;
+        if frames.len() > BLACKCHPOK_BLOCK_MAX_RECORDS { return Err(E::Capacity); }
+        for frame in frames {
+            if frame.is_empty() || frame.len() > BLACKCHPOK_SIGNED_REVIEW_MAX_BYTES { return Err(E::Framing); }
+        }
+        // One bounded isolated state copy per block, never per transaction.
+        let mut candidate = self.admission.blackchpok_fork_review();
+        for (index, frame) in frames.iter().enumerate() {
+            candidate.blackchpok_submit(frame).map_err(|error| E::Record { index: index as u16, error })?;
+        }
+        let state = blackchpok_state(&candidate)?;
+        Ok((candidate, state))
+    }
+
+    /// Build canonical review proposal bytes after checking every operation.
+    /// No signatures from validators, no mutation or automatic signing.
+    pub fn blackchpok_propose(&self, frames: &[&[u8]]) -> Result<Vec<u8>, BlackChpokBlockError> {
+        let mut bytes = self.blackchpok_prefix()?;
+        let (_, state) = self.blackchpok_stage(frames)?;
+        bytes.extend_from_slice(&state);
+        bytes.extend_from_slice(&(frames.len() as u16).to_be_bytes());
+        for frame in frames {
+            bytes.extend_from_slice(&(frame.len() as u16).to_be_bytes());
+            bytes.extend_from_slice(frame);
+        }
+        Ok(bytes)
+    }
+
+    fn blackchpok_parse<'a>(&self, bytes: &'a [u8])
+        -> Result<([u8;48], Vec<&'a [u8]>), BlackChpokBlockError> {
+        use BlackChpokBlockError as E;
+        if bytes.len() > BLACKCHPOK_BLOCK_MAX_BYTES { return Err(E::Capacity); }
+        let prefix = self.blackchpok_prefix()?;
+        let mut rest = bytes.strip_prefix(prefix.as_slice()).ok_or(E::Scope)?;
+        let state = blackchpok_take(&mut rest, 48)?.try_into().map_err(|_| E::Framing)?;
+        let count = u16::from_be_bytes(blackchpok_take(&mut rest, 2)?.try_into().map_err(|_| E::Framing)?) as usize;
+        if count > BLACKCHPOK_BLOCK_MAX_RECORDS { return Err(E::Capacity); }
+        let mut frames = Vec::with_capacity(count);
+        for _ in 0..count {
+            let length = u16::from_be_bytes(blackchpok_take(&mut rest, 2)?.try_into().map_err(|_| E::Framing)?) as usize;
+            if length == 0 || length > BLACKCHPOK_SIGNED_REVIEW_MAX_BYTES { return Err(E::Framing); }
+            frames.push(blackchpok_take(&mut rest, length)?);
+        }
+        if !rest.is_empty() { return Err(E::Framing); }
+        Ok((state, frames))
+    }
+
+    fn blackchpok_statement(&self, bytes: &[u8], round: u64) -> Result<BlackChpokCommitStatement, BlackChpokBlockError> {
+        let height = self.head.height.checked_add(1).ok_or(BlackChpokBlockError::Capacity)?;
+        Ok(BlackChpokCommitStatement { height, round, parent: self.head.block,
+            block: blackchpok_block_digest(bytes) })
+    }
+
+    /// Proposal checking for an independently controlled review signer.
+    /// Returns the statement only after exact deterministic execution.
+    /// This is not permission to sign; durable locks are still required.
+    pub fn blackchpok_validate(&self, bytes: &[u8], round: u64)
+        -> Result<BlackChpokCommitStatement, BlackChpokBlockError> {
+        let (expected, frames) = self.blackchpok_parse(bytes)?;
+        let (_, state) = self.blackchpok_stage(&frames)?;
+        if state != expected { return Err(BlackChpokBlockError::StateMismatch); }
+        let statement = self.blackchpok_statement(bytes, round)?;
+        self.set.blackchpok_vote_message(statement).map_err(BlackChpokBlockError::Quorum)?;
+        Ok(statement)
+    }
+
+    /// Verify bounded framing, exact scoped certificate, then all signed
+    /// operations and resulting state. Only then replace the volatile
+    /// candidate ledger. No finality, durable receipt or real payment.
+    pub fn blackchpok_accept_review(&mut self, bytes: &[u8], round: u64, certificate: &[u8])
+        -> Result<BlackChpokBlockHead, BlackChpokBlockError> {
+        use BlackChpokBlockError as E;
+        let (expected, frames) = self.blackchpok_parse(bytes)?;
+        let statement = self.blackchpok_statement(bytes, round)?;
+        self.set.blackchpok_verify_certificate(statement, certificate).map_err(E::Quorum)?;
+        let (candidate, state) = self.blackchpok_stage(&frames)?;
+        if state != expected { return Err(E::StateMismatch); }
+        self.admission = candidate;
+        self.head = BlackChpokBlockHead { height: statement.height, block: statement.block, state };
+        Ok(self.head)
+    }
+}
+
+#[cfg(test)]
+mod blackchpok_tests {
+    use super::*;
+    use crate::{blackchpok_tests::{blackchpok_key, blackchpok_public, blackchpok_sign},
+        blackchpok_consensus_quorum::{BlackChpokValidator, BlackChpokCommitVote}};
+    use aws_lc_rs::signature::PqdsaKeyPair;
+    use blackchpok_chain_core::{BlackChpokAssetId, BlackChpokExecutionRequest, BlackChpokOperation,
+        BlackChpokSupplyPolicy, blackchpok_chain_admission::{blackchpok_review_envelope, blackchpok_review_message}};
+    use BlackChpokBlockError as E;
+    const BLACKCHPOK_NET: [u8;32] = [9;32];
+    const BLACKCHPOK_LIMITS: BlackChpokLedgerLimits = BlackChpokLedgerLimits { assets: 4, balances: 8, actors: 4 };
+    const BLACKCHPOK_ACTOR: [u8;32] = [1;32];
+    const BLACKCHPOK_ASSET: BlackChpokAssetId = BlackChpokAssetId::Issued { creator: BLACKCHPOK_ACTOR, nonce: 0 };
+
+    fn blackchpok_set(keys: &[PqdsaKeyPair]) -> BlackChpokValidatorSet {
+        let members: Vec<_> = keys.iter().enumerate().map(|(i,key)| BlackChpokValidator {
+            id: [(i+1) as u8;32], public: blackchpok_public(key) }).collect();
+        BlackChpokValidatorSet::blackchpok_new(BLACKCHPOK_NET, 1, &members).unwrap()
+    }
+    fn blackchpok_chain(actor: &PqdsaKeyPair, keys: &[PqdsaKeyPair]) -> BlackChpokReviewBlocks {
+        BlackChpokReviewBlocks::blackchpok_new(BLACKCHPOK_NET, 8, BLACKCHPOK_LIMITS,
+            &[(BLACKCHPOK_ACTOR, blackchpok_public(actor))], blackchpok_set(keys), [7;48]).unwrap()
+    }
+    fn blackchpok_frame(key: &PqdsaKeyPair, nonce: u64, operation: BlackChpokOperation) -> Vec<u8> {
+        let request = BlackChpokExecutionRequest { network: BLACKCHPOK_NET, actor: BLACKCHPOK_ACTOR, nonce, operation };
+        let signature = blackchpok_sign(key, &blackchpok_review_message(&request).unwrap());
+        blackchpok_review_envelope(&request, &signature).unwrap()
+    }
+    fn blackchpok_create(key: &PqdsaKeyPair) -> Vec<u8> {
+        blackchpok_frame(key, 0, BlackChpokOperation::CreateAsset { symbol: "TEST".into(),
+            decimals: 2, initial: 100, policy: BlackChpokSupplyPolicy::Fixed })
+    }
+    fn blackchpok_cert(set: &BlackChpokValidatorSet, keys: &[PqdsaKeyPair],
+        statement: BlackChpokCommitStatement) -> Vec<u8> {
+        let msg = set.blackchpok_vote_message(statement).unwrap();
+        let votes: Vec<_> = keys.iter().take(set.blackchpok_required_votes()).enumerate()
+            .map(|(i,key)| BlackChpokCommitVote { index: i as u16, signature: blackchpok_sign(key, &msg) }).collect();
+        set.blackchpok_encode_certificate(statement, &votes).unwrap()
+    }
+
+    #[test]
+    fn blackchpok_two_blocks_independent_replay_and_exact_state() {
+        let actor = blackchpok_key();
+        let keys: Vec<_> = (0..4).map(|_| blackchpok_key()).collect();
+        let set = blackchpok_set(&keys);
+        let mut a = blackchpok_chain(&actor, &keys);
+        let mut b = blackchpok_chain(&actor, &keys);
+        let first = blackchpok_create(&actor);
+        let second = blackchpok_frame(&actor, 1, BlackChpokOperation::Transfer {
+            asset: BLACKCHPOK_ASSET, recipient: [2;32], amount: 30 });
+        for frame in [&first, &second] {
+            let block = a.blackchpok_propose(&[frame]).unwrap();
+            assert_eq!(b.blackchpok_propose(&[frame]).unwrap(), block);
+            let statement = a.blackchpok_validate(&block, 0).unwrap();
+            assert_eq!(b.blackchpok_validate(&block, 0).unwrap(), statement);
+            let cert = blackchpok_cert(&set, &keys, statement);
+            assert_eq!(a.blackchpok_accept_review(&block, 0, &cert).unwrap(),
+                b.blackchpok_accept_review(&block, 0, &cert).unwrap());
+            assert_eq!(a.blackchpok_accept_review(&block, 0, &cert), Err(E::Scope));
+        }
+        assert_eq!(a.blackchpok_head().height, 2);
+        assert_eq!(a.blackchpok_ledger(), b.blackchpok_ledger());
+        assert_eq!(a.blackchpok_ledger().blackchpok_balance(BLACKCHPOK_ASSET, BLACKCHPOK_ACTOR), 70);
+        assert_eq!(a.blackchpok_ledger().blackchpok_balance(BLACKCHPOK_ASSET, [2;32]), 30);
+    }
+
+    #[test]
+    fn blackchpok_invalid_later_operation_does_not_mutate_state() {
+        let actor = blackchpok_key();
+        let keys = [blackchpok_key()];
+        let chain = blackchpok_chain(&actor, &keys);
+        let first = blackchpok_create(&actor);
+        let bad = blackchpok_frame(&actor, 1, BlackChpokOperation::Transfer {
+            asset: BLACKCHPOK_ASSET, recipient: [2;32], amount: 101 });
+        let head = chain.blackchpok_head();
+        assert!(matches!(chain.blackchpok_propose(&[&first, &bad]),
+            Err(E::Record { index: 1, error: BlackChpokAdmissionError::Ledger(BlackChpokLedgerError::InsufficientBalance) })));
+        assert_eq!(chain.blackchpok_head(), head);
+        assert!(chain.blackchpok_ledger().blackchpok_asset(BLACKCHPOK_ASSET).is_none());
+        assert_eq!(chain.blackchpok_ledger().blackchpok_next_nonce(BLACKCHPOK_ACTOR), 0);
+    }
+
+    #[test]
+    fn blackchpok_even_signed_wrong_state_or_operation_is_rejected() {
+        let actor = blackchpok_key();
+        let keys = [blackchpok_key()];
+        let set = blackchpok_set(&keys);
+        let mut chain = blackchpok_chain(&actor, &keys);
+        let frame = blackchpok_create(&actor);
+        let valid = chain.blackchpok_propose(&[&frame]).unwrap();
+        let head = chain.blackchpok_head();
+        let mut wrong = valid.clone();
+        wrong[BLACKCHPOK_BLOCK_HEADER_BYTES-2-48] ^= 1;
+        let cert = blackchpok_cert(&set, &keys, chain.blackchpok_statement(&wrong, 0).unwrap());
+        assert_eq!(chain.blackchpok_validate(&wrong, 0), Err(E::StateMismatch));
+        assert_eq!(chain.blackchpok_accept_review(&wrong, 0, &cert), Err(E::StateMismatch));
+        let mut wrong = valid;
+        *wrong.last_mut().unwrap() ^= 1;
+        let cert = blackchpok_cert(&set, &keys, chain.blackchpok_statement(&wrong, 0).unwrap());
+        assert!(matches!(chain.blackchpok_accept_review(&wrong, 0, &cert), Err(E::Record { index: 0, .. })));
+        assert_eq!(chain.blackchpok_head(), head);
+        assert!(chain.blackchpok_ledger().blackchpok_asset(BLACKCHPOK_ASSET).is_none());
+    }
+
+    #[test]
+    fn blackchpok_certificate_round_and_framing_fail_closed() {
+        let actor = blackchpok_key();
+        let keys = [blackchpok_key()];
+        let set = blackchpok_set(&keys);
+        let mut chain = blackchpok_chain(&actor, &keys);
+        let frame = blackchpok_create(&actor);
+        let block = chain.blackchpok_propose(&[&frame]).unwrap();
+        let head = chain.blackchpok_head();
+        let mut cert = blackchpok_cert(&set, &keys, chain.blackchpok_validate(&block, 0).unwrap());
+        assert!(matches!(chain.blackchpok_accept_review(&block, 1, &cert), Err(E::Quorum(_))));
+        *cert.last_mut().unwrap() ^= 1;
+        assert!(matches!(chain.blackchpok_accept_review(&block, 0, &cert), Err(E::Quorum(_))));
+        for cut in 0..block.len() { assert!(chain.blackchpok_parse(&block[..cut]).is_err()); }
+        let mut extra = block;
+        extra.push(0);
+        assert!(matches!(chain.blackchpok_parse(&extra), Err(E::Framing)));
+        assert!(matches!(chain.blackchpok_parse(&vec![0;BLACKCHPOK_BLOCK_MAX_BYTES+1]), Err(E::Capacity)));
+        assert_eq!(chain.blackchpok_head(), head);
+    }
+
+    #[test]
+    fn blackchpok_state_binds_pins_and_limits_and_has_canonical_order() {
+        let actor = blackchpok_key();
+        let other = blackchpok_key();
+        let keys = [blackchpok_key()];
+        let pins = [(BLACKCHPOK_ACTOR, blackchpok_public(&actor)), ([2;32], blackchpok_public(&other))];
+        let reversed = [pins[1], pins[0]];
+        let make = |pins: &[BlackChpokAnchorPin], limits: BlackChpokLedgerLimits| {
+            BlackChpokReviewBlocks::blackchpok_new(BLACKCHPOK_NET, 8, limits,
+                pins, blackchpok_set(&keys), [7;48]).unwrap()
+        };
+        let a = make(&pins, BLACKCHPOK_LIMITS);
+        let b = make(&reversed, BLACKCHPOK_LIMITS);
+        assert_eq!(a.blackchpok_head(), b.blackchpok_head());
+        assert_ne!(a.blackchpok_head().state, make(&pins[..1], BLACKCHPOK_LIMITS).blackchpok_head().state);
+        assert_ne!(a.blackchpok_head().state, make(&pins, BlackChpokLedgerLimits {
+            balances: 9, ..BLACKCHPOK_LIMITS }).blackchpok_head().state);
+        assert_eq!(a.blackchpok_propose(&vec![&b"x"[..];BLACKCHPOK_BLOCK_MAX_RECORDS+1]), Err(E::Capacity));
+        assert!(matches!(BlackChpokReviewBlocks::blackchpok_new(BLACKCHPOK_NET, 8,
+            BlackChpokLedgerLimits { balances: BLACKCHPOK_BLOCK_MAX_BALANCES+1, ..BLACKCHPOK_LIMITS },
+            &pins, blackchpok_set(&keys), [7;48]), Err(E::Capacity)));
+    }
+}
