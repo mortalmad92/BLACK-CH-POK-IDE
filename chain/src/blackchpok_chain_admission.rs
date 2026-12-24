@@ -1,5 +1,5 @@
 //! First-party material under BCCL-1.0; see LICENSE. Third-party rights are preserved.
-//! BLACKCHPOK_AI: MODULE=BLACKCHPOK-CHAIN-ADMISSION; STATE=IMPLEMENTED_UNVERIFIED
+//! BLACKCHPOK_AI: MODULE=BLACKCHPOK-CHAIN-ADMISSION; STATE=TESTED
 //! PURPOSE: isolated signed-review admission, using a caller-trusted verifier.
 //! INVARIANT: no ledger mutation before exact-message verification and policy checks.
 //! BOUNDARY: provider and pinned identity provisioning are trusted inputs, not wire data.
@@ -12,6 +12,15 @@ use super::{
     BlackChpokLedger, BlackChpokLedgerError, BlackChpokLedgerLimits, BlackChpokNetworkId,
 };
 use std::collections::{BTreeMap, BTreeSet};
+use super::blackchpok_adaptive_shield::{
+    BlackChpokAdaptiveShield, BlackChpokShieldError, BlackChpokShieldSession,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlackChpokGuardedAdmissionError {
+    Shield(BlackChpokShieldError),
+    Admission(BlackChpokAdmissionError),
+}
 
 pub const BLACKCHPOK_SIGNED_REVIEW_DOMAIN: &[u8] = b"BLACKCHPOK:CHAIN:ML-DSA-65:SIGNED-REVIEW:v1\0";
 pub const BLACKCHPOK_ML_DSA_PUBLIC_BYTES: usize = 1952;
@@ -143,6 +152,26 @@ impl<V: BlackChpokReviewVerifier> BlackChpokReviewAdmission<V> {
 
     pub fn blackchpok_ledger(&self) -> &BlackChpokLedger {
         &self.ledger
+    }
+
+    /// Explicit ingress adapter for the isolated review path. The caller
+    /// owns one shared shield and obtains session/time from trusted transport.
+    /// No network listener exists yet. Consensus validation must never
+    /// depend on local quotas or cooling-down state.
+    pub fn blackchpok_submit_guarded(
+        &mut self, shield: &mut BlackChpokAdaptiveShield,
+        session: BlackChpokShieldSession, now_ms: u64, bytes: &[u8],
+    ) -> Result<BlackChpokExecutionReceipt, BlackChpokGuardedAdmissionError> {
+        shield.blackchpok_check_frame(session, bytes.len(), now_ms)
+            .map_err(BlackChpokGuardedAdmissionError::Shield)?;
+        let result = self.blackchpok_submit(bytes);
+        if matches!(&result, Err(BlackChpokAdmissionError::TooLarge
+            | BlackChpokAdmissionError::InvalidEnvelope
+            | BlackChpokAdmissionError::Codec(_)
+            | BlackChpokAdmissionError::Verification(BlackChpokVerificationError::InvalidSignature))) {
+            shield.blackchpok_record_fault(session, now_ms);
+        }
+        result.map_err(BlackChpokGuardedAdmissionError::Admission)
     }
 
     /// All validation and cryptographic verification occur before execution.
@@ -308,5 +337,32 @@ mod blackchpok_tests {
                 BlackChpokFixtureVerifier { message: Vec::new(), unavailable: true });
             assert!(matches!(result, Err(E::InvalidPins)));
         }
+    }
+
+    #[test]
+    fn blackchpok_guarded_ingress_limits_and_recovers() {
+        use super::super::blackchpok_adaptive_shield::BlackChpokShieldLimits;
+        use BlackChpokGuardedAdmissionError as G;
+        let request = blackchpok_request();
+        let mut admission = blackchpok_admission(&request, false);
+        let mut shield = BlackChpokAdaptiveShield::blackchpok_new(
+            BlackChpokShieldLimits { sessions: 1, frame_bytes: 4096,
+                global_burst: 4, session_burst: 4, faults: 2,
+                fault_window_ms: 1000, cooldown_ms: 2000 }, 0).unwrap();
+        let session = [7;32];
+        shield.blackchpok_register(session, 0).unwrap();
+        let valid = blackchpok_review_envelope(&request, &BLACKCHPOK_SIG).unwrap();
+        let mut invalid = valid.clone();
+        *invalid.last_mut().unwrap() ^= 1;
+        let before = admission.blackchpok_ledger().clone();
+        for _ in 0..2 {
+            assert_eq!(admission.blackchpok_submit_guarded(&mut shield, session, 0, &invalid),
+                Err(G::Admission(E::Verification(V::InvalidSignature))));
+        }
+        assert_eq!(admission.blackchpok_submit_guarded(&mut shield, session, 1, &valid),
+            Err(G::Shield(BlackChpokShieldError::CoolingDown)));
+        assert_eq!(admission.blackchpok_ledger(), &before);
+        let receipt = admission.blackchpok_submit_guarded(&mut shield, session, 2000, &valid).unwrap();
+        assert_eq!(admission.blackchpok_ledger().blackchpok_balance(receipt.asset, BLACKCHPOK_A), 100);
     }
 }

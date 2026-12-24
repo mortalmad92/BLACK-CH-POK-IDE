@@ -59,4 +59,6 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 
 - BlackChpok Chain Codec (`blackchpok_chain_codec`, `BLACKCHPOK-CHAIN-CODEC`): tested canonical unsigned binary review format, distinct domain, no production signature protocol or novelty claim. See [codec](blackchpok_chain_codec.md).
 
-- BlackChpok Chain Admission (`blackchpok_chain_admission`, `BLACKCHPOK-CHAIN-ADMISSION`): implemented-unverified signed-review framing and trusted-provider admission boundary, no integrated crypto provider or live authority. See [admission](blackchpok_chain_admission.md).
+- BlackChpok Chain Admission (`blackchpok_chain_admission`, `BLACKCHPOK-CHAIN-ADMISSION`): tested fixture-based signed-review framing and trusted-provider admission boundary, no integrated crypto provider or live authority. See [admission](blackchpok_chain_admission.md).
+
+- BlackChpok Adaptive Shield (`blackchpok_adaptive_shield`, `BLACKCHPOK-ADAPTIVE-SHIELD`): owner-approved local deterministic defensive policy, first ingress slice implemented-unverified. Standard token buckets and bounded fault cooldown, not cryptographic invention or general antivirus. See [contract](blackchpok_adaptive_shield.md).

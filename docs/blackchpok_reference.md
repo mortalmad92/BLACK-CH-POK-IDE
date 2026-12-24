@@ -63,3 +63,7 @@ Reviewed historical Python transfer/review-wire and wire regression fixtures and
 ## PQ and verification gate
 
 Reviewed the private historical PQ backend/harness contracts individually (low-trust REVIEW archive, no automatic import). Independent trusted key binding, strict signature sizes and no fallback are relevant; legacy OWNER upgrade and wallet migration are not. Candidate provider remains subject to approval, dependency/target/license review, official vectors and actual tests. Added standalone free public CI gate for Chain only.
+
+## Adaptive Shield reference
+
+Read pinned legacy relay policy/tests, Rust resource observations and Python Guardian integrity/quarantine plus security architecture. Reuse bounds, authenticated connection scope, RAM-only statistics, safe containment and explicit limitations. No legacy protocol or path-based sandbox claim. See docs/blackchpok_adaptive_shield.md.

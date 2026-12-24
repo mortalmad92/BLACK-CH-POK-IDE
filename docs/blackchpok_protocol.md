@@ -45,3 +45,5 @@ See [BlackChpok network simulation](blackchpok_network_simulation.md) for the ex
 - [BlackChpok Chain Codec](blackchpok_chain_codec.md): canonical binary **unsigned review** request encoding, not production transaction framing or a signature preimage. Authenticated admission remains pending; no external execution or financial authorization.
 
 - [BlackChpok Chain Admission](blackchpok_chain_admission.md): isolated signed-review framing and trusted-provider contract, no actual ML-DSA implementation integrated. Native supply stays locked. Production provider and identity provisioning remain gated.
+
+- Mandatory [BlackChpok Adaptive Shield](blackchpok_adaptive_shield.md): local ingress defense separate from consensus, no AI or paid dependency; initial guarded review path only. Malicious input, resource bounds, signer isolation and signed update gates required before production.

@@ -68,3 +68,7 @@ Owner decisions, 2026-12-24.
 ## Chain verification gate
 
 - Use `.github/workflows/blackchpok_chain_verification.yml` for standalone Chain compile/test on standard free public GitHub-hosted Windows/Linux runners, pinned Rust 1.88.0. Workflow directory and YAML are GitHub tooling conventions. No deployment, signing secrets, third-party actions or paid runners. Actual CI results are required before claiming tested state; do not replace them with source checks. Preserve the independent IDE build gate.
+
+## Adaptive Shield — mandatory local defense
+
+- Owner approves BlackChpok Adaptive Shield: autonomous deterministic Rust protection against automated/AI and human attacks, malformed or malicious input and resource exhaustion; no required AI model, GPU, external API or paid service. Local ingress quotas/cooldowns never determine consensus or economic validity. Host-authenticated session identity and monotonic time only. Require bounded data-only protocols, least privilege, signed updates, protected signer/ledger, inert suspect data, no arbitrary execution or automatic destructive quarantine. OS compromise and general malware detection are separate boundaries. See [Adaptive Shield](docs/blackchpok_adaptive_shield.md).
