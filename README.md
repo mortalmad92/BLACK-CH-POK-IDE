@@ -61,3 +61,5 @@ Committed actual matching CI-generated Crypto and IDE lockfiles. [Bounded review
 [WAL inventory](docs/blackchpok_wal_inventory.md): bounded signed layout and create-only candidate storage, new tests pending.
 
 [Native storage lease](docs/blackchpok_storage_lease.md): exclusive cooperating review storage and leased signed inventory recovery, six new tests authored, CI pending. No production storage or consensus acceptance.
+
+[Revision continuity](docs/blackchpok_revision_continuity.md): exact certificate identity and prefix-checked successor validation under storage lease. Three new Crypto tests authored, CI pending; external durable monotonic authority remains required.

@@ -13,7 +13,8 @@ use crate::{
     blackchpok_review_wal::{BlackChpokReviewWal, BlackChpokWalError, BlackChpokWalHead},
     blackchpok_wal_anchor::BlackChpokAnchorScope,
     blackchpok_wal_inventory::{blackchpok_save_inventory, blackchpok_restore_inventory,
-        BlackChpokInventoryError},
+        blackchpok_save_inventory_successor, blackchpok_restore_exact_inventory,
+        BlackChpokInventoryError, BlackChpokInventoryIdentity},
 };
 
 const BLACKCHPOK_LEASE_NAME: &str = "blackchpok_storage.lock";
@@ -201,6 +202,25 @@ impl BlackChpokStorageLease {
             |id, active| self.blackchpok_open_segment(id, active))
     }
 
+    /// Validate and persist a consecutive candidate against an independent
+    /// prior certificate identity, retaining the same exclusive host lease.
+    /// The host must separately publish the accepted exact next identity.
+    pub fn blackchpok_save_successor(&mut self, scope: &BlackChpokAnchorScope<'_>,
+        previous: BlackChpokInventoryIdentity, next: BlackChpokInventoryIdentity, certificate: &[u8])
+        -> Result<BlackChpokCheckpointSync, BlackChpokInventoryError> {
+        blackchpok_save_inventory_successor(&self.root, scope, previous, next, certificate,
+            |id, active| self.blackchpok_open_segment(id, active))
+    }
+
+    /// Recover the exact independently selected certificate and history.
+    pub fn blackchpok_restore_exact(&mut self, scope: &BlackChpokAnchorScope<'_>,
+        expected: BlackChpokInventoryIdentity)
+        -> Result<BlackChpokLeasedWal<'_>, BlackChpokInventoryError> {
+        let wal = blackchpok_restore_exact_inventory(&self.root, scope, expected,
+            |id, active| self.blackchpok_open_segment(id, active))?;
+        Ok(BlackChpokLeasedWal { wal, _lease: self })
+    }
+
     /// Authenticate independently selected inventory, resolve only canonical
     /// numeric segment names, and keep the lease borrowed until WAL close.
     pub fn blackchpok_restore(&mut self, scope: &BlackChpokAnchorScope<'_>, revision: u64,
@@ -380,5 +400,89 @@ mod blackchpok_tests {
         let lease = BlackChpokStorageLease::blackchpok_claim(&root.0).unwrap();
         drop(lease);
         assert!(root.0.join(BLACKCHPOK_LEASE_NAME).is_file());
+    }
+
+    #[test]
+    fn blackchpok_consecutive_revision_preserves_history_and_rejects_signed_fork() {
+        use crate::blackchpok_wal_inventory::blackchpok_identify_inventory;
+        let root = BlackChpokTestRoot::blackchpok_new();
+        let fork_root = BlackChpokTestRoot::blackchpok_new();
+        let mut lease = BlackChpokStorageLease::blackchpok_claim(&root.0).unwrap();
+        let authority_key = blackchpok_key();
+        let authority = blackchpok_public(&authority_key);
+        let actor_key = blackchpok_key();
+        let pins = [([1;32], blackchpok_public(&actor_key))];
+        let scope = BlackChpokAnchorScope { journal: [7;32], network: [9;32], decimals: 8,
+            limits: BlackChpokLedgerLimits { assets: 4, balances: 8, actors: 4 },
+            pins: &pins, authority: &authority };
+        let sign = |request: &BlackChpokExecutionRequest| {
+            let message = blackchpok_review_message(request).unwrap();
+            blackchpok_review_envelope(request, &blackchpok_sign(&actor_key, &message)).unwrap()
+        };
+        let certificate = |revision: u64, head: BlackChpokWalHead, bytes: u64| {
+            let value = BlackChpokWalInventory { revision, head, segment_limit: 4,
+                segments: vec![BlackChpokSegmentDescriptor { id: 1, end_sequence: head.sequence, bytes }] };
+            let message = blackchpok_inventory_message(&scope, &value).unwrap();
+            let cert = blackchpok_inventory_envelope(&scope, &value, &blackchpok_sign(&authority_key, &message)).unwrap();
+            let identity = blackchpok_identify_inventory(&scope, revision, head, &cert).unwrap();
+            (identity, cert)
+        };
+        let path = lease.blackchpok_segment_path(1).unwrap();
+        let file = blackchpok_options(true).create_new(true).open(&path).unwrap();
+        let mut wal = BlackChpokReviewWal::blackchpok_open(file, scope.network, scope.decimals,
+            scope.limits, scope.pins, BlackChpokWalHead::blackchpok_empty()).unwrap();
+        let request = BlackChpokExecutionRequest { network: scope.network, actor: [1;32], nonce: 0,
+            operation: BlackChpokOperation::CreateAsset { symbol: "TEST".into(), decimals: 2,
+                initial: 100, policy: BlackChpokSupplyPolicy::Fixed } };
+        let receipt = wal.blackchpok_append(&sign(&request)).unwrap();
+        let first_head = wal.blackchpok_head().unwrap();
+        drop(wal);
+        let (first, first_cert) = certificate(1, first_head, fs::metadata(&path).unwrap().len());
+        lease.blackchpok_save(&scope, first.revision, first.head, &first_cert).unwrap();
+        let transfer = BlackChpokExecutionRequest { network: scope.network, actor: [1;32], nonce: 1,
+            operation: BlackChpokOperation::Transfer { asset: receipt.asset, recipient: [2;32], amount: 30 } };
+        let mut wal = lease.blackchpok_restore_exact(&scope, first).unwrap();
+        wal.blackchpok_append(&sign(&transfer)).unwrap();
+        let second_head = wal.blackchpok_head().unwrap();
+        drop(wal);
+        let original = fs::read(&path).unwrap();
+        let (second, second_cert) = certificate(2, second_head, original.len() as u64);
+
+        // Create a different valid, correctly signed history in an isolated
+        // test directory; same actor/nonce/shape, different issuance amount.
+        let fork_path = fork_root.0.join("blackchpok_fork.wal");
+        let file = blackchpok_options(true).create_new(true).open(&fork_path).unwrap();
+        let mut fork = BlackChpokReviewWal::blackchpok_open(file, scope.network, scope.decimals,
+            scope.limits, scope.pins, BlackChpokWalHead::blackchpok_empty()).unwrap();
+        let mut changed = request;
+        changed.operation = BlackChpokOperation::CreateAsset { symbol: "TEST".into(), decimals: 2,
+            initial: 101, policy: BlackChpokSupplyPolicy::Fixed };
+        fork.blackchpok_append(&sign(&changed)).unwrap();
+        fork.blackchpok_append(&sign(&transfer)).unwrap();
+        let fork_head = fork.blackchpok_head().unwrap();
+        drop(fork);
+        let fork_bytes = fs::read(&fork_path).unwrap();
+        assert_eq!(fork_bytes.len(), original.len());
+        let (other, other_cert) = certificate(2, fork_head, fork_bytes.len() as u64);
+        // Synthetic file alteration only, never production history.
+        fs::write(&path, &fork_bytes).unwrap();
+        assert!(matches!(lease.blackchpok_save_successor(&scope, first, other, &other_cert),
+            Err(BlackChpokInventoryError::Wal(BlackChpokWalError::PrefixMismatch))));
+        assert_eq!(fs::read(&path).unwrap(), fork_bytes);
+        assert!(!root.0.join("blackchpok_review_0000000000000002.bin").exists());
+        fs::write(&path, &original).unwrap();
+        let mut wrong = first;
+        wrong.certificate_digest[0] ^= 1;
+        assert_eq!(lease.blackchpok_save_successor(&scope, wrong, second, &second_cert),
+            Err(BlackChpokInventoryError::CertificateMismatch));
+        lease.blackchpok_save_successor(&scope, first, second, &second_cert).unwrap();
+        assert_eq!(fs::read(root.0.join("blackchpok_review_0000000000000001.bin")).unwrap(), first_cert);
+        assert!(lease.blackchpok_restore_exact(&scope, first).is_err());
+        drop(lease);
+        let mut lease = BlackChpokStorageLease::blackchpok_claim(&root.0).unwrap();
+        let wal = lease.blackchpok_restore_exact(&scope, second).unwrap();
+        assert_eq!(wal.blackchpok_head().unwrap(), second.head);
+        assert_eq!(wal.blackchpok_ledger().unwrap().blackchpok_balance(receipt.asset, [1;32]), 70);
+        assert_eq!(wal.blackchpok_ledger().unwrap().blackchpok_balance(receipt.asset, [2;32]), 30);
     }
 }

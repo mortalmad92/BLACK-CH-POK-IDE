@@ -49,6 +49,7 @@ pub enum BlackChpokWalError {
     Poisoned,
     RotationRequired,
     InvalidSegments,
+    PrefixMismatch,
 }
 
 pub struct BlackChpokReviewWal {
@@ -100,6 +101,7 @@ fn blackchpok_replay_segment(
     file: &mut File,
     admission: &mut BlackChpokReviewAdmission<BlackChpokMldsa65Verifier>,
     network: BlackChpokNetworkId, start: BlackChpokWalHead, end_sequence: u64,
+    prefix: Option<BlackChpokWalHead>,
 ) -> Result<(BlackChpokWalHead, u64), BlackChpokWalError> {
     use BlackChpokWalError as E;
     let metadata = file.metadata().map_err(|e| E::Io(e.kind()))?;
@@ -133,6 +135,9 @@ fn blackchpok_replay_segment(
         if blackchpok_digest(&bytes) != stored { return Err(E::DigestMismatch); }
         admission.blackchpok_submit(&bytes[BLACKCHPOK_WAL_HEADER_BYTES..]).map_err(E::Admission)?;
         head = BlackChpokWalHead { sequence, digest: stored };
+        if let Some(prefix) = prefix {
+            if sequence == prefix.sequence && head != prefix { return Err(E::PrefixMismatch); }
+        }
     }
     if head.sequence != end_sequence || consumed != length { return Err(E::HeadMismatch); }
     let mut extra = [0u8;1];
@@ -170,7 +175,27 @@ impl BlackChpokReviewWal {
         pins: &[(BlackChpokAccountId, [u8; BLACKCHPOK_ML_DSA_PUBLIC_BYTES])],
         expected: BlackChpokWalHead, segment_limit: u64,
     ) -> Result<Self, BlackChpokWalError> {
+        Self::blackchpok_open_segments_extending(segments, network, decimals, limits,
+            pins, expected, segment_limit, None)
+    }
+
+    /// Internal shared replay gate. In addition to the exact final head,
+    /// check an independently accepted historical head at its sequence.
+    /// This proves logical prefix continuity, not durable external freshness.
+    pub(crate) fn blackchpok_open_segments_extending(
+        segments: Vec<(File, u64)>, network: BlackChpokNetworkId, decimals: u8,
+        limits: BlackChpokLedgerLimits,
+        pins: &[(BlackChpokAccountId, [u8; BLACKCHPOK_ML_DSA_PUBLIC_BYTES])],
+        expected: BlackChpokWalHead, segment_limit: u64,
+        prefix: Option<BlackChpokWalHead>,
+    ) -> Result<Self, BlackChpokWalError> {
         use BlackChpokWalError as E;
+        if let Some(prefix) = prefix {
+            if prefix.sequence > expected.sequence
+                || (prefix.sequence == 0 && prefix != BlackChpokWalHead::blackchpok_empty()) {
+                return Err(E::PrefixMismatch);
+            }
+        }
         if expected.sequence > BLACKCHPOK_WAL_MAX_RECORDS
             || segment_limit == 0 || segment_limit > BLACKCHPOK_WAL_MAX_RECORDS
             || segments.len() > BLACKCHPOK_WAL_MAX_SEGMENTS { return Err(E::Capacity); }
@@ -193,7 +218,7 @@ impl BlackChpokReviewWal {
         for index in 0..count {
             let (mut file, end) = segments.next().ok_or(E::InvalidSegments)?;
             let segment_start = head.sequence;
-            let (next, length) = blackchpok_replay_segment(&mut file, &mut admission, network, head, end)?;
+            let (next, length) = blackchpok_replay_segment(&mut file, &mut admission, network, head, end, prefix)?;
             total_bytes = total_bytes.checked_add(length).ok_or(E::Capacity)?;
             if total_bytes > BLACKCHPOK_WAL_MAX_BYTES { return Err(E::Capacity); }
             head = next;

@@ -79,3 +79,5 @@ WAL anchor: inspected pinned historical public-feed external trusted digest/chec
 WAL segments reuse the canonical first-party record/replay implementation and historical STABLE rust/blackchpok_durable.rs exclusive create/uncertain sync invariants. No historical format imported.
 
 Storage lease: inspected historical rust/blackchpok_durable.rs writer options, native flock and persistent marker behavior; reused native ABI and cooperating-writer boundaries, not historical data formats. See docs/blackchpok_storage_lease.md.
+
+Revision continuity reuses canonical WAL/Inventory/Lease and pinned historical external checkpoint/uncertain outcome invariants. No copied old storage or cryptography. See docs/blackchpok_revision_continuity.md.

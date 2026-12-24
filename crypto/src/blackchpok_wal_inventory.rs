@@ -6,6 +6,7 @@
 //! HANDOFF: docs/blackchpok_handoff.md
 
 use std::{fs::File, io, path::Path};
+use aws_lc_rs::digest::{digest, SHA384};
 use blackchpok_chain_core::blackchpok_checkpoint_store::{
     blackchpok_read_candidate, blackchpok_store_candidate,
     BlackChpokCheckpointError, BlackChpokCheckpointSync,
@@ -45,6 +46,8 @@ pub enum BlackChpokInventoryError {
     Resolve { id: u64, kind: io::ErrorKind },
     FileMismatch { id: u64 },
     Wal(BlackChpokWalError),
+    CertificateMismatch,
+    InvalidSuccessor,
 }
 
 fn blackchpok_validate_layout(value: &BlackChpokWalInventory) -> Result<(), BlackChpokInventoryError> {
@@ -148,10 +151,17 @@ pub fn blackchpok_verify_inventory(scope: &BlackChpokAnchorScope<'_>, revision: 
 /// exclusive ownership. The active flag selects the writable final segment.
 pub fn blackchpok_open_inventory(scope: &BlackChpokAnchorScope<'_>, revision: u64,
     head: BlackChpokWalHead, certificate: &[u8],
+    resolve: impl FnMut(u64, bool) -> io::Result<File>)
+    -> Result<BlackChpokReviewWal, BlackChpokInventoryError> {
+    let value = blackchpok_verify_inventory(scope, revision, head, certificate)?;
+    blackchpok_open_verified_inventory(scope, &value, None, resolve)
+}
+
+fn blackchpok_open_verified_inventory(scope: &BlackChpokAnchorScope<'_>,
+    value: &BlackChpokWalInventory, prefix: Option<BlackChpokWalHead>,
     mut resolve: impl FnMut(u64, bool) -> io::Result<File>)
     -> Result<BlackChpokReviewWal, BlackChpokInventoryError> {
     use BlackChpokInventoryError as E;
-    let value = blackchpok_verify_inventory(scope, revision, head, certificate)?;
     let mut files = Vec::with_capacity(value.segments.len());
     for (index, entry) in value.segments.iter().enumerate() {
         let file = resolve(entry.id, index + 1 == value.segments.len())
@@ -163,8 +173,8 @@ pub fn blackchpok_open_inventory(scope: &BlackChpokAnchorScope<'_>, revision: u6
         }
         files.push((file, entry.end_sequence));
     }
-    BlackChpokReviewWal::blackchpok_open_segments(files, scope.network, scope.decimals,
-        scope.limits, scope.pins, value.head, value.segment_limit).map_err(E::Wal)
+    BlackChpokReviewWal::blackchpok_open_segments_extending(files, scope.network, scope.decimals,
+        scope.limits, scope.pins, value.head, value.segment_limit, prefix).map_err(E::Wal)
 }
 
 /// Host must have synced all segments and provisioned a dedicated private
@@ -184,6 +194,103 @@ pub fn blackchpok_restore_inventory(root: &Path, scope: &BlackChpokAnchorScope<'
     -> Result<BlackChpokReviewWal, BlackChpokInventoryError> {
     let certificate = blackchpok_read_candidate(root, revision).map_err(BlackChpokInventoryError::Storage)?;
     blackchpok_open_inventory(scope, revision, head, &certificate, resolve)
+}
+
+/// Exact certificate identity. A trusted host must obtain these fields
+/// independently of the candidate directory. This is data, not an authority
+/// token, and does not implement a persistent monotonic counter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlackChpokInventoryIdentity {
+    pub revision: u64,
+    pub head: BlackChpokWalHead,
+    pub certificate_digest: [u8;48],
+}
+
+fn blackchpok_certificate_digest(certificate: &[u8]) -> [u8;48] {
+    let mut result = [0;48];
+    result.copy_from_slice(digest(&SHA384, certificate).as_ref());
+    result
+}
+
+/// Compute the exact identity of a bounded, signature-verified certificate.
+/// The result is only candidate evidence; it is not independently accepted
+/// until a separate trusted authority records it.
+pub fn blackchpok_identify_inventory(scope: &BlackChpokAnchorScope<'_>, revision: u64,
+    head: BlackChpokWalHead, certificate: &[u8])
+    -> Result<BlackChpokInventoryIdentity, BlackChpokInventoryError> {
+    blackchpok_verify_inventory(scope, revision, head, certificate)?;
+    Ok(BlackChpokInventoryIdentity { revision, head,
+        certificate_digest: blackchpok_certificate_digest(certificate) })
+}
+
+fn blackchpok_verify_exact_inventory(scope: &BlackChpokAnchorScope<'_>,
+    expected: BlackChpokInventoryIdentity, certificate: &[u8])
+    -> Result<BlackChpokWalInventory, BlackChpokInventoryError> {
+    let value = blackchpok_verify_inventory(scope, expected.revision, expected.head, certificate)?;
+    if blackchpok_certificate_digest(certificate) != expected.certificate_digest {
+        return Err(BlackChpokInventoryError::CertificateMismatch);
+    }
+    Ok(value)
+}
+
+fn blackchpok_validate_successor(previous: &BlackChpokWalInventory, next: &BlackChpokWalInventory)
+    -> Result<(), BlackChpokInventoryError> {
+    use BlackChpokInventoryError as E;
+    // Both inputs have already passed canonical layout and signature checks.
+    if previous.revision.checked_add(1) != Some(next.revision)
+        || next.head.sequence < previous.head.sequence
+        || next.segment_limit != previous.segment_limit
+        || next.segments.len() < previous.segments.len() {
+        return Err(E::InvalidSuccessor);
+    }
+    let active = previous.segments.len() - 1;
+    if previous.segments[..active] != next.segments[..active] {
+        return Err(E::InvalidSuccessor);
+    }
+    let old = previous.segments[active];
+    let new = next.segments[active];
+    if new.id != old.id || new.end_sequence < old.end_sequence || new.bytes < old.bytes
+        || (new.end_sequence == old.end_sequence) != (new.bytes == old.bytes) {
+        return Err(E::InvalidSuccessor);
+    }
+    // A revision without new operations must be a real rotation, not
+    // arbitrary re-signing, a rewritten partition, or revision inflation.
+    if next.head.sequence == previous.head.sequence
+        && (next.head != previous.head || next.segments.len() == previous.segments.len()) {
+        return Err(E::InvalidSuccessor);
+    }
+    Ok(())
+}
+
+/// Validate a successor against the independently accepted exact prior
+/// certificate and full logical prefix, then create a new disk candidate.
+/// Prior inventory may describe a shorter active file; never try to restore
+/// that stale length or modify history. Both expected identities come from
+/// outside this directory. A receipt is NOT publication of a trusted head.
+/// On uncertain storage error, preserve evidence and reconcile externally.
+pub fn blackchpok_save_inventory_successor(root: &Path, scope: &BlackChpokAnchorScope<'_>,
+    previous: BlackChpokInventoryIdentity, next: BlackChpokInventoryIdentity,
+    certificate: &[u8], resolve: impl FnMut(u64, bool) -> io::Result<File>)
+    -> Result<BlackChpokCheckpointSync, BlackChpokInventoryError> {
+    use BlackChpokInventoryError as E;
+    let old_certificate = blackchpok_read_candidate(root, previous.revision).map_err(E::Storage)?;
+    let old = blackchpok_verify_exact_inventory(scope, previous, &old_certificate)?;
+    let new = blackchpok_verify_exact_inventory(scope, next, certificate)?;
+    blackchpok_validate_successor(&old, &new)?;
+    let _candidate = blackchpok_open_verified_inventory(scope, &new, Some(old.head), resolve)?;
+    blackchpok_store_candidate(root, next.revision, certificate).map_err(E::Storage)
+}
+
+/// Require the exact accepted certificate, not just a valid signature for
+/// a revision/head. A differently signed layout for the same head cannot
+/// silently replace the expected certificate.
+pub fn blackchpok_restore_exact_inventory(root: &Path, scope: &BlackChpokAnchorScope<'_>,
+    expected: BlackChpokInventoryIdentity, resolve: impl FnMut(u64, bool) -> io::Result<File>)
+    -> Result<BlackChpokReviewWal, BlackChpokInventoryError> {
+    use BlackChpokInventoryError as E;
+    let certificate = blackchpok_read_candidate(root, expected.revision).map_err(E::Storage)?;
+    let value = blackchpok_verify_exact_inventory(scope, expected, &certificate)?;
+    blackchpok_open_verified_inventory(scope, &value, None, resolve)
 }
 
 #[cfg(test)]
@@ -284,5 +391,53 @@ mod blackchpok_tests {
             Err(io::ErrorKind::NotFound.into())
         }), Err(E::Resolve { id: 1, kind: io::ErrorKind::NotFound })));
         assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn blackchpok_successor_layout_preserves_sealed_segments() {
+        let previous = blackchpok_layout();
+        let mut next = previous.clone();
+        next.revision = 3;
+        next.head = BlackChpokWalHead { sequence: 4, digest: [6;48] };
+        next.segments[1].end_sequence = 4;
+        next.segments[1].bytes += 3500;
+        assert_eq!(blackchpok_validate_layout(&next), Ok(()));
+        assert_eq!(blackchpok_validate_successor(&previous, &next), Ok(()));
+        let mut bad = next.clone();
+        bad.segments[0].bytes += 1;
+        assert_eq!(blackchpok_validate_successor(&previous, &bad), Err(E::InvalidSuccessor));
+        bad = next.clone();
+        bad.segments[1].id = 3;
+        assert_eq!(blackchpok_validate_successor(&previous, &bad), Err(E::InvalidSuccessor));
+        bad = next.clone();
+        bad.revision = 4;
+        assert_eq!(blackchpok_validate_successor(&previous, &bad), Err(E::InvalidSuccessor));
+        bad = previous.clone();
+        bad.revision = 3;
+        assert_eq!(blackchpok_validate_successor(&previous, &bad), Err(E::InvalidSuccessor));
+        bad.segments.push(BlackChpokSegmentDescriptor { id: 3, end_sequence: 3, bytes: 0 });
+        assert_eq!(blackchpok_validate_layout(&bad), Ok(()));
+        assert_eq!(blackchpok_validate_successor(&previous, &bad), Ok(()));
+    }
+
+    #[test]
+    fn blackchpok_exact_certificate_rejects_equivocating_layout() {
+        let key = blackchpok_key();
+        let authority = blackchpok_public(&key);
+        let pins = [([1;32], blackchpok_public(&blackchpok_key()))];
+        let scope = blackchpok_scope(&pins, &authority);
+        let value = blackchpok_layout();
+        let sign = |value: &BlackChpokWalInventory| {
+            let message = blackchpok_inventory_message(&scope, value).unwrap();
+            blackchpok_inventory_envelope(&scope, value, &blackchpok_sign(&key, &message)).unwrap()
+        };
+        let cert = sign(&value);
+        let expected = blackchpok_identify_inventory(&scope, value.revision, value.head, &cert).unwrap();
+        assert_eq!(blackchpok_verify_exact_inventory(&scope, expected, &cert), Ok(value.clone()));
+        let mut other = value;
+        other.segments[1].id += 1;
+        let other_cert = sign(&other);
+        assert_eq!(blackchpok_verify_inventory(&scope, expected.revision, expected.head, &other_cert), Ok(other));
+        assert_eq!(blackchpok_verify_exact_inventory(&scope, expected, &other_cert), Err(E::CertificateMismatch));
     }
 }

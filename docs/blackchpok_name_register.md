@@ -82,3 +82,5 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 - BlackChpok WAL Inventory (`blackchpok_wal_inventory`, `BLACKCHPOK-WAL-INVENTORY`): signed bounded segment layout, implemented-unverified. See [inventory](blackchpok_wal_inventory.md).
 
 - BlackChpok Storage Lease (`blackchpok_storage_lease`, `BLACKCHPOK-STORAGE-LEASE`): native cooperating writer lifetime lock and leased review recovery, implemented-unverified. Standard OS primitive, not novel crypto. See [lease](blackchpok_storage_lease.md).
+
+- BlackChpok Revision Continuity (`blackchpok_revision_continuity` documentation; shared implementation in WAL, Inventory and Storage Lease): exact certificate binding and logical prefix verification for consecutive review revisions. Implemented-unverified; not independent monotonic authority or novel cryptography. See [revision continuity](blackchpok_revision_continuity.md).

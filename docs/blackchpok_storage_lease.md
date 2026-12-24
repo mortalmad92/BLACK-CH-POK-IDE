@@ -11,3 +11,5 @@ Five portable and one Unix-only test authored (33 Windows/34 Unix Crypto total, 
 Reference-first: pinned STABLE 40d155931fb66121775cc0b65c0cdcb255c8cdd8 rust/blackchpok_durable.rs native writer marker, flock, share-mode-zero and uncertainty semantics. Reused ABI contract and invariants; no legacy storage imported. Current storage and inventory remain shared canonical implementations.
 
 Base ba4d08a56f1b652cac0464f27d16645fc200bc56: inventory CI 51659441679 pending, no jobs at inspection. Previous 51658183921 Crypto 24/24 Debug/Release on five native platforms (240 executions), Apple Silicon queued. No newer result claimed.
+
+[Revision continuity](blackchpok_revision_continuity.md) adds lease-bound successor save and exact-certificate restore without removing the existing trusted review interfaces. Independent accepted-identity storage remains external.

@@ -5,3 +5,5 @@ State IMPLEMENTED_UNVERIFIED. Signed numeric segment IDs, lengths and inclusive 
 Base c72f809e925bc7546e6030bcdfafcb3a4c1e88c7: platform CI 51658183921 verified Crypto 24/24 Debug and Release on Windows x64/ARM64, Linux x64/ARM64 and macOS Intel, 240 executions. Apple Silicon queued. Prior Chain partial 516 executions on five platforms. No full matrix acceptance.
 
 [Native storage lease](blackchpok_storage_lease.md) adds canonical file resolution, lifetime-bound recovery and synthetic end-to-end disk tests. Independent freshness remains external; new tests pending.
+
+[Revision continuity](blackchpok_revision_continuity.md) verifies exact certificate identities and consecutive append/rotation against independently accepted prior head during shared WAL replay. No trusted monotonic backend yet.
