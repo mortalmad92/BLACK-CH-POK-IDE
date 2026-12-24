@@ -154,11 +154,25 @@ fn write_new(path:&Path,raw:&[u8])->io::Result<()>{
     let mut f=opts.open(path)?;f.write_all(raw)?;f.sync_all()?;drop(f);
     sync_directory(path.parent().ok_or_else(invalid)?)
 }
-fn exists(path:&Path)->Result<bool,Failure>{plain_file(path).map_err(|_|Failure::Worker)}
 fn read(path:&Path,max:usize)->io::Result<Vec<u8>>{
     if !plain_file(path)?{return Err(invalid());}
     let mut b=Vec::new();File::open(path)?.take(max as u64+1).read_to_end(&mut b)?;
     if b.len()>max{return Err(invalid());}Ok(b)
+}
+/// A previously used identity is never eligible for another request,
+/// even if its files are incomplete or damaged. Only an invalid cached
+/// data record is isolated by the caller; unsafe paths and physical I/O
+/// failures still fence the worker. Nothing is repaired or deleted here.
+fn blackchpok_cached_public_identity(intent:&Path,draft:&Path,receipt:&Path,identity:&str)->io::Result<bool>{
+    let present=(plain_file(intent)?,plain_file(draft)?,plain_file(receipt)?);
+    if present==(true,true,true){
+        let raw=read(draft,MAX_DRAFT)?;
+        if read(intent,8192)?!=identity.as_bytes()||
+            read(receipt,8192)?!=format!("{identity}{}\t{}\n",raw.len(),sha256(&raw)).as_bytes(){
+            return Err(invalid());
+        }
+    }
+    Ok(present!=(false,false,false))
 }
 fn permission_dir(profile:&Path,create:bool)->io::Result<PathBuf>{
     let dir=profile.join("api-permissions");
@@ -428,16 +442,14 @@ impl Work{
             let intent=self.root.join(format!("{key}.point.pending"));
             let draft=self.root.join(format!("{key}.point.rs"));
             let receipt=self.root.join(format!("{key}.point.evidence"));
-            let present=(exists(&intent)?,exists(&draft)?,exists(&receipt)?);
-            if present!=(false,false,false){
-                if present==(true,true,true){
-                    let raw=read(&draft,MAX_DRAFT).map_err(|_|Failure::Worker)?;
-                    if read(&intent,8192).map_err(|_|Failure::Worker)?!=identity.as_bytes()||
-                        read(&receipt,8192).map_err(|_|Failure::Worker)?!=format!("{identity}{}\t{}\n",raw.len(),sha256(&raw)).as_bytes(){
-                        return Err(Failure::Worker);
-                    }
-                }
-                continue;
+            match blackchpok_cached_public_identity(&intent,&draft,&receipt,&identity){
+                Ok(false)=>(),
+                Ok(true)=>continue,
+                Err(e) if e.kind()==io::ErrorKind::InvalidData=>{
+                    println!("UI_FILE_CLOUD\t{}\t{}\t{key}\tpoint\theld",parent.path,parent.blob);
+                    continue;
+                },
+                Err(_)=>return Err(Failure::Worker),
             }
             let mut system=format!("Migration knowledge {VERSION}\n{MIGRATION_RULES}");
             let visual=crate::native_migration_knowledge::visual_parity_advice(&parent.text);
@@ -1153,16 +1165,15 @@ impl Work{
             if f.text.len()>MAX_SOURCE{continue;}
             let identity=Self::identity(f,e,model);
             let (intent,draft,receipt)=self.paths(&identity);
-            let present=(exists(&intent)?,exists(&draft)?,exists(&receipt)?);
-            if present!=(false,false,false){
-                if present==(true,true,true){
-                    let i=read(&intent,8192).map_err(|_|Failure::Worker)?;
-                    let raw=read(&draft,MAX_DRAFT).map_err(|_|Failure::Worker)?;
-                    let r=read(&receipt,8192).map_err(|_|Failure::Worker)?;
-                    let expected=format!("{identity}{}\t{}\n",raw.len(),sha256(&raw));
-                    if i!=identity.as_bytes()||r!=expected.as_bytes(){return Err(Failure::Worker);}
-                }
-                continue;
+            match blackchpok_cached_public_identity(&intent,&draft,&receipt,&identity){
+                Ok(false)=>(),
+                Ok(true)=>continue,
+                Err(e) if e.kind()==io::ErrorKind::InvalidData=>{
+                    let key=sha256(identity.as_bytes());
+                    println!("UI_FILE_CLOUD\t{}\t{}\t{key}\twhole\theld",f.path,f.blob);
+                    continue;
+                },
+                Err(_)=>return Err(Failure::Worker),
             }
             let payload=f.payload_with_score(model,score)?;
             if !self.allowed(e)||stop(){return Ok(PublicStep::Exhausted);}
@@ -2307,6 +2318,68 @@ mod tests{
         let out=work.compile_point_assemblies(&mut check,||false,|_,_|{}).unwrap();
         assert_eq!((out.held,out.incomplete),(1,1));assert_eq!(check.calls,1);
         fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn blackchpok_damaged_public_cache_does_not_fence_independent_requests(){
+        struct T{old:String,calls:AtomicUsize}
+        impl Transport for T{
+            fn catalog(&self,_:&Endpoint)->Result<Vec<u8>,Failure>{unreachable!()}
+            fn probe(&self,_:&Endpoint,body:&str)->Result<Vec<u8>,Failure>{
+                let doc=decode_json(body.as_bytes()).unwrap();
+                let user=doc.field("messages").and_then(Json::rows).unwrap()[1].field("content").and_then(Json::text).unwrap();
+                assert!(user.ends_with(&quote(&self.old)),"only the independent source may be dispatched");
+                self.calls.fetch_add(1,Ordering::SeqCst);
+                let patch=format!(r#"{{"base_sha256":"{}","edits":[{{"old":{},"new":"fn b()->i32 {{ 2 }}"}}]}}"#,sha256(self.old.as_bytes()),quote(&self.old));
+                Ok(format!(r#"{{"model":"m","choices":[{{"finish_reason":"stop","message":{{"content":{}}}}}]}}"#,quote(&patch)).into_bytes())
+            }
+        }
+        for point in [false,true]{
+            let root=std::env::temp_dir().join(format!("bc-cache-dispatch-{}-{}-{point}",std::process::id(),
+                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+            fs::create_dir(&root).unwrap();
+            struct Clean(PathBuf);impl Drop for Clean{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+            let _clean=Clean(root.clone());
+            let fragments=["def a():\n    return 1\n","def b():\n    return 2\n"].into_iter().enumerate().map(|(i,text)|
+                Fragment{path:format!("blackchpok_ide/fixture{i}.py"),blob:git_blob(text.as_bytes()),
+                    digest:sha256(text.as_bytes()),text:text.into()}).collect::<Vec<_>>();
+            let e=Endpoint::parse("https://example.org/v1").unwrap();
+            let open=||{
+                let work=Work::open(&root,fragments.clone()).unwrap();
+                if point{work.with_specialization()}else{work}
+            };
+            let work=open();
+            let (identity,intent,draft,receipt,old)=if point{
+                assert_eq!(work.points.len(),2);
+                let job=&work.points[0];let f=&fragments[job.fragment];
+                let identity=format!("BC-PUBLIC-POINT-1\n{}\nm\n{}\n{}\n{}\n{}\t{}\n{}\n",
+                    e.url(),f.path,f.blob,f.digest,job.start,job.end,sha256(f.text[job.start..job.end].as_bytes()));
+                let key=sha256(identity.as_bytes());let next=&work.points[1];
+                (identity,work.root.join(format!("{key}.point.pending")),work.root.join(format!("{key}.point.rs")),
+                    work.root.join(format!("{key}.point.evidence")),fragments[next.fragment].text[next.start..next.end].to_owned())
+            }else{
+                let identity=Work::identity(&fragments[0],&e,"m");
+                let (i,d,r)=work.paths(&identity);(identity,i,d,r,fragments[1].text.clone())
+            };
+            let code="fn a()->i32 { 1 }";
+            write_new(&intent,identity.as_bytes()).unwrap();write_new(&draft,code.as_bytes()).unwrap();
+            write_new(&receipt,b"damaged receipt").unwrap();
+            let transport=T{old,calls:AtomicUsize::new(0)};
+            let dispatch=|w:&Work|if point{w.run_point(&e,"m",None,&transport,&||false,false)}
+                else{w.useful_step(&e,"m",&transport,&||false)};
+            // A non-file is a security/storage fault, not isolated bad data.
+            let blocked=work.root.join("not-a-file");fs::create_dir(&blocked).unwrap();
+            assert_eq!(blackchpok_cached_public_identity(&blocked,&draft,&receipt,&identity).unwrap_err().kind(),io::ErrorKind::PermissionDenied);
+            assert_eq!(dispatch(&work),Ok(if point{PublicStep::PointSaved}else{PublicStep::Saved}));
+            assert_eq!(transport.calls.load(Ordering::SeqCst),1);
+            assert_eq!(fs::read(&intent).unwrap(),identity.as_bytes());
+            assert_eq!(fs::read(&draft).unwrap(),code.as_bytes());
+            assert_eq!(fs::read(&receipt).unwrap(),b"damaged receipt");
+            assert_eq!(work.replay_saved(&||false,|_,_,_,_|{}).unwrap(),if point{(0,1,1)}else{(1,0,1)});
+            drop(work);let work=open();
+            assert_eq!(dispatch(&work),Ok(PublicStep::Exhausted));
+            assert_eq!(transport.calls.load(Ordering::SeqCst),1);
+            assert_eq!(fs::read(&receipt).unwrap(),b"damaged receipt");
+        }
     }
     #[test]
     fn durable_alternative_not_dispatched_twice(){
