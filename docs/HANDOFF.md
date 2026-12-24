@@ -254,3 +254,7 @@ Recorded OI-011 as IDEA, preserving OI-009 and all existing roadmap gates. Revie
 ## 2026-12-24 — future ecosystem scenario stress review
 
 Recorded OI-013. Executed arithmetic workload model and seeded Python Monte Carlo quorum availability (not real protocol execution). Compared existing proposed 20% Light allocation with exploratory 4% scenario, not approved policy. Key gaps: economic sustainability, validator admission/failure-domain diversity, compact state and data availability, resource isolation/relay capacity, private recovery and abuse controls, developer asset and upgrade boundaries. Assumptions/results recorded in OI-013; no live tests, code, genesis, supply, site or production changes; all acceptance gates retained. No new protocol or performance claim accepted.
+
+## 2026-12-24 — adjustable monetary policy direction
+
+Owner requests no fixed initial economic allocation, initial 21m and ongoing OWNER-controlled finite issuance policy. Recorded latest OI-012 and clarified roadmap §7 for the proposed future network. Interpret 21m as provisional active ceiling, not initial minted supply; immutable absolute finite maximum, allocations and policy activation details remain undecided. Preserve legacy cap and balances, earlier scenarios as research, signed funded contracts, accounting and PoQ gates. No implementation, genesis, live mint, production action or tests performed. Documentation only.
