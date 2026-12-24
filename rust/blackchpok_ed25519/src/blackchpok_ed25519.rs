@@ -205,6 +205,17 @@ pub fn blackchpok_run_local_verified_native_publisher_cycle_candidate(
         network,expected_genesis,token,consent,blackchpok_publisher_sign,blackchpok_verify_ed25519)
 }
 
+/// Redacted offline native history check with the actual strict provider.
+/// No signer, wallet unlock, publisher key/token, network or deployment.
+#[cfg(windows)]
+pub fn blackchpok_check_local_verified_publisher_history_candidate(
+    network:&str,expected_genesis:&str,
+)->Result<blackchpok_point_edit::blackchpok_public_feed::BlackchpokHistoricalCounts,
+    blackchpok_point_edit::blackchpok_chain_client::Error>{
+    blackchpok_point_edit::blackchpok_chain_client::blackchpok_check_local_publisher_history_candidate(
+        network,expected_genesis,blackchpok_verify_ed25519)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -724,6 +724,36 @@ pub fn blackchpok_prepare_native_pinned_history_candidate(
         .map(|(candidate,_)|candidate)
 }
 
+/// Offline preflight for the native Publisher's actual historical input.
+/// Requires the independently pinned local archive and signed OWNER review.
+/// Does not require an enrolled Publisher, token, or unlocked wallet;
+/// does not sign, reserve, send, enroll or activate anything.
+/// Network and genesis must be independently trusted public inputs.
+#[cfg(windows)]
+pub fn blackchpok_check_local_publisher_history_candidate(
+    network:&str,expected_genesis:&str,
+    verify:impl FnMut(&[u8;32],&[u8],&[u8;64])->bool,
+)->Result<crate::blackchpok_public_feed::BlackchpokHistoricalCounts,Error>{
+    if !blackchpok_is_hex(network,64)||!blackchpok_is_hex(expected_genesis,64){
+        return Err(Error::InvalidResponse);
+    }
+    let local=blackchpok_chain_directory().ok_or(Error::ControlUnavailable)?;
+    let selection=blackchpok_read_native_history_selection(&local)?;
+    let raw=blackchpok_read_pinned_history_archive(&local,&selection.pin.archive)?
+        .ok_or(Error::ControlUnavailable)?;
+    if blackchpok_read_native_history_selection(&local)?!=selection{return Err(Error::ControlUnavailable);}
+    let issued=u64::try_from(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_|Error::InvalidResponse)?.as_millis()).map_err(|_|Error::InvalidResponse)?;
+    let expires=issued.checked_add(60_000).ok_or(Error::InvalidResponse)?;
+    // Sequence one is a local projection fixture only, not a reservation.
+    let (candidate,verified_selection)=blackchpok_prepare_selected_history(
+        &local,&raw,expected_genesis,network,1,issued,expires,None,verify)?;
+    if verified_selection!=selection||blackchpok_read_native_history_selection(&local)?!=selection{
+        return Err(Error::ControlUnavailable);
+    }
+    candidate.blackchpok_review_counts().map_err(|_|Error::InvalidResponse)
+}
+
 /// Restore only a separately enrolled native Publisher selection.
 /// Fixed local directory, separate read-only WinVault namespace, no
 /// arbitrary credential target or caller-selected bundle digest.

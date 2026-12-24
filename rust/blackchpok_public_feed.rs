@@ -425,7 +425,24 @@ impl BlackchpokPublicBlock{
 /// The publication signer must independently establish strict audit,
 /// trusted native receipt, public-field approval and current network pin.
 pub struct BlackchpokUnsignedHistoricalCandidate(Vec<u8>,Option<(u64,String)>);
+/// Redacted counts from an already constructed local historical candidate.
+/// No addresses, hashes, amounts, signatures or authority.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct BlackchpokHistoricalCounts{
+    pub block_count:u64,
+    pub public_window_blocks:usize,
+    pub public_window_money_legs:usize,
+}
 impl BlackchpokUnsignedHistoricalCandidate{
+    pub fn blackchpok_review_counts(&self)->BlackchpokResult<BlackchpokHistoricalCounts>{
+        use BlackchpokPublicFeedError as E;
+        let doc=decode_json(&self.0).map_err(|_|E::InvalidArchive)?;
+        let tip=doc.field("tip").ok_or(E::InvalidArchive)?;
+        let block_count=blackchpok_uint(tip,"height")?.checked_add(1).ok_or(E::InvalidArchive)?;
+        let public_window_blocks=doc.field("blocks").and_then(Json::rows).ok_or(E::InvalidArchive)?.len();
+        let public_window_money_legs=doc.field("transactions").and_then(Json::rows).ok_or(E::InvalidArchive)?.len();
+        Ok(BlackchpokHistoricalCounts{block_count,public_window_blocks,public_window_money_legs})
+    }
     pub fn blackchpok_bytes_for_review(&self)->&[u8]{&self.0}
 }
 
@@ -1322,6 +1339,17 @@ mod tests{
     const DIGEST:&str="7255bf33ab700b2541f59b1fc07e3db57fc5231ac923e7186bcf5fea9a50f856";
     fn blackchpok_project(raw:&[u8],pin:&str)->BlackchpokResult<BlackchpokUnsignedHistoricalCandidate>{
         blackchpok_prepare_historical_feed_candidate(raw,pin,GENESIS,&"b".repeat(64),1,1_700_000_010_000,1_700_000_070_000)
+    }
+    #[test]
+    fn blackchpok_historical_counts_are_redacted_and_window_scoped(){
+        let counts=blackchpok_project(ARCHIVE,DIGEST).unwrap().blackchpok_review_counts().unwrap();
+        assert_eq!(counts,BlackchpokHistoricalCounts{
+            block_count:3,public_window_blocks:3,public_window_money_legs:3,
+        });
+        let report=format!("{counts:?}");
+        for forbidden in ["private-canary","chpok1",GENESIS,"signature"]{
+            assert!(!report.contains(forbidden));
+        }
     }
     #[test]
     fn blackchpok_public_projection_matches_python_and_excludes_private_fields(){
