@@ -88,7 +88,16 @@ impl History{
             None=>0,
         };
         let refresh_ms=refresh_ms.max(floor);
-        let delay=if transient{
+        // A timed quota fence is retryable, but repeated quota-only
+        // cycles must not keep polling at the same minimum interval.
+        // Reuse the persisted delay as a conservative backoff seed
+        // (it may also reflect another earlier transient failure).
+        // The cap bounds our adaptive component only: never shorten
+        // the current Retry-After or the operator's refresh floor.
+        let quota_without_progress=matches!(summary.fenced,Some(Failure::QuotaRetry(_)))&&summary.verified==0;
+        let delay=if quota_without_progress{
+            refresh_ms.max(previous_delay.saturating_mul(2).clamp(120_000,1_800_000))
+        }else if transient{
             refresh_ms.max(previous_delay.saturating_mul(2).clamp(30_000,900_000))
         }else{refresh_ms};
         self.next_due_ms=now.checked_add(delay).ok_or_else(invalid)?;
@@ -656,6 +665,48 @@ mod tests{
         let f=Fixture{calls:AtomicUsize::new(0),quota:false};
         assert_eq!(watch(&p.0,&r,1,true,&f,|_|{},||false).unwrap(),out);
         assert_eq!(f.calls.load(Ordering::SeqCst),0);
+    }
+    #[test]
+    fn blackchpok_timed_quota_backoff_persists_and_preserves_provider_floor(){
+        let p=Temp::new();let r=routes();let e=&r[0].endpoint;
+        let mut rec=Record::open(&p.0,e).unwrap();
+        let summary=|failure:Option<Failure>,verified:usize|Summary{
+            endpoint:e.url(),eligible:1,attempted:1,verified,available:verified,
+            rejected:1-verified,held:0,fenced:failure};
+        let mut now=1_000;
+        for expected in [120_000,240_000,480_000,960_000,1_800_000,1_800_000]{
+            rec.history.in_flight=true;
+            rec.history.finish(&summary(Some(Failure::QuotaRetry(120_000)),0),now,60_000).unwrap();
+            rec.save().unwrap();
+            assert_eq!(rec.history.next_due_ms-now,expected);
+            assert_eq!((rec.history.hold,rec.history.verified),(None,0));
+            rec=Record::open(&p.0,e).unwrap();
+            assert_eq!(rec.history.next_due_ms-now,expected);
+            now=rec.history.next_due_ms;
+        }
+        rec.history.in_flight=true;
+        rec.history.finish(&summary(Some(Failure::QuotaRetry(3_600_000)),0),now,60_000).unwrap();
+        assert_eq!(rec.history.next_due_ms-now,3_600_000);
+        now=rec.history.next_due_ms;
+        rec.history.in_flight=true;
+        rec.history.finish(&summary(None,1),now,60_000).unwrap();
+        assert_eq!(rec.history.next_due_ms-now,60_000);
+        now=rec.history.next_due_ms;
+        rec.history.in_flight=true;
+        rec.history.finish(&summary(Some(Failure::QuotaRetry(120_000)),0),now,60_000).unwrap();
+        assert_eq!(rec.history.next_due_ms-now,120_000);
+        now=rec.history.next_due_ms;
+        rec.history.in_flight=true;
+        rec.history.finish(&summary(Some(Failure::QuotaRetry(120_000)),0),now,2_000_000).unwrap();
+        assert_eq!(rec.history.next_due_ms-now,2_000_000);
+        now=rec.history.next_due_ms;
+        rec.history.in_flight=true;
+        rec.history.finish(&summary(Some(Failure::Quota),0),now,60_000).unwrap();
+        assert_eq!(rec.history.hold,Some(Hold::Quota));
+        // The peer lane has independent durable history.
+        let peer=Endpoint::parse("https://peer.example/v1").unwrap();
+        let other=Record::open(&p.0,&peer).unwrap();
+        assert_eq!((other.history.hold,other.history.next_due_ms,other.history.cycles),(None,0,0));
     }
     #[test]
     fn quota_and_interruption_persist_until_explicit_review(){

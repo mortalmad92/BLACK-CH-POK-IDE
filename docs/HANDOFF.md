@@ -132,3 +132,9 @@
 - Base: `b955a6a9b3a779848f5fdcb61c97f14f4faaeada`. Reuse Python full-ledger anchor invariant and existing Rust native pin, full historical audit and typed wire. Check independently retained previous committed Publisher tip even outside last 100 blocks. Private proof only; R6 wire and bundle schemas unchanged. No new dependency, Python edit, site change or production action.
 - Verification: base agent/source filename policies passed, isolated Ed25519 and portable-key CI pending. Added synthetic Rust 103-height extension regression, wrong/missing/out-of-range prefix and byte-identical public envelope. Not executed; exact CI and Guardian/model/physical acceptance pending. See [reference evidence](BLACKCHPOK_REFERENCE_EVIDENCE.jsonl).
 - Blockers: remote ancestry proof, expired pending reconciliation, original history scope, provider lock/admission, actual Windows and host integration, site configuration/authorized deployment. No acceptance credit or owner-PC update. Website first then cabinet login.
+
+## 2026-12-24 — adaptive durable quota cooldown
+
+- Base: `a821453c81bd8fd440c408237ac6b520d4173df1`. Actual owner telemetry: repeated timed quota errors on one model with no saved proposals. Reuse native endpoint History delay for bounded adaptive no-progress quota backoff (2/4/8/16/30 minutes from a 2-minute floor); larger provider Retry-After and configured intervals win. Existing explicit quota/authorization/interruption holds and other endpoint lanes unchanged. No Python changes.
+- Verification: durable reopen/backoff/floor/healthy reset/independent peer fixture authored, not executed; actual CI and physical verification pending. REVIEW 216 originals, 66 failed/150 unchecked, zero new unique drafts or receipts. No acceptance credit.
+- Next: validate exact CI, then compare actual quota retries and useful drafts on same model/source cohort; local owner build unchanged.
