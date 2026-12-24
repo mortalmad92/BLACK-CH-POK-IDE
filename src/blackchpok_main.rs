@@ -9,8 +9,8 @@ use eframe::egui;
 mod blackchpok_visual;
 mod blackchpok_language;
 mod blackchpok_preferences;
-use blackchpok_preferences::{BlackChpokPreferences, BlackChpokTheme, blackchpok_preferences_path, blackchpok_load_preferences, blackchpok_save_preferences};
-use std::{path::PathBuf, time::{Duration, Instant}};
+use blackchpok_preferences::{BlackChpokPreferences, BlackChpokSavePolicy, BlackChpokTheme, blackchpok_preferences_path, blackchpok_load_preferences, blackchpok_save_preferences};
+use std::{path::PathBuf, time::Instant};
 use blackchpok_language::{BlackChpokLanguage, BlackChpokLanguages};
 use blackchpok_visual::{blackchpok_atom_icon, blackchpok_emblem, blackchpok_language_button, blackchpok_panel_icon, blackchpok_quick_action};
 
@@ -36,75 +36,73 @@ struct BlackChpokVisualFoundation {
     preferences: BlackChpokPreferences,
     languages: BlackChpokLanguages,
     preference_path: Option<PathBuf>,
-    saved: BlackChpokPreferences,
-    observed: BlackChpokPreferences,
-    changed_at: Instant,
+    save_policy: BlackChpokSavePolicy,
     save_failed: bool,
-    last_attempt: Option<Instant>,
+    window_observed: Option<([u32; 2], bool)>,
+    panel_gesture: bool,
+    panel_observed: [Option<u32>; 6],
 }
 impl Default for BlackChpokVisualFoundation {
     fn default() -> Self {
         let preferences = BlackChpokPreferences::default();
         Self {
-            saved: preferences.clone(), observed: preferences.clone(), preferences,
+            save_policy: BlackChpokSavePolicy::blackchpok_new(&preferences), preferences,
             languages: BlackChpokLanguages::blackchpok_bundled(), preference_path: None,
-            changed_at: Instant::now(), save_failed: false, last_attempt: None,
+            save_failed: false, window_observed: None, panel_gesture: false, panel_observed: [None; 6],
         }
     }
 }
 impl BlackChpokVisualFoundation {
     // BLACKCHPOK_AI: BOUNDARY=UI_PREFERENCES_ONLY; no wallet or chain authority.
     fn blackchpok_flush_preferences(&mut self) {
-        if self.preferences == self.saved { return; }
-        self.last_attempt = Some(Instant::now());
+        self.save_policy.blackchpok_observe(&self.preferences, Instant::now());
+        if !self.save_policy.blackchpok_pending() { return; }
         let result = self.preference_path.as_ref()
             .ok_or(std::io::ErrorKind::NotFound.into())
             .and_then(|path| blackchpok_save_preferences(path, &self.preferences));
-        match result {
-            Ok(()) => { self.saved = self.preferences.clone(); self.save_failed = false; }
-            Err(_) => self.save_failed = true,
-        }
+        self.save_failed = result.is_err();
+        self.save_policy.blackchpok_attempt(&self.preferences, result.is_ok());
     }
 
     fn blackchpok_capture_window(&mut self, ctx: &egui::Context) {
         ctx.input(|input| {
             let viewport = input.viewport();
             if viewport.minimized == Some(true) || viewport.fullscreen == Some(true) { return; }
-            if let Some(maximized) = viewport.maximized { self.preferences.maximized = maximized; }
-            if !self.preferences.maximized {
-                if let Some(rect) = viewport.inner_rect {
-                    let size = rect.size();
-                    if size.x.is_finite() && size.y.is_finite() && size.x >= 100. && size.y >= 100. {
-                        self.preferences.window_size = [size.x.round().clamp(100., 16384.) as u32, size.y.round().clamp(100., 16384.) as u32];
-                    }
-                }
+            let maximized = viewport.maximized.unwrap_or(self.preferences.maximized);
+            let Some(rect) = viewport.inner_rect else { return; };
+            let size = rect.size();
+            if !size.x.is_finite() || !size.y.is_finite() || size.x < 100. || size.y < 100. { return; }
+            let measured = ([size.x.round().clamp(100., 16384.) as u32, size.y.round().clamp(100., 16384.) as u32], maximized);
+            // First measurement is a baseline, not a preference change.
+            if let Some(previous) = self.window_observed.replace(measured) {
+                if previous.1 != maximized { self.preferences.maximized = maximized; }
+                if !maximized && previous.0 != measured.0 { self.preferences.window_size = measured.0; }
             }
         });
     }
 
     fn blackchpok_record_panel(&mut self, index: usize, size: f32) {
-        if size.is_finite() && size >= 44. {
-            self.preferences.panel_sizes[index] = size.round().clamp(44., 8192.) as u32;
+        if !size.is_finite() || size < 44. { return; }
+        let measured = size.round().clamp(44., 8192.) as u32;
+        let previous = self.panel_observed[index].replace(measured);
+        if self.panel_gesture && previous.is_some_and(|value| value != measured) {
+            self.preferences.panel_sizes[index] = measured;
         }
     }
 
     fn blackchpok_autosave(&mut self, ctx: &egui::Context) {
-        if self.preferences != self.observed {
-            self.observed = self.preferences.clone();
-            self.changed_at = Instant::now();
-        }
-        if self.preferences == self.saved { return; }
-        let discrete = self.preferences.language != self.saved.language
-            || self.preferences.theme != self.saved.theme || self.preferences.visible != self.saved.visible
-            || self.preferences.maximized != self.saved.maximized;
-        let retry_allowed = !self.save_failed || self.last_attempt.is_none_or(|at| at.elapsed() >= Duration::from_secs(2));
-        if retry_allowed && (discrete || self.changed_at.elapsed() >= Duration::from_millis(350)) {
-            let previous_error = self.save_failed;
-            self.blackchpok_flush_preferences();
-            if discrete || previous_error != self.save_failed { ctx.request_repaint(); }
-        }
-        if self.preferences != self.saved {
-            ctx.request_repaint_after(if self.save_failed { Duration::from_secs(2) } else { Duration::from_millis(350) });
+        let now = Instant::now();
+        self.save_policy.blackchpok_observe(&self.preferences, now);
+        let gesture_active = ctx.input(|input| input.pointer.primary_down());
+        if let Some(delay) = self.save_policy.blackchpok_delay(now, gesture_active) {
+            if delay.is_zero() {
+                let previous_error = self.save_failed;
+                self.blackchpok_flush_preferences();
+                if previous_error != self.save_failed { ctx.request_repaint(); }
+            } else {
+                // One deferred wake-up for a real pending change, not a periodic timer.
+                ctx.request_repaint_after(delay);
+            }
         }
     }
 
@@ -125,6 +123,9 @@ impl eframe::App for BlackChpokVisualFoundation {
     }
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.blackchpok_capture_window(ctx);
+        let pointer_down = ctx.input(|input| input.pointer.primary_down());
+        // Capture a completed panel gesture on its release frame as well.
+        self.panel_gesture |= pointer_down;
         let initial_language = self.preferences.language.clone();
         let locale = self.languages.blackchpok_current(&initial_language);
         let tr = |key: &str| locale.blackchpok_text(key);
@@ -219,6 +220,7 @@ impl eframe::App for BlackChpokVisualFoundation {
         });
         if self.preferences.language != initial_language { ctx.request_repaint(); }
         self.blackchpok_autosave(ctx);
+        self.panel_gesture = pointer_down;
     }
 }
 fn main() -> eframe::Result<()> {
@@ -244,9 +246,9 @@ fn blackchpok_run() -> eframe::Result<()> {
     eframe::run_native("BlackChpok IDE", options, Box::new(move |cc| {
         let languages = BlackChpokLanguages::blackchpok_load();
         let app = BlackChpokVisualFoundation {
-            saved: preferences.clone(), observed: preferences.clone(), preferences,
+            save_policy: BlackChpokSavePolicy::blackchpok_new(&preferences), preferences,
             languages, preference_path: path, save_failed: load_failed,
-            changed_at: Instant::now(), last_attempt: None,
+            window_observed: None, panel_gesture: false, panel_observed: [None; 6],
         };
         cc.egui_ctx.set_visuals(app.preferences.theme.blackchpok_visuals());
         Ok(Box::new(app))

@@ -81,6 +81,53 @@ impl BlackChpokPreferences {
     }
 }
 
+
+const BLACKCHPOK_SETTLE_DELAY: std::time::Duration = std::time::Duration::from_millis(350);
+
+// BLACKCHPOK_AI: INVARIANT=No save attempt without a new, different preference snapshot.
+// An unsuccessful attempt is not retried by a clock or by application shutdown.
+pub(crate) struct BlackChpokSavePolicy {
+    saved: BlackChpokPreferences,
+    observed: BlackChpokPreferences,
+    attempted: Option<BlackChpokPreferences>,
+    changed_at: std::time::Instant,
+}
+
+impl BlackChpokSavePolicy {
+    pub(crate) fn blackchpok_new(value: &BlackChpokPreferences) -> Self {
+        Self { saved: value.clone(), observed: value.clone(), attempted: None,
+            changed_at: std::time::Instant::now() }
+    }
+
+    pub(crate) fn blackchpok_observe(&mut self, value: &BlackChpokPreferences, now: std::time::Instant) {
+        if self.observed != *value {
+            self.observed = value.clone();
+            self.changed_at = now;
+            self.attempted = None;
+        }
+    }
+
+    pub(crate) fn blackchpok_pending(&self) -> bool {
+        self.observed != self.saved && self.attempted.as_ref() != Some(&self.observed)
+    }
+
+    pub(crate) fn blackchpok_delay(&self, now: std::time::Instant, gesture_active: bool) -> Option<std::time::Duration> {
+        if !self.blackchpok_pending() { return None; }
+        let discrete = self.observed.language != self.saved.language
+            || self.observed.theme != self.saved.theme
+            || self.observed.visible != self.saved.visible
+            || self.observed.maximized != self.saved.maximized;
+        if gesture_active { return None; }
+        if discrete { return Some(std::time::Duration::ZERO); }
+        Some(BLACKCHPOK_SETTLE_DELAY.saturating_sub(now.saturating_duration_since(self.changed_at)))
+    }
+
+    pub(crate) fn blackchpok_attempt(&mut self, value: &BlackChpokPreferences, success: bool) {
+        self.attempted = Some(value.clone());
+        if success { self.saved = value.clone(); }
+    }
+}
+
 fn blackchpok_parse_sizes<const N: usize>(value: &str, min: u32, max: u32) -> Option<[u32; N]> {
     let mut parts = value.split(',');
     let mut result = [0; N];
@@ -178,7 +225,11 @@ pub(crate) fn blackchpok_save_preferences(path: &Path, value: &BlackChpokPrefere
     let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
     fs::create_dir_all(parent)?;
     match blackchpok_regular(path) {
-        Ok(()) => blackchpok_preserve_rejected(path)?,
+        Ok(()) => {
+            // Idempotent storage boundary: even a direct caller cannot rewrite identical bytes.
+            if blackchpok_read_bytes(path)? == encoded.as_bytes() { return Ok(()); }
+            blackchpok_preserve_rejected(path)?;
+        }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
@@ -265,5 +316,54 @@ mod blackchpok_tests {
         fs::remove_file(path).unwrap();
         fs::remove_file(recovery).unwrap();
         fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn blackchpok_no_idle_writes_or_failed_retry() {
+        use std::time::{Duration, Instant};
+        let start = Instant::now();
+        let mut value = BlackChpokPreferences::default();
+        let mut policy = BlackChpokSavePolicy::blackchpok_new(&value);
+        for frame in 0..10_000 {
+            let now = start + Duration::from_millis(frame);
+            policy.blackchpok_observe(&value, now);
+            assert_eq!(policy.blackchpok_delay(now, false), None);
+        }
+        value.language = "uk".to_owned();
+        policy.blackchpok_observe(&value, start);
+        assert_eq!(policy.blackchpok_delay(start, false), Some(Duration::ZERO));
+        policy.blackchpok_attempt(&value, false);
+        assert!(!policy.blackchpok_pending());
+        assert_eq!(policy.blackchpok_delay(start + Duration::from_secs(3600), false), None);
+        value.theme = BlackChpokTheme::Light;
+        policy.blackchpok_observe(&value, start);
+        assert_eq!(policy.blackchpok_delay(start, false), Some(Duration::ZERO));
+        policy.blackchpok_attempt(&value, true);
+        assert!(!policy.blackchpok_pending());
+    }
+
+    #[test]
+    fn blackchpok_geometry_coalesces_and_reverted_changes_do_not_write() {
+        use std::time::{Duration, Instant};
+        let start = Instant::now();
+        let defaults = BlackChpokPreferences::default();
+        let mut value = defaults.clone();
+        let mut policy = BlackChpokSavePolicy::blackchpok_new(&defaults);
+        for i in 0..100 {
+            value.panel_sizes[0] = 200 + i;
+            let now = start + Duration::from_millis(u64::from(i) * 50);
+            policy.blackchpok_observe(&value, now);
+            assert_eq!(policy.blackchpok_delay(now + Duration::from_secs(1), true), None);
+        }
+        let end = start + Duration::from_millis(4950);
+        assert_eq!(policy.blackchpok_delay(end, false), Some(Duration::from_millis(350)));
+        assert_eq!(policy.blackchpok_delay(end + Duration::from_millis(350), false), Some(Duration::ZERO));
+        policy.blackchpok_attempt(&value, true);
+        assert!(!policy.blackchpok_pending());
+        let saved = value.clone();
+        value.window_size[0] += 1;
+        policy.blackchpok_observe(&value, end);
+        policy.blackchpok_observe(&saved, end);
+        assert!(!policy.blackchpok_pending());
     }
 }

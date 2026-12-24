@@ -27,3 +27,8 @@
 - Updated contributor rules, language contract, official product naming register and preference specification. No STABLE/main, site or ledger changes.
 - Verification: static review and map-key parity only in this connector environment; Rust compile and unit tests unavailable. Window position/monitor topology, native rendering, physical 180 Hz acceptance, slow-storage latency, multi-instance and power-loss behavior are not verified. Existing eframe remains.
 - Next: run cargo check/test and physical restart/resize tests. Continue BlackChpok Chain first; require auto-persistence tests for every future visual preference.
+
+## 2026-12-24 — change-driven preference persistence
+
+- Base: `0daac80fc904314d6227244f12b0394991a88559`. Remove recurring two-second failure retries. BlackChpokSavePolicy gates attempts by actual changed snapshots, coalesces geometry changes, skips identical disk snapshots and initial window baseline, and does not retry a failed unchanged snapshot on shutdown. Panel sizes are captured during pointer gestures only; physical splitter precision and OS resize attribution remain platform acceptance tasks.
+- Added two pure policy regression tests (10,000 unchanged observations, failure without retry, coalesced geometry and revert). Existing four preference tests retained. No new dependencies. Static review only until Rust toolchain/Windows checks can run; no actual SSD write count measured.
