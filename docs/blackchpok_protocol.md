@@ -43,3 +43,5 @@ See [BlackChpok network simulation](blackchpok_network_simulation.md) for the ex
 - First implementation slice: [BlackChpok Chain Core](blackchpok_chain_core.md). Bounded deterministic in-memory accounting with native issuance/burn locked, explicit evaluation precision and candidate child lifetime supply semantics. Internal typed asset identity is not the final public ID. Unsigned execution requests are NOT authenticated transactions; no live admission until a vetted signature/canonical framing layer is accepted. No production constants or activation selected.
 
 - [BlackChpok Chain Codec](blackchpok_chain_codec.md): canonical binary **unsigned review** request encoding, not production transaction framing or a signature preimage. Authenticated admission remains pending; no external execution or financial authorization.
+
+- [BlackChpok Chain Admission](blackchpok_chain_admission.md): isolated signed-review framing and trusted-provider contract, no actual ML-DSA implementation integrated. Native supply stays locked. Production provider and identity provisioning remain gated.

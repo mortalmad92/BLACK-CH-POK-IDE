@@ -39,10 +39,9 @@ jobs:
           rustup toolchain install 1.88.0 --profile minimal
           rustc +1.88.0 --version
           cargo +1.88.0 --version
-      - name: Resolve standalone dependency-free lock
+      - name: Verify standalone dependency-free lock
         shell: bash
         run: |
-          cargo +1.88.0 generate-lockfile --manifest-path chain/Cargo.toml --offline
           cat chain/Cargo.lock
           cargo +1.88.0 tree --manifest-path chain/Cargo.toml --offline --locked
       - name: Check and test chain

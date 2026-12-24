@@ -55,6 +55,8 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 
 - BlackChpok Exact Edit (`blackchpok_exact_edit`): historical first-party name, retained for default localized editing and incremental file authoring. New implementation pending; see [contract](blackchpok_exact_edit.md). No novelty claim.
 
-- BlackChpok Chain Core (`blackchpok_chain_core`, `BLACKCHPOK-CHAIN-CORE`): deterministic multi-asset accounting library, implemented-unverified. Package name `blackchpok-chain-core` follows Cargo conventions; chain/Cargo.toml is a tooling exception. Public Rust types and operations retain BlackChpok prefixes. Internal asset ID is not a final protocol digest. See [scope](blackchpok_chain_core.md).
+- BlackChpok Chain Core (`blackchpok_chain_core`, `BLACKCHPOK-CHAIN-CORE`): deterministic multi-asset accounting library, tested in standalone CI. Package name `blackchpok-chain-core` follows Cargo conventions; chain/Cargo.toml is a tooling exception. Public Rust types and operations retain BlackChpok prefixes. Internal asset ID is not a final protocol digest. See [scope](blackchpok_chain_core.md).
 
-- BlackChpok Chain Codec (`blackchpok_chain_codec`, `BLACKCHPOK-CHAIN-CODEC`): implemented-unverified canonical unsigned binary review format, distinct domain, no production signature protocol or novelty claim. See [codec](blackchpok_chain_codec.md).
+- BlackChpok Chain Codec (`blackchpok_chain_codec`, `BLACKCHPOK-CHAIN-CODEC`): tested canonical unsigned binary review format, distinct domain, no production signature protocol or novelty claim. See [codec](blackchpok_chain_codec.md).
+
+- BlackChpok Chain Admission (`blackchpok_chain_admission`, `BLACKCHPOK-CHAIN-ADMISSION`): implemented-unverified signed-review framing and trusted-provider admission boundary, no integrated crypto provider or live authority. See [admission](blackchpok_chain_admission.md).

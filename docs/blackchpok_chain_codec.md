@@ -1,6 +1,6 @@
 # BlackChpok Chain Codec — unsigned review format v1
 
-State: IMPLEMENTED_UNVERIFIED. The new std-only codec serializes and parses the existing in-memory execution request. Not a signed transaction, network protocol, final public asset/address identity, or approval of issuance. No external service consumes it. A future authenticated envelope must use a separate versioned domain and bind identity, network and all signed fields using an approved vetted provider. Do not use this review domain to sign production transactions.
+State: TESTED (standalone CI, evidence below). The new std-only codec serializes and parses the existing in-memory execution request. Not a signed transaction, network protocol, final public asset/address identity, or approval of issuance. No external service consumes it. A future authenticated envelope must use a separate versioned domain and bind identity, network and all signed fields using an approved vetted provider. Do not use this review domain to sign production transactions.
 
 ## Canonical layout
 
@@ -18,3 +18,7 @@ Nine authored Rust tests: independent fixed byte vectors (generated using JavaSc
 Historical source reference: STABLE 40d155931fb66121775cc0b65c0cdcb255c8cdd8. Read light_node/blackchpok_light/transfer_review.py (1–65, domain/scope/field binding, legacy Ed25519), review_wire.py (1–70, bounded framing and canonical JSON), light_node/tests/test_review_wire.py (canonical rejection and frame bounds), rust/blackchpok_public_feed.rs (375–412, historical signature preimage and distinction between attestation and authorization). Preserve exact schema, bounded lengths, canonicality and explicit scope; do not carry over old JSON format, legacy signatures, keys, address format or fee/expiry policy. No private REVIEW code imported.
 
 Next: compile and run all actual Rust tests; evaluate approved vetted PQ provider, establish canonical authenticated envelope and account/key binding with explicit network and consensus context before any external admission. No real genesis, issuance, networking or production action.
+
+## Verified CI evidence — 2026-12-24
+
+Exact commit a0e4570abe64991cdb57b7506d0a7375a085892e, [run 51640006053](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/51640006053), Windows job 159620066470 and Linux job 159620066883. Actual Rust 1.88.0/Cargo 1.88.0 logs show 24 passed, 0 failed, 0 ignored in each debug/release run (96 executions of 24 unique tests). All-target check and dependency tree succeeded; no dependencies in standalone Chain. This establishes TESTED for unchanged accounting/codec behavior, not production acceptance. New admission tests are separate and pending.

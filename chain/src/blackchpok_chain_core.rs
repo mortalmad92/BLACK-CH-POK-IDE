@@ -1,5 +1,5 @@
 //! First-party material under BCCL-1.0; see LICENSE. Third-party rights are preserved.
-//! BLACKCHPOK_AI: MODULE=BLACKCHPOK-CHAIN-CORE; STATE=IMPLEMENTED_UNVERIFIED
+//! BLACKCHPOK_AI: MODULE=BLACKCHPOK-CHAIN-CORE; STATE=TESTED
 //! PURPOSE: deterministic, bounded, in-memory multi-asset accounting.
 //! INVARIANT: rejected operations leave state unchanged; native issuance stays locked.
 //! BOUNDARY: trusted execution input only, not signature verification or consensus.
@@ -9,6 +9,7 @@
 use std::collections::BTreeMap;
 
 pub mod blackchpok_chain_codec;
+pub mod blackchpok_chain_admission;
 
 pub const BLACKCHPOK_NATIVE_MAX_WHOLE: u128 = 777_000_000;
 pub type BlackChpokAccountId = [u8; 32];

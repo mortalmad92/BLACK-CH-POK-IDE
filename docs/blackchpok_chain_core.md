@@ -1,6 +1,6 @@
 # BlackChpok Chain Core — first accounting slice
 
-State: IMPLEMENTED_UNVERIFIED. A standalone std-only Rust library in chain/, separate from the IDE dependency graph. No executable, runtime service, cryptography, wire decoder, genesis, persistence, consensus, network or wallet integration. No real issuance. Do not connect the unsigned execution API to external input. An eventual authenticated admission layer must verify the exact canonical signed fields, network, identity, policy, and applicable consensus context before invoking it.
+State: TESTED (standalone CI, evidence below). A standalone std-only Rust library in chain/, separate from the IDE dependency graph. No executable, runtime service, cryptography, wire decoder, genesis, persistence, consensus, network or wallet integration. No real issuance. Do not connect the unsigned execution API to external input. An eventual authenticated admission layer must verify the exact canonical signed fields, network, identity, policy, and applicable consensus context before invoking it.
 
 Implemented deterministic bounded multi-asset accounting with checked u128 arithmetic and explicit caller-supplied precision and local evaluation limits. Native maximum whole tokens = 777,000,000. Native issuance AND burn are locked; native starts empty. Precision is an input for isolated evaluation, not a selected production parameter. Internal issued asset key is a typed (creator, creation nonce) pair scoped to the ledger; not a final public ID, address or hash. Canonical digest-based public identity follows a vetted provider. No fees or reward policy yet. Child fixed/capped supply uses conservative lifetime accounting; burns do not reopen mint capacity. Duplicate child tickers are deliberately not identities; CHPOK reserved, uppercase ASCII symbols 2–12 bytes. These child policy and symbol constraints are implementation candidates subject to protocol acceptance. No native or real economic authorization.
 
@@ -21,3 +21,7 @@ The [BlackChpok Chain Codec](blackchpok_chain_codec.md) supplies bounded canonic
 ## Automated verification gate
 
 The RUST-only standalone Chain workflow runs standard Windows/Linux checks and tests in debug and release with Rust 1.88.0 and an offline generated lockfile. It does not build the IDE, publish artifacts, approve crypto or start a network. See `.github/workflows/blackchpok_chain_verification.yml`. A workflow definition is not a passing run.
+
+## Verified CI evidence — 2026-12-24
+
+Exact commit a0e4570abe64991cdb57b7506d0a7375a085892e, [run 51640006053](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/51640006053), Windows job 159620066470 and Linux job 159620066883. Actual Rust 1.88.0/Cargo 1.88.0 logs show 24 passed, 0 failed, 0 ignored in each debug/release run (96 executions of 24 unique tests). All-target check and dependency tree succeeded; no dependencies in standalone Chain. This establishes TESTED for unchanged accounting/codec behavior, not production acceptance. New admission tests are separate and pending.

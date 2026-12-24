@@ -1,0 +1,312 @@
+//! First-party material under BCCL-1.0; see LICENSE. Third-party rights are preserved.
+//! BLACKCHPOK_AI: MODULE=BLACKCHPOK-CHAIN-ADMISSION; STATE=IMPLEMENTED_UNVERIFIED
+//! PURPOSE: isolated signed-review admission, using a caller-trusted verifier.
+//! INVARIANT: no ledger mutation before exact-message verification and policy checks.
+//! BOUNDARY: provider and pinned identity provisioning are trusted inputs, not wire data.
+//! HANDOFF: docs/blackchpok_handoff.md
+
+use super::{
+    blackchpok_chain_codec::{blackchpok_decode_review, blackchpok_encode_review,
+        BlackChpokCodecError, BLACKCHPOK_REVIEW_MAX_BYTES},
+    BlackChpokAccountId, BlackChpokExecutionReceipt, BlackChpokExecutionRequest,
+    BlackChpokLedger, BlackChpokLedgerError, BlackChpokLedgerLimits, BlackChpokNetworkId,
+};
+use std::collections::{BTreeMap, BTreeSet};
+
+pub const BLACKCHPOK_SIGNED_REVIEW_DOMAIN: &[u8] = b"BLACKCHPOK:CHAIN:ML-DSA-65:SIGNED-REVIEW:v1\0";
+pub const BLACKCHPOK_ML_DSA_PUBLIC_BYTES: usize = 1952;
+pub const BLACKCHPOK_ML_DSA_SIGNATURE_BYTES: usize = 3309;
+pub const BLACKCHPOK_SIGNED_REVIEW_MAX_BYTES: usize =
+    BLACKCHPOK_SIGNED_REVIEW_DOMAIN.len() + 2 + BLACKCHPOK_REVIEW_MAX_BYTES
+    + BLACKCHPOK_ML_DSA_SIGNATURE_BYTES;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlackChpokVerificationError {
+    InvalidSignature,
+    Unavailable,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlackChpokAdmissionError {
+    InvalidPins,
+    TooLarge,
+    InvalidEnvelope,
+    Codec(BlackChpokCodecError),
+    UnknownActor,
+    Verification(BlackChpokVerificationError),
+    Ledger(BlackChpokLedgerError),
+}
+
+/// Trusted provider contract: verify pure ML-DSA-65 with empty context over
+/// the EXACT message, using the raw pinned key. Implementations must reject
+/// invalid keys/signatures and report backend failure. No default provider.
+/// A dishonest provider can violate this contract: provider acceptance is
+/// mandatory before any external service is allowed to use this API.
+pub trait BlackChpokReviewVerifier {
+    fn blackchpok_verify(
+        &self,
+        public: &[u8; BLACKCHPOK_ML_DSA_PUBLIC_BYTES],
+        message: &[u8],
+        signature: &[u8; BLACKCHPOK_ML_DSA_SIGNATURE_BYTES],
+    ) -> Result<(), BlackChpokVerificationError>;
+}
+
+/// Prepare the exact signed-review message, never a production preimage.
+pub fn blackchpok_review_message(
+    request: &BlackChpokExecutionRequest,
+) -> Result<Vec<u8>, BlackChpokAdmissionError> {
+    let body = blackchpok_encode_review(request).map_err(BlackChpokAdmissionError::Codec)?;
+    let length = u16::try_from(body.len()).map_err(|_| BlackChpokAdmissionError::TooLarge)?;
+    let mut message = Vec::with_capacity(BLACKCHPOK_SIGNED_REVIEW_DOMAIN.len() + 2 + body.len());
+    message.extend_from_slice(BLACKCHPOK_SIGNED_REVIEW_DOMAIN);
+    message.extend_from_slice(&length.to_be_bytes());
+    message.extend_from_slice(&body);
+    Ok(message)
+}
+
+/// Attach an already-produced signature. This performs no signing or verification.
+pub fn blackchpok_review_envelope(
+    request: &BlackChpokExecutionRequest,
+    signature: &[u8; BLACKCHPOK_ML_DSA_SIGNATURE_BYTES],
+) -> Result<Vec<u8>, BlackChpokAdmissionError> {
+    let mut bytes = blackchpok_review_message(request)?;
+    bytes.extend_from_slice(signature);
+    Ok(bytes)
+}
+
+struct BlackChpokParsedReview<'a> {
+    request: BlackChpokExecutionRequest,
+    message: &'a [u8],
+    signature: &'a [u8; BLACKCHPOK_ML_DSA_SIGNATURE_BYTES],
+}
+
+fn blackchpok_parse_review(bytes: &[u8]) -> Result<BlackChpokParsedReview<'_>, BlackChpokAdmissionError> {
+    use BlackChpokAdmissionError as E;
+    if bytes.len() > BLACKCHPOK_SIGNED_REVIEW_MAX_BYTES {
+        return Err(E::TooLarge);
+    }
+    let rest = bytes.strip_prefix(BLACKCHPOK_SIGNED_REVIEW_DOMAIN).ok_or(E::InvalidEnvelope)?;
+    let length = u16::from_be_bytes(rest.get(..2).ok_or(E::InvalidEnvelope)?
+        .try_into().map_err(|_| E::InvalidEnvelope)?) as usize;
+    if length == 0 || length > BLACKCHPOK_REVIEW_MAX_BYTES {
+        return Err(E::InvalidEnvelope);
+    }
+    let message_end = BLACKCHPOK_SIGNED_REVIEW_DOMAIN.len() + 2 + length;
+    if bytes.len() != message_end + BLACKCHPOK_ML_DSA_SIGNATURE_BYTES {
+        return Err(E::InvalidEnvelope);
+    }
+    let (message, signature) = bytes.split_at(message_end);
+    let request = blackchpok_decode_review(&message[BLACKCHPOK_SIGNED_REVIEW_DOMAIN.len() + 2..])
+        .map_err(E::Codec)?;
+    Ok(BlackChpokParsedReview {
+        request,
+        message,
+        signature: signature.try_into().map_err(|_| E::InvalidEnvelope)?,
+    })
+}
+
+/// Review-only executor owns the ledger and immutable, externally trusted
+/// network-scoped pins. No key registration/rotation from packets, no
+/// mutable ledger escape hatch. No service or production constructor.
+pub struct BlackChpokReviewAdmission<V: BlackChpokReviewVerifier> {
+    ledger: BlackChpokLedger,
+    network: BlackChpokNetworkId,
+    pins: BTreeMap<BlackChpokAccountId, [u8; BLACKCHPOK_ML_DSA_PUBLIC_BYTES]>,
+    verifier: V,
+}
+
+impl<V: BlackChpokReviewVerifier> BlackChpokReviewAdmission<V> {
+    /// Provision pins from trusted evaluation configuration only. Never from
+    /// submitted envelopes. Reject duplicate identities and shared keys.
+    pub fn blackchpok_new(
+        network: BlackChpokNetworkId,
+        decimals: u8,
+        limits: BlackChpokLedgerLimits,
+        pins: &[(BlackChpokAccountId, [u8; BLACKCHPOK_ML_DSA_PUBLIC_BYTES])],
+        verifier: V,
+    ) -> Result<Self, BlackChpokAdmissionError> {
+        use BlackChpokAdmissionError as E;
+        if pins.is_empty() || pins.len() > limits.actors as usize {
+            return Err(E::InvalidPins);
+        }
+        let ledger = BlackChpokLedger::blackchpok_new(network, decimals, limits).map_err(E::Ledger)?;
+        let mut by_actor = BTreeMap::new();
+        let mut keys = BTreeSet::new();
+        for (actor, key) in pins {
+            if *actor == [0;32] || key.iter().all(|&byte| byte == 0)
+                || !keys.insert(key) || by_actor.insert(*actor, *key).is_some() {
+                return Err(E::InvalidPins);
+            }
+        }
+        Ok(Self { ledger, network, pins: by_actor, verifier })
+    }
+
+    pub fn blackchpok_ledger(&self) -> &BlackChpokLedger {
+        &self.ledger
+    }
+
+    /// All validation and cryptographic verification occur before execution.
+    /// &mut self serializes admission and ledger nonce consumption in-process.
+    /// No durability, consensus, expiration or production authority claim.
+    pub fn blackchpok_submit(&mut self, bytes: &[u8]) -> Result<BlackChpokExecutionReceipt, BlackChpokAdmissionError> {
+        use BlackChpokAdmissionError as E;
+        let parsed = blackchpok_parse_review(bytes)?;
+        let request = &parsed.request;
+        if request.network != self.network {
+            return Err(E::Ledger(BlackChpokLedgerError::InvalidNetwork));
+        }
+        let key = self.pins.get(&request.actor).ok_or(E::UnknownActor)?;
+        if request.nonce != self.ledger.blackchpok_next_nonce(request.actor) {
+            return Err(E::Ledger(BlackChpokLedgerError::InvalidNonce));
+        }
+        self.verifier.blackchpok_verify(key, parsed.message, parsed.signature)
+            .map_err(E::Verification)?;
+        // BLACKCHPOK_AI: BOUNDARY=only a trusted provider's successful result
+        // reaches the isolated accounting engine. Ledger checks remain mandatory.
+        self.ledger.blackchpok_apply(request).map_err(E::Ledger)
+    }
+}
+
+#[cfg(test)]
+mod blackchpok_tests {
+    use super::*;
+    use super::super::{BlackChpokAssetId, BlackChpokOperation, BlackChpokSupplyPolicy};
+    use BlackChpokAdmissionError as E;
+    use BlackChpokVerificationError as V;
+    const BLACKCHPOK_NET: BlackChpokNetworkId = [9;32];
+    const BLACKCHPOK_A: BlackChpokAccountId = [1;32];
+    const BLACKCHPOK_B: BlackChpokAccountId = [2;32];
+    const BLACKCHPOK_KEY: [u8; BLACKCHPOK_ML_DSA_PUBLIC_BYTES] = [17;BLACKCHPOK_ML_DSA_PUBLIC_BYTES];
+    const BLACKCHPOK_SIG: [u8; BLACKCHPOK_ML_DSA_SIGNATURE_BYTES] = [23;BLACKCHPOK_ML_DSA_SIGNATURE_BYTES];
+
+    // TEST ONLY: exact fixture oracle, deliberately not cryptography.
+    struct BlackChpokFixtureVerifier {
+        message: Vec<u8>,
+        unavailable: bool,
+    }
+    impl BlackChpokReviewVerifier for BlackChpokFixtureVerifier {
+        fn blackchpok_verify(&self, public: &[u8; BLACKCHPOK_ML_DSA_PUBLIC_BYTES],
+            message: &[u8], signature: &[u8; BLACKCHPOK_ML_DSA_SIGNATURE_BYTES])
+            -> Result<(), BlackChpokVerificationError> {
+            if self.unavailable { return Err(V::Unavailable); }
+            if public != &BLACKCHPOK_KEY || message != self.message.as_slice() || signature != &BLACKCHPOK_SIG {
+                return Err(V::InvalidSignature);
+            }
+            Ok(())
+        }
+    }
+    fn blackchpok_limits() -> BlackChpokLedgerLimits {
+        BlackChpokLedgerLimits { assets: 4, balances: 4, actors: 2 }
+    }
+    fn blackchpok_request() -> BlackChpokExecutionRequest {
+        BlackChpokExecutionRequest { network: BLACKCHPOK_NET, actor: BLACKCHPOK_A, nonce: 0,
+            operation: BlackChpokOperation::CreateAsset { symbol: "TEST".into(), decimals: 2,
+                initial: 100, policy: BlackChpokSupplyPolicy::Fixed } }
+    }
+    fn blackchpok_admission(request: &BlackChpokExecutionRequest, unavailable: bool)
+        -> BlackChpokReviewAdmission<BlackChpokFixtureVerifier> {
+        BlackChpokReviewAdmission::blackchpok_new(BLACKCHPOK_NET, 8, blackchpok_limits(),
+            &[(BLACKCHPOK_A, BLACKCHPOK_KEY)],
+            BlackChpokFixtureVerifier { message: blackchpok_review_message(request).unwrap(), unavailable }).unwrap()
+    }
+    fn blackchpok_reject(admission: &mut BlackChpokReviewAdmission<BlackChpokFixtureVerifier>,
+        bytes: &[u8], error: E) {
+        let before = admission.blackchpok_ledger().clone();
+        assert_eq!(admission.blackchpok_submit(bytes), Err(error));
+        assert_eq!(admission.blackchpok_ledger(), &before);
+    }
+
+    #[test]
+    fn blackchpok_fixture_admission_and_replay() {
+        let request = blackchpok_request();
+        let mut admission = blackchpok_admission(&request, false);
+        let bytes = blackchpok_review_envelope(&request, &BLACKCHPOK_SIG).unwrap();
+        let receipt = admission.blackchpok_submit(&bytes).unwrap();
+        assert_eq!(admission.blackchpok_ledger().blackchpok_balance(receipt.asset, BLACKCHPOK_A), 100);
+        blackchpok_reject(&mut admission, &bytes, E::Ledger(BlackChpokLedgerError::InvalidNonce));
+        admission.blackchpok_ledger().blackchpok_audit().unwrap();
+    }
+    #[test]
+    fn blackchpok_signature_and_body_tamper() {
+        let request = blackchpok_request();
+        let mut admission = blackchpok_admission(&request, false);
+        let mut changed = request.clone();
+        if let BlackChpokOperation::CreateAsset { initial, .. } = &mut changed.operation {
+            *initial = 101;
+        }
+        let bad = blackchpok_review_envelope(&changed, &BLACKCHPOK_SIG).unwrap();
+        blackchpok_reject(&mut admission, &bad, E::Verification(V::InvalidSignature));
+        let mut bad = blackchpok_review_envelope(&request, &BLACKCHPOK_SIG).unwrap();
+        *bad.last_mut().unwrap() ^= 1;
+        blackchpok_reject(&mut admission, &bad, E::Verification(V::InvalidSignature));
+    }
+    #[test]
+    fn blackchpok_wrong_network_and_unknown_actor() {
+        let request = blackchpok_request();
+        let mut admission = blackchpok_admission(&request, false);
+        let mut foreign = request.clone();
+        foreign.network = [8;32];
+        let bytes = blackchpok_review_envelope(&foreign, &BLACKCHPOK_SIG).unwrap();
+        blackchpok_reject(&mut admission, &bytes, E::Ledger(BlackChpokLedgerError::InvalidNetwork));
+        let mut other = request;
+        other.actor = BLACKCHPOK_B;
+        let bytes = blackchpok_review_envelope(&other, &BLACKCHPOK_SIG).unwrap();
+        blackchpok_reject(&mut admission, &bytes, E::UnknownActor);
+    }
+    #[test]
+    fn blackchpok_unavailable_provider_fails_closed() {
+        let request = blackchpok_request();
+        let mut admission = blackchpok_admission(&request, true);
+        let bytes = blackchpok_review_envelope(&request, &BLACKCHPOK_SIG).unwrap();
+        blackchpok_reject(&mut admission, &bytes, E::Verification(V::Unavailable));
+    }
+    #[test]
+    fn blackchpok_signed_native_mint_remains_locked() {
+        let mut request = blackchpok_request();
+        request.operation = BlackChpokOperation::Mint { asset: BlackChpokAssetId::Native, recipient: BLACKCHPOK_A, amount: 1 };
+        let mut admission = blackchpok_admission(&request, false);
+        let bytes = blackchpok_review_envelope(&request, &BLACKCHPOK_SIG).unwrap();
+        blackchpok_reject(&mut admission, &bytes, E::Ledger(BlackChpokLedgerError::NativeSupplyLocked));
+    }
+    #[test]
+    fn blackchpok_all_truncations_and_extensions_rejected() {
+        let request = blackchpok_request();
+        let mut admission = blackchpok_admission(&request, false);
+        let mut bytes = blackchpok_review_envelope(&request, &BLACKCHPOK_SIG).unwrap();
+        for cut in 0..bytes.len() {
+            assert!(admission.blackchpok_submit(&bytes[..cut]).is_err());
+        }
+        bytes.push(0);
+        blackchpok_reject(&mut admission, &bytes, E::InvalidEnvelope);
+        assert_eq!(admission.blackchpok_ledger().blackchpok_next_nonce(BLACKCHPOK_A), 0);
+    }
+    #[test]
+    fn blackchpok_bad_outer_domain_and_length() {
+        let request = blackchpok_request();
+        let mut admission = blackchpok_admission(&request, false);
+        let bytes = blackchpok_review_envelope(&request, &BLACKCHPOK_SIG).unwrap();
+        let mut bad = bytes.clone();
+        bad[0] ^= 1;
+        blackchpok_reject(&mut admission, &bad, E::InvalidEnvelope);
+        let mut bad = bytes;
+        bad[BLACKCHPOK_SIGNED_REVIEW_DOMAIN.len()] = 255;
+        blackchpok_reject(&mut admission, &bad, E::InvalidEnvelope);
+        let bad = vec![0;BLACKCHPOK_SIGNED_REVIEW_MAX_BYTES + 1];
+        blackchpok_reject(&mut admission, &bad, E::TooLarge);
+    }
+    #[test]
+    fn blackchpok_invalid_pin_provisioning() {
+        let cases: Vec<Vec<(BlackChpokAccountId,[u8;BLACKCHPOK_ML_DSA_PUBLIC_BYTES])>> = vec![
+            vec![],
+            vec![([0;32], BLACKCHPOK_KEY)],
+            vec![(BLACKCHPOK_A, [0;BLACKCHPOK_ML_DSA_PUBLIC_BYTES])],
+            vec![(BLACKCHPOK_A, BLACKCHPOK_KEY), (BLACKCHPOK_B, BLACKCHPOK_KEY)],
+            vec![(BLACKCHPOK_A, BLACKCHPOK_KEY), (BLACKCHPOK_A, [19;BLACKCHPOK_ML_DSA_PUBLIC_BYTES])],
+        ];
+        for pins in cases {
+            let result = BlackChpokReviewAdmission::blackchpok_new(BLACKCHPOK_NET, 8, blackchpok_limits(), &pins,
+                BlackChpokFixtureVerifier { message: Vec::new(), unavailable: true });
+            assert!(matches!(result, Err(E::InvalidPins)));
+        }
+    }
+}

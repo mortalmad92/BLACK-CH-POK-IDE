@@ -1,5 +1,5 @@
 //! First-party material under BCCL-1.0; see LICENSE. Third-party rights are preserved.
-//! BLACKCHPOK_AI: MODULE=BLACKCHPOK-CHAIN-CODEC; STATE=IMPLEMENTED_UNVERIFIED
+//! BLACKCHPOK_AI: MODULE=BLACKCHPOK-CHAIN-CODEC; STATE=TESTED
 //! PURPOSE: bounded canonical binary representation of unsigned review operations.
 //! INVARIANT: accepted bytes have exactly one encoding; unknown tags fail closed.
 //! BOUNDARY: decoding is not authentication, execution admission or finality.

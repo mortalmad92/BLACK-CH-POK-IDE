@@ -33,3 +33,5 @@ Strict host policy: one instance per application role. The Windows IDE entrypoin
 ## Isolated BlackChpok Chain Core
 
 The first native accounting library is under `chain/`, with no third-party dependencies and no IDE dependency. It is an in-memory execution component, not a running blockchain. Native issuance is locked. See [scope and verification](docs/blackchpok_chain_core.md). Run `cargo test --manifest-path chain/Cargo.toml --offline` in a Rust 1.88+ environment. Compilation and actual tests are pending; no released Chain executable.
+
+Chain accounting and codec passed 24 tests on Windows and Linux, debug and release (96 executions, CI run 51640006053). The standalone lockfile is committed. Signed-review admission is implemented-unverified, with a mandatory trusted verifier contract and no concrete crypto provider yet; see [admission](docs/blackchpok_chain_admission.md).
