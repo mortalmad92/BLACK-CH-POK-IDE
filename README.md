@@ -77,3 +77,5 @@ Revision publication has four private deterministic failure-test boundaries and 
 [Review consensus quorum](docs/blackchpok_consensus_quorum.md): canonical pinned membership and bounded exact ML-DSA-65 certificate verification, six tests authored; no production BFT/finality yet.
 
 [Review block execution](docs/blackchpok_review_block.md) adds canonical state commitments, bounded signed block evaluation and exact quorum-bound volatile acceptance. Five new tests authored, CI pending; no production finality.
+
+[Review vote lock](docs/blackchpok_vote_lock.md) adds durable exact-statement reservation and independently confirmed signing gate. Four new tests authored, CI pending; no production signer or BFT round protocol.

@@ -56,6 +56,7 @@ pub struct BlackChpokReviewBlocks {
     network: BlackChpokNetworkId,
     set: BlackChpokValidatorSet,
     admission: BlackChpokAdmission,
+    genesis: BlackChpokBlockHead,
     head: BlackChpokBlockHead,
 }
 
@@ -95,11 +96,15 @@ impl BlackChpokReviewBlocks {
         let admission = BlackChpokReviewAdmission::blackchpok_new(network, decimals, limits,
             pins, BlackChpokMldsa65Verifier).map_err(E::Admission)?;
         let state = blackchpok_state(&admission)?;
-        Ok(Self { network, set, admission, head: BlackChpokBlockHead { height: 0,
-            block: genesis_parent, state } })
+        let genesis = BlackChpokBlockHead { height: 0, block: genesis_parent, state };
+        Ok(Self { network, set, admission, genesis, head: genesis })
     }
 
     pub fn blackchpok_head(&self) -> BlackChpokBlockHead { self.head }
+
+    pub(crate) fn blackchpok_genesis(&self) -> BlackChpokBlockHead { self.genesis }
+
+    pub(crate) fn blackchpok_set(&self) -> &BlackChpokValidatorSet { &self.set }
 
     pub fn blackchpok_ledger(&self) -> &BlackChpokLedger { self.admission.blackchpok_ledger() }
 

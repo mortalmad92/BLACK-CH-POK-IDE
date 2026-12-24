@@ -61,3 +61,5 @@ Discovery is an off-chain networking function of every product role, never an im
 [Review quorum certificate foundation](blackchpok_consensus_quorum.md) implements bounded equal-vote ML-DSA-65 verification with independently pinned membership. Verification-only, not finality or approved production validator configuration.
 
 [Review blocks](blackchpok_review_block.md) bind canonical ordered signed operations, prior/resulting state and pinned validator set to exact quorum statement. Volatile isolated evaluation only, not production finality.
+
+- BlackChpok Vote Lock (`blackchpok_vote_lock`, `BLACKCHPOK-VOTE-LOCK`): bounded durable review reservation and conservative anti-equivocation gate, implemented-unverified. Not novel crypto or full consensus.

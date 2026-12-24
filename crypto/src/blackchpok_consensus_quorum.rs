@@ -103,6 +103,11 @@ impl BlackChpokValidatorSet {
 
     pub fn blackchpok_network(&self) -> [u8;32] { self.network }
 
+    #[cfg(feature = "chain-admission")]
+    pub(crate) fn blackchpok_member(&self, index: u16) -> Result<&BlackChpokValidator, BlackChpokQuorumError> {
+        self.validators.get(index as usize).ok_or(BlackChpokQuorumError::UnknownSigner)
+    }
+
     pub fn blackchpok_commitment(&self) -> [u8;48] { self.commitment }
 
     pub fn blackchpok_required_votes(&self) -> usize {

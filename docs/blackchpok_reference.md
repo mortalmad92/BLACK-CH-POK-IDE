@@ -89,3 +89,5 @@ Hardware recovery: reviewed pinned STABLE encrypted_wallet_storage.py and tests/
 Consensus quorum: inspected pinned historical blackchpok_ide/consensus_rehearsal.py, reused exact scoped bounded review and independently trusted authority invariants. Historical Rust rehearsal path unavailable at pinned public ref. No old implementation imported.
 
 Review block: re-read pinned STABLE blackchpok_ide/consensus_rehearsal.py exact opening scope, ordered replay and conservation. Reused current admission, quorum and approved provider, no legacy code or economics. See docs/blackchpok_review_block.md.
+
+Vote lock: re-read pinned STABLE tests/test_operation_journal.py interrupted claims and no blind reissue; reuse current block validation, native lease and create-only checkpoint store. See docs/blackchpok_vote_lock.md.

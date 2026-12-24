@@ -19,6 +19,33 @@ use crate::{
 
 const BLACKCHPOK_LEASE_NAME: &str = "blackchpok_storage.lock";
 
+// Shared bounded enumeration of canonical create-only records under a lease.
+fn blackchpok_candidate_count(root: &Path, maximum_count: u64) -> Result<u64, BlackChpokRevisionError> {
+    use BlackChpokRevisionError as E;
+    let mut count = 0u64;
+    let mut maximum = 0u64;
+    for entry in fs::read_dir(root).map_err(|e| E::Io(e.kind()))? {
+        let entry = entry.map_err(|e| E::Io(e.kind()))?;
+        let name = entry.file_name();
+        let name = name.to_str().ok_or(E::Layout)?;
+        if name == BLACKCHPOK_LEASE_NAME { continue; }
+        let hex = name.strip_prefix("blackchpok_review_").and_then(|s| s.strip_suffix(".bin")).ok_or(E::Layout)?;
+        if hex.len() != 16 { return Err(E::Layout); }
+        let revision = u64::from_str_radix(hex, 16).map_err(|_| E::Layout)?;
+        if revision == 0 || revision > maximum_count
+            || format!("{revision:016x}") != hex { return Err(E::Layout); }
+        count += 1;
+        if count > maximum_count { return Err(E::Layout); }
+        maximum = maximum.max(revision);
+    }
+    if count != maximum { return Err(E::Layout); }
+    Ok(count)
+}
+
+#[path = "blackchpok_vote_lock.rs"]
+pub mod blackchpok_vote_lock;
+
+
 fn blackchpok_invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "invalid private storage object")
 }
@@ -403,23 +430,7 @@ impl BlackChpokRevisionStore {
         use blackchpok_chain_core::blackchpok_checkpoint_store::blackchpok_read_candidate;
         let scope = blackchpok_accept_scope(scope)?;
         let lease = BlackChpokStorageLease::blackchpok_claim(root).map_err(|e| E::Io(e.kind()))?;
-        let mut count = 0u64;
-        let mut maximum = 0u64;
-        for entry in fs::read_dir(&lease.root).map_err(|e| E::Io(e.kind()))? {
-            let entry = entry.map_err(|e| E::Io(e.kind()))?;
-            let name = entry.file_name();
-            let name = name.to_str().ok_or(E::Layout)?;
-            if name == BLACKCHPOK_LEASE_NAME { continue; }
-            let hex = name.strip_prefix("blackchpok_review_").and_then(|s| s.strip_suffix(".bin")).ok_or(E::Layout)?;
-            if hex.len() != 16 { return Err(E::Layout); }
-            let revision = u64::from_str_radix(hex, 16).map_err(|_| E::Layout)?;
-            if revision == 0 || revision > BLACKCHPOK_ACCEPT_MAX
-                || format!("{revision:016x}") != hex { return Err(E::Layout); }
-            count += 1;
-            if count > BLACKCHPOK_ACCEPT_MAX { return Err(E::Layout); }
-            maximum = maximum.max(revision);
-        }
-        if count != maximum { return Err(E::Layout); }
+        let count = blackchpok_candidate_count(&lease.root, BLACKCHPOK_ACCEPT_MAX)?;
         match floor {
             None if count != 0 => return Err(E::FloorMismatch),
             Some(id) if id.revision == 0 || id.revision > count => return Err(E::FloorMismatch),
