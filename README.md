@@ -69,3 +69,5 @@ Committed actual matching CI-generated Crypto and IDE lockfiles. [Bounded review
 [Wallet protection](docs/blackchpok_wallet_protection.md): planned mandatory encrypted remote recovery enrollment and independent transaction authorization for spend-capable wallets. No mandatory specific vendor, cloud consensus dependency, live financial activation or plaintext key backup.
 
 Revision Store supports explicit recovery of a complete interrupted inventory candidate, retaining exact identity/prefix checks and create-only publication. Two tests authored; see docs/blackchpok_revision_store.md. No automatic adoption or production recovery guarantee.
+
+[Hardware wallet and offline recovery](docs/blackchpok_hardware_recovery.md) requirements include non-exportable device keys and verified encrypted offline archive/key-file backups. Actual device compatibility and implementation pending.

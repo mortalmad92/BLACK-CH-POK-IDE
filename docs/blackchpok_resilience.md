@@ -75,3 +75,5 @@ See [deployment architecture](blackchpok_deployment.md): start with one owner va
 [WAL segments](blackchpok_wal_segments.md) now support bounded rotation and exact-head reconstruction across files. No automatic deletion or rollback. Durable inventory, external freshness and physical crash acceptance pending.
 
 [Wallet protection](blackchpok_wallet_protection.md) separates encrypted wallet recovery, independent authentication factors and verified public archive backups. No sync of active WAL/validator keys or authority from cloud timestamps; independent recovery and finality remain required.
+
+[Hardware recovery](blackchpok_hardware_recovery.md) adds capacity-qualified offline replicas of verified finalized history/checkpoints and independent hardware-protected recovery factors. No live WAL/validator state sync, automatic rollback, deletion or assumption that a signer is bulk storage. Physical device acceptance remains pending.

@@ -88,3 +88,5 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 - BlackChpok Revision Store (`blackchpok_revision_store` documentation; implementation in `blackchpok_storage_lease`): separate bounded local acceptance log and ordered publication. Implemented-unverified; no hardware anti-rollback or novel cryptography claim.
 
 - BlackChpok Wallet Protection (`blackchpok_wallet_protection` documentation): proposed shared Vault, Backup Sync and Wallet Authorization architecture for independent transaction approval. No implemented module or trademark clearance claimed.
+
+- BlackChpok hardware recovery (`blackchpok_hardware_recovery` documentation): capability-based hardware signer/factor and offline archive integration requirements under existing Wallet Protection and Resilience; proposed, not a new cryptographic primitive or branded physical product.
