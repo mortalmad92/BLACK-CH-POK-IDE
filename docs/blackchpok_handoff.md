@@ -55,3 +55,9 @@
 
 - Base: `0170d065598c9924088c251ced80649ea24936fd`. Reviewed public prior art and initial patent hits plus historical DHT, directory, transport and relay excerpts. Working name registered; no novelty clearance. Four numerical passes, 1080 trial invocations (900 full dissemination simulations, 180 quorum-refusal exits), compare direct, random, ETA, batch and progressive exchange. Fixed progressive4 outperformed adaptive variant at 31 nodes; cold 8 MiB median quorum-ready 4.786 s, not finality. Documented assumptions and limitations. No Rust code, dependency, live networking, crypto, issuance, site or legacy branch changes.
 - Next: independent Rust model with sparse local views and realistic network constraints, then integrate verified transport with the canonical ledger and BFT specification. See docs/blackchpok_swarm_research.md.
+
+## 2026-12-24 — BlackChpok Resilience requirements
+
+- Base: `f03e777f7826861d0b68e3f309d85c277b203d16`. Added mandatory fault-survival requirements and proposed protection layers for consensus, swarm, storage, archives, recovery, key authority and software faults. Reviewed external BFT, WAL and erasure-code references with previously recorded STABLE evidence.
+- Executed exact availability convolution for nine validator and nine archive scenarios; documented model, inputs, results and limitations in docs/blackchpok_resilience.md. This is not a running chain, actual fault injection or archive encoding. No runtime code, new dependency, network deployment, issuance or legacy change.
+- Next: canonical multi-asset ledger and independently verified PQ provider, durable storage/anti-double-sign state, then BFT and swarm tests with explicit fault budgets; measure actual RPO/RTO before acceptance.

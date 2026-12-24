@@ -35,3 +35,5 @@ See [BlackChpok network simulation](blackchpok_network_simulation.md) for the ex
 - Comparative research: [BlackChpok architecture research v2](blackchpok_architecture_research.md). Proposed first-party separated propagation, execution, BFT finality and checkpoints; 2/4/8 MiB and 1000 TPS are numerical research settings, not protocol-approved limits.
 
 - Network research: [BlackChpok Adaptive Swarm](blackchpok_swarm_research.md). Discovery, authenticated chunk exchange and BFT authority remain separate. Numerical cold-dissemination results challenge the 2-second/8 MiB research assumption; do not approve it as a protocol limit. No novelty or throughput claim.
+
+- Resilience requirement and proposed fault-domain/archival research: [BlackChpok Resilience](blackchpok_resilience.md). Safety before liveness; no autonomous quorum reduction, emergency issuance or finalized-state rollback. Actual fault tolerance depends on independent operators, validated durable storage and approved recovery rules.
