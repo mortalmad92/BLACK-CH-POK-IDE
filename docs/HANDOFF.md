@@ -198,3 +198,5 @@
 - Base: `6623093fb07249ca57ecd6ca96bead6cf4855ed5`. Preserve complete Python and reserved ranked exact diagnostic rows; omit optional Rust neighborhoods only on measured context shortage. Reuse existing exact protocol and suffix. Focused mixed structural errors can use bounded exact primary when available line is lower priority. Existing full strategies and Guardian unchanged; Rust only.
 - Verification: synthetic exact-row, mixed-diagnostic and measured-capacity regressions authored, not executed. Last owner snapshot: no new substantive compile, 35 local errors, last 9185 prompt / 1875 truncated output. Kilo has unresolved Worker plus in-flight intent, so no automatic fence clearing. No acceptance credit or PC change.
 - Next: exact CI and physical repair evidence; separately investigate original Kilo worker failure without clearing unknown outcome. Preserve active overnight process.
+
+- Follow-up: corrected synthetic compact prompt count to 6800; 12288 - 1228 reserve - 6800 = 4260 available. No production policy change; actual tests pending.

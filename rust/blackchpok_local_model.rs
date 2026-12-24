@@ -1634,7 +1634,7 @@ mod tests{
         assert!(blackchpok_compact_exact_prompt(source,&draft,&receipt,"unrelated").is_none());
         assert!(blackchpok_compact_exact_prompt(source,&format!("{draft} "),&receipt,&prompt).is_none());
         // Simulated tokenizer counts, not a measurement of the local model.
-        let short=vec![2;7000];
+        let short=vec![2;6800];
         for budget in [1024,4096]{
             let selected=select_repair_context(12288,budget,Ok(vec![1;11500]),||Ok(short.clone())).unwrap();
             assert_eq!(selected,short);
