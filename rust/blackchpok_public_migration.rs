@@ -2339,7 +2339,11 @@ mod tests{
             fs::create_dir(&root).unwrap();
             struct Clean(PathBuf);impl Drop for Clean{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
             let _clean=Clean(root.clone());
-            let fragments=["def a():\n    return 1\n","def b():\n    return 2\n"].into_iter().enumerate().map(|(i,text)|
+            // Strict function partitioning requires at least two functions
+            // in one parent; the whole-file case uses independent parents.
+            let sources=if point{vec!["def a():\n    return 1\ndef b():\n    return 2\n"]}
+                else{vec!["def a():\n    return 1\n","def b():\n    return 2\n"]};
+            let fragments=sources.into_iter().enumerate().map(|(i,text)|
                 Fragment{path:format!("blackchpok_ide/fixture{i}.py"),blob:git_blob(text.as_bytes()),
                     digest:sha256(text.as_bytes()),text:text.into()}).collect::<Vec<_>>();
             let e=Endpoint::parse("https://example.org/v1").unwrap();

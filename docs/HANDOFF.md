@@ -212,3 +212,5 @@
 - Base: `7daf41755dd85a329043a59cacb8ba3407e9829f`. Share immutable cache identity validation across whole/point dispatch. Invalid cached data is held and skipped; any previously used/partial identity remains non-dispatchable. Physical I/O, unsafe paths and new write failures still fence the worker. No Python, dependency or permission change.
 - Verification: new synthetic whole/point cache, restart and non-file regression authored, not executed. REVIEW 334fab8: 89 failed,126 unchecked, one trivial compiled; no new unique drafts/receipts or exported repairs. Existing Kilo hold and its actual cause remain unresolved; no automatic reset or acceptance credit.
 - Next: exact CI and real physical outcome; inspect existing held provider evidence before any authorized recovery. Running owner build unchanged.
+
+- Fixture follow-up: point dispatch test uses one parent with two functions, as required by the existing strict partitioner; whole mode retains two parents. All assertions retained; tests pending.
