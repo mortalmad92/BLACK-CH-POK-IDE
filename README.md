@@ -1,7 +1,9 @@
 # BLACK CH·POK IDE — RUST
 
-Clean presentation-only foundation for the new Rust product. Existing artwork and UI primitives are extracted from STABLE commit `40d155931fb66121775cc0b65c0cdcb255c8cdd8`, `rust/native_menu/src/main.rs`. The shell uses its default panel layout, colors, bilingual controls, icon and quick-action rendering; it is not full visual or functional parity.
+New first-party Rust product foundation. Official blockchain: **BlackChpok Chain**. Native token: **$CHPOK** (symbol CHPOK). Additional independently identified tokens on the same chain are a required protocol capability; nothing has been issued or activated.
 
-The old Python runtime, migration engine, process launchers, wallet, chain, filesystem editing and AI services are intentionally not included. Empty panels are presentation surfaces, not implemented services. STABLE and main retain prior work. No production or data activation.
+The presentation-only shell preserves existing artwork and UI primitives from STABLE commit `40d155931fb66121775cc0b65c0cdcb255c8cdd8`, `rust/native_menu/src/main.rs`. It is not full visual or functional parity. The old Python runtime, migration engine, wallet, chain, filesystem editing and AI services are not included. Empty panels are presentation surfaces, not implemented services.
 
-Build: `cargo check`; tests: `cargo test`; run: `cargo run`. Rust 1.88+ and eframe 0.33.3. The seed is not compile-tested in the authoring environment. Generate and review Cargo.lock at the first verified build.
+See [contributor rules](AGENTS.md), [protocol requirements](docs/blackchpok_protocol.md) and [handoff](docs/blackchpok_handoff.md). First-party filenames use `blackchpok_` except established tool/legal conventions. Current visual backend is eframe 0.33.3 pending a verified first-party replacement.
+
+Build: `cargo check`; tests: `cargo test`; run: `cargo run`. Rust 1.88+. The seed has not been compile-tested in this environment. Generate and review Cargo.lock at the first verified build. STABLE and main remain unchanged.
