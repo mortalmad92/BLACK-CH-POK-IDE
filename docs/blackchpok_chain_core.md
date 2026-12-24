@@ -17,3 +17,7 @@ Next: compile and run actual tests; evaluate canonical bounded encoding and an a
 ## Codec integration
 
 The [BlackChpok Chain Codec](blackchpok_chain_codec.md) supplies bounded canonical review bytes for these request types. It performs syntax validation only and does not authenticate or invoke the ledger. Nine additional tests authored, all 24 Rust tests remain pending execution.
+
+## Automated verification gate
+
+The RUST-only standalone Chain workflow runs standard Windows/Linux checks and tests in debug and release with Rust 1.88.0 and an offline generated lockfile. It does not build the IDE, publish artifacts, approve crypto or start a network. See `.github/workflows/blackchpok_chain_verification.yml`. A workflow definition is not a passing run.

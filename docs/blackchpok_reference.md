@@ -59,3 +59,7 @@ Rechecked historical transfer ledger and tests, replay and actual Rust historica
 ## Chain Codec reference
 
 Reviewed historical Python transfer/review-wire and wire regression fixtures and historical Rust signature preimage reconstruction at pinned STABLE. Reuse bounded canonical schema and domain binding; no legacy cryptography or old wire compatibility. See [codec](blackchpok_chain_codec.md).
+
+## PQ and verification gate
+
+Reviewed the private historical PQ backend/harness contracts individually (low-trust REVIEW archive, no automatic import). Independent trusted key binding, strict signature sizes and no fallback are relevant; legacy OWNER upgrade and wallet migration are not. Candidate provider remains subject to approval, dependency/target/license review, official vectors and actual tests. Added standalone free public CI gate for Chain only.

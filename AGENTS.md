@@ -64,3 +64,7 @@ Owner decisions, 2026-12-24.
 ## Exact Edit by default
 
 - BlackChpok AI Agent defaults to the smallest semantically complete, revision-bound edit and coherent incremental generation of larger new files. Use host-side scoped retrieval and exact token admission, preserve unrelated bytes/user changes, validate preimages/authority/revision at commit, stage and verify complete candidates. Expand context for dependencies when needed; full replacement only when justified, no repeated rewriting of accepted prefixes or stubs to fit context. No mandatory tuning or claimed fixed savings. See [Exact Edit contract and simulations](docs/blackchpok_exact_edit.md). Preserve Chain-first priority.
+
+## Chain verification gate
+
+- Use `.github/workflows/blackchpok_chain_verification.yml` for standalone Chain compile/test on standard free public GitHub-hosted Windows/Linux runners, pinned Rust 1.88.0. Workflow directory and YAML are GitHub tooling conventions. No deployment, signing secrets, third-party actions or paid runners. Actual CI results are required before claiming tested state; do not replace them with source checks. Preserve the independent IDE build gate.
