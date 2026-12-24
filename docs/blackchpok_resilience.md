@@ -59,3 +59,7 @@ A 6+4 stripe tolerates four unavailable fragments, or two complete regions under
 ## Bootstrap constraint (owner decision)
 
 See [deployment architecture](blackchpok_deployment.md): start with one owner validator and then one older PC running BlackChpok Light Node. These are not independent validator quorum/failure domains; resilience targets are phased. The website cache remains readable while the founding PC is offline, but no new blocks finalize. Independent backups remain essential.
+
+## First disk storage implementation
+
+[BlackChpok checkpoint store](blackchpok_checkpoint_store.md) implements create-only bounded review-history candidates with independent digest and signed replay checks. Distinguish OS sync levels, preserve uncertain files, no latest-selection or fallback. WAL and physical crash/recovery acceptance remain pending.

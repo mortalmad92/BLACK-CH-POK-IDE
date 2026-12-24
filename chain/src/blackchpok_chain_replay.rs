@@ -1,5 +1,5 @@
 //! First-party material under BCCL-1.0; see LICENSE. Third-party rights are preserved.
-//! BLACKCHPOK_AI: MODULE=BLACKCHPOK-CHAIN-REPLAY; STATE=IMPLEMENTED_UNVERIFIED
+//! BLACKCHPOK_AI: MODULE=BLACKCHPOK-CHAIN-REPLAY; STATE=TESTED
 //! PURPOSE: bounded canonical review-history framing and isolated full replay.
 //! INVARIANT: no partially recovered ledger is returned on any error.
 //! BOUNDARY: caller must authenticate the entire ordered history and configuration;

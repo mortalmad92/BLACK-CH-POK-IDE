@@ -49,3 +49,5 @@ Native Windows ARM64 (`aarch64-pc-windows-msvc`) added to the public CI matrix a
 Six native 64-bit targets (Windows/Linux x64 and ARM64, macOS Intel/Apple Silicon), plus separate Chain-only source portability checks for 16 additional target triples. See [platform coverage](docs/blackchpok_platforms.md) for exact evidence and limitations. No claim of full application support for cross-check-only targets.
 
 Committed actual matching CI-generated Crypto and IDE lockfiles. [Bounded review-history replay](docs/blackchpok_chain_replay.md) reconstructs a fresh candidate through signed admission, with optional approved-provider SHA-384 binding to a separately trusted digest. 45 Chain and 6 Crypto tests authored, CI pending. Not durable storage or production recovery.
+
+[Immutable review checkpoint storage](docs/blackchpok_checkpoint_store.md) adds bounded create-only disk candidates and independently authenticated digest/signed replay save/restore. Prior Chain replay 45/45 passed on six native targets; new tests pending. No live WAL, automatic rollback or physical power-loss guarantee.

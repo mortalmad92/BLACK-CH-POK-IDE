@@ -12,6 +12,7 @@ pub mod blackchpok_chain_codec;
 pub mod blackchpok_chain_admission;
 pub mod blackchpok_adaptive_shield;
 pub mod blackchpok_chain_replay;
+pub mod blackchpok_checkpoint_store;
 
 pub const BLACKCHPOK_NATIVE_MAX_WHOLE: u128 = 777_000_000;
 pub type BlackChpokAccountId = [u8; 32];

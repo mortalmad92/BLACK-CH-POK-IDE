@@ -69,3 +69,5 @@ Reviewed the private historical PQ backend/harness contracts individually (low-t
 Read pinned legacy relay policy/tests, Rust resource observations and Python Guardian integrity/quarantine plus security architecture. Reuse bounds, authenticated connection scope, RAM-only statistics, safe containment and explicit limitations. No legacy protocol or path-based sandbox claim. See docs/blackchpok_adaptive_shield.md.
 
 Review history replay: inspected pinned historical trusted file reads/durability, operation journal and tests, synthetic transfer ledger. Reuse bounded framing, all-or-nothing candidate, exact scope and uncertain-recovery boundaries without copying SQLite or legacy economics. See docs/blackchpok_chain_replay.md.
+
+Checkpoint storage: reviewed historical rust/blackchpok_durable.rs lines 23–86 and 471–477, operation journal and tests; preserve trusted directory, bounded exact reads, create-only/uncertain-state boundaries and honest sync evidence. No imported historical database or platform FFI. See docs/blackchpok_checkpoint_store.md.
