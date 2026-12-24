@@ -193,6 +193,18 @@ pub fn blackchpok_run_verified_native_publisher_cycle_candidate(
         network,archive,token,consent,blackchpok_publisher_sign,blackchpok_verify_ed25519)
 }
 
+/// Fixed-provider host adapter using the canonical local archive reader.
+/// Isolated candidate: no scheduler, automatic enrollment or production
+/// invocation. The selected network and genesis must be trusted inputs.
+#[cfg(windows)]
+pub fn blackchpok_run_local_verified_native_publisher_cycle_candidate(
+    network:&str,expected_genesis:&str,token:Option<&str>,consent:bool,
+)->Result<blackchpok_point_edit::blackchpok_chain_client::BlackchpokPublisherCycle,
+    blackchpok_point_edit::blackchpok_chain_client::Error>{
+    blackchpok_point_edit::blackchpok_chain_client::blackchpok_run_local_native_publisher_cycle_candidate(
+        network,expected_genesis,token,consent,blackchpok_publisher_sign,blackchpok_verify_ed25519)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

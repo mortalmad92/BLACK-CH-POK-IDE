@@ -1179,7 +1179,7 @@ fn blackchpok_prepare_historical_with_prefix(
 )->BlackchpokResult<BlackchpokUnsignedHistoricalCandidate>{
     use BlackchpokPublicFeedError as E;
     if ![expected_archive,expected_genesis,network].iter().all(|x|blackchpok_hex(x,64))
-        ||raw.is_empty()||raw.len()>4*1024*1024||blackchpok_sha256(raw)!=expected_archive{
+        ||raw.is_empty()||raw.len()>crate::blackchpok_durable::BLACKCHPOK_HISTORY_ARCHIVE_LIMIT||blackchpok_sha256(raw)!=expected_archive{
         return Err(E::InvalidPin);
     }
     if sequence==0||sequence>BLACKCHPOK_SAFE_INTEGER||expires_ms>BLACKCHPOK_SAFE_INTEGER

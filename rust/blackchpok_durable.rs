@@ -124,9 +124,21 @@ fn blackchpok_read_identity(_:&File)->io::Result<BlackchpokFileIdentity>{Err(bla
 
 /// Only a missing path returns None. Unstable identities, links, oversized
 /// content and provider failures are errors, never a missing-copy signal.
+pub(crate) const BLACKCHPOK_HISTORY_ARCHIVE_LIMIT:usize=4*1024*1024;
+
 pub(crate) fn blackchpok_read_verified_file(root:&Path,relative:&Path,limit:usize)->io::Result<Option<BlackchpokVerifiedRead>>{
-    use std::io::Read;
     if limit==0||limit>1024*1024{return Err(blackchpok_read_denied());}
+    blackchpok_read_verified_bounded(root,relative,limit)
+}
+
+// Only the canonical ledger file may use the larger historical parser
+// budget. Existing credential and public-envelope read limits stay intact.
+#[cfg(any(windows,test))]
+pub(crate) fn blackchpok_read_verified_history(root:&Path)->io::Result<Option<BlackchpokVerifiedRead>>{
+    blackchpok_read_verified_bounded(root,Path::new("chpok_ledger.json"),BLACKCHPOK_HISTORY_ARCHIVE_LIMIT)
+}
+fn blackchpok_read_verified_bounded(root:&Path,relative:&Path,limit:usize)->io::Result<Option<BlackchpokVerifiedRead>>{
+    use std::io::Read;
     let Some(path)=blackchpok_checked_read_path(root,relative)? else{return Ok(None)};
     #[cfg(unix)]
     let before=blackchpok_unix_identity(&fs::symlink_metadata(&path)?)?;

@@ -639,7 +639,7 @@ fn blackchpok_with_pinned_history<T>(
     use crate::blackchpok_public_feed::BlackchpokReviewReceipt;
     use crate::blackchpok_verification_compiler::blackchpok_sha256;
     let (pin,receipt)=load()?;
-    if raw.is_empty()||raw.len()>4*1024*1024||blackchpok_sha256(raw)!=pin.archive{
+    if raw.is_empty()||raw.len()>crate::blackchpok_durable::BLACKCHPOK_HISTORY_ARCHIVE_LIMIT||blackchpok_sha256(raw)!=pin.archive{
         return Err(Error::InvalidResponse);
     }
     BlackchpokReviewReceipt::blackchpok_parse(&receipt,&pin.receipt).map_err(|_|Error::InvalidResponse)?;
@@ -647,6 +647,19 @@ fn blackchpok_with_pinned_history<T>(
     let (after,after_receipt)=load()?;
     if after!=pin||after_receipt!=receipt{return Err(Error::ControlUnavailable);}
     Ok(candidate)
+}
+
+// Read exactly the independently selected archive. No directory scan,
+// alternate file name, automatic recovery, normalization or ledger write.
+// A matching digest alone is not a valid receipt or proof of ledger state.
+#[cfg(any(windows,test))]
+fn blackchpok_read_pinned_history_archive(local:&Path,expected:&str)->Result<Option<Vec<u8>>,Error>{
+    use crate::blackchpok_verification_compiler::blackchpok_sha256;
+    if !blackchpok_is_hex(expected,64){return Err(Error::InvalidResponse);}
+    let Some(file)=crate::blackchpok_durable::blackchpok_read_verified_history(local)
+        .map_err(|_|Error::ControlUnavailable)? else{return Ok(None)};
+    if blackchpok_sha256(&file.bytes)!=expected{return Err(Error::InvalidResponse);}
+    Ok(Some(file.bytes))
 }
 
 // Exact local selection, retained only in process. Not public metadata.
@@ -908,6 +921,43 @@ pub enum BlackchpokPublisherCycle{
 pub fn blackchpok_run_native_publisher_cycle_candidate(
     network:&str,archive:Option<(&[u8],&str)>,token:Option<&str>,consent:bool,
     sign:impl FnOnce(&[u8;32],&[u8;32],&[u8])->Option<[u8;64]>,
+    verify:impl FnMut(&[u8;32],&[u8],&[u8;64])->bool,
+)->Result<BlackchpokPublisherCycle,Error>{
+    blackchpok_run_publisher_cycle_with_archive(network,token,consent,
+        ||Ok(archive.map(|(raw,genesis)|(std::borrow::Cow::Borrowed(raw),genesis))),sign,verify)
+}
+
+/// Fixed local archive adapter for the existing host cycle. Read only the
+/// canonical chain file, only on the new-packet route, and only if its
+/// exact bytes match the independently retained native recovery selection.
+/// The existing publisher rechecks that selection, receipt, full archive,
+/// prior tip and signature before reservation and sending. This is an
+/// audited historical snapshot, not a live ledger or automatic grant.
+/// Genesis and network still require independent trusted configuration.
+/// No secret or raw archive is returned to the caller.
+#[cfg(windows)]
+pub fn blackchpok_run_local_native_publisher_cycle_candidate(
+    network:&str,expected_genesis:&str,token:Option<&str>,consent:bool,
+    sign:impl FnOnce(&[u8;32],&[u8;32],&[u8])->Option<[u8;64]>,
+    verify:impl FnMut(&[u8;32],&[u8],&[u8;64])->bool,
+)->Result<BlackchpokPublisherCycle,Error>{
+    blackchpok_run_publisher_cycle_with_archive(network,token,consent,||{
+        // Pending GET is deliberately independent of this archive/config
+        // callback. Missing credentials must not block safe reconciliation.
+        if !blackchpok_is_hex(expected_genesis,64){return Err(Error::InvalidResponse);}
+        let local=blackchpok_chain_directory().ok_or(Error::ControlUnavailable)?;
+        let selection=blackchpok_read_native_history_selection(&local)?;
+        let raw=blackchpok_read_pinned_history_archive(&local,&selection.pin.archive)?;
+        if blackchpok_read_native_history_selection(&local)?!=selection{return Err(Error::ControlUnavailable);}
+        Ok(raw.map(|bytes|(std::borrow::Cow::Owned(bytes),expected_genesis)))
+    },sign,verify)
+}
+
+#[cfg(windows)]
+fn blackchpok_run_publisher_cycle_with_archive<'a>(
+    network:&str,token:Option<&str>,consent:bool,
+    load_archive:impl FnOnce()->Result<Option<(std::borrow::Cow<'a,[u8]>,&'a str)>,Error>,
+    sign:impl FnOnce(&[u8;32],&[u8;32],&[u8])->Option<[u8;64]>,
     mut verify:impl FnMut(&[u8;32],&[u8],&[u8;64])->bool,
 )->Result<BlackchpokPublisherCycle,Error>{
     use crate::blackchpok_public_feed::{self as feed,BlackchpokPublicFeedError as E,BlackchpokPublicationNext as N,BlackchpokPublicReply as R};
@@ -930,9 +980,9 @@ pub fn blackchpok_run_native_publisher_cycle_candidate(
             Ok(C::Reconciled(sequence))
         },
         N::Publish(sequence)=>{
-            let Some((raw,genesis))=archive else{return Ok(C::NeedsArchive)};
+            let Some((raw,genesis))=load_archive()? else{return Ok(C::NeedsArchive)};
             let Some(token)=token else{return Ok(C::NeedsToken)};
-            let (pending,reply)=blackchpok_publish_native_history_candidate(raw,genesis,network,&bundle,
+            let (pending,reply)=blackchpok_publish_native_history_candidate(raw.as_ref(),genesis,network,&bundle,
                 sequence,consent,token,sign,&mut verify)?;
             if reply==R::Accepted{
                 // Do not wait for the next periodic host tick and risk
@@ -1345,6 +1395,41 @@ mod tests{
         }
         assert!(blackchpok_parse_ledger_anchor(raw.replace("\"height\":7","\"height\":7,\"height\":7").as_bytes()).is_none());
     }
+    #[test]
+    #[cfg(any(windows,target_os="macos",all(target_os="linux",any(target_arch="x86",target_arch="x86_64"))))]
+    fn blackchpok_pinned_history_reader_checks_exact_bytes_and_fixed_file_budget(){
+        use crate::blackchpok_durable::{blackchpok_read_verified_file,BLACKCHPOK_HISTORY_ARCHIVE_LIMIT};
+        use crate::blackchpok_verification_compiler::blackchpok_sha256;
+        let root=std::env::temp_dir().join(format!("blackchpok-history-read-{}-{}",std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir(&root).unwrap();
+        struct BlackchpokHistoryFixture(PathBuf);
+        impl Drop for BlackchpokHistoryFixture{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+        let _fixture=BlackchpokHistoryFixture(root.clone());
+        // File-reader test only: these bytes deliberately are not a ledger.
+        let raw=vec![b'x';1024*1024+1];
+        let digest=blackchpok_sha256(&raw);
+        let path=root.join("chpok_ledger.json");
+        std::fs::write(root.join("alternate.json"),&raw).unwrap();
+        assert!(blackchpok_read_pinned_history_archive(&root,&digest).unwrap().is_none());
+        std::fs::write(&path,&raw).unwrap();
+        assert_eq!(blackchpok_read_pinned_history_archive(&root,&digest).unwrap(),Some(raw.clone()));
+        assert!(blackchpok_read_verified_file(&root,Path::new("alternate.json"),BLACKCHPOK_HISTORY_ARCHIVE_LIMIT).is_err());
+        assert!(matches!(blackchpok_read_pinned_history_archive(&root,&"0".repeat(64)),Err(Error::InvalidResponse)));
+        assert!(matches!(blackchpok_read_pinned_history_archive(&root,"not-a-pin"),Err(Error::InvalidResponse)));
+        std::fs::write(&path,b"changed").unwrap();
+        assert!(matches!(blackchpok_read_pinned_history_archive(&root,&digest),Err(Error::InvalidResponse)));
+        std::fs::File::create(&path).unwrap().set_len(BLACKCHPOK_HISTORY_ARCHIVE_LIMIT as u64+1).unwrap();
+        assert!(matches!(blackchpok_read_pinned_history_archive(&root,&digest),Err(Error::ControlUnavailable)));
+        std::fs::write(&path,&raw).unwrap();
+        let alias=root.join("alias.json");
+        if std::fs::hard_link(&path,&alias).is_ok(){
+            assert!(matches!(blackchpok_read_pinned_history_archive(&root,&digest),Err(Error::ControlUnavailable)));
+            std::fs::remove_file(alias).unwrap();
+        }
+        assert_eq!(std::fs::read(path).unwrap(),raw);
+    }
+
     #[test]
     fn blackchpok_history_candidate_rechecks_exact_native_selection(){
         use crate::blackchpok_verification_compiler::blackchpok_sha256;
