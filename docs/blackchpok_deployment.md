@@ -107,3 +107,7 @@ Acceptance: native build, concurrent starts from different directories/users/ses
 ## Simultaneous three-platform delivery — owner decision
 
 Windows, Linux and macOS are mandatory concurrent targets for all three native roles. Shared Rust protocol and business rules, OS-specific narrow adapters. Windows x86_64, Linux x86_64 and macOS Intel/Apple Silicon CI first; optional other CPU architectures require separate evidence. Linux/macOS native executable names follow the corresponding Windows stems without .exe; packaging/service/host-lease design and physical acceptance pending. No paid signing/notarization account or public release authorized. See [crypto/platform gate](blackchpok_crypto.md).
+
+## Discovery participation across the ecosystem — owner decision
+
+All three independent desktop roles support peer discovery even when installed or running alone. The Chain networking layer participates without storing discovery data in finalized blocks. IDE has its own authorized discovery capability, with optional reuse of a local shared service where available; no dependency on local Chain or Light Node. Future Android/iOS apps use the same shared protocol and resource-aware client role, not additional mandatory desktop binaries. See [Discovery](blackchpok_discovery.md). Mobile and desktop discovery implementations and platform acceptance remain pending.

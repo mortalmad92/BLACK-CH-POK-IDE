@@ -70,3 +70,5 @@ Build isolated first-party Rust simulation with local discovery views, sparse an
 ## Approved Discovery extension
 
 The owner approved active resource-aware Light Node discovery and optional website rendezvous in addition to DHT and peer exchange. See [BlackChpok Discovery](blackchpok_discovery.md) for bootstrap/key-establishment constraints, privacy limits, and acceptance gates. The earlier website-independent P2P design remains mandatory; website is not a required routing or consensus service. No simulated or real-network results added in this slice.
+
+Owner extended Discovery participation to Chain networking, standalone IDE and future mobile clients as well as Light Nodes. Reuse the same portable core, optional local service sharing and independent fallback. Discovery is off-chain, consented and resource-bounded. See the canonical [Discovery contract](blackchpok_discovery.md).
