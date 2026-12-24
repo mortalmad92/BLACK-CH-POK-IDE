@@ -272,13 +272,22 @@ pub fn blackchpok_save_inventory_successor(root: &Path, scope: &BlackChpokAnchor
     previous: BlackChpokInventoryIdentity, next: BlackChpokInventoryIdentity,
     certificate: &[u8], resolve: impl FnMut(u64, bool) -> io::Result<File>)
     -> Result<BlackChpokCheckpointSync, BlackChpokInventoryError> {
+    blackchpok_check_inventory_successor(root, scope, previous, next, certificate, resolve)?;
+    blackchpok_store_candidate(root, next.revision, certificate).map_err(BlackChpokInventoryError::Storage)
+}
+
+/// Shared read-only prefix verification for publication and explicit recovery.
+pub(crate) fn blackchpok_check_inventory_successor(root: &Path, scope: &BlackChpokAnchorScope<'_>,
+    previous: BlackChpokInventoryIdentity, next: BlackChpokInventoryIdentity,
+    certificate: &[u8], resolve: impl FnMut(u64, bool) -> io::Result<File>)
+    -> Result<(), BlackChpokInventoryError> {
     use BlackChpokInventoryError as E;
     let old_certificate = blackchpok_read_candidate(root, previous.revision).map_err(E::Storage)?;
     let old = blackchpok_verify_exact_inventory(scope, previous, &old_certificate)?;
     let new = blackchpok_verify_exact_inventory(scope, next, certificate)?;
     blackchpok_validate_successor(&old, &new)?;
     let _candidate = blackchpok_open_verified_inventory(scope, &new, Some(old.head), resolve)?;
-    blackchpok_store_candidate(root, next.revision, certificate).map_err(E::Storage)
+    Ok(())
 }
 
 /// Require the exact accepted certificate, not just a valid signature for

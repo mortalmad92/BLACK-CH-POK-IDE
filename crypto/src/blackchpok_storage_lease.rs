@@ -192,6 +192,38 @@ impl BlackChpokStorageLease {
         Ok(file)
     }
 
+    // Reconciliation requires the exact already verified bytes. This
+    // handle is opened without create or truncate and only used to read/sync.
+    fn blackchpok_sync_inventory(&self, revision: u64, certificate: &[u8])
+        -> Result<BlackChpokCheckpointSync, BlackChpokRevisionError> {
+        use BlackChpokRevisionError as E;
+        use std::io::Read;
+        let path = self.root.join(format!("blackchpok_review_{revision:016x}.bin"));
+        let before = fs::symlink_metadata(&path).map_err(|e| E::Io(e.kind()))?;
+        blackchpok_regular(&before).map_err(|e| E::Io(e.kind()))?;
+        let mut file = blackchpok_options(true).open(&path).map_err(|e| E::Io(e.kind()))?;
+        let info = file.metadata().map_err(|e| E::Io(e.kind()))?;
+        blackchpok_regular(&info).map_err(|e| E::Io(e.kind()))?;
+        blackchpok_same_file(&before, &info).map_err(|e| E::Io(e.kind()))?;
+        if info.len() != certificate.len() as u64 || before.len() != info.len() {
+            return Err(E::Inventory(BlackChpokInventoryError::CertificateMismatch));
+        }
+        let mut actual = vec![0u8; certificate.len()];
+        file.read_exact(&mut actual).map_err(|e| E::Io(e.kind()))?;
+        let mut extra = [0u8; 1];
+        if actual != certificate || file.read(&mut extra).map_err(|e| E::Io(e.kind()))? != 0 {
+            return Err(E::Inventory(BlackChpokInventoryError::CertificateMismatch));
+        }
+        file.sync_all().map_err(|e| E::Io(e.kind()))?;
+        #[cfg(unix)]
+        {
+            File::open(&self.root).and_then(|dir| dir.sync_all()).map_err(|e| E::Io(e.kind()))?;
+            Ok(BlackChpokCheckpointSync::FileAndDirectorySynced)
+        }
+        #[cfg(not(unix))]
+        Ok(BlackChpokCheckpointSync::FileSyncedOnly)
+    }
+
     /// Save an already independently signed inventory candidate. All named
     /// segments must be present and pass full replay before any candidate write.
     /// Host must have synced segment data and supplied independent freshness.
@@ -409,6 +441,28 @@ impl BlackChpokRevisionStore {
     pub fn blackchpok_publish(&mut self, data: &mut BlackChpokStorageLease,
         scope: &BlackChpokAnchorScope<'_>, next: BlackChpokInventoryIdentity,
         certificate: &[u8]) -> Result<BlackChpokPublicationReceipt, BlackChpokRevisionError> {
+        self.blackchpok_publish_inner(data, scope, next, certificate, false)
+    }
+
+    /// Explicitly resume an interrupted publication after reacquiring both
+    /// leases. The caller independently authorizes the exact next identity.
+    /// Never infer approval from a local filename, certificate or sync time.
+    /// Only an existing complete candidate may be reconciled. A damaged,
+    /// missing or differently signed candidate is not repaired or replaced.
+    pub fn blackchpok_reconcile_candidate(&mut self, data: &mut BlackChpokStorageLease,
+        scope: &BlackChpokAnchorScope<'_>, next: BlackChpokInventoryIdentity)
+        -> Result<BlackChpokPublicationReceipt, BlackChpokRevisionError> {
+        use BlackChpokRevisionError as E;
+        self.blackchpok_accepted()?;
+        let certificate = blackchpok_chain_core::blackchpok_checkpoint_store::blackchpok_read_candidate(
+            &data.root, next.revision).map_err(E::Storage)?;
+        self.blackchpok_publish_inner(data, scope, next, &certificate, true)
+    }
+
+    fn blackchpok_publish_inner(&mut self, data: &mut BlackChpokStorageLease,
+        scope: &BlackChpokAnchorScope<'_>, next: BlackChpokInventoryIdentity,
+        certificate: &[u8], reconcile: bool)
+        -> Result<BlackChpokPublicationReceipt, BlackChpokRevisionError> {
         use BlackChpokRevisionError as E;
         use blackchpok_chain_core::blackchpok_checkpoint_store::blackchpok_store_candidate;
         use crate::blackchpok_wal_inventory::{blackchpok_identify_inventory, blackchpok_verify_inventory};
@@ -440,10 +494,24 @@ impl BlackChpokRevisionStore {
             };
             #[cfg(not(unix))]
             let segment_sync = BlackChpokCheckpointSync::FileSyncedOnly;
-            let inventory_sync = match previous {
-                None => data.blackchpok_save(scope, next.revision, next.head, certificate),
-                Some(old) => data.blackchpok_save_successor(scope, old, next, certificate),
-            }.map_err(E::Inventory)?;
+            let inventory_sync = if reconcile {
+                // Reuse full replay, including the previously accepted prefix.
+                match previous {
+                    None => {
+                        let _wal = data.blackchpok_restore_exact(scope, next).map_err(E::Inventory)?;
+                    }
+                    Some(old) => crate::blackchpok_wal_inventory::blackchpok_check_inventory_successor(
+                        &data.root, scope, old, next, certificate,
+                        |id, active| data.blackchpok_open_segment(id, active)).map_err(E::Inventory)?,
+                }
+                // Sync the exact existing candidate without writing it.
+                data.blackchpok_sync_inventory(next.revision, certificate)?
+            } else {
+                match previous {
+                    None => data.blackchpok_save(scope, next.revision, next.head, certificate),
+                    Some(old) => data.blackchpok_save_successor(scope, old, next, certificate),
+                }.map_err(E::Inventory)?
+            };
             let authority_sync = blackchpok_store_candidate(&self.lease.root, next.revision, &record).map_err(E::Storage)?;
             Ok(BlackChpokPublicationReceipt { identity: next, segment_sync, inventory_sync, authority_sync })
         })();
@@ -809,5 +877,91 @@ mod blackchpok_tests {
             bad[offset] ^= 1;
             assert_eq!(blackchpok_decode_accept(&scope, Some(first), &bad), Err(E::Layout));
         }
+    }
+
+    #[test]
+    fn blackchpok_explicit_orphan_reconciliation_preserves_candidate() {
+        use crate::blackchpok_wal_inventory::blackchpok_identify_inventory;
+        let data_root = BlackChpokTestRoot::blackchpok_new();
+        let authority_root = BlackChpokTestRoot::blackchpok_new();
+        let key = blackchpok_key();
+        let authority = blackchpok_public(&key);
+        let actor = blackchpok_key();
+        let pins = [([1;32], blackchpok_public(&actor))];
+        let scope = BlackChpokAnchorScope { journal: [7;32], network: [9;32], decimals: 8,
+            limits: BlackChpokLedgerLimits { assets: 4, balances: 8, actors: 4 }, pins: &pins, authority: &authority };
+        let mut data = BlackChpokStorageLease::blackchpok_claim(&data_root.0).unwrap();
+        let segment = data.blackchpok_segment_path(1).unwrap();
+        drop(blackchpok_options(true).create_new(true).open(&segment).unwrap());
+        let sign = |revision: u64, head: BlackChpokWalHead, bytes: u64| {
+            let layout = BlackChpokWalInventory { revision, head, segment_limit: 4,
+                segments: vec![BlackChpokSegmentDescriptor { id: 1, end_sequence: head.sequence, bytes }] };
+            let message = blackchpok_inventory_message(&scope, &layout).unwrap();
+            let cert = blackchpok_inventory_envelope(&scope, &layout, &blackchpok_sign(&key, &message)).unwrap();
+            (blackchpok_identify_inventory(&scope, revision, head, &cert).unwrap(), cert)
+        };
+        let (first, cert) = sign(1, BlackChpokWalHead::blackchpok_empty(), 0);
+        // Model interruption after the data candidate, before authority publication.
+        data.blackchpok_save(&scope, 1, first.head, &cert).unwrap();
+        let mut store = BlackChpokRevisionStore::blackchpok_claim(&authority_root.0, &scope, None).unwrap();
+        assert_eq!(store.blackchpok_accepted(), Ok(None));
+        let mut wrong = first;
+        wrong.certificate_digest[0] ^= 1;
+        assert_eq!(store.blackchpok_reconcile_candidate(&mut data, &scope, wrong),
+            Err(BlackChpokRevisionError::Inventory(BlackChpokInventoryError::CertificateMismatch)));
+        assert_eq!(store.blackchpok_accepted(), Ok(None));
+        store.blackchpok_reconcile_candidate(&mut data, &scope, first).unwrap();
+        assert_eq!(fs::read(data_root.0.join("blackchpok_review_0000000000000001.bin")).unwrap(), cert);
+        let mut wal = data.blackchpok_restore_exact(&scope, first).unwrap();
+        let request = BlackChpokExecutionRequest { network: scope.network, actor: [1;32], nonce: 0,
+            operation: BlackChpokOperation::CreateAsset { symbol: "TEST".into(), decimals: 2,
+                initial: 100, policy: BlackChpokSupplyPolicy::Fixed }};
+        let msg = blackchpok_review_message(&request).unwrap();
+        let envelope = blackchpok_review_envelope(&request, &blackchpok_sign(&actor, &msg)).unwrap();
+        let receipt = wal.blackchpok_append(&envelope).unwrap();
+        let head = wal.blackchpok_head().unwrap();
+        drop(wal);
+        let (second, cert2) = sign(2, head, fs::metadata(&segment).unwrap().len());
+        data.blackchpok_save_successor(&scope, first, second, &cert2).unwrap();
+        drop(store);
+        let mut store = BlackChpokRevisionStore::blackchpok_claim(&authority_root.0, &scope, Some(first)).unwrap();
+        assert_eq!(store.blackchpok_accepted(), Ok(Some(first)));
+        store.blackchpok_reconcile_candidate(&mut data, &scope, second).unwrap();
+        assert_eq!(store.blackchpok_accepted(), Ok(Some(second)));
+        assert_eq!(fs::read(data_root.0.join("blackchpok_review_0000000000000002.bin")).unwrap(), cert2);
+        assert!(store.blackchpok_reconcile_candidate(&mut data, &scope, second).is_err());
+        let wal = data.blackchpok_restore_exact(&scope, second).unwrap();
+        assert_eq!(wal.blackchpok_ledger().unwrap().blackchpok_balance(receipt.asset, [1;32]), 100);
+    }
+
+    #[test]
+    fn blackchpok_reconcile_refuses_missing_and_corrupt_candidate() {
+        use crate::blackchpok_wal_inventory::blackchpok_identify_inventory;
+        let data_root = BlackChpokTestRoot::blackchpok_new();
+        let authority_root = BlackChpokTestRoot::blackchpok_new();
+        let key = blackchpok_key();
+        let authority = blackchpok_public(&key);
+        let pins = [([1;32], blackchpok_public(&blackchpok_key()))];
+        let scope = BlackChpokAnchorScope { journal: [7;32], network: [9;32], decimals: 8,
+            limits: BlackChpokLedgerLimits { assets: 4, balances: 8, actors: 4 }, pins: &pins, authority: &authority };
+        let mut data = BlackChpokStorageLease::blackchpok_claim(&data_root.0).unwrap();
+        let mut store = BlackChpokRevisionStore::blackchpok_claim(&authority_root.0, &scope, None).unwrap();
+        let value = BlackChpokWalInventory { revision: 1, head: BlackChpokWalHead::blackchpok_empty(),
+            segment_limit: 4, segments: vec![BlackChpokSegmentDescriptor { id: 1, end_sequence: 0, bytes: 0 }] };
+        let msg = blackchpok_inventory_message(&scope, &value).unwrap();
+        let cert = blackchpok_inventory_envelope(&scope, &value, &blackchpok_sign(&key, &msg)).unwrap();
+        let id = blackchpok_identify_inventory(&scope, 1, value.head, &cert).unwrap();
+        assert!(store.blackchpok_reconcile_candidate(&mut data, &scope, id).is_err());
+        assert_eq!(store.blackchpok_accepted(), Ok(None));
+        let segment = data.blackchpok_segment_path(1).unwrap();
+        drop(blackchpok_options(true).create_new(true).open(&segment).unwrap());
+        data.blackchpok_save(&scope, 1, id.head, &cert).unwrap();
+        let path = data_root.0.join("blackchpok_review_0000000000000001.bin");
+        let torn = &cert[..cert.len()-1];
+        fs::write(&path, torn).unwrap();
+        assert!(store.blackchpok_reconcile_candidate(&mut data, &scope, id).is_err());
+        assert_eq!(store.blackchpok_accepted(), Ok(None));
+        assert_eq!(fs::read(path).unwrap(), torn);
+        assert_eq!(fs::read_dir(&authority_root.0).unwrap().count(), 1);
     }
 }

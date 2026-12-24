@@ -67,3 +67,5 @@ Committed actual matching CI-generated Crypto and IDE lockfiles. [Bounded review
 [Revision Store](docs/blackchpok_revision_store.md) adds separate create-only acceptance log and ordered publication under both storage leases; three new tests authored, CI pending. Not a hardware monotonic counter or production finality.
 
 [Wallet protection](docs/blackchpok_wallet_protection.md): planned mandatory encrypted remote recovery enrollment and independent transaction authorization for spend-capable wallets. No mandatory specific vendor, cloud consensus dependency, live financial activation or plaintext key backup.
+
+Revision Store supports explicit recovery of a complete interrupted inventory candidate, retaining exact identity/prefix checks and create-only publication. Two tests authored; see docs/blackchpok_revision_store.md. No automatic adoption or production recovery guarantee.
