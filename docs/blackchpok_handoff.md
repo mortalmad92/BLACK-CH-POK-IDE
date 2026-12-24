@@ -20,3 +20,10 @@
 - Add English source notices and BLACKCHPOK_AI markers, legal/provenance and localization contracts. Existing BCCL-1.0 terms and eframe dependency remain unchanged. No Python, old branch, site or chain changes.
 - Verification: static source and key coverage checked before commit. Rust compilation, parser tests, release language packaging and physical UI checks (including 180 Hz) not executed in this environment. No acceptance credit or legal registration claimed.
 - Next: run cargo check and cargo test; verify Italian folder discovery and UA/EN switching on Windows, then continue blockchain-first core. Maintain both maps and module markers as new capabilities are introduced.
+
+## 2026-12-24 — autonomous preferences
+
+- Base: `ee25404c7b075062a0eb5b236fbf9dc8953bea2f`. English first-run default, local versioned BlackChpok Preferences, automatic language/theme/panel visibility, panel dimensions, window size/maximized restoration. No additional dependency. Preference errors localized in both maps. Preserve malformed bounded snapshots before replacing them; refuse unknown schemas. Four preference unit tests added, not executed. Existing controls and tests retained.
+- Updated contributor rules, language contract, official product naming register and preference specification. No STABLE/main, site or ledger changes.
+- Verification: static review and map-key parity only in this connector environment; Rust compile and unit tests unavailable. Window position/monitor topology, native rendering, physical 180 Hz acceptance, slow-storage latency, multi-instance and power-loss behavior are not verified. Existing eframe remains.
+- Next: run cargo check/test and physical restart/resize tests. Continue BlackChpok Chain first; require auto-persistence tests for every future visual preference.

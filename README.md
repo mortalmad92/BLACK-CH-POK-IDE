@@ -11,3 +11,7 @@ Build: `cargo check`; tests: `cargo test`; run: `cargo run`. Rust 1.88+. The see
 ## Language packs and continuity
 
 The current shell uses shared UTF-8 language maps under `languages/en` and `languages/uk`. Copy an existing folder to `languages/it`, edit only the values and restart to add Italian. Release maps belong beside the executable. See [language instructions](docs/blackchpok_languages.md), [AI continuity](docs/blackchpok_ai_continuity.md) and [legal baseline](docs/blackchpok_legal.md). No additional dependency is used for language loading.
+
+## Autonomous preferences
+
+Fresh profiles use English. BlackChpok Preferences automatically saves language, theme, panel visibility and dimensions, window size and maximized state. See [preference contract](docs/blackchpok_preferences.md). Complex under the hood, simple on the outside.

@@ -17,3 +17,4 @@ blackchpok_action_files=Панель файлів
 blackchpok_action_agent=Панель агента
 blackchpok_language_menu=Мови
 blackchpok_language_invalid=Відхилено некоректних мовних пакетів:
+blackchpok_preferences_error=Не вдалося завантажити або зберегти налаштування. Зміни можуть не зберегтися після перезапуску.

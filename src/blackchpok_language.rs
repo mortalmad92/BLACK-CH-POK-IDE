@@ -116,7 +116,7 @@ impl BlackChpokLanguages {
     }
 }
 
-fn blackchpok_valid_code(code: &str) -> bool {
+pub(crate) fn blackchpok_valid_code(code: &str) -> bool {
     // Lowercase language folder codes, with optional region subtags.
     let mut parts = code.split('-');
     let first = parts.next().unwrap_or_default();

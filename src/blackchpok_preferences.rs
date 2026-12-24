@@ -1,0 +1,269 @@
+//! First-party material under BCCL-1.0; see LICENSE. Third-party rights are preserved.
+//! BLACKCHPOK_AI: MODULE=BLACKCHPOK-PREFERENCES; STATE=IMPLEMENTED_UNVERIFIED
+//! BLACKCHPOK_AI: PURPOSE=Persist local non-sensitive user interface preferences.
+//! BLACKCHPOK_AI: INVARIANT=Defaults are safe; preferences never grant privileges.
+//! BLACKCHPOK_AI: BOUNDARY=LOCAL_UNTRUSTED_TEXT; no secrets or executable content.
+//! BLACKCHPOK_AI: HANDOFF=docs/blackchpok_handoff.md
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+const BLACKCHPOK_MAX_BYTES: usize = 4096;
+const BLACKCHPOK_FILENAME: &str = "blackchpok_preferences.txt";
+static BLACKCHPOK_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BlackChpokTheme { Dark, Light, Black }
+
+impl BlackChpokTheme {
+    fn blackchpok_encode(self) -> &'static str {
+        match self { Self::Dark => "dark", Self::Light => "light", Self::Black => "black" }
+    }
+
+    fn blackchpok_decode(value: &str) -> Option<Self> {
+        match value { "dark" => Some(Self::Dark), "light" => Some(Self::Light), "black" => Some(Self::Black), _ => None }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct BlackChpokPreferences {
+    pub(crate) language: String,
+    pub(crate) theme: BlackChpokTheme,
+    pub(crate) visible: [bool; 6],
+    pub(crate) panel_sizes: [u32; 6],
+    pub(crate) window_size: [u32; 2],
+    pub(crate) maximized: bool,
+}
+
+impl Default for BlackChpokPreferences {
+    fn default() -> Self {
+        Self {
+            language: "en".to_owned(),
+            theme: BlackChpokTheme::Dark,
+            visible: [true, true, false, true, false, true],
+            panel_sizes: [118, 244, 194, 376, 120, 85],
+            window_size: [1390, 880],
+            maximized: false,
+        }
+    }
+}
+
+impl BlackChpokPreferences {
+    fn blackchpok_encode(&self) -> String {
+        let visible: String = self.visible.iter().map(|&v| if v { '1' } else { '0' }).collect();
+        let sizes = self.panel_sizes.map(|n| n.to_string()).join(",");
+        let window = self.window_size.map(|n| n.to_string()).join(",");
+        format!("blackchpok_version=1\nblackchpok_language={}\nblackchpok_theme={}\nblackchpok_visible={}\nblackchpok_panel_sizes={}\nblackchpok_window_size={}\nblackchpok_maximized={}\n",
+            self.language, self.theme.blackchpok_encode(), visible, sizes, window, self.maximized)
+    }
+
+    fn blackchpok_decode(source: &str) -> Option<Self> {
+        if source.len() > BLACKCHPOK_MAX_BYTES { return None; }
+        let mut fields = std::collections::BTreeMap::new();
+        for line in source.lines() {
+            let (key, value) = line.split_once('=')?;
+            if fields.insert(key, value).is_some() { return None; }
+        }
+        if fields.len() != 7 || fields.get("blackchpok_version") != Some(&"1") { return None; }
+        let language = *fields.get("blackchpok_language")?;
+        if !crate::blackchpok_language::blackchpok_valid_code(language) { return None; }
+        let visible = *fields.get("blackchpok_visible")?;
+        if visible.len() != 6 || !visible.contains('1') || !visible.bytes().all(|b| matches!(b, b'0' | b'1')) { return None; }
+        Some(Self {
+            language: language.to_owned(),
+            theme: BlackChpokTheme::blackchpok_decode(fields.get("blackchpok_theme")?)?,
+            visible: std::array::from_fn(|i| visible.as_bytes()[i] == b'1'),
+            panel_sizes: blackchpok_parse_sizes(fields.get("blackchpok_panel_sizes")?, 44, 8192)?,
+            window_size: blackchpok_parse_sizes(fields.get("blackchpok_window_size")?, 100, 16384)?,
+            maximized: fields.get("blackchpok_maximized")?.parse().ok()?,
+        })
+    }
+}
+
+fn blackchpok_parse_sizes<const N: usize>(value: &str, min: u32, max: u32) -> Option<[u32; N]> {
+    let mut parts = value.split(',');
+    let mut result = [0; N];
+    for item in &mut result {
+        let n: u32 = parts.next()?.parse().ok()?;
+        if !(min..=max).contains(&n) { return None; }
+        *item = n;
+    }
+    if parts.next().is_some() { return None; }
+    Some(result)
+}
+
+pub(crate) fn blackchpok_preferences_path() -> Option<PathBuf> {
+    #[cfg(windows)]
+    let root = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("BlackChpokIDE").join("RUST");
+    #[cfg(target_os = "macos")]
+    let root = PathBuf::from(std::env::var_os("HOME")?).join("Library/Application Support/BlackChpokIDE/RUST");
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let root = match std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p| p.is_absolute()) {
+        Some(path) => path,
+        None => PathBuf::from(std::env::var_os("HOME")?).join(".config"),
+    }.join("BlackChpokIDE/RUST");
+    root.is_absolute().then(|| root.join(BLACKCHPOK_FILENAME))
+}
+
+fn blackchpok_regular(path: &Path) -> io::Result<()> {
+    let meta = fs::symlink_metadata(path)?;
+    if !meta.is_file() || meta.file_type().is_symlink() || meta.len() > BLACKCHPOK_MAX_BYTES as u64 {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "Invalid preference file"));
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "Linked preference file"));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn blackchpok_load_preferences(path: &Path) -> io::Result<BlackChpokPreferences> {
+    match blackchpok_regular(path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(BlackChpokPreferences::default()),
+        Err(error) => return Err(error),
+    }
+    let bytes = blackchpok_read_bytes(path)?;
+    let text = std::str::from_utf8(&bytes).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "Invalid preference encoding"))?;
+    BlackChpokPreferences::blackchpok_decode(text)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Invalid preferences"))
+}
+
+fn blackchpok_read_bytes(path: &Path) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    File::open(path)?.take((BLACKCHPOK_MAX_BYTES + 1) as u64).read_to_end(&mut bytes)?;
+    if bytes.len() > BLACKCHPOK_MAX_BYTES {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "Preference file too large"));
+    }
+    Ok(bytes)
+}
+
+// Preserve a rejected snapshot before replacement; never silently downgrade a future schema.
+fn blackchpok_preserve_rejected(path: &Path) -> io::Result<()> {
+    let bytes = blackchpok_read_bytes(path)?;
+    if let Ok(text) = std::str::from_utf8(&bytes) {
+        if BlackChpokPreferences::blackchpok_decode(text).is_some() { return Ok(()); }
+        if text.lines().filter_map(|line| line.strip_prefix("blackchpok_version=")).any(|version| version != "1") {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "Unsupported preference schema"));
+        }
+    }
+    let recovery = path.with_file_name("blackchpok_preferences_recovery.txt");
+    match OpenOptions::new().write(true).create_new(true).open(&recovery) {
+        Ok(mut file) => {
+            let result = file.write_all(&bytes).and_then(|_| file.sync_all());
+            drop(file);
+            if result.is_err() { let _ = fs::remove_file(&recovery); }
+            result
+        }
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            blackchpok_regular(&recovery)?;
+            if blackchpok_read_bytes(&recovery)? == bytes { Ok(()) }
+            else { Err(io::Error::new(io::ErrorKind::AlreadyExists, "Different recovery snapshot exists")) }
+        }
+        Err(error) => Err(error),
+    }
+}
+
+// BLACKCHPOK_AI: BOUNDARY=LOCAL_FILESYSTEM; replace complete snapshots, never truncate the live file.
+// Single-user UI preferences only; this is not a ledger, vault, or hostile-process security boundary.
+pub(crate) fn blackchpok_save_preferences(path: &Path, value: &BlackChpokPreferences) -> io::Result<()> {
+    let encoded = value.blackchpok_encode();
+    if BlackChpokPreferences::blackchpok_decode(&encoded).as_ref() != Some(value) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "Invalid preferences"));
+    }
+    let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    fs::create_dir_all(parent)?;
+    match blackchpok_regular(path) {
+        Ok(()) => blackchpok_preserve_rejected(path)?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    // Unique create-new file in the same directory; never follow a pre-existing temporary path.
+    let (temporary, mut file) = loop {
+        let n = BLACKCHPOK_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let candidate = parent.join(format!("blackchpok_preferences_{}_{}.tmp", std::process::id(), n));
+        match OpenOptions::new().write(true).create_new(true).open(&candidate) {
+            Ok(file) => break (candidate, file),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    };
+    let result = file.write_all(encoded.as_bytes()).and_then(|_| file.sync_all());
+    drop(file);
+    let result = result.and_then(|_| fs::rename(&temporary, path));
+    if result.is_err() { let _ = fs::remove_file(&temporary); }
+    result
+}
+
+#[cfg(test)]
+mod blackchpok_tests {
+    use super::*;
+
+    #[test]
+    fn blackchpok_defaults_and_round_trip() {
+        let mut value = BlackChpokPreferences::default();
+        assert_eq!(value.language, "en");
+        value.language = "uk".to_owned();
+        value.theme = BlackChpokTheme::Black;
+        value.visible[2] = true;
+        value.panel_sizes[2] = 257;
+        value.window_size = [1800, 900];
+        value.maximized = true;
+        assert_eq!(BlackChpokPreferences::blackchpok_decode(&value.blackchpok_encode()), Some(value));
+    }
+
+    #[test]
+    fn blackchpok_invalid_snapshots_fail_closed() {
+        let text = BlackChpokPreferences::default().blackchpok_encode();
+        for bad in [
+            text.replace("blackchpok_language=en", "blackchpok_language=../it"),
+            text.replace("blackchpok_visible=110101", "blackchpok_visible=000000"),
+            text.replace("blackchpok_window_size=1390,880", "blackchpok_window_size=0,880"),
+            text.replace("blackchpok_version=1", "blackchpok_version=2"),
+            format!("{text}blackchpok_theme=light\n"),
+        ] { assert!(BlackChpokPreferences::blackchpok_decode(&bad).is_none()); }
+        assert!(BlackChpokPreferences::blackchpok_decode(&"x".repeat(BLACKCHPOK_MAX_BYTES + 1)).is_none());
+    }
+
+    #[test]
+    fn blackchpok_save_and_reload_preferences() {
+        let root = std::env::temp_dir().join(format!("blackchpok_preferences_test_{}_{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&root).unwrap();
+        let path = root.join(BLACKCHPOK_FILENAME);
+        assert_eq!(blackchpok_load_preferences(&path).unwrap(), BlackChpokPreferences::default());
+        let mut value = BlackChpokPreferences::default();
+        blackchpok_save_preferences(&path, &value).unwrap();
+        value.language = "uk".to_owned();
+        value.theme = BlackChpokTheme::Light;
+        blackchpok_save_preferences(&path, &value).unwrap();
+        assert_eq!(blackchpok_load_preferences(&path).unwrap(), value);
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+        fs::remove_file(&path).unwrap();
+        fs::remove_dir(&root).unwrap();
+    }
+
+    #[test]
+    fn blackchpok_recovery_preserves_corruption_and_future_schema() {
+        let root = std::env::temp_dir().join(format!("blackchpok_recovery_test_{}_{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&root).unwrap();
+        let path = root.join(BLACKCHPOK_FILENAME);
+        let recovery = root.join("blackchpok_preferences_recovery.txt");
+        fs::write(&path, b"broken").unwrap();
+        assert!(blackchpok_load_preferences(&path).is_err());
+        blackchpok_save_preferences(&path, &BlackChpokPreferences::default()).unwrap();
+        assert_eq!(fs::read(&recovery).unwrap(), b"broken");
+        let future = BlackChpokPreferences::default().blackchpok_encode().replace("blackchpok_version=1", "blackchpok_version=2");
+        fs::write(&path, &future).unwrap();
+        assert!(blackchpok_save_preferences(&path, &BlackChpokPreferences::default()).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), future);
+        fs::remove_file(path).unwrap();
+        fs::remove_file(recovery).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+}

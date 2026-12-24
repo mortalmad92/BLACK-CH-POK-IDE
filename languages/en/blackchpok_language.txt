@@ -17,3 +17,4 @@ blackchpok_action_files=Files panel
 blackchpok_action_agent=Agent panel
 blackchpok_language_menu=Languages
 blackchpok_language_invalid=Invalid language packs ignored:
+blackchpok_preferences_error=Preferences could not be loaded or saved. Changes may not survive restart.

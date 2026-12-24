@@ -27,3 +27,8 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 - `blackchpok_language.txt`: canonical per-locale map filename; locale folder names use standard language codes, not the project prefix.
 - `BLACKCHPOK_AI:`: project-owned searchable source-comment convention; not an external protocol or claim of invention.
 - `BLACKCHPOK-I18N`, `BLACKCHPOK-UI-SHELL`, `BLACKCHPOK-VISUAL`: stable source marker IDs. Owned functions, methods, constants and translation keys use the required project namespace.
+
+## Official product names and preferences
+
+- BlackChpok Light Node, BlackChpok Explorer, BlackChpok Web Node, BlackChpok IDE, BlackChpok AI Agent (UA: BlackChpok AI-агент), BlackChpok Wallet: owner-directed full names; proposed components except the existing presentation shell. Historical BLACK CH·POK IDE artwork/branding retained.
+- BlackChpok Preferences / `blackchpok_preferences` / `BLACKCHPOK-PREFERENCES`: first-party local preference module and stable marker; no claim of worldwide name clearance.
