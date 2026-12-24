@@ -34,6 +34,9 @@ pub fn blackchpok_verify_mldsa65(
 #[cfg(feature = "chain-admission")]
 pub mod blackchpok_chain_crypto;
 
+#[cfg(feature = "chain-admission")]
+pub mod blackchpok_replay_crypto;
+
 #[cfg(test)]
 mod blackchpok_tests {
     use super::*;

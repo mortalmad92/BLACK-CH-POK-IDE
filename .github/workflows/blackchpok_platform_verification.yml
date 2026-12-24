@@ -68,13 +68,11 @@ jobs:
           cargo +1.88.0-${{ matrix.target }} --version
           test "$(rustc +1.88.0-${{ matrix.target }} -vV | tr -d '\r' | sed -n 's/^host: //p')" = "${{ matrix.target }}"
           test -z "${CARGO_BUILD_TARGET:-}"
-      - name: Resolve initial provider lock or preserve reviewed lock
+      - name: Verify committed provider lock
         shell: bash
         run: |
           set -euo pipefail
-          if [ ! -f crypto/Cargo.lock ]; then
-            cargo +1.88.0-${{ matrix.target }} generate-lockfile --manifest-path crypto/Cargo.toml
-          fi
+          test -f crypto/Cargo.lock
           cat crypto/Cargo.lock
           cargo +1.88.0-${{ matrix.target }} tree --manifest-path crypto/Cargo.toml --locked --features chain-admission
       - name: Build and test approved local crypto candidate
@@ -131,13 +129,11 @@ jobs:
           cargo +1.88.0-${{ matrix.target }} --version
           test "$(rustc +1.88.0-${{ matrix.target }} -vV | tr -d '\r' | sed -n 's/^host: //p')" = "${{ matrix.target }}"
           test -z "${CARGO_BUILD_TARGET:-}"
-      - name: Resolve initial IDE lock or preserve reviewed lock
+      - name: Verify committed IDE lock
         shell: bash
         run: |
           set -euo pipefail
-          if [ ! -f Cargo.lock ]; then
-            cargo +1.88.0-${{ matrix.target }} generate-lockfile
-          fi
+          test -f Cargo.lock
           cat Cargo.lock
       - name: Compile and test current IDE shell without launching GUI
         shell: bash

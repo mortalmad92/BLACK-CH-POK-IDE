@@ -47,3 +47,5 @@ Discovery scope is Internet-only: DHT, peer exchange, bounded gossip, independen
 Native Windows ARM64 (`aarch64-pc-windows-msvc`) added to the public CI matrix alongside Windows/Linux x64 and both macOS architectures. ARM64 results and complete platform acceptance pending. [Platform requirements and evidence](docs/blackchpok_crypto.md).
 
 Six native 64-bit targets (Windows/Linux x64 and ARM64, macOS Intel/Apple Silicon), plus separate Chain-only source portability checks for 16 additional target triples. See [platform coverage](docs/blackchpok_platforms.md) for exact evidence and limitations. No claim of full application support for cross-check-only targets.
+
+Committed actual matching CI-generated Crypto and IDE lockfiles. [Bounded review-history replay](docs/blackchpok_chain_replay.md) reconstructs a fresh candidate through signed admission, with optional approved-provider SHA-384 binding to a separately trusted digest. 45 Chain and 6 Crypto tests authored, CI pending. Not durable storage or production recovery.

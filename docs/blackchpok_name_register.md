@@ -68,3 +68,5 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 - BlackChpok Crypto (`blackchpok_crypto`, `BLACKCHPOK-CRYPTO`) and Chain Crypto adapter (`blackchpok_chain_crypto`, `BLACKCHPOK-CHAIN-CRYPTO`): implemented-unverified first-party integration of owner-approved AWS-LC-RS 1.20.0, standard ML-DSA-65 not original cryptography; crate manifest naming tooling exception. See [crypto](blackchpok_crypto.md).
 
 - BlackChpok Discovery (`blackchpok_discovery`, `BLACKCHPOK-DISCOVERY`): owner-approved shared Adaptive Swarm peer-discovery architecture (PROPOSED, implementation pending); DHT, peer exchange, active Chain/IDE/Light Node/future mobile participation and optional website rendezvous. No novel cryptographic primitive or trademark claim. See [Discovery](blackchpok_discovery.md).
+
+- BlackChpok Chain Replay (`blackchpok_chain_replay`, `BLACKCHPOK-CHAIN-REPLAY`) and Replay Crypto (`blackchpok_replay_crypto`, `BLACKCHPOK-REPLAY-CRYPTO`): bounded review framing/reconstruction and standard SHA-384 digest binding through approved provider. IMPLEMENTED_UNVERIFIED; not durable checkpoint/finality. See [replay](blackchpok_chain_replay.md).
