@@ -174,3 +174,9 @@
 - Base: `c4a1e2a1fae0eafe2cdceb6a3b4e598ff54d1b73`. Fix obsolete simulated linked-compiler predicate in agent interface regression; recognize exact pinned snapshot and retain canonical const and suffix assertions, real compiler path and every existing outcome assertion. No production logic or Python change.
 - Owner Windows e3565cd release tests: 395 passed, 1 failed, 3 ignored. Canonical context reuse real host compiler and fixed oracle test passed; final test failure traced to stale mock predicate. New commit not yet executed. Other agents' changes retained.
 - Next: rerun complete local release and native-menu tests and bootstrap self-test before stopping original IDE; resume original pinned source revision. No acceptance or production activation credit.
+
+## 2026-12-24 — offline historical Explorer retention review
+
+- Website candidate: `mortalmad92/blackchpok_site@5ee9bbd7f452825581d33a0155ab1bbba7d9ae44`, `review/r6-offline-history.patch` outside deployment output. Six exact site preimages verified, no existing deployed source changed. Apply only to isolated review checkout after `git apply --check`; no auto deployment. Historical read mode retains signed bytes, timestamp and unknown network status; ordinary Rust GET/PUT freshness remains strict.
+- Verification: actual Node 22.16.0, 8/8 tests, real synthetic Ed25519 signatures and mock D1 adapter, exact Worker/browser validator/test hashes confirmed. Browser DOM, full patch application and actual Cloudflare Preview/D1 not tested. No real ledger, keys, native store, live site request, paid resource or deployment.
+- Blockers: native exact CI/provider admission, original-history/Windows acceptance, authenticated expired pending reconciliation, host integration, owner-approved site deployment. Keep owner PC and existing runtime unchanged; no new Python/Rust functional changes or acceptance credit. Preserve concurrent migration work and existing test gate.
