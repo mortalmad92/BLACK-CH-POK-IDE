@@ -11,13 +11,13 @@ Owner decisions, 2026-12-24. Binding product requirements; implementation and ph
 
 ## Exactly three independently installable native application roles
 
-| Official product | Windows binary target | Linux/macOS binary target | Responsibility |
-|---|---|---|---|
-| BlackChpok IDE | blackchpok_ide.exe | blackchpok_ide | Main desktop interface, user cabinet, owner cabinet, client of BlackChpok Secure API |
-| BlackChpok Chain | blackchpok_chain.exe | blackchpok_chain | Authoritative validation, consensus, durable ledger, scoped account/owner authorization and public exporter |
-| BlackChpok Light Node | blackchpok_light_node.exe | blackchpok_light_node | Independent headless proof verification, bounded public cache and authorized P2P transfer |
+| Official product | Windows binary target | Responsibility |
+|---|---|---|
+| BlackChpok IDE | blackchpok.exe | Main desktop interface, user cabinet, owner cabinet, client of BlackChpok Secure API |
+| BlackChpok Chain | blackchpok_chain.exe | Authoritative validation, consensus, durable ledger, scoped account/owner authorization and public exporter |
+| BlackChpok Light Node | blackchpok_light_node.exe | Independent headless proof verification, bounded public cache and authorized P2P transfer |
 
-One application binary per role per target OS/architecture; OS-native package wrappers, language data and local data files may accompany it. Separate Cargo binary/package targets and dependency closures; no graphical backend, AI runtime, Python interpreter, Rust compiler or GPU needed on a deployed light node. BlackChpok Chain does not link the IDE renderer. BlackChpok IDE does not link the authoritative consensus/ledger engine or open its live database. Share only first-party protocol, bounded codecs, verification and other appropriate common libraries, not duplicated authority. Separate profiles, least privilege, OS-managed exclusive ownership and safe lifecycle. Closing/crashing/updating IDE cannot stop or corrupt either service. Light Node runs without IDE or a local Chain process. Chain can run without either. No fourth required user-PC executable for the website; public Web Node functionality in prior designs is superseded for initial scope by a read-only exporter/cache interface. A separate online validator or relay is not silently introduced.
+One application binary per role per target OS/architecture. Windows release layout places the three executable files directly in the application root with the shared languages directory. Users start each executable directly, with no .bat/.cmd or mandatory script launcher; autostart targets the native executable itself. The main binary is named blackchpok.exe by explicit owner decision, while the product name remains BlackChpok IDE. Cargo's existing IDE bin target is renamed blackchpok; Chain and Light Node targets are pending implementation. Native OS packaging, language data and local data files may accompany executables; no claim of a dependency-free static binary. Linux/macOS launch and packaging details are deferred for separate platform design; independent roles remain mandatory. Separate Cargo binary/package targets and dependency closures; no graphical backend, AI runtime, Python interpreter, Rust compiler or GPU needed on a deployed light node. BlackChpok Chain does not link the IDE renderer. BlackChpok IDE does not link the authoritative consensus/ledger engine or open its live database. Share only first-party protocol, bounded codecs, verification and other appropriate common libraries, not duplicated authority. Separate profiles, least privilege, OS-managed exclusive ownership and safe lifecycle. Closing/crashing/updating IDE cannot stop or corrupt either service. Light Node runs without IDE or a local Chain process. Chain can run without either. No fourth required user-PC executable for the website; public Web Node functionality in prior designs is superseded for initial scope by a read-only exporter/cache interface. A separate online validator or relay is not silently introduced.
 
 ## BlackChpok Secure API
 
@@ -56,3 +56,19 @@ Startup: offer clear one-time user consent for automatic launch during installat
 STABLE 40d155931fb66121775cc0b65c0cdcb255c8cdd8: inspected excerpts of blackchpok_ide/chain_process.py (exclusive process-lifetime directory lease), blackchpok_ide/chain_http.py (bounded local input, concurrency and deadlines), rust/blackchpok_chain_client.rs (health/control does not grant OWNER), rust/native_chain_windows.rs (narrow OS credential/crypto adapter), light_node/blackchpok_light/service.py (separate identity/profile, no silent regeneration), singleton.py (cooperative lease, not hardware attestation), light_node/README.md (CPU-only and old hardware targets), docs/MASTER_ROADMAP.md and docs/PUBLIC_WEBSITE_MAINTENANCE.md (standalone packaging and public-only verified feed). Prior DHT/transport/durability lessons in blackchpok_reference.md. No full audit or legacy protocol migration.
 
 Acceptance: three native independently runnable builds; inspect actual dependency graphs and artifacts; start/stop/crash each process in isolation; test duplicate launch, privilege boundaries, OWNER/MEMBER denial, replay, malformed messages, stale/unavailable chain, restart with locked keys, service startup before login and user-login fallback, network reconnect, slow CPU/low RAM/no AVX, disk-full/power-loss recovery on disposable test data; verify website offline history and reconnect update without stale-as-live or rollback. Test original owner's single PC then actual older second PC; record OS/CPU/RAM/PQ capability, RSS/CPU/disk/network metrics. Verify new public cache contract against actual site source and free hosting limits before any deployment. No real issuance, site publication, paid service, installation or activation authorized by this specification.
+
+## Windows release layout
+
+Intended distribution (not built in this change):
+
+```
+BlackChpok/
+  blackchpok.exe
+  blackchpok_chain.exe
+  blackchpok_light_node.exe
+  languages/
+    en/blackchpok_language.txt
+    uk/blackchpok_language.txt
+```
+
+Independent installation remains possible: the old PC needs only BlackChpok Light Node and its required resources. Development builds remain under Cargo target directories until packaged. No binary is checked into the source tree. Verify direct double-click launch and direct native service startup before accepting a release. No .bat or .cmd launchers in Windows distribution.
