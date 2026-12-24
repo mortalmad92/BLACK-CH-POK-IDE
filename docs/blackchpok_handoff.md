@@ -195,3 +195,8 @@ Exact commit a0e4570abe64991cdb57b7506d0a7375a085892e, [run 51640006053](https:/
 
 - Base 80ec6835aea0309bc540ca64fb1077f7688ea7e5: anchor platform CI 51657589066 pending; preceding WAL Chain CI 51656892480 queued, platform 51656892401 cancelled. No WAL/anchor runtime acceptance yet. Portability run 51656892421 has 15/16 source-only checks, FreeBSD ARM64 blocked by missing Rust 1.88.0 target artifacts.
 - Implemented shared single/multi-file WAL replay, explicit bounded rotation preserving global sequence/digest/accounting, and anchored segmented recovery. Five Crypto tests authored (24 total); no new dependencies, Chain edits, production storage changes or deployment. Full independent durable inventory, lease, revision/anchor publication and crash acceptance remain blockers. See docs/blackchpok_wal_segments.md.
+
+## 2026-12-24 — WAL inventory
+
+Base c72f809e925bc7546e6030bcdfafcb3a4c1e88c7: platform CI 51658183921 verified Crypto 24/24 Debug and Release on Windows x64/ARM64, Linux x64/ARM64 and macOS Intel, 240 executions. Apple Silicon queued. Prior Chain partial 516 executions on five platforms. No full matrix acceptance.
+Implemented signed bounded layout, exact revision/head, verified resolution and create-only persistence. Four new Crypto tests authored, not executed. See docs/blackchpok_wal_inventory.md. End-to-end disk test, independent publication/lease and crash gates remain open.

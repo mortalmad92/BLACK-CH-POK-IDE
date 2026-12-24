@@ -57,3 +57,5 @@ Committed actual matching CI-generated Crypto and IDE lockfiles. [Bounded review
 [BlackChpok WAL Anchor](docs/blackchpok_wal_anchor.md) adds independent signed scope/head verification before review WAL recovery, with externally trusted exact revision and separate authority. Five new Crypto tests authored (19 total), CI pending; no production finality or durable freshness claim.
 
 [Bounded WAL segment rotation](docs/blackchpok_wal_segments.md) preserves the global hash chain and verifies exact independently anchored history across retained files. 24 Crypto tests authored; new CI pending. Durable inventory and production storage remain open.
+
+[WAL inventory](docs/blackchpok_wal_inventory.md): bounded signed layout and create-only candidate storage, new tests pending.

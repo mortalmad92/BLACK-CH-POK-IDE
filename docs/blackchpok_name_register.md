@@ -78,3 +78,5 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 - BlackChpok WAL Anchor (`blackchpok_wal_anchor`, `BLACKCHPOK-WAL-ANCHOR`): independently signed review head/configuration certificate using approved ML-DSA-65 and SHA-384. Implemented-unverified; not a novel crypto primitive or consensus. See [anchor](blackchpok_wal_anchor.md).
 
 - BlackChpok WAL Segments (`blackchpok_wal_segments` documentation; implementation in `blackchpok_review_wal`): bounded physical segment rotation preserving canonical record chain, implemented-unverified. No novel cryptographic claim. See [segments](blackchpok_wal_segments.md).
+
+- BlackChpok WAL Inventory (`blackchpok_wal_inventory`, `BLACKCHPOK-WAL-INVENTORY`): signed bounded segment layout, implemented-unverified. See [inventory](blackchpok_wal_inventory.md).

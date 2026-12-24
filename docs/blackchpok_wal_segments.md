@@ -13,3 +13,5 @@ Four WAL tests and one anchor test authored: rotation/reopen empty active segmen
 Base 80ec6835aea0309bc540ca64fb1077f7688ea7e5: anchor platform CI 51657589066 pending; preceding WAL Chain CI 51656892480 queued, platform 51656892401 cancelled. No WAL/anchor runtime acceptance yet. Portability run 51656892421 has 15/16 source-only checks, FreeBSD ARM64 blocked by missing Rust 1.88.0 target artifacts.
 
 Next: inspect CI, implement independent durable segment inventory/anchor publication and storage lease, fault injection, then scalable checkpoint/consensus gates.
+
+[Signed WAL inventory](blackchpok_wal_inventory.md) implemented-unverified; trusted freshness and lease remain open.
