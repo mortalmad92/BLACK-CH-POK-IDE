@@ -89,3 +89,5 @@ Explicit round reconstruction verifies the independently retained ordered timeou
 [Review Block Store](docs/blackchpok_block_store.md): durable create-only quorum block history, exact independent identity recovery, shared bounded read. Three new tests authored, CI pending; no production finality.
 
 [Consensus Recovery](docs/blackchpok_consensus_recovery.md) adds exact block/round/vote recovery and cross-history consistency under existing leases, two tests authored, CI pending. [Engineering progress rubric](docs/blackchpok_progress.md) records provisional weighted maturity, not release certification.
+
+[BlackChpok Mobile](docs/blackchpok_mobile.md) defines optional Android/iOS companion requirements. Signed recovery confirmation extends existing Consensus Recovery with exact independent scope and ML-DSA-65 verification before archive access; three tests authored, CI pending. No mobile implementation or production activation.

@@ -122,3 +122,173 @@ impl BlackChpokRecoveredConsensus {
         self.rounds.blackchpok_proposer(self.blackchpok_blocks()?).map_err(BlackChpokRecoveryError::Round)
     }
 }
+
+// Independent signed recovery bundle. This is an authority boundary for
+// the review validator, NOT a new user wallet key or consensus authority.
+// The host must provision the authority independently and retain freshness.
+
+pub const BLACKCHPOK_RECOVERY_CONFIRM_DOMAIN: &[u8] = b"BLACKCHPOK:CONSENSUS:REVIEW-RECOVERY-CONFIRM:v1\0";
+const BLACKCHPOK_RECOVERY_SCOPE_DOMAIN: &[u8] = b"BLACKCHPOK:CONSENSUS:REVIEW-RECOVERY-SCOPE:v1\0";
+const BLACKCHPOK_RECOVERY_MESSAGE_BYTES: usize = BLACKCHPOK_RECOVERY_CONFIRM_DOMAIN.len()
+    + 48 + 8 + 8 + 48 * 3 + 8 + 48 + 1 + 8 + 48;
+pub const BLACKCHPOK_RECOVERY_CERTIFICATE_BYTES: usize =
+    BLACKCHPOK_RECOVERY_MESSAGE_BYTES + crate::BLACKCHPOK_ML_DSA_SIGNATURE_BYTES;
+
+pub struct BlackChpokRecoveryScope<'a> {
+    pub journal: [u8;32],
+    pub validator: u16,
+    pub authority: &'a [u8; crate::BLACKCHPOK_ML_DSA_PUBLIC_BYTES],
+}
+
+/// The complete expected identity and revision are independently retained.
+/// A valid old signature, local file or authority response alone is not
+/// a freshness guarantee.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlackChpokRecoveryConfirmation {
+    pub revision: u64,
+    pub identity: BlackChpokRecoveryIdentity,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlackChpokRecoveryCertificateError {
+    Scope,
+    InvalidIdentity,
+    Framing,
+    ConfirmationMismatch,
+    SignatureRejected,
+    Recovery(BlackChpokRecoveryError),
+}
+
+fn blackchpok_recovery_scope(genesis: &BlackChpokReviewBlocks, scope: &BlackChpokRecoveryScope<'_>)
+    -> Result<[u8;48], BlackChpokRecoveryCertificateError> {
+    use BlackChpokRecoveryCertificateError as E;
+    use aws_lc_rs::digest::{Context, SHA384};
+    if genesis.blackchpok_head() != genesis.blackchpok_genesis()
+        || scope.journal == [0;32] || scope.authority.iter().all(|&b| b == 0) {
+        return Err(E::Scope);
+    }
+    let set = genesis.blackchpok_set();
+    let member = set.blackchpok_member(scope.validator).map_err(|_| E::Scope)?;
+    // A review recovery authority must not be any pinned validator key.
+    // Distinct keys do not establish distinct devices/operators; provisioning
+    // must also separate account keys and enforce independent custody.
+    for index in 0..set.blackchpok_member_count() {
+        if &set.blackchpok_member(index as u16).map_err(|_| E::Scope)?.public == scope.authority {
+            return Err(E::Scope);
+        }
+    }
+    let head = genesis.blackchpok_genesis();
+    let mut context = Context::new(&SHA384);
+    context.update(BLACKCHPOK_RECOVERY_SCOPE_DOMAIN);
+    context.update(&scope.journal);
+    context.update(&set.blackchpok_network());
+    context.update(&set.blackchpok_commitment());
+    context.update(&head.block);
+    context.update(&head.state);
+    context.update(&scope.validator.to_be_bytes());
+    context.update(&member.id);
+    context.update(scope.authority);
+    let mut output = [0;48];
+    output.copy_from_slice(context.finish().as_ref());
+    Ok(output)
+}
+
+/// Canonical message for a separately controlled authority. Encoding is
+/// not authorization; the authority must verify the complete recovery
+/// evidence and maintain an independent monotonic acceptance policy.
+pub fn blackchpok_recovery_message(genesis: &BlackChpokReviewBlocks,
+    scope: &BlackChpokRecoveryScope<'_>, expected: BlackChpokRecoveryConfirmation)
+    -> Result<Vec<u8>, BlackChpokRecoveryCertificateError> {
+    use BlackChpokRecoveryCertificateError as E;
+    use super::{blackchpok_block_store::BLACKCHPOK_BLOCK_STORE_MAX_HEIGHT,
+        blackchpok_vote_lock::BLACKCHPOK_MAX_LOCK_HEIGHT};
+    use crate::blackchpok_consensus_rounds::BLACKCHPOK_MAX_REVIEW_ROUND;
+    let scope_hash = blackchpok_recovery_scope(genesis, scope)?;
+    let id = expected.identity;
+    let height = id.block.head.height;
+    if expected.revision == 0 || height > BLACKCHPOK_BLOCK_STORE_MAX_HEIGHT
+        || id.round.round > BLACKCHPOK_MAX_REVIEW_ROUND
+        || id.block.head.block == [0;48] || id.block.head.state == [0;48]
+        || id.block.record_digest == [0;48] || id.round.digest == [0;48] {
+        return Err(E::InvalidIdentity);
+    }
+    if height == 0 {
+        if id.block != BlackChpokBlockStore::blackchpok_initial(genesis).map_err(|_| E::Scope)? {
+            return Err(E::InvalidIdentity);
+        }
+        if id.round.round == 0 && id.round != BlackChpokRoundStore::blackchpok_initial(genesis)
+            .map_err(|_| E::Scope)? {
+            return Err(E::InvalidIdentity);
+        }
+    }
+    match id.vote {
+        None if height != 0 => return Err(E::InvalidIdentity),
+        Some(vote) if vote.height == 0 || vote.height > BLACKCHPOK_MAX_LOCK_HEIGHT
+            || vote.height < height || vote.height > height + 1 || vote.digest == [0;48] => {
+            return Err(E::InvalidIdentity);
+        }
+        _ => {}
+    }
+    let mut message = Vec::with_capacity(BLACKCHPOK_RECOVERY_MESSAGE_BYTES);
+    message.extend_from_slice(BLACKCHPOK_RECOVERY_CONFIRM_DOMAIN);
+    message.extend_from_slice(&scope_hash);
+    message.extend_from_slice(&expected.revision.to_be_bytes());
+    message.extend_from_slice(&height.to_be_bytes());
+    message.extend_from_slice(&id.block.head.block);
+    message.extend_from_slice(&id.block.head.state);
+    message.extend_from_slice(&id.block.record_digest);
+    message.extend_from_slice(&id.round.round.to_be_bytes());
+    message.extend_from_slice(&id.round.digest);
+    match id.vote {
+        None => message.extend_from_slice(&[0;57]),
+        Some(vote) => {
+            message.push(1);
+            message.extend_from_slice(&vote.height.to_be_bytes());
+            message.extend_from_slice(&vote.digest);
+        }
+    }
+    Ok(message)
+}
+
+pub fn blackchpok_recovery_envelope(genesis: &BlackChpokReviewBlocks,
+    scope: &BlackChpokRecoveryScope<'_>, expected: BlackChpokRecoveryConfirmation,
+    signature: &[u8; crate::BLACKCHPOK_ML_DSA_SIGNATURE_BYTES])
+    -> Result<Vec<u8>, BlackChpokRecoveryCertificateError> {
+    let mut bytes = blackchpok_recovery_message(genesis, scope, expected)?;
+    bytes.extend_from_slice(signature);
+    Ok(bytes)
+}
+
+/// Compare the entire signed statement to independent expected state,
+/// before invoking the approved verifier. No parsing of attacker-controlled
+/// lengths, key discovery, automatic acceptance or signature fallback.
+pub fn blackchpok_verify_recovery_confirmation(genesis: &BlackChpokReviewBlocks,
+    scope: &BlackChpokRecoveryScope<'_>, expected: BlackChpokRecoveryConfirmation, certificate: &[u8])
+    -> Result<(), BlackChpokRecoveryCertificateError> {
+    use BlackChpokRecoveryCertificateError as E;
+    if certificate.len() != BLACKCHPOK_RECOVERY_CERTIFICATE_BYTES
+        || !certificate.starts_with(BLACKCHPOK_RECOVERY_CONFIRM_DOMAIN) {
+        return Err(E::Framing);
+    }
+    let message = blackchpok_recovery_message(genesis, scope, expected)?;
+    if message.as_slice() != &certificate[..BLACKCHPOK_RECOVERY_MESSAGE_BYTES] {
+        return Err(E::ConfirmationMismatch);
+    }
+    let signature = certificate[BLACKCHPOK_RECOVERY_MESSAGE_BYTES..].try_into().map_err(|_| E::Framing)?;
+    crate::blackchpok_verify_mldsa65(scope.authority, &message, signature)
+        .map_err(|_| E::SignatureRejected)
+}
+
+impl BlackChpokRecoveredConsensus {
+    /// Authenticate an independently provisioned exact recovery confirmation
+    /// before touching any archive path, then reuse all three existing
+    /// replay and exclusive lease checks. No production activation.
+    pub fn blackchpok_recover_confirmed(block_root: &Path, round_root: &Path, vote_root: &Path,
+        genesis: BlackChpokReviewBlocks, scope: &BlackChpokRecoveryScope<'_>,
+        expected: BlackChpokRecoveryConfirmation, certificate: &[u8])
+        -> Result<Self, BlackChpokRecoveryCertificateError> {
+        blackchpok_verify_recovery_confirmation(&genesis, scope, expected, certificate)?;
+        Self::blackchpok_recover(block_root, round_root, vote_root, genesis,
+            scope.validator, expected.identity).map_err(BlackChpokRecoveryCertificateError::Recovery)
+    }
+}

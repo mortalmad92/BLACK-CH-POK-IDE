@@ -30,3 +30,5 @@ Preserve Chain-first implementation order and current review-only ledger. No cha
 ## Hardware wallet and offline backup extension
 
 Owner requires support for hardware wallets, hardware authenticators and encrypted offline archive/key-file storage. Non-exportable signing keys remain in the device; only explicitly exportable encrypted software-wallet recovery packages are files. Hardware signer and archive storage are independent capabilities, not interchangeable. No mandatory hardware purchase or replacement of remote backup enrollment. No unverified ML-DSA support, silent downgrade or same-device factor collapse. See [hardware recovery](blackchpok_hardware_recovery.md).
+
+[BlackChpok Mobile](blackchpok_mobile.md) is the proposed default independent biometric approval device, with automatic non-exportable device credentials and no extra manually managed wallet keys. Exact hardware algorithm support, Chain enforcement, separate recovery and remote IDE/spend authority isolation remain mandatory gates.

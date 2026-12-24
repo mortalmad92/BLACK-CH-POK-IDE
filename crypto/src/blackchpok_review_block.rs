@@ -599,4 +599,115 @@ mod blackchpok_tests {
         assert_eq!(std::fs::read(vote_root.blackchpok_path(1)).unwrap(), vote);
         assert_eq!(std::fs::read_dir(&round_root.0).unwrap().count(), 0);
     }
+
+    #[test]
+    fn blackchpok_signed_recovery_confirmation_exact_and_scoped() {
+        use crate::blackchpok_storage_lease::{
+            blackchpok_block_store::BlackChpokBlockStore,
+            blackchpok_round_store::BlackChpokRoundStore,
+            blackchpok_consensus_recovery::*,
+        };
+        use BlackChpokRecoveryCertificateError as E;
+        let actor = blackchpok_key();
+        let keys = [blackchpok_key()];
+        let authority = blackchpok_key();
+        let public = blackchpok_public(&authority);
+        let genesis = blackchpok_chain(&actor, &keys);
+        let scope = BlackChpokRecoveryScope { journal: [5;32], validator: 0, authority: &public };
+        let expected = BlackChpokRecoveryConfirmation { revision: 1, identity: BlackChpokRecoveryIdentity {
+            block: BlackChpokBlockStore::blackchpok_initial(&genesis).unwrap(),
+            round: BlackChpokRoundStore::blackchpok_initial(&genesis).unwrap(), vote: None }};
+        let message = blackchpok_recovery_message(&genesis, &scope, expected).unwrap();
+        let certificate = blackchpok_recovery_envelope(&genesis, &scope, expected,
+            &blackchpok_sign(&authority, &message)).unwrap();
+        assert_eq!(certificate.len(), BLACKCHPOK_RECOVERY_CERTIFICATE_BYTES);
+        assert_eq!(blackchpok_verify_recovery_confirmation(&genesis, &scope, expected, &certificate), Ok(()));
+        let next = BlackChpokRecoveryConfirmation { revision: 2, ..expected };
+        assert_eq!(blackchpok_verify_recovery_confirmation(&genesis, &scope, next, &certificate),
+            Err(E::ConfirmationMismatch));
+        let mut altered = expected;
+        altered.identity.round.round = 1;
+        assert_eq!(blackchpok_verify_recovery_confirmation(&genesis, &scope, altered, &certificate),
+            Err(E::ConfirmationMismatch));
+        let other = BlackChpokRecoveryScope { journal: [6;32], ..scope };
+        assert_eq!(blackchpok_verify_recovery_confirmation(&genesis, &other, expected, &certificate),
+            Err(E::ConfirmationMismatch));
+        let mut bad = certificate.clone();
+        *bad.last_mut().unwrap() ^= 1;
+        assert_eq!(blackchpok_verify_recovery_confirmation(&genesis, &scope, expected, &bad), Err(E::SignatureRejected));
+        for cut in 0..certificate.len() {
+            assert_eq!(blackchpok_verify_recovery_confirmation(&genesis, &scope, expected, &certificate[..cut]), Err(E::Framing));
+        }
+        bad = certificate;
+        bad.push(0);
+        assert_eq!(blackchpok_verify_recovery_confirmation(&genesis, &scope, expected, &bad), Err(E::Framing));
+    }
+
+    #[test]
+    fn blackchpok_signed_recovery_authenticates_before_storage() {
+        use crate::blackchpok_storage_lease::{
+            blackchpok_block_store::BlackChpokBlockStore,
+            blackchpok_round_store::BlackChpokRoundStore,
+            blackchpok_consensus_recovery::*,
+        };
+        use BlackChpokRecoveryCertificateError as E;
+        let block = BlackChpokBlockTestRoot::blackchpok_new();
+        let round = BlackChpokBlockTestRoot::blackchpok_new();
+        let vote = BlackChpokBlockTestRoot::blackchpok_new();
+        let actor = blackchpok_key();
+        let keys = [blackchpok_key()];
+        let key = blackchpok_key();
+        let public = blackchpok_public(&key);
+        let genesis = blackchpok_chain(&actor, &keys);
+        let scope = BlackChpokRecoveryScope { journal: [5;32], validator: 0, authority: &public };
+        let expected = BlackChpokRecoveryConfirmation { revision: 1, identity: BlackChpokRecoveryIdentity {
+            block: BlackChpokBlockStore::blackchpok_initial(&genesis).unwrap(),
+            round: BlackChpokRoundStore::blackchpok_initial(&genesis).unwrap(), vote: None }};
+        let message = blackchpok_recovery_message(&genesis, &scope, expected).unwrap();
+        let invalid = blackchpok_recovery_envelope(&genesis, &scope, expected,
+            &[0;crate::BLACKCHPOK_ML_DSA_SIGNATURE_BYTES]).unwrap();
+        assert!(matches!(BlackChpokRecoveredConsensus::blackchpok_recover_confirmed(
+            &block.0, &round.0, &vote.0, genesis, &scope, expected, &invalid), Err(E::SignatureRejected)));
+        for root in [&block.0, &round.0, &vote.0] {
+            assert_eq!(std::fs::read_dir(root).unwrap().count(), 0);
+        }
+        let genesis = blackchpok_chain(&actor, &keys);
+        let certificate = blackchpok_recovery_envelope(&genesis, &scope, expected,
+            &blackchpok_sign(&key, &message)).unwrap();
+        let recovered = BlackChpokRecoveredConsensus::blackchpok_recover_confirmed(
+            &block.0, &round.0, &vote.0, genesis, &scope, expected, &certificate).unwrap();
+        assert_eq!(recovered.blackchpok_identity(), expected.identity);
+        assert_eq!(recovered.blackchpok_blocks().unwrap().blackchpok_head().height, 0);
+    }
+
+    #[test]
+    fn blackchpok_signed_recovery_rejects_validator_authority_and_invalid_identity() {
+        use crate::blackchpok_storage_lease::{
+            blackchpok_block_store::BlackChpokBlockStore,
+            blackchpok_round_store::BlackChpokRoundStore,
+            blackchpok_consensus_recovery::*,
+            blackchpok_vote_lock::BlackChpokVoteIdentity,
+        };
+        use BlackChpokRecoveryCertificateError as E;
+        let actor = blackchpok_key();
+        let keys = [blackchpok_key()];
+        let genesis = blackchpok_chain(&actor, &keys);
+        let public = blackchpok_public(&keys[0]);
+        let scope = BlackChpokRecoveryScope { journal: [5;32], validator: 0, authority: &public };
+        let expected = BlackChpokRecoveryConfirmation { revision: 1, identity: BlackChpokRecoveryIdentity {
+            block: BlackChpokBlockStore::blackchpok_initial(&genesis).unwrap(),
+            round: BlackChpokRoundStore::blackchpok_initial(&genesis).unwrap(), vote: None }};
+        assert_eq!(blackchpok_recovery_message(&genesis, &scope, expected), Err(E::Scope));
+        let independent = blackchpok_public(&blackchpok_key());
+        let scope = BlackChpokRecoveryScope { authority: &independent, ..scope };
+        let mut wrong = expected;
+        wrong.revision = 0;
+        assert_eq!(blackchpok_recovery_message(&genesis, &scope, wrong), Err(E::InvalidIdentity));
+        wrong = expected;
+        wrong.identity.vote = Some(BlackChpokVoteIdentity { height: 2, digest: [1;48] });
+        assert_eq!(blackchpok_recovery_message(&genesis, &scope, wrong), Err(E::InvalidIdentity));
+        wrong = expected;
+        wrong.identity.block.record_digest[0] ^= 1;
+        assert_eq!(blackchpok_recovery_message(&genesis, &scope, wrong), Err(E::InvalidIdentity));
+    }
 }

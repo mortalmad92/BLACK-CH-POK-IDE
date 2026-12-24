@@ -104,3 +104,6 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 - BlackChpok Block Store (`blackchpok_block_store`, `BLACKCHPOK-BLOCK-STORE`): bounded create-only review block archive and exact signed replay, implemented-unverified; not novel crypto or production finality.
 
 - BlackChpok Consensus Recovery (`blackchpok_consensus_recovery`, `BLACKCHPOK-CONSENSUS-RECOVERY`): exact bounded review bundle recovery, implemented-unverified; not full BFT or new cryptography.
+
+- BlackChpok Mobile (`blackchpok_mobile` documentation): optional Android/iOS companion, device approval, backup and scoped remote IDE/agent; proposed design.
+- BlackChpok recovery confirmation (shared `blackchpok_consensus_recovery` implementation): fixed canonical signed exact recovery bundle, implemented-unverified; not a new cryptographic primitive or user wallet key.

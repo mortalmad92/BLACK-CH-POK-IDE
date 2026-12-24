@@ -69,3 +69,5 @@ After Chain/Light Node priorities: independently test model loader and tokenizer
 - [BlackChpok Model Hub](blackchpok_model_hub.md) is the autonomous model discovery, selection, download and admission UI within IDE; share Engine capability and resource evidence, no extra application.
 
 - [BlackChpok Exact Edit](blackchpok_exact_edit.md) is the default scoped editing and incremental new-file authoring contract for Tools/Guardian/Context. Historical first-party concept; reuse validated code rather than duplicate. Expand evidence when semantic correctness requires it.
+
+[BlackChpok Mobile](blackchpok_mobile.md) is an optional scoped remote client. PC retains the authoritative chat/task state and mutation boundary, and disconnected phone does not halt approved PC work. No mobile runtime or shell exposure assumed.
