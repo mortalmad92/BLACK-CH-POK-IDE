@@ -32,3 +32,7 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 
 - BlackChpok Light Node, BlackChpok Explorer, BlackChpok Web Node, BlackChpok IDE, BlackChpok AI Agent (UA: BlackChpok AI-агент), BlackChpok Wallet: owner-directed full names; proposed components except the existing presentation shell. Historical BLACK CH·POK IDE artwork/branding retained.
 - BlackChpok Preferences / `blackchpok_preferences` / `BLACKCHPOK-PREFERENCES`: first-party local preference module and stable marker; no claim of worldwide name clearance.
+
+## Proposed BlackChpok Chain research modules
+
+- blackchpok_chain_consensus, blackchpok_chain_propagation, blackchpok_chain_execution, blackchpok_chain_checkpoint: proposed internal module names only, not implemented or claims of technical invention. See [architecture research](blackchpok_architecture_research.md) for external idea provenance.

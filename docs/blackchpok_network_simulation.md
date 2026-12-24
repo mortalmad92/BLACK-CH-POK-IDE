@@ -94,3 +94,7 @@ Prioritize authenticated compact state, separate archive and pruning node roles,
 2. Vetted ML-DSA/ML-KEM provider interoperability and known-answer tests, tamper rejection, key registration and rotation, measured signature verification and end-to-end bytes on actual hardware.
 3. BFT state machine with round changes, locks, signed network/epoch/height/round binding, authenticated validator transitions and durable anti-double-sign evidence. Independent safety analysis; 4/7-node isolated testnet first.
 4. Simulate persistent failures, correlated partitions, byzantine equivocation, malicious traffic and light-client eclipse; measure queue-inclusive transaction finality p50/p95/p99, throughput, WAN egress and disk writes. Validate 1/4/7/16/31 node scaling and 100–100000 simulated light clients with bounded resource use. No production performance promise.
+
+## Subsequent research
+
+See [comparative architecture research v2](blackchpok_architecture_research.md) for 77 additional numerical scenarios, rerun baseline and conditional larger-block/parallel-stage results. This historical v1 document is preserved; neither is a real network benchmark.

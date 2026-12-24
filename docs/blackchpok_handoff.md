@@ -44,3 +44,9 @@
 - Base: `a68fda86ef4bd33182f2c2c8018ec717509556de`. Owner approved maximum issuance of 777,000,000 CHPOK; all other economics and actual issuance remain unapproved. Protocol and contributor rules updated.
 - Executed 35 numerical model invocations, 20 trials of 1800 slots each, 1,260,000 slots. Published assumptions, results, reproducible algorithm and limits in `docs/blackchpok_network_simulation.md`. No actual cryptographic execution, Rust build, network benchmark or consensus safety proof; container lacks Rust tools and direct GitHub DNS. No changes to runtime, genesis, old balances, website or other branches.
 - Next: implement canonical multi-asset state and cap invariants after precision and issuance policy decisions, verify audited PQ provider and model assumptions, build isolated testnet consensus.
+
+## 2026-12-24 — comparative network architecture research
+
+- Base: b081c522b060f4ca7997b87d6a7fad0a13c8c202. Reviewed official references from 12 blockchain/data-availability projects and prior STABLE evidence. Selected compatible architecture principles, not third-party implementations.
+- Executed 71 numerical cases plus 6 additional sensitivity cases (2,772,000 slots), including rerun baseline, candidate 2/4/8 MiB, bandwidth/duplication/offline sensitivity and quorum-loss refusal. Reproducible method and limitations recorded in docs/blackchpok_architecture_research.md. No live network, real crypto, Rust build, protocol implementation or consensus proof. The latency proxy is not actual finality; 1000 TPS is conditional research only.
+- Owner-approved 777,000,000 CHPOK cap unchanged; other economics remain unapproved. Next: canonical asset state, vetted PQ interface and isolated BFT specification/tests before network optimization.
