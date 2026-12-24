@@ -3,7 +3,8 @@
 ## 2026-12-24 — single Windows IDE executable policy
 
 - Owner decision recorded in AGENTS.md, native architecture and OI-014. At inspected STABLE `230672ccfac02dd129d1e2eb8721ce22341ebf3b`, root Cargo.toml declares `blackchpok-migration` and rlib/cdylib; rust/native_menu/Cargo.toml declares independent `blackchpok-menu` workspace with root path dependency. Separate development targets are confirmed; actual shipped artifact inventory is not yet verified.
-- Documentation only; no Rust/Python code, build targets, existing work, runtime, release or production changes. No readiness credit. Next: inventory all binary targets and packaging, map integrated entry point, preserve isolation and test harnesses, verify Windows release gate. Do not stop or update the running owner build for this documentation decision.
+- Owner clarification: Blockchain and Light Node are approved optional separate Windows executable/process exceptions, automatically launched and supervised by the IDE with safe restart, duplicate prevention, authenticated IPC and graceful shutdown. Other IDE components remain integrated by default. Preserve canonical Rust modules and existing security boundaries.
+- Documentation only; no Rust/Python code, build targets, existing work, runtime, release or production changes. No readiness credit. Next: inventory all binary targets and packaging, map integrated entry point and approved node exceptions, preserve isolation and test harnesses, verify Windows release gate. Do not stop or update the running owner build for this documentation decision.
 
 ## 2026-12-24 — native historical continuity
 
