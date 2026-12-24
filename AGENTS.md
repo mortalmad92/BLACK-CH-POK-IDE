@@ -29,6 +29,9 @@ later explicit owner decisions supersede conflicting older provisions. Do not tr
 - Reuse actual retained source and observations only while their identities, scope and contracts remain verified unchanged; inspect new/changed dependencies and record the current base for every slice. If reference access or retained context is insufficient, read the source again or block unverified functional work.
 - Preserve Python, accepted Rust, UI, behavior, safeguards and tests; no duplicate subsystems, placeholder APIs or weakening checks. [Checker](tools/blackchpok_check_agent_rules.py) validates evidence, not reading or semantic acceptance.
 
+## Single Windows IDE executable — binding owner decision 2026-12-24
+- Windows IDE ships one primary executable with one product entry point and shared Rust modules. No new separately distributed IDE subsystem executables without explicit owner approval. Preserve existing security boundaries, transitional/test targets and Python reference; verify actual release packaging and integrated behavior. Binding details: [native architecture](docs/NATIVE_MODULAR_ARCHITECTURE.md#single-windows-ide-executable--binding-owner-decision-2026-12-24).
+
 ## Names, architecture and safety
 - Progressively replace all replaceable third-party product libraries, dependencies and implementations with original shared first-party modules across the whole product; follow the binding [IP and dependency transition](docs/IP_DEPENDENCY_TRANSITION.md), audited necessary exceptions, parity, security, provenance and rollback before retirement.
 - Universal programmatic AI and every memory source are demand-driven, language-independent, shared native capabilities; follow the [bounded augmentation contract](docs/ADAPTIVE_AI_ENGINE.md#universal-demand-driven-augmentation--owner-decision-2026-12-23) for every current and future module, including standalone hosts and migration.
