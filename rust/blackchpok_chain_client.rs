@@ -680,6 +680,7 @@ fn blackchpok_read_native_history_selection(local:&Path)->Result<BlackchpokNativ
 #[cfg(windows)]
 fn blackchpok_prepare_selected_history(
     local:&Path,raw:&[u8],expected_genesis:&str,network:&str,sequence:u64,issued_ms:u64,expires_ms:u64,
+    previous_publication:Option<(u64,&str)>,
     verify:impl FnMut(&[u8;32],&[u8],&[u8;64])->bool,
 )->Result<(crate::blackchpok_public_feed::BlackchpokUnsignedHistoricalCandidate,BlackchpokNativeHistorySelection),Error>{
     let selection=blackchpok_read_native_history_selection(local)?;
@@ -690,7 +691,7 @@ fn blackchpok_prepare_selected_history(
         Ok((current.pin,current.receipt))
     },|archive,receipt,digest|{
         crate::blackchpok_public_feed::blackchpok_prepare_anchored_history_candidate(
-            raw,archive,expected_genesis,network,sequence,issued_ms,expires_ms,receipt,digest,(height,&hash),verify)
+            raw,archive,expected_genesis,network,sequence,issued_ms,expires_ms,receipt,digest,(height,&hash),previous_publication,verify)
             .map_err(|_|Error::InvalidResponse)
     })?;
     Ok((candidate,selection))
@@ -706,7 +707,7 @@ pub fn blackchpok_prepare_native_pinned_history_candidate(
     verify:impl FnMut(&[u8;32],&[u8],&[u8;64])->bool,
 )->Result<crate::blackchpok_public_feed::BlackchpokUnsignedHistoricalCandidate,Error>{
     let local=blackchpok_chain_directory().ok_or(Error::ControlUnavailable)?;
-    blackchpok_prepare_selected_history(&local,raw,expected_genesis,network,sequence,issued_ms,expires_ms,verify)
+    blackchpok_prepare_selected_history(&local,raw,expected_genesis,network,sequence,issued_ms,expires_ms,None,verify)
         .map(|(candidate,_)|candidate)
 }
 
@@ -855,8 +856,11 @@ pub fn blackchpok_publish_native_history_candidate(
     let issued=clock().map_err(|_|Error::InvalidResponse)?;
     let expires=issued.checked_add(90_000).ok_or(Error::InvalidResponse)?;
     let local=blackchpok_chain_directory().ok_or(Error::ControlUnavailable)?;
+    let previous=feed::blackchpok_previous_publication_anchor(&root,network,expected_bundle,
+        ||windows::blackchpok_read_publication_pin(network).map_err(|_|E::PublicationStorageUnavailable)?
+            .ok_or(E::PublicationStorageUnavailable),&mut verify).map_err(|_|Error::ControlUnavailable)?;
     let (candidate,selection)=blackchpok_prepare_selected_history(&local,raw,expected_genesis,network,sequence,
-        issued,expires,&mut verify)?;
+        issued,expires,previous.as_ref().map(|(height,hash)|(*height,hash.as_str())),&mut verify)?;
     let seed=windows::blackchpok_read_publisher_seed(network)?.ok_or(Error::ControlUnavailable)?;
     let signature=sign(seed.blackchpok_bytes(),&public,candidate.blackchpok_bytes_for_review()).ok_or(Error::InvalidResponse)?;
     drop(seed);

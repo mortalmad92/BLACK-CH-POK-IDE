@@ -424,7 +424,7 @@ impl BlackchpokPublicBlock{
 /// independently audited feed, not acceptable for publication or payment.
 /// The publication signer must independently establish strict audit,
 /// trusted native receipt, public-field approval and current network pin.
-pub struct BlackchpokUnsignedHistoricalCandidate(Vec<u8>);
+pub struct BlackchpokUnsignedHistoricalCandidate(Vec<u8>,Option<(u64,String)>);
 impl BlackchpokUnsignedHistoricalCandidate{
     pub fn blackchpok_bytes_for_review(&self)->&[u8]{&self.0}
 }
@@ -441,6 +441,8 @@ pub struct BlackchpokPublicWireRehearsal{
     sequence:u64,
     checkpoint:BlackchpokPublicationCheckpoint,
     blocks:Vec<(u64,String)>,
+    // Local audit evidence only; never serialized into the public envelope.
+    previous_publication:Option<(u64,String)>,
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum BlackchpokPublicReply{
@@ -713,6 +715,21 @@ fn blackchpok_load_native_publication_selection(
     Ok((pin,stored))
 }
 
+/// Read the exact previously committed tip from the independently retained
+/// Publisher selection. Caller holds the existing writer lease. A pending
+/// request cannot be bypassed by a new archive, even with a valid prefix.
+#[cfg(windows)]
+pub(crate) fn blackchpok_previous_publication_anchor(
+    root:&std::path::Path,network:&str,expected_bundle:&str,
+    load:impl FnMut()->BlackchpokResult<Vec<u8>>,
+    verify:impl FnMut(&[u8;32],&[u8],&[u8;64])->bool,
+)->BlackchpokResult<Option<(u64,String)>>{
+    use BlackchpokPublicFeedError as E;
+    let (pin,stored)=blackchpok_load_native_publication_selection(root,network,load,verify)?;
+    if pin.bundle_sha256!=expected_bundle||stored.journal.pending.is_some(){return Err(E::PublicationUnresolved);}
+    Ok(stored.journal.committed.map(|old|(old.height,old.tip)))
+}
+
 /// A redacted local scheduling decision, never a grant to publish.
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum BlackchpokPublicationNext{
@@ -925,9 +942,11 @@ impl BlackchpokPublicationJournal{
             None if next.sequence!=1=>return Err(E::InvalidPublicationJournal),
             Some(old)=>{
                 if !next.blackchpok_follows(old){return Err(E::InvalidPublicationJournal);}
-                // Until an independent long-gap ancestry proof is added,
-                // require the previous accepted tip inside the signed window.
-                if !wire.blocks.iter().any(|(h,hash)|*h==old.height&&hash==&old.tip){return Err(E::InvalidLedgerAnchor);}
+                // A previous tip outside the public window is accepted only
+                // when the same complete local audit checked that exact prefix.
+                let overlap=wire.blocks.iter().any(|(h,hash)|*h==old.height&&hash==&old.tip);
+                let audited=wire.previous_publication.as_ref().is_some_and(|(h,hash)|*h==old.height&&hash==&old.tip);
+                if !overlap&&!audited{return Err(E::InvalidLedgerAnchor);}
             },
             _=>(),
         }
@@ -1079,7 +1098,7 @@ pub fn blackchpok_prepare_public_wire_rehearsal(
         .collect::<BlackchpokResult<Vec<_>>>()?;
     let checkpoint=BlackchpokPublicationCheckpoint{network:network.into(),sequence,issued_ms:issued,expires_ms:expires,
         height,tip:hash.into(),envelope_sha256:blackchpok_sha256(&body)};
-    Ok(BlackchpokPublicWireRehearsal{body,sequence,checkpoint,blocks})
+    Ok(BlackchpokPublicWireRehearsal{body,sequence,checkpoint,blocks,previous_publication:candidate.1.clone()})
 }
 
 /// Project a digest-pinned historical archive into the existing website
@@ -1132,18 +1151,30 @@ pub(crate) fn blackchpok_prepare_anchored_history_candidate(
     raw:&[u8],expected_archive:&str,expected_genesis:&str,network:&str,
     sequence:u64,issued_ms:u64,expires_ms:u64,
     receipt:&[u8],expected_receipt_digest:&str,anchor:(u64,&str),
+    previous_publication:Option<(u64,&str)>,
     mut verify:impl FnMut(&[u8;32],&[u8],&[u8;64])->bool,
 )->BlackchpokResult<BlackchpokUnsignedHistoricalCandidate>{
     let receipt=BlackchpokReviewReceipt::blackchpok_parse(receipt,expected_receipt_digest)?;
-    blackchpok_prepare_historical_inner(raw,expected_archive,expected_genesis,network,sequence,issued_ms,expires_ms,Some(&mut verify),Some(receipt),Some(anchor))
+    blackchpok_prepare_historical_with_prefix(raw,expected_archive,expected_genesis,network,sequence,issued_ms,expires_ms,Some(&mut verify),Some(receipt),Some(anchor),previous_publication)
 }
 
 fn blackchpok_prepare_historical_inner(
     raw:&[u8],expected_archive:&str,expected_genesis:&str,network:&str,
     sequence:u64,issued_ms:u64,expires_ms:u64,
+    verify:Option<&mut BlackchpokLocalSignatureVerifier<'_>>,
+    receipt:Option<BlackchpokReviewReceipt>,
+    anchor:Option<(u64,&str)>,
+)->BlackchpokResult<BlackchpokUnsignedHistoricalCandidate>{
+    blackchpok_prepare_historical_with_prefix(raw,expected_archive,expected_genesis,network,sequence,issued_ms,expires_ms,verify,receipt,anchor,None)
+}
+
+fn blackchpok_prepare_historical_with_prefix(
+    raw:&[u8],expected_archive:&str,expected_genesis:&str,network:&str,
+    sequence:u64,issued_ms:u64,expires_ms:u64,
     mut verify:Option<&mut BlackchpokLocalSignatureVerifier<'_>>,
     receipt:Option<BlackchpokReviewReceipt>,
     anchor:Option<(u64,&str)>,
+    previous_publication:Option<(u64,&str)>,
 )->BlackchpokResult<BlackchpokUnsignedHistoricalCandidate>{
     use BlackchpokPublicFeedError as E;
     if ![expected_archive,expected_genesis,network].iter().all(|x|blackchpok_hex(x,64))
@@ -1159,7 +1190,7 @@ fn blackchpok_prepare_historical_inner(
     // Check the pinned prefix against the complete archive, not the public
     // 100-block window. A higher tip alone never proves ancestry. Every
     // row and hash link is still checked by the existing audit below.
-    if let Some((height,hash))=anchor{
+    for (height,hash) in anchor.into_iter().chain(previous_publication){
         let index=usize::try_from(height).map_err(|_|E::InvalidLedgerAnchor)?;
         if !blackchpok_hex(hash,64)||rows.get(index).and_then(|row|row.field("block_hash")).and_then(Json::text)!=Some(hash){
             return Err(E::InvalidLedgerAnchor);
@@ -1266,7 +1297,7 @@ fn blackchpok_prepare_historical_inner(
     let output=format!(r#"{{"schema":"blackchpok-public-snapshot-v1","network":{},"sequence":{sequence},"issued_ms":{issued_ms},"expires_ms":{expires_ms},"scope":"historical-audit","tip":{{"height":{},"hash":{}}},"participants":null,"metrics":{{"confirmed_money_transactions":null,"supply_micro":null,"tps_milli":null,"pending_money_transactions":null}},"blocks":[{blocks}],"transactions":[{transactions}]}}"#,
         q(network),tip.height,q(&tip.hash));
     if output.len()>384*1024{return Err(E::InvalidArchive);}
-    Ok(BlackchpokUnsignedHistoricalCandidate(output.into_bytes()))
+    Ok(BlackchpokUnsignedHistoricalCandidate(output.into_bytes(),previous_publication.map(|(height,hash)|(height,hash.to_owned()))))
 }
 
 #[cfg(test)]
@@ -1989,6 +2020,45 @@ mod tests{
         restored.committed.as_mut().unwrap().sequence=BLACKCHPOK_SAFE_INTEGER;
         assert_eq!(restored.blackchpok_next_publication(now),Ok(N::SequenceExhausted));
         assert_eq!(restored.blackchpok_committed_sequence(),Some(BLACKCHPOK_SAFE_INTEGER));
+    }
+
+    #[test]
+    fn blackchpok_publication_continuity_survives_more_than_one_public_window(){
+        use BlackchpokPublicFeedError as E;
+        let network="b".repeat(64);
+        let first=blackchpok_journal_fixture(1);
+        let mut journal=BlackchpokPublicationJournal::blackchpok_new_rehearsal(&network).unwrap();
+        journal.blackchpok_reserve_rehearsal(&first,1_700_000_010_000).unwrap();
+        journal.blackchpok_reconcile_rehearsal(&first,200,&first.body,1_700_000_010_000).unwrap();
+        let old=(first.checkpoint.height,first.checkpoint.tip.as_str());
+        let mut raw=std::str::from_utf8(ARCHIVE).unwrap().to_owned();
+        for height in 3..=103{
+            let doc=decode_json(raw.as_bytes()).unwrap();
+            let parent=doc.rows().unwrap().last().unwrap().field("block_hash").unwrap().text().unwrap();
+            raw=blackchpok_append_fixture(raw.strip_suffix(']').unwrap(),height,parent,
+                BLACKCHPOK_TREASURY,"chpok1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","0.000001","0","0",
+                &format!("synthetic-continuity-{height}"));
+        }
+        let now=1_700_001_000_000;
+        let digest=blackchpok_sha256(raw.as_bytes());
+        // Synthetic private test of the shared complete-archive check.
+        // The real native caller additionally requires the signed receipt.
+        let prepare=|prefix|{
+            blackchpok_prepare_historical_with_prefix(raw.as_bytes(),&digest,GENESIS,&network,
+                2,now,now+60_000,None,None,Some((0,GENESIS)),prefix)
+        };
+        let wire=|candidate:&BlackchpokUnsignedHistoricalCandidate|
+            blackchpok_prepare_public_wire_rehearsal(candidate,&network,now,&[7;32],&[9;64],|_,_,_|true).unwrap();
+        let without=wire(&prepare(None).unwrap());
+        assert_eq!(without.blocks.len(),100);
+        assert!(!without.blocks.iter().any(|(h,_)|*h==old.0));
+        assert_eq!(journal.blackchpok_reserve_rehearsal(&without,now),Err(E::InvalidLedgerAnchor));
+        assert!(matches!(prepare(Some((old.0,GENESIS))),Err(E::InvalidLedgerAnchor)));
+        assert!(matches!(prepare(Some((104,old.1))),Err(E::InvalidLedgerAnchor)));
+        let verified=wire(&prepare(Some(old)).unwrap());
+        assert_eq!(verified.body,without.body); // no extra publication fields
+        assert_eq!(journal.blackchpok_reserve_rehearsal(&verified,now),Ok(()));
+        assert_eq!(journal.blackchpok_pending_sequence(),Some(2));
     }
 
     #[test]
