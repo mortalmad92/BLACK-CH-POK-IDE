@@ -22,7 +22,22 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2025, macos-15, macos-15-intel]
+        include:
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            arch: X64
+          - os: windows-2025
+            target: x86_64-pc-windows-msvc
+            arch: X64
+          - os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            arch: ARM64
+          - os: macos-15
+            target: aarch64-apple-darwin
+            arch: ARM64
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+            arch: X64
     steps:
       - name: Fetch exact public source
         shell: bash
@@ -36,17 +51,21 @@ jobs:
       - name: Select pinned compiler
         shell: bash
         run: |
-          rustup toolchain install 1.88.0 --profile minimal
-          rustc +1.88.0 --version
-          cargo +1.88.0 --version
+          set -euo pipefail
+          test "${RUNNER_ARCH}" = "${{ matrix.arch }}"
+          rustup toolchain install "1.88.0-${{ matrix.target }}" --profile minimal
+          rustc +1.88.0-${{ matrix.target }} --version
+          cargo +1.88.0-${{ matrix.target }} --version
+          test "$(rustc +1.88.0-${{ matrix.target }} -vV | tr -d '\r' | sed -n 's/^host: //p')" = "${{ matrix.target }}"
+          test -z "${CARGO_BUILD_TARGET:-}"
       - name: Verify standalone dependency-free lock
         shell: bash
         run: |
           cat chain/Cargo.lock
-          cargo +1.88.0 tree --manifest-path chain/Cargo.toml --offline --locked
+          cargo +1.88.0-${{ matrix.target }} tree --manifest-path chain/Cargo.toml --offline --locked
       - name: Check and test chain
         shell: bash
         run: |
-          cargo +1.88.0 check --manifest-path chain/Cargo.toml --all-targets --offline --locked
-          cargo +1.88.0 test --manifest-path chain/Cargo.toml --offline --locked
-          cargo +1.88.0 test --manifest-path chain/Cargo.toml --release --offline --locked
+          cargo +1.88.0-${{ matrix.target }} check --target "${{ matrix.target }}" --manifest-path chain/Cargo.toml --all-targets --offline --locked
+          cargo +1.88.0-${{ matrix.target }} test --target "${{ matrix.target }}" --manifest-path chain/Cargo.toml --offline --locked
+          cargo +1.88.0-${{ matrix.target }} test --target "${{ matrix.target }}" --manifest-path chain/Cargo.toml --release --offline --locked

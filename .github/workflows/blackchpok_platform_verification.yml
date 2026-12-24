@@ -27,7 +27,22 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2025, macos-15, macos-15-intel]
+        include:
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            arch: X64
+          - os: windows-2025
+            target: x86_64-pc-windows-msvc
+            arch: X64
+          - os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            arch: ARM64
+          - os: macos-15
+            target: aarch64-apple-darwin
+            arch: ARM64
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+            arch: X64
     env:
       CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS: fallback
     steps:
@@ -43,24 +58,28 @@ jobs:
       - name: Select pinned compiler
         shell: bash
         run: |
-          rustup toolchain install 1.88.0 --profile minimal
-          rustc +1.88.0 -vV
-          cargo +1.88.0 --version
+          set -euo pipefail
+          test "${RUNNER_ARCH}" = "${{ matrix.arch }}"
+          rustup toolchain install "1.88.0-${{ matrix.target }}" --profile minimal
+          rustc +1.88.0-${{ matrix.target }} -vV
+          cargo +1.88.0-${{ matrix.target }} --version
+          test "$(rustc +1.88.0-${{ matrix.target }} -vV | tr -d '\r' | sed -n 's/^host: //p')" = "${{ matrix.target }}"
+          test -z "${CARGO_BUILD_TARGET:-}"
       - name: Resolve initial provider lock or preserve reviewed lock
         shell: bash
         run: |
           set -euo pipefail
           if [ ! -f crypto/Cargo.lock ]; then
-            cargo +1.88.0 generate-lockfile --manifest-path crypto/Cargo.toml
+            cargo +1.88.0-${{ matrix.target }} generate-lockfile --manifest-path crypto/Cargo.toml
           fi
           cat crypto/Cargo.lock
-          cargo +1.88.0 tree --manifest-path crypto/Cargo.toml --locked --features chain-admission
+          cargo +1.88.0-${{ matrix.target }} tree --manifest-path crypto/Cargo.toml --locked --features chain-admission
       - name: Build and test approved local crypto candidate
         shell: bash
         run: |
-          cargo +1.88.0 check --manifest-path crypto/Cargo.toml --locked --all-targets
-          cargo +1.88.0 test --manifest-path crypto/Cargo.toml --locked --features chain-admission
-          cargo +1.88.0 test --manifest-path crypto/Cargo.toml --locked --release --features chain-admission
+          cargo +1.88.0-${{ matrix.target }} check --target "${{ matrix.target }}" --manifest-path crypto/Cargo.toml --locked --all-targets
+          cargo +1.88.0-${{ matrix.target }} test --target "${{ matrix.target }}" --manifest-path crypto/Cargo.toml --locked --features chain-admission
+          cargo +1.88.0-${{ matrix.target }} test --target "${{ matrix.target }}" --manifest-path crypto/Cargo.toml --locked --release --features chain-admission
   blackchpok_ide:
     if: github.ref == 'refs/heads/RUST' && github.event.repository.private == false
     runs-on: ${{ matrix.os }}
@@ -68,7 +87,22 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2025, macos-15, macos-15-intel]
+        include:
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            arch: X64
+          - os: windows-2025
+            target: x86_64-pc-windows-msvc
+            arch: X64
+          - os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            arch: ARM64
+          - os: macos-15
+            target: aarch64-apple-darwin
+            arch: ARM64
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+            arch: X64
     env:
       CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS: fallback
     steps:
@@ -84,19 +118,23 @@ jobs:
       - name: Select pinned compiler
         shell: bash
         run: |
-          rustup toolchain install 1.88.0 --profile minimal
-          rustc +1.88.0 -vV
-          cargo +1.88.0 --version
+          set -euo pipefail
+          test "${RUNNER_ARCH}" = "${{ matrix.arch }}"
+          rustup toolchain install "1.88.0-${{ matrix.target }}" --profile minimal
+          rustc +1.88.0-${{ matrix.target }} -vV
+          cargo +1.88.0-${{ matrix.target }} --version
+          test "$(rustc +1.88.0-${{ matrix.target }} -vV | tr -d '\r' | sed -n 's/^host: //p')" = "${{ matrix.target }}"
+          test -z "${CARGO_BUILD_TARGET:-}"
       - name: Resolve initial IDE lock or preserve reviewed lock
         shell: bash
         run: |
           set -euo pipefail
           if [ ! -f Cargo.lock ]; then
-            cargo +1.88.0 generate-lockfile
+            cargo +1.88.0-${{ matrix.target }} generate-lockfile
           fi
           cat Cargo.lock
       - name: Compile and test current IDE shell without launching GUI
         shell: bash
         run: |
-          cargo +1.88.0 check --locked --all-targets
-          cargo +1.88.0 test --locked --all-targets
+          cargo +1.88.0-${{ matrix.target }} check --target "${{ matrix.target }}" --locked --all-targets
+          cargo +1.88.0-${{ matrix.target }} test --target "${{ matrix.target }}" --locked --all-targets
