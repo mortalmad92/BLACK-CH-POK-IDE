@@ -258,3 +258,7 @@ Recorded OI-013. Executed arithmetic workload model and seeded Python Monte Carl
 ## 2026-12-24 — adjustable monetary policy direction
 
 Owner requests no fixed initial economic allocation, initial 21m and ongoing OWNER-controlled finite issuance policy. Recorded latest OI-012 and clarified roadmap §7 for the proposed future network. Interpret 21m as provisional active ceiling, not initial minted supply; immutable absolute finite maximum, allocations and policy activation details remain undecided. Preserve legacy cap and balances, earlier scenarios as research, signed funded contracts, accounting and PoQ gates. No implementation, genesis, live mint, production action or tests performed. Documentation only.
+
+## 2026-12-24 — native-only ecosystem settlement
+
+Owner drops USD linkage and embedded fiat/card P2P exchange. Updated OI-012 and roadmap §7: native $CHPOK internal pricing, transfers, rewards and escrow; self-custody and ordinary authorized transfers without discretionary owner approval. Earlier dollar research superseded, not erased. Preserve finite issuance direction, governance, legacy records, third-party asset/SDK research and acceptance gates. No code, genesis, balances, live payments, deployment or tests changed. Documentation only.
