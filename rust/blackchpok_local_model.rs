@@ -766,12 +766,17 @@ impl Client{
         // On the two focused strategy turns, prefer one small exact
         // root-cause trial rather than spending a full response budget
         // before discovering that the model cannot finish the patch.
-        if let Some(base)=blackchpok_primary_exact_base(source,draft,diagnostic,strategy,line.is_none(),requested){
+        let no_primary_line=line.as_ref().is_none_or(|trial|!trial.blackchpok_primary_allowed(diagnostic));
+        if let Some(base)=blackchpok_primary_exact_base(source,draft,diagnostic,strategy,no_primary_line,requested){
             println!("MIGRATION_REPAIR_PROTOCOL\tattempt=1\tmode=bounded_exact_primary");
             return blackchpok_run_bounded_exact_prompt(draft,receipt,&base,strategy.instruction(),stop,
                 blackchpok_line_budget(requested),|prompt,budget|{
                     let ids=select_repair_context(self.window,budget,
-                        self.prepare(&required_system,prompt,stop),||Err(Error::ContextFull))?;
+                        self.prepare(&required_system,prompt,stop),||{
+                            let compact=blackchpok_compact_exact_prompt(source,draft,diagnostic,prompt)
+                                .ok_or(Error::ContextFull)?;
+                            self.prepare(&required_system,&compact,stop)
+                        })?;
                     self.generate_tokens_mode(&ids,budget,stop,None)
                 });
         }
@@ -820,7 +825,13 @@ impl Client{
                 select_repair_context(self.window,requested,compact,||{
                     let partial=crate::native_migration_point::diagnostic_prompt(source,draft,diagnostic).ok_or(Error::ContextFull)?;
                     let partial=if instruction.is_empty(){partial}else{format!("{partial}\nRepair approach: {instruction}")};
-                    self.prepare(&required_system,&correction(&partial),stop)
+                    select_repair_context(self.window,requested,
+                        self.prepare(&required_system,&correction(&partial),stop),||{
+                            let compact=crate::native_migration_point::blackchpok_compact_diagnostic_prompt(source,draft,diagnostic)
+                                .ok_or(Error::ContextFull)?;
+                            let compact=if instruction.is_empty(){compact}else{format!("{compact}\nRepair approach: {instruction}")};
+                            self.prepare(&required_system,&correction(&compact),stop)
+                        })
                 })
             })?;
             let grammar=if corrective.is_some()&&self.embedded.is_none()&&qwen14_instruct_q4(&self.model)&&
@@ -847,7 +858,11 @@ impl Client{
                 blackchpok_run_bounded_exact_trial(source,draft,receipt,diagnostic,
                     instruction,stop,requested,|prompt,budget|{
                         let ids=select_repair_context(self.window,budget,
-                            self.prepare(&required_system,prompt,stop),||Err(Error::ContextFull))?;
+                            self.prepare(&required_system,prompt,stop),||{
+                                let compact=blackchpok_compact_exact_prompt(source,draft,diagnostic,prompt)
+                                    .ok_or(Error::ContextFull)?;
+                                self.prepare(&required_system,&compact,stop)
+                            })?;
                         println!("MIGRATION_REPAIR_PROTOCOL\tattempt=capacity_recovery\tmode=bounded_exact");
                         self.generate_tokens_mode(&ids,budget,stop,None)
                     })
@@ -869,6 +884,16 @@ fn blackchpok_bounded_exact_base(source:&str,draft:&str,
     }
     // prompt_mode independently verifies the receipt and full preimage.
     prompt_mode(source,draft,diagnostic,false)
+}
+/// Only replace an exact generated prompt prefix. Keep the strategy and
+/// localized-root-cause instruction unchanged; no second inference.
+fn blackchpok_compact_exact_prompt(source:&str,draft:&str,
+    diagnostic:&crate::native_migration_compiler::Receipt,prompt:&str)->Option<String>{
+    let base=blackchpok_bounded_exact_base(source,draft,diagnostic)?;
+    let suffix=prompt.strip_prefix(base.as_str())?;
+    let compact=crate::native_migration_point::blackchpok_compact_diagnostic_prompt(source,draft,diagnostic)?;
+    if compact.len()>=base.len(){return None;}
+    Some(format!("{compact}{suffix}"))
 }
 fn blackchpok_primary_exact_base(source:&str,draft:&str,
     diagnostic:&crate::native_migration_compiler::Receipt,
@@ -1583,6 +1608,40 @@ mod tests{
         assert_eq!(primary.text,expected);assert_eq!(recovered.text,expected);
         assert!(matches!(blackchpok_run_bounded_exact_prompt(draft,&receipt,&base,"",&stop,1024,
             |_,_|Err(Error::Truncated)),Err(Error::Truncated)));
+    }
+    #[test]
+    fn blackchpok_mixed_structural_diagnostics_use_compact_exact_capacity_fallback(){
+        use crate::native_migration_compiler::{Receipt,State,Location,sha256};
+        use crate::native_migration_point::RepairStrategy::Focused;
+        let source="def first(): return 1\ndef later(): return 2\n";
+        let draft=format!("fn first()->i32 {{ 1 }}\n{}fn first()->i32 {{ 2 }}\nfn later()->i32 {{ false }}\n{}",
+            "// retained neighbor\n".repeat(30),"// retained tail\n".repeat(30));
+        let mut receipt=Receipt{sha256:sha256(draft.as_bytes()),image:format!("sha256:{}","a".repeat(64)),
+            state:State::Failed,codes:vec!["E0308".into(),"E0428".into()],
+            locations:vec![Location{code:"E0428".into(),line:32,column:1},
+                Location{code:"E0308".into(),line:33,column:1}],suggestions:vec![]};
+        receipt.locations.sort();
+        let line=crate::native_migration_point::line_repair(source,&draft,&receipt).unwrap();
+        assert!(!line.blackchpok_primary_allowed(&receipt));
+        let base=blackchpok_primary_exact_base(source,&draft,&receipt,Focused,!line.blackchpok_primary_allowed(&receipt),4096).unwrap();
+        let suffix="\nRepair approach: preserve owners\nReturn only one localized exact patch.";
+        let prompt=format!("{base}{suffix}");
+        let compact=blackchpok_compact_exact_prompt(source,&draft,&receipt,&prompt).unwrap();
+        assert!(compact.len()<prompt.len()&&compact.ends_with(suffix));
+        assert!(compact.contains(&receipt.sha256)&&compact.contains("def later(): return 2"));
+        assert!(!compact.contains("// retained neighbor")&&!compact.contains("// retained tail"));
+        assert!(compact.contains("Lines 32..32:")&&compact.contains("Lines 33..33:"));
+        assert!(blackchpok_compact_exact_prompt(source,&draft,&receipt,"unrelated").is_none());
+        assert!(blackchpok_compact_exact_prompt(source,&format!("{draft} "),&receipt,&prompt).is_none());
+        // Simulated tokenizer counts, not a measurement of the local model.
+        let short=vec![2;7000];
+        for budget in [1024,4096]{
+            let selected=select_repair_context(12288,budget,Ok(vec![1;11500]),||Ok(short.clone())).unwrap();
+            assert_eq!(selected,short);
+            assert_eq!(response_room(12288,selected.len(),budget),budget);
+        }
+        assert_eq!(select_repair_context(12288,1024,Ok(short.clone()),||panic!("already fits")).unwrap(),short);
+        assert!(matches!(select_repair_context(12288,1024,Err(Error::Cancelled),||panic!("cancelled")),Err(Error::Cancelled)));
     }
     #[test]
     fn blackchpok_truncated_structural_repair_has_one_bounded_exact_alternative(){

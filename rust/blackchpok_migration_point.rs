@@ -84,6 +84,14 @@ fn diagnostic_priority_hint(receipt:&Receipt)->String{
 /// Locations may be capped or incomplete. Only a full recompile establishes
 /// whether the exact edited candidate improves; no scoped success claim.
 pub(crate) fn blackchpok_diagnostic_prompt(source:&str,draft:&str,receipt:&Receipt)->Option<String>{
+    blackchpok_diagnostic_prompt_mode(source,draft,receipt,true)
+}
+/// A capacity fallback retains the same ranked exact diagnostic lines and
+/// entire Python reference, without optional Rust neighborhoods.
+pub(crate) fn blackchpok_compact_diagnostic_prompt(source:&str,draft:&str,receipt:&Receipt)->Option<String>{
+    blackchpok_diagnostic_prompt_mode(source,draft,receipt,false)
+}
+fn blackchpok_diagnostic_prompt_mode(source:&str,draft:&str,receipt:&Receipt,neighbors:bool)->Option<String>{
     if source.trim().is_empty()||source.contains('\0')||draft.len()>LIMIT||receipt.state!=State::Failed||
         Receipt::decode(receipt.encode().as_bytes(),draft,&receipt.image).is_err(){return None;}
     if receipt.locations.is_empty(){return None;}
@@ -122,6 +130,12 @@ pub(crate) fn blackchpok_diagnostic_prompt(source:&str,draft:&str,receipt:&Recei
         if used+row.len()<=EXCERPT_LIMIT{
             used+=row.len();exact.push((i,row));
         }
+    }
+    if !neighbors{
+        let view=exact.iter().map(|(_,row)|row.as_str()).collect::<Vec<_>>().concat();
+        debug_assert_eq!(used,view.len());
+        if view.is_empty()||view.len()>=quote(draft).len(){return None;}
+        return render_prompt(source,draft,receipt,false,Some(&view));
     }
     let mut view=String::new();
     for (first,last,_) in merged{
@@ -656,6 +670,34 @@ mod tests{
         assert!(!p.contains(&wide));
         assert_eq!(r.encode(),before);
         assert!(diagnostic_prompt("def f(): return 1",&draft.replace("false","true"),&r).is_none());
+    }
+    #[test]
+    fn blackchpok_compact_diagnostics_keep_exact_rows_and_source(){
+        use crate::native_migration_compiler::Location;
+        let source="def first(): return 1\ndef later(): return 2\n";
+        let neighbor=format!("// optional {}\n","x".repeat(400));
+        let draft=format!("{}fn first()->i32 {{ false }}\n{}fn later()->i32 {{ false }}\n{}",
+            neighbor.repeat(6),neighbor.repeat(12),neighbor.repeat(6));
+        let mut r=failed(&draft);
+        r.locations=vec![Location{code:"E0308".into(),line:7,column:1},
+            Location{code:"E0308".into(),line:20,column:1},
+            Location{code:"E0308".into(),line:20,column:2},
+            Location{code:"syntax".into(),line:27,column:1}];
+        r.locations.sort();
+        let before=r.encode();
+        let full=diagnostic_prompt(source,&draft,&r).unwrap();
+        let compact=blackchpok_compact_diagnostic_prompt(source,&draft,&r).unwrap();
+        assert!(compact.len()<full.len());
+        assert!(compact.contains(&quote(source))&&compact.contains(&r.sha256));
+        assert!(compact.contains(&format!("Lines 7..7: {}",quote("fn first()->i32 { false }\n"))));
+        assert!(compact.contains(&format!("Lines 20..20: {}",quote("fn later()->i32 { false }\n"))));
+        assert_eq!(compact.matches("Lines 20..20:").count(),1);
+        assert!(compact.contains("syntax line 27 column 1"));
+        assert!(!compact.contains("Lines 27..27:")&&!compact.contains("// optional"));
+        assert_eq!(r.encode(),before);
+        assert!(blackchpok_compact_diagnostic_prompt(source,&draft.replace("false","true"),&r).is_none());
+        r.locations.retain(|loc|loc.code=="syntax");
+        assert!(blackchpok_compact_diagnostic_prompt(source,&draft,&r).is_none());
     }
     #[test]
     fn blackchpok_diagnostic_excerpt_skips_unavailable_positions_without_inventing_bytes(){
