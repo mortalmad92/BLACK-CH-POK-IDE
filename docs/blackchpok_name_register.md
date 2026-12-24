@@ -36,3 +36,5 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 ## Proposed BlackChpok Chain research modules
 
 - blackchpok_chain_consensus, blackchpok_chain_propagation, blackchpok_chain_execution, blackchpok_chain_checkpoint: proposed internal module names only, not implemented or claims of technical invention. See [architecture research](blackchpok_architecture_research.md) for external idea provenance.
+
+- BlackChpok Adaptive Swarm / `blackchpok_adaptive_swarm`: working name for proposed peer discovery and verified progressive dissemination optimization. Research only; no implemented module, trademark clearance or patent novelty established. See [research](blackchpok_swarm_research.md).

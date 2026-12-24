@@ -23,3 +23,7 @@ Reference revision: 40d155931fb66121775cc0b65c0cdcb255c8cdd8. The following are 
 | light_node/blackchpok_light/relay_policy.py:1–110 | Scoped admission, authenticated peer binding, expiry, quota and replay controls in RAM; not a complete transport | Apply these invariants to BlackChpok Light Node and BlackChpok Web Node with vetted post-quantum authentication; do not reuse legacy Ed25519 protocol |
 
 Historical sources include synthetic/review-only code. Their presence does not establish production readiness or passing tests. Future work must inspect full relevant modules and tests before implementation. The new chain remains testnet-only until separately authorized.
+
+## Subsequent network reference
+
+See [BlackChpok Adaptive Swarm research](blackchpok_swarm_research.md) for actual STABLE excerpts from historical DHT, directory, transport and relay modules and public prior-art review. No historical SHA-1/Ed25519 identity or public DHT protocol is imported into the new chain.

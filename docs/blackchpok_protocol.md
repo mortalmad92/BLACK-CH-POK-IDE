@@ -33,3 +33,5 @@ Deterministic serialization and state roots; independent replay; property tests 
 See [BlackChpok network simulation](blackchpok_network_simulation.md) for the executed numerical scenario model, assumptions, throughput/storage/fault observations, and outstanding physical test gates. Simulated parameters are not final consensus constants.
 
 - Comparative research: [BlackChpok architecture research v2](blackchpok_architecture_research.md). Proposed first-party separated propagation, execution, BFT finality and checkpoints; 2/4/8 MiB and 1000 TPS are numerical research settings, not protocol-approved limits.
+
+- Network research: [BlackChpok Adaptive Swarm](blackchpok_swarm_research.md). Discovery, authenticated chunk exchange and BFT authority remain separate. Numerical cold-dissemination results challenge the 2-second/8 MiB research assumption; do not approve it as a protocol limit. No novelty or throughput claim.
