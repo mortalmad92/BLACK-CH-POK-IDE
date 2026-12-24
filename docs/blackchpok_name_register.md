@@ -72,3 +72,5 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 - BlackChpok Chain Replay (`blackchpok_chain_replay`, `BLACKCHPOK-CHAIN-REPLAY`) and Replay Crypto (`blackchpok_replay_crypto`, `BLACKCHPOK-REPLAY-CRYPTO`): bounded review framing/reconstruction and standard SHA-384 digest binding through approved provider. IMPLEMENTED_UNVERIFIED; not durable checkpoint/finality. See [replay](blackchpok_chain_replay.md).
 
 - BlackChpok Checkpoint Store (`blackchpok_checkpoint_store`, `BLACKCHPOK-CHECKPOINT-STORE`) and Checkpoint Crypto (`blackchpok_checkpoint_crypto`, `BLACKCHPOK-CHECKPOINT-CRYPTO`): immutable bounded review candidate I/O and authenticated replay integration, implemented-unverified. No new cryptographic primitive or finality. See [checkpoint](blackchpok_checkpoint_store.md).
+
+- BlackChpok Review WAL (`blackchpok_review_wal`, `BLACKCHPOK-REVIEW-WAL`): standard append-only write-ahead review journal with approved SHA-384 and ML-DSA-65, bounded exact-head recovery and local poison on I/O failure. Implemented-unverified, no novelty/finality claim. See [WAL](blackchpok_review_wal.md).

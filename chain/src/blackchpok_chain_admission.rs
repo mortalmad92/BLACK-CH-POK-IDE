@@ -1,5 +1,5 @@
 //! First-party material under BCCL-1.0; see LICENSE. Third-party rights are preserved.
-//! BLACKCHPOK_AI: MODULE=BLACKCHPOK-CHAIN-ADMISSION; STATE=TESTED
+//! BLACKCHPOK_AI: MODULE=BLACKCHPOK-CHAIN-ADMISSION; STATE=IMPLEMENTED_UNVERIFIED
 //! PURPOSE: isolated signed-review admission, using a caller-trusted verifier.
 //! INVARIANT: no ledger mutation before exact-message verification and policy checks.
 //! BOUNDARY: provider and pinned identity provisioning are trusted inputs, not wire data.
@@ -176,10 +176,8 @@ impl<V: BlackChpokReviewVerifier> BlackChpokReviewAdmission<V> {
         result.map_err(BlackChpokGuardedAdmissionError::Admission)
     }
 
-    /// All validation and cryptographic verification occur before execution.
-    /// &mut self serializes admission and ledger nonce consumption in-process.
-    /// No durability, consensus, expiration or production authority claim.
-    pub fn blackchpok_submit(&mut self, bytes: &[u8]) -> Result<BlackChpokExecutionReceipt, BlackChpokAdmissionError> {
+    fn blackchpok_verified_request(&self, bytes: &[u8])
+        -> Result<BlackChpokExecutionRequest, BlackChpokAdmissionError> {
         use BlackChpokAdmissionError as E;
         let parsed = blackchpok_parse_review(bytes)?;
         let request = &parsed.request;
@@ -192,9 +190,27 @@ impl<V: BlackChpokReviewVerifier> BlackChpokReviewAdmission<V> {
         }
         self.verifier.blackchpok_verify(key, parsed.message, parsed.signature)
             .map_err(E::Verification)?;
-        // BLACKCHPOK_AI: BOUNDARY=only a trusted provider's successful result
-        // reaches the isolated accounting engine. Ledger checks remain mandatory.
-        self.ledger.blackchpok_apply(request).map_err(E::Ledger)
+        Ok(parsed.request)
+    }
+
+    /// All validation and cryptographic verification occur before execution.
+    /// No durability, consensus, expiration or production authority claim.
+    pub fn blackchpok_submit(&mut self, bytes: &[u8]) -> Result<BlackChpokExecutionReceipt, BlackChpokAdmissionError> {
+        let request = self.blackchpok_verified_request(bytes)?;
+        self.ledger.blackchpok_apply(&request).map_err(BlackChpokAdmissionError::Ledger)
+    }
+
+    /// Trusted local persistence hook, invoked exactly once after successful
+    /// signature and accounting validation, BEFORE in-memory mutation.
+    /// An ordinary hook error leaves accounting unchanged. A hook may have
+    /// uncertain external effects; caller must stop and reconcile separately.
+    /// No untrusted callback, remote authority or consensus claim.
+    pub fn blackchpok_submit_after<E>(
+        &mut self, bytes: &[u8], before_commit: impl FnOnce() -> Result<(), E>,
+    ) -> Result<Result<BlackChpokExecutionReceipt, E>, BlackChpokAdmissionError> {
+        let request = self.blackchpok_verified_request(bytes)?;
+        self.ledger.blackchpok_apply_after(&request, before_commit)
+            .map_err(BlackChpokAdmissionError::Ledger)
     }
 }
 
@@ -380,5 +396,52 @@ mod blackchpok_tests {
         let hex = message.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
         assert_eq!(hex, "424c41434b4348504f4b3a434841494e3a4d4c2d4453412d36353a5349474e45442d5245564945573a763100007f424c41434b4348504f4b3a434841494e3a455845435554494f4e3a5245564945573a763100090909090909090909090909090909090909090909090909090909090909090901010101010101010101010101010101010101010101010101010101010101010000000000000007040000000000000000000000000000000102");
         assert_eq!(message.len(), 173);
+    }
+
+    #[test]
+    fn blackchpok_persistence_hook_failure_preserves_ledger() {
+        let request = blackchpok_request();
+        let mut admission = blackchpok_admission(&request, false);
+        let bytes = blackchpok_review_envelope(&request, &BLACKCHPOK_SIG).unwrap();
+        let before = admission.blackchpok_ledger().clone();
+        let mut calls = 0;
+        assert_eq!(admission.blackchpok_submit_after(&bytes, || {
+            calls += 1;
+            Err::<(), _>("sync failed")
+        }), Ok(Err("sync failed")));
+        assert_eq!(calls, 1);
+        assert_eq!(admission.blackchpok_ledger(), &before);
+        let mut bad = bytes.clone();
+        *bad.last_mut().unwrap() ^= 1;
+        assert_eq!(admission.blackchpok_submit_after(&bad, || {
+            calls += 1;
+            Ok::<(), &str>(())
+        }), Err(E::Verification(V::InvalidSignature)));
+        assert_eq!(calls, 1);
+        let receipt = admission.blackchpok_submit_after(&bytes, || {
+            calls += 1;
+            Ok::<(), &str>(())
+        }).unwrap().unwrap();
+        assert_eq!(calls, 2);
+        assert_eq!(admission.blackchpok_ledger().blackchpok_balance(receipt.asset, BLACKCHPOK_A), 100);
+        assert_eq!(admission.blackchpok_submit_after(&bytes, || {
+            calls += 1;
+            Ok::<(), &str>(())
+        }), Err(E::Ledger(BlackChpokLedgerError::InvalidNonce)));
+        assert_eq!(calls, 2);
+    }
+
+    #[test]
+    fn blackchpok_invalid_economics_never_calls_persistence_hook() {
+        let mut request = blackchpok_request();
+        request.operation = BlackChpokOperation::Mint { asset: BlackChpokAssetId::Native,
+            recipient: BLACKCHPOK_A, amount: 1 };
+        let mut admission = blackchpok_admission(&request, false);
+        let bytes = blackchpok_review_envelope(&request, &BLACKCHPOK_SIG).unwrap();
+        let before = admission.blackchpok_ledger().clone();
+        assert_eq!(admission.blackchpok_submit_after(&bytes, || -> Result<(), ()> {
+            panic!("invalid operation reached persistence hook")
+        }), Err(E::Ledger(BlackChpokLedgerError::NativeSupplyLocked)));
+        assert_eq!(admission.blackchpok_ledger(), &before);
     }
 }

@@ -1,5 +1,5 @@
 //! First-party material under BCCL-1.0; see LICENSE. Third-party rights are preserved.
-//! BLACKCHPOK_AI: MODULE=BLACKCHPOK-CHAIN-CORE; STATE=TESTED
+//! BLACKCHPOK_AI: MODULE=BLACKCHPOK-CHAIN-CORE; STATE=IMPLEMENTED_UNVERIFIED
 //! PURPOSE: deterministic, bounded, in-memory multi-asset accounting.
 //! INVARIANT: rejected operations leave state unchanged; native issuance stays locked.
 //! BOUNDARY: trusted execution input only, not signature verification or consensus.
@@ -249,11 +249,9 @@ impl BlackChpokLedger {
         }
     }
 
-    /// All logical failure paths occur before mutation. Only two balance
-    /// entries can change per operation; no whole-ledger copy or full scan.
-    /// OOM/process termination and durability are outside this in-memory API.
-    pub fn blackchpok_apply(&mut self, request: &BlackChpokExecutionRequest)
-        -> Result<BlackChpokExecutionReceipt, BlackChpokLedgerError>
+    /// Prepare every logical change before a trusted persistence hook.
+    fn blackchpok_plan(&self, request: &BlackChpokExecutionRequest)
+        -> Result<(BlackChpokChanges, u64), BlackChpokLedgerError>
     {
         use BlackChpokLedgerError as E;
         if request.network != self.network { return Err(E::InvalidNetwork); }
@@ -278,8 +276,34 @@ impl BlackChpokLedger {
             }
         }
         if projected > self.limits.balances as usize { return Err(E::Capacity); }
+        Ok((changes, next_nonce))
+    }
+
+    /// All logical failure paths occur before mutation. Only two balance
+    /// entries can change per operation; no whole-ledger copy or full scan.
+    /// OOM/process termination and durability are outside this in-memory API.
+    pub fn blackchpok_apply(&mut self, request: &BlackChpokExecutionRequest)
+        -> Result<BlackChpokExecutionReceipt, BlackChpokLedgerError>
+    {
+        let (changes, next_nonce) = self.blackchpok_plan(request)?;
+        Ok(self.blackchpok_commit(request.actor, changes, next_nonce))
+    }
+
+    // Nested Result separates ledger rejection from trusted hook failure.
+    // The hook cannot access this exclusively borrowed ledger.
+    fn blackchpok_apply_after<E>(
+        &mut self, request: &BlackChpokExecutionRequest,
+        before_commit: impl FnOnce() -> Result<(), E>,
+    ) -> Result<Result<BlackChpokExecutionReceipt, E>, BlackChpokLedgerError> {
+        let (changes, next_nonce) = self.blackchpok_plan(request)?;
+        if let Err(error) = before_commit() { return Ok(Err(error)); }
+        Ok(Ok(self.blackchpok_commit(request.actor, changes, next_nonce)))
+    }
+
+    fn blackchpok_commit(&mut self, actor: BlackChpokAccountId,
+        changes: BlackChpokChanges, next_nonce: u64) -> BlackChpokExecutionReceipt {
         // BLACKCHPOK_AI: BOUNDARY=validated in-memory commit; no fallible
-        // logical operations below this line. No persistence/finality claim.
+        // logical operations below this line. OOM/crash is still possible.
         for change in changes.balances.iter().flatten() {
             if change.value == 0 { self.balances.remove(&change.key); }
         }
@@ -287,8 +311,8 @@ impl BlackChpokLedger {
             if change.value != 0 { self.balances.insert(change.key, change.value); }
         }
         if let Some(record) = changes.record { self.assets.insert(changes.asset, record); }
-        self.nonces.insert(request.actor, next_nonce);
-        Ok(BlackChpokExecutionReceipt { asset: changes.asset, next_nonce })
+        self.nonces.insert(actor, next_nonce);
+        BlackChpokExecutionReceipt { asset: changes.asset, next_nonce }
     }
 
     /// Explicit full audit for replay/checkpoint validation, not a per-tx scan.

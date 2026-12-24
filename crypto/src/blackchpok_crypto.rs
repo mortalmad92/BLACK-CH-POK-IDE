@@ -40,6 +40,9 @@ pub mod blackchpok_replay_crypto;
 #[cfg(feature = "chain-admission")]
 pub mod blackchpok_checkpoint_crypto;
 
+#[cfg(feature = "chain-admission")]
+pub mod blackchpok_review_wal;
+
 #[cfg(test)]
 mod blackchpok_tests {
     use super::*;

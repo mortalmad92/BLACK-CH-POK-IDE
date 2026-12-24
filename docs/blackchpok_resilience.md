@@ -63,3 +63,7 @@ See [deployment architecture](blackchpok_deployment.md): start with one owner va
 ## First disk storage implementation
 
 [BlackChpok checkpoint store](blackchpok_checkpoint_store.md) implements create-only bounded review-history candidates with independent digest and signed replay checks. Distinguish OS sync levels, preserve uncertain files, no latest-selection or fallback. WAL and physical crash/recovery acceptance remain pending.
+
+## Review WAL first implementation
+
+[BlackChpok Review WAL](blackchpok_review_wal.md) validates accounting before durable file append and commits in RAM only after sync. Independently authenticated exact head required; poison on uncertain I/O, no automatic truncation or rollback. Segment/checkpoint authority, directory durability, crash injection and consensus remain pending.
