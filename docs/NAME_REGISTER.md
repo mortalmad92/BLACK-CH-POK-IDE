@@ -273,3 +273,7 @@ Base 7e374e4c12831a9575ff93c84e4d5037f7379953. Owner correction: all new Rust fi
 ### Windows executable names — owner decision 2026-12-22
 
 User-facing Windows native IDE: `blackchpok.exe` (normal Glow); `blackchpok_dx12.exe` (DX12 alternative). Retain the internal Cargo target for the unchanged pinned Python bridge and rollback compatibility only; no new product branding. Linux/macOS entrypoints remain unchanged. The DX12 name belongs to the separately linked trial until physical acceptance; never rename a normal Glow binary to pretend it is DX12.
+
+## 2026-12-24 — canonical network/coin display distinction (owner clarification)
+
+Use **BlackChpok Chain** for the blockchain and **$CHPOK** for its native coin (CHPOK may remain the unit in numeric amounts and existing technical identifiers). Do not use CHPOK alone as the chain's public display name. This clarifies N-002 without changing legacy names in archival records, code identifiers, signatures, addresses, network ID, asset identity, or trademark status. Apply in new and touched public content; no blanket rewrite, new genesis, or deployment authorized.
