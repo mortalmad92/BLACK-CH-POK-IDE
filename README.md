@@ -73,3 +73,5 @@ Revision Store supports explicit recovery of a complete interrupted inventory ca
 [Hardware wallet and offline recovery](docs/blackchpok_hardware_recovery.md) requirements include non-exportable device keys and verified encrypted offline archive/key-file backups. Actual device compatibility and implementation pending.
 
 Revision publication has four private deterministic failure-test boundaries and two new tests for restart/reconciliation and torn authority records. Previous recovery CI passed all six native targets; new tests pending. See docs/blackchpok_revision_store.md.
+
+[Review consensus quorum](docs/blackchpok_consensus_quorum.md): canonical pinned membership and bounded exact ML-DSA-65 certificate verification, six tests authored; no production BFT/finality yet.

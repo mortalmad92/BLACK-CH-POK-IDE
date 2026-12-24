@@ -54,6 +54,8 @@ pub mod blackchpok_wal_inventory;
 #[cfg(feature = "chain-admission")]
 pub mod blackchpok_storage_lease;
 
+pub mod blackchpok_consensus_quorum;
+
 #[cfg(test)]
 mod blackchpok_tests {
     use super::*;

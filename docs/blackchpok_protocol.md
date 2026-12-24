@@ -57,3 +57,5 @@ Discovery is an off-chain networking function of every product role, never an im
 - Discovery channel extension: Internet-only, no local hardware search; independent seeds, DNS, bounded gossip, signed HTTPS manifests, scoped cache and invitations augment existing DHT/PEX/website. Transport candidates and privacy/cost gates are separate. See [Discovery](blackchpok_discovery.md). No financial or consensus rule change.
 
 [Wallet protection](blackchpok_wallet_protection.md): owner-required encrypted remote backup and independent transaction approval for protected spend-capable wallet accounts. Public versioned authorization policy and transaction-bound signatures target Chain admission; TOTP/Google login alone never consensus authority. No live protocol change.
+
+[Review quorum certificate foundation](blackchpok_consensus_quorum.md) implements bounded equal-vote ML-DSA-65 verification with independently pinned membership. Verification-only, not finality or approved production validator configuration.

@@ -85,3 +85,5 @@ Revision continuity reuses canonical WAL/Inventory/Lease and pinned historical e
 Wallet protection: reviewed pinned historical gdrive_vault.py, encrypted_wallet_storage.py and tests/test_2fa_binding_protocol.py. Reuse explicit OAuth consent, encrypted scoped storage and anti-replacement invariants; reject historical TOTP commitment as transaction approval, no legacy key migration. See docs/blackchpok_wallet_protection.md.
 
 Hardware recovery: reviewed pinned STABLE encrypted_wallet_storage.py and tests/test_2fa_binding_protocol.py; preserve independent trusted checkpoints, no plaintext fallback and explicit recovery. Current signed inventory and revision store remain canonical. See docs/blackchpok_hardware_recovery.md.
+
+Consensus quorum: inspected pinned historical blackchpok_ide/consensus_rehearsal.py, reused exact scoped bounded review and independently trusted authority invariants. Historical Rust rehearsal path unavailable at pinned public ref. No old implementation imported.
