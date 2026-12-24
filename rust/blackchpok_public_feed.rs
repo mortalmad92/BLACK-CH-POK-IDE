@@ -1206,7 +1206,10 @@ fn blackchpok_prepare_historical_with_prefix(
     let mut window=VecDeque::with_capacity(100);
     for (index,row) in rows.iter().enumerate(){
         let Json::Object(fields)=row else{return Err(E::InvalidArchive)};
-        if fields.len()!=11{return Err(E::InvalidArchive);}
+        // Match ChpokBlock and ledger_audit._valid_shape: twelve required
+        // fields, including the block hash. Each is read and type-checked
+        // below; the exact count also excludes unknown fields.
+        if fields.len()!=12{return Err(E::InvalidArchive);}
         let height=blackchpok_uint(row,"index")?;
         let tokens=blackchpok_uint(row,"tokens_computed")?;
         let timestamp=blackchpok_finite(blackchpok_number(row,"timestamp")?)?;
@@ -1335,6 +1338,17 @@ mod tests{
         }
         assert!(matches!(data.field("participants"),Some(Json::Null)));
         assert!(matches!(data.field("metrics").unwrap().field("supply_micro"),Some(Json::Null)));
+    }
+    #[test]
+    fn blackchpok_historical_row_requires_all_twelve_canonical_fields(){
+        assert!(blackchpok_project(ARCHIVE,DIGEST).is_ok());
+        let source=std::str::from_utf8(ARCHIVE).unwrap();
+        let missing=source.replacen(r#","tokens_computed":0"#,"",1);
+        let extra=source.replacen(r#""tokens_computed":0"#,r#""tokens_computed":0,"unknown":0"#,1);
+        let renamed=source.replacen(r#""tokens_computed":0"#,r#""unknown":0"#,1);
+        for bad in [missing,extra,renamed]{
+            assert!(blackchpok_project(bad.as_bytes(),&blackchpok_sha256(bad.as_bytes())).is_err());
+        }
     }
     #[test]
     fn blackchpok_public_projection_refuses_changed_hash_and_pin(){

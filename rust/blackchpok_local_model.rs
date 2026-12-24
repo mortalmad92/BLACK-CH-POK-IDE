@@ -1555,7 +1555,7 @@ mod tests{
         assert!(crate::native_migration_point::line_repair(source,draft,&receipt).is_none());
         assert!(crate::native_migration_point::diagnostic_prompt(source,draft,&receipt).is_none());
         let base=blackchpok_primary_exact_base(source,draft,&receipt,Focused,true,4096).unwrap();
-        assert!(base.contains("def first(): return 1")&&base.contains("fn first()->i32 { 2 }"));
+        assert!(base.contains("def first(): return 1")&&base.contains(r"fn first()-\u003ei32 { 2 }"));
         assert!(base.contains(&receipt.sha256));
         assert_eq!(blackchpok_primary_exact_base(source,draft,&receipt,MinimalAlternative,true,4096),Some(base.clone()));
         for strategy in [TraceContract,FreshBase,TypeFlow]{
@@ -1601,7 +1601,7 @@ mod tests{
             "Preserve the original contract.",&stop,4096,|prompt,budget|{
                 calls+=1;
                 assert!(prompt.contains("def first(): return 1"));
-                assert!(prompt.contains("fn first()->i32 { 2 }"));
+                assert!(prompt.contains(r"fn first()-\u003ei32 { 2 }"));
                 assert!(prompt.contains("one localized root cause"));
                 assert!(prompt.contains("Preserve the original contract."));
                 assert!(prompt.contains(&receipt.sha256));
