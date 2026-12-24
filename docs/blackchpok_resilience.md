@@ -55,3 +55,7 @@ A 6+4 stripe tolerates four unavailable fragments, or two complete regions under
 - Remove/rebuild nodes from authenticated checkpoints and independent archive; corrupt/delete test fragments, verify repair and restoration of exact hashes/state roots. Measure time-to-repair, recovery time (RTO), data loss window (RPO), replication traffic, SSD writes and recovery resource ceilings. Target zero loss of finalized transactions within explicitly tested durability assumptions; no universal zero-loss guarantee.
 - Test startup and recovery without site, GitHub, owner and a bootstrap seed. Network roles and user consent remain explicit. Test offline queue display and honest pending status. Test new keys and rotation without copying active signer secrets.
 - Propose 4/7-node testnet first, then 13/31 across verified independent operators/failure domains. All layouts, erasure profiles, governance and operational limits in this report are research candidates, not deployed or approved consensus parameters. No actual issuance, economic change, production activation or new dependency.
+
+## Bootstrap constraint (owner decision)
+
+See [deployment architecture](blackchpok_deployment.md): start with one owner validator and then one older PC running BlackChpok Light Node. These are not independent validator quorum/failure domains; resilience targets are phased. The website cache remains readable while the founding PC is offline, but no new blocks finalize. Independent backups remain essential.

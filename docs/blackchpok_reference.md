@@ -27,3 +27,7 @@ Historical sources include synthetic/review-only code. Their presence does not e
 ## Subsequent network reference
 
 See [BlackChpok Adaptive Swarm research](blackchpok_swarm_research.md) for actual STABLE excerpts from historical DHT, directory, transport and relay modules and public prior-art review. No historical SHA-1/Ed25519 identity or public DHT protocol is imported into the new chain.
+
+## Process separation and old-hardware reference
+
+See [deployment architecture](blackchpok_deployment.md) for the historical Python/Rust source excerpts and documentation reviewed for independent service lifecycle, restricted API, identity preservation, old-hardware profiles and read-only public caching. The historical Web Node/legacy publication protocol is not inherited.

@@ -40,3 +40,5 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 - BlackChpok Adaptive Swarm / `blackchpok_adaptive_swarm`: working name for proposed peer discovery and verified progressive dissemination optimization. Research only; no implemented module, trademark clearance or patent novelty established. See [research](blackchpok_swarm_research.md).
 
 - BlackChpok Resilience / `blackchpok_resilience`: proposed fault-tolerance and recovery architecture, working name only; no implementation, novelty or trademark claim. See [research](blackchpok_resilience.md).
+
+- BlackChpok Secure API / `blackchpok_secure_api`: proposed versioned process interface with Chain-side authority and OS-authenticated IPC; working name, not implemented or a cryptographic invention. Binary targets `blackchpok_ide`, `blackchpok_chain`, `blackchpok_light_node` (Windows `.exe`) are owner-required deployment architecture, not released binaries. See [deployment](blackchpok_deployment.md).

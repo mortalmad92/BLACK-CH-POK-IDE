@@ -22,7 +22,7 @@ The following is a design proposal for implementation and adversarial verificati
 - CHPOK as fee asset is a proposed default; fee schedule, initial/circulating supply, issuance schedule, distribution, rewards, decimals, validator admission and governance are not yet approved. The maximum native issuance alone is approved. No promise of market value or exchange listing.
 - Start with a bounded native token registry/state machine. General smart-contract execution, NFTs, bridges and token marketplaces are later independent scope, not automatic consequences of token issuance.
 - Post-quantum signatures and authenticated key establishment from the first protocol version: evaluate ML-DSA and ML-KEM with vetted providers (FIPS 204/203), version algorithms and encodings, fail closed if unavailable. No homegrown crypto, fake signatures or silent downgrade. Define consensus/finality and failure model independently of asset issuance.
-- Explorer and Light Node must identify tokens by asset ID, expose only public state and verify proofs against authenticated finalized headers. A single bootstrap validator is not decentralized quorum. Existing website is https://blackchpok.pages.dev/; public cache/gateway is not a consensus dependency.
+- Explorer and Light Node must identify tokens by asset ID, expose only public state and verify proofs against authenticated finalized headers. A single bootstrap validator is not decentralized quorum. Existing website is https://blackchpok.pages.dev/; its chain role is read-only BlackChpok Explorer and retained verified public cache, not a validator, administrative gateway or consensus dependency.
 
 ## Acceptance gates
 
@@ -37,3 +37,5 @@ See [BlackChpok network simulation](blackchpok_network_simulation.md) for the ex
 - Network research: [BlackChpok Adaptive Swarm](blackchpok_swarm_research.md). Discovery, authenticated chunk exchange and BFT authority remain separate. Numerical cold-dissemination results challenge the 2-second/8 MiB research assumption; do not approve it as a protocol limit. No novelty or throughput claim.
 
 - Resilience requirement and proposed fault-domain/archival research: [BlackChpok Resilience](blackchpok_resilience.md). Safety before liveness; no autonomous quorum reduction, emergency issuance or finalized-state rollback. Actual fault tolerance depends on independent operators, validated durable storage and approved recovery rules.
+
+- Owner-approved bootstrap and process topology: [BlackChpok deployment architecture](blackchpok_deployment.md). Single founding validator, second older PC as independent BlackChpok Light Node, three separate native binaries and chain-authorized cabinet API. No finalization during sole validator outage; website retains last verified public history. No production activation or economic changes.

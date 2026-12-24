@@ -19,3 +19,7 @@ Fresh profiles use English. BlackChpok Preferences automatically saves language,
 ## BlackChpok Chain supply and scale
 
 Owner-approved maximum native issuance: **777,000,000 $CHPOK**. No actual issuance or genesis activation. See [protocol](docs/blackchpok_protocol.md) and [numerical scale research](docs/blackchpok_network_simulation.md).
+
+## Independent native applications
+
+The intended deployment comprises BlackChpok IDE, BlackChpok Chain and BlackChpok Light Node as three independently installable native executables. Start on the owner's PC, add the older second PC as a CPU-only light node, and use the existing website solely for the read-only BlackChpok Explorer and retained verified cache. See [deployment requirements](docs/blackchpok_deployment.md). Only the existing visual shell is implemented; the separate Chain/Light Node binaries and BlackChpok Secure API are not built yet.
