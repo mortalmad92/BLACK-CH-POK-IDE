@@ -1,5 +1,10 @@
 # Development handoff
 
+## 2026-12-24 — single Windows IDE executable policy
+
+- Owner decision recorded in AGENTS.md, native architecture and OI-014. At inspected STABLE `230672ccfac02dd129d1e2eb8721ce22341ebf3b`, root Cargo.toml declares `blackchpok-migration` and rlib/cdylib; rust/native_menu/Cargo.toml declares independent `blackchpok-menu` workspace with root path dependency. Separate development targets are confirmed; actual shipped artifact inventory is not yet verified.
+- Documentation only; no Rust/Python code, build targets, existing work, runtime, release or production changes. No readiness credit. Next: inventory all binary targets and packaging, map integrated entry point, preserve isolation and test harnesses, verify Windows release gate. Do not stop or update the running owner build for this documentation decision.
+
 ## 2026-12-24 — native historical continuity
 
 - Base: `55c80089a59ed6fa74c78b71fbfa2c2f970c9e40` (STABLE). Current candidate: require the independent native ledger anchor in the complete historical projection; see the final appended entry in [reference evidence](BLACKCHPOK_REFERENCE_EVIDENCE.jsonl) for source identities and tests. Existing Python reference untouched; no dependency or site changes.
