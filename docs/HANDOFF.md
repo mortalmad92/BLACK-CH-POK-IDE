@@ -200,3 +200,9 @@
 - Next: exact CI and physical repair evidence; separately investigate original Kilo worker failure without clearing unknown outcome. Preserve active overnight process.
 
 - Follow-up: corrected synthetic compact prompt count to 6800; 12288 - 1228 reserve - 6800 = 4260 available. No production policy change; actual tests pending.
+
+## 2026-12-24 — executable Publisher setup and one-shot host
+
+- Base: `bf2286ab93d016528d776730377d81fb3a114658`. Preserve concurrent work. Existing native fixed provider now has a runnable candidate `blackchpok_publisher` with explicit setup and sync-once. Setup checks exact original pinned review, fixed directory, matching existing native seed/pin/bundle or new enrollment; returns only public config. Sync invokes existing signed PUT/GET cycle with environment-only token. No separate crypto, new dependency, Python edit or production host linkage.
+- Verification: three Rust tests authored (fixed directory, CLI consent, unsupported OS), not run; local compiler absent. Prior agent/source CI passed, provider and Point Edit queued/pending. Actual site R12 Worker schema and variables reviewed; owner screenshot confirms binding only. Added empty-schema initialization guidance, not executed. Website main already R12, no new deployment or site edits.
+- Blockers: exact provider lock/admission and CI, Windows actual preflight and independently trusted network/genesis and history receipt, D1 schema/runtime vars/browser public config, secure token provisioning, product scheduler/IDE integration and explicit authorized live acceptance. No real ledger, token, credential, native write, production request or activation. Do not update owner PC before pre-PC gates. See reference evidence.

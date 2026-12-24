@@ -28,6 +28,26 @@ fn blackchpok_is_link(info:&fs::Metadata)->bool{
     }
     false
 }
+// Only explicit Publisher setup creates this fixed child directory.
+// Existing root is required, links/reparse points and alternate names
+// are refused. Cooperating local users only; not a hostile-user sandbox.
+#[cfg(any(windows,test))]
+pub(crate) fn blackchpok_prepare_publication_root(root:&Path)->io::Result<std::path::PathBuf>{
+    let info=fs::symlink_metadata(root)?;
+    if !info.is_dir()||blackchpok_is_link(&info){return Err(blackchpok_read_denied());}
+    let parent=root.canonicalize()?;
+    let child=parent.join("public_publisher");
+    match fs::create_dir(&child){
+        Ok(())=>(),
+        Err(e) if e.kind()==io::ErrorKind::AlreadyExists=>(),
+        Err(e)=>return Err(e),
+    }
+    let info=fs::symlink_metadata(&child)?;
+    if !info.is_dir()||blackchpok_is_link(&info)||child.canonicalize()?!=child{
+        return Err(blackchpok_read_denied());
+    }
+    Ok(child)
+}
 pub(crate) fn blackchpok_checked_read_path(root:&Path,relative:&Path)->io::Result<Option<std::path::PathBuf>>{
     use std::path::Component;
     if relative.as_os_str().is_empty()||relative.components().any(|c|!matches!(c,Component::Normal(_))){
@@ -554,6 +574,32 @@ mod staged_publication_tests{
         drop(reopened);
         assert!(marker.is_file());
     }
+    #[test]
+    fn blackchpok_publication_root_is_fixed_and_non_destructive(){
+        let dir=std::env::temp_dir().join(format!("blackchpok-publisher-root-{}-{}",std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&dir).unwrap();
+        struct BlackchpokRootFixture(std::path::PathBuf);
+        impl Drop for BlackchpokRootFixture{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+        let _fixture=BlackchpokRootFixture(dir.clone());
+        assert!(blackchpok_prepare_publication_root(&dir.join("missing")).is_err());
+        let child=dir.join("public_publisher");
+        fs::write(&child,b"existing file").unwrap();
+        assert!(blackchpok_prepare_publication_root(&dir).is_err());
+        assert_eq!(fs::read(&child).unwrap(),b"existing file");
+        fs::remove_file(&child).unwrap();
+        let first=blackchpok_prepare_publication_root(&dir).unwrap();
+        assert_eq!(first,dir.canonicalize().unwrap().join("public_publisher"));
+        fs::write(first.join("retained"),b"evidence").unwrap();
+        assert_eq!(blackchpok_prepare_publication_root(&dir).unwrap(),first);
+        assert_eq!(fs::read(first.join("retained")).unwrap(),b"evidence");
+        #[cfg(unix)]{
+            fs::rename(&first,dir.join("other")).unwrap();
+            std::os::unix::fs::symlink(dir.join("other"),&child).unwrap();
+            assert!(blackchpok_prepare_publication_root(&dir).is_err());
+        }
+    }
+
     #[test]
     fn no_replace_preserves_existing_and_platform_source_semantics(){
         let dir=std::env::temp_dir().join(format!("chpok-publish-{}-{}",std::process::id(),

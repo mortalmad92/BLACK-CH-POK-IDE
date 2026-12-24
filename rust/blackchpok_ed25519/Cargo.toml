@@ -18,6 +18,10 @@ path = "src/blackchpok_ed25519.rs"
 name = "blackchpok_publisher_check"
 path = "src/blackchpok_publisher_check.rs"
 
+[[bin]]
+name = "blackchpok_publisher"
+path = "src/blackchpok_publisher.rs"
+
 [dependencies]
 blackchpok-point-edit = { path = "../.." }
 ed25519-dalek = { version = "=3.0.0", default-features = false, features = ["zeroize"] }

@@ -818,6 +818,51 @@ pub fn blackchpok_enroll_native_publisher_candidate(
     Ok(public)
 }
 
+/// Explicit local setup candidate. Verify original independently pinned
+/// history before creating a dedicated Publisher directory or credential.
+/// Idempotent for an already enrolled matching seed/pin and valid bundle;
+/// incomplete or mismatched enrollment is blocked, never overwritten.
+/// Returns only the Base64 public key required by Cloudflare. No PUT.
+#[cfg(windows)]
+pub fn blackchpok_setup_native_publisher_candidate(
+    network:&str,expected_genesis:&str,consent:bool,
+    derive:impl Fn(&[u8;32])->[u8;32],
+    mut verify:impl FnMut(&[u8;32],&[u8],&[u8;64])->bool,
+)->Result<String,Error>{
+    use crate::blackchpok_public_feed::{self as feed,BlackchpokPublicFeedError as E};
+    if !consent{return Err(Error::ControlUnavailable);}
+    blackchpok_check_local_publisher_history_candidate(network,expected_genesis,&mut verify)?;
+    let local=blackchpok_chain_directory().ok_or(Error::ControlUnavailable)?;
+    let root=crate::blackchpok_durable::blackchpok_prepare_publication_root(&local)
+        .map_err(|_|Error::ControlUnavailable)?;
+    {
+        let _lease=crate::blackchpok_durable::blackchpok_open_publication_writer(&root)
+            .map_err(|_|Error::ControlUnavailable)?;
+        let pin=windows::blackchpok_read_publication_pin(network)?;
+        let seed=windows::blackchpok_read_publisher_seed(network)?;
+        match (pin,seed){
+            (Some(raw),Some(seed))=>{
+                let public=feed::blackchpok_pinned_publication_key(&raw,network).map_err(|_|Error::InvalidResponse)?;
+                if derive(seed.blackchpok_bytes())!=public{return Err(Error::ControlUnavailable);}
+                drop(seed);
+                feed::blackchpok_restore_native_pinned_publication(&root,network,
+                    ||windows::blackchpok_read_publication_pin(network).map_err(|_|E::PublicationStorageUnavailable)?
+                        .ok_or(E::PublicationStorageUnavailable),&mut verify).map_err(|_|Error::ControlUnavailable)?;
+                if windows::blackchpok_read_publication_pin(network)?.as_deref()!=Some(raw.as_slice()){
+                    return Err(Error::ControlUnavailable);
+                }
+                return Ok(crate::blackchpok_discovery::blackchpok_encode_base64(&public));
+            }
+            (None,None)=>(),
+            _=>return Err(Error::ControlUnavailable),
+        }
+    }
+    // The existing enrollment routine re-acquires the same lease and
+    // rechecks absence of both records; concurrent enrollment fails closed.
+    let public=blackchpok_enroll_native_publisher_candidate(network,consent,derive)?;
+    Ok(crate::blackchpok_discovery::blackchpok_encode_base64(&public))
+}
+
 /// Sign only the existing typed offline projection using the separately
 /// enrolled native Publisher seed. No generic message signing endpoint,
 /// no seed return, no wallet access and no implicit publication grant.

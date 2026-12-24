@@ -89,3 +89,24 @@ The existing native Publisher cycle now routes an expired pending packet to the 
 ### 2026-12-24 — Explorer wire parity and actual SQLite regression
 
 Private site repository `mortalmad92/blackchpok_site@0a995f0a8e5f0eebb87c18eea85885dd927b09b7`: existing unapplied offline-history review patch now rejects noncanonical Base64 and wrong issuance/reward vs transfer/fee sender shapes, matching the existing Rust projection and strict decoder. Search does not overwrite the specific unavailable/clock-error state. Actual local Node 22.16.0 tests: 11/11 passed (8 existing + 3). Real synthetic WebCrypto signatures, actual SQLite execution of the existing Worker UPSERT against a test-only in-memory schema, and both language branches of the real explorer.js with a lightweight DOM/fetch/clock fixture. SQLite refused sequence replay, regressed issue time, shorter tip, and conflicting same-height hash, retained exact envelope. DOM fixture verified expiry, network error, search focus, new sequence, replay refusal, and clock-error display. Four tested source Git blob identities matched exactly to updated patch outputs. Chromium 144 local navigation was blocked by administrator policy; no policy change, real browser acceptance, Cloudflare D1, live network request or deployment. Site output and disabled production configuration unchanged. Rust/Python sources unchanged. Pending native crypto/build tests and production gates remain; no acceptance credit.
+
+## 2026-12-24 — executable native Publisher setup and one-cycle host
+
+Site R12 is now in website `main` at `13c5cf70a2b4fdd3c652960550eff3ebf7f055e2` (owner explicitly enabled Git-based publishing). The site source is integrated, but the real feed remains disabled. D1 binding `PUBLIC_FEED_DB` was visible in the owner's screenshot; actual schema and runtime secrets were not verified. No deployment or Cloudflare configuration change is performed by this IDE commit.
+
+The isolated existing provider now builds a candidate `blackchpok_publisher` executable. `--setup NETWORK_ID GENESIS_HASH --confirm-enrollment` first verifies the independently pinned local historical review, creates only the dedicated child directory, and uses existing separate native Publisher enrollment. Matching complete enrollment returns its existing public key; partial or mismatched state blocks, never replaces. Output is only the public Base64 `PUBLICATION_KEY` and `NETWORK_ID`. `--sync-once NETWORK_ID GENESIS_HASH --confirm-publication` invokes the actual existing local cycle; `BLACKCHPOK_PUBLISH_TOKEN` is supplied only in its process environment. The token is never accepted in argv or printed. A missing token permits existing pending GET recovery. No automatic scheduler, production product linkage or activation authority. Do not run against owner data until provider/CI/physical acceptance and trusted configuration are verified.
+
+Cloudflare R12 Worker uses `public_snapshot(id,sequence,height,tip_hash,issued_ms,envelope)`; if the bound D1 database has no such table, the following is the proposed empty-schema initialization (review existing schema first, no drop or migration):
+
+```sql
+CREATE TABLE IF NOT EXISTS public_snapshot (
+  id INTEGER PRIMARY KEY CHECK(id = 1),
+  sequence INTEGER NOT NULL,
+  height INTEGER NOT NULL,
+  tip_hash TEXT NOT NULL,
+  issued_ms INTEGER NOT NULL,
+  envelope TEXT NOT NULL
+);
+```
+
+Set `PUBLICATION_KEY` and `NETWORK_ID` as public runtime text values and in browser `site/assets/feed-config.js` only after verified enrollment; `PUBLISH_TOKEN` must be a separate Cloudflare secret and matching local environment value, never in GitHub or chat. Existing actual R12 Worker SQL and env names were inspected. No actual D1 schema or key/token creation, config write, site change, public request, real ledger access or activation. New Rust tests not executed.

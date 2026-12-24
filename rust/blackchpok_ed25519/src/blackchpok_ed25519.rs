@@ -216,6 +216,16 @@ pub fn blackchpok_check_local_verified_publisher_history_candidate(
         network,expected_genesis,blackchpok_verify_ed25519)
 }
 
+/// Isolated explicit setup host adapter. Existing provider and native
+/// storage only; no new cryptographic implementation or production link.
+#[cfg(windows)]
+pub fn blackchpok_setup_verified_native_publisher_candidate(
+    network:&str,expected_genesis:&str,consent:bool,
+)->Result<String,blackchpok_point_edit::blackchpok_chain_client::Error>{
+    blackchpok_point_edit::blackchpok_chain_client::blackchpok_setup_native_publisher_candidate(
+        network,expected_genesis,consent,blackchpok_publisher_public,blackchpok_verify_ed25519)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
