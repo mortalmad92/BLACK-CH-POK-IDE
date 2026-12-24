@@ -93,3 +93,5 @@ Owner decisions, 2026-12-24.
 ## Maximum maintained platform coverage
 
 - Owner approves broader OS/CPU coverage. Six mandatory native 64-bit targets; additional dependency-free Chain source checks for 32-bit, musl, RISC-V, PowerPC, IBM Z, LoongArch and Unix/BSD targets. No source-check-only release claims, no unsupported OS/security downgrade. Future mobile Internet-only scope unchanged. See [platform policy](docs/blackchpok_platforms.md).
+
+- Maximum maintained platform coverage includes Raspberry Pi and other SBCs, Intel/AMD/Arm mini PCs, Apple compact desktops, NVIDIA RTX Spark/DGX Spark/Jetson and compatible NAS/headless devices. Target capability-based admission rather than brand-specific forks; CPU/OS portability does not prove GPU/NPU support. No mandatory GPU or inference for Chain/Light Node; identical cryptography and proof rules. Physical and backend acceptance required. See [platform policy](docs/blackchpok_platforms.md).
