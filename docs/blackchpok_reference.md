@@ -43,3 +43,7 @@ See [automatic model capacity](blackchpok_model_capacity.md) for historical Pyth
 ## Continuous agent reference
 
 See [autonomous agent architecture](blackchpok_agent_architecture.md) for nine historical Python/Rust excerpts, research provenance, virtual context and revision-fenced work requirements. No legacy runtime migration or framework import.
+
+## Model Hub reference
+
+See [Model Hub contract](blackchpok_model_hub.md) for six historical Python/Rust source excerpts, public provider and resource references, and improved capability provenance, admission and resumable download requirements. Historical source inspection is not implementation acceptance.

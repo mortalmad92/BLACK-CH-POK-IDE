@@ -38,3 +38,5 @@ Test exact fit, one-byte overflow, arithmetic overflow, missing/stale telemetry,
 See [autonomous agent architecture](blackchpok_agent_architecture.md) for first-party model execution, exact token admission, shared work state and hot task revision. Model residency and execution concurrency remain separate; no mandatory external inference server.
 
 - See [owner-PC simulation](blackchpok_agent_simulation.md) for model-specific hypothetical 4K–32K KV estimates and free-VRAM sensitivity. These are not default hard limits or measured allocations.
+
+- [BlackChpok Model Hub](blackchpok_model_hub.md) uses the same resource and admission authority for pre-download compatibility and speed estimates; no parallel conflicting calculator.

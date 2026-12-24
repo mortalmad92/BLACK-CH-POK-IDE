@@ -97,3 +97,8 @@
 ## 2026-12-24 — owner-PC agent scenario simulation
 
 - Base: `6fab4a3aff8dcc0dd9e2e7b747f25572eb0f2958`. Verified public Qwen model configuration and GGUF size, computed 36 model placement cases, 24 synthetic prompt budgets and 1000 revision cycles. Recorded assumptions, hypothetical role rehearsal and physical acceptance limits in docs/blackchpok_agent_simulation.md. Historical decode rates only; no new model inference, GPU, persistence or concurrency test. Documentation only; no dependencies or other branch/site changes. Preserve Chain-first priority.
+
+## 2026-12-24 — autonomous Model Hub
+
+- Base: `ab1a31503b5948e1b204b25406f76485a7630753`. Owner requires automatic hardware discovery, green/blue/red compatibility, speed forecast before load, unified percent download progress across accessible sources, capability and alignment icons, no mandatory tuning. Added gray unknown and explicit CPU-only distinction, evidence/provenance, safe resume, shared admission and forecast contract. Inspected six historical source excerpts and official provider/GPU documentation. Executed 12 illustrative weight-placement/bandwidth cases; not actual inference or allocation. See docs/blackchpok_model_hub.md.
+- Documentation-only. No new Hub code, providers, actual downloads, GPU tests, dependencies, settings changes or deployment. Preserve existing startup/privacy/consent controls and Chain-first sequence. Other branches unchanged.
