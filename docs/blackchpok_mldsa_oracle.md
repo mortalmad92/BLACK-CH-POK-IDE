@@ -13,3 +13,7 @@ Recommend evaluating exactly aws-lc-rs 1.20.0 (upstream latest release inspected
 Official sources: https://csrc.nist.gov/pubs/fips/204/final ; https://docs.openssl.org/3.5/man7/EVP_SIGNATURE-ML-DSA/ ; https://github.com/aws/aws-lc-rs/releases/tag/v1.20.0 ; https://docs.rs/aws-lc-rs/1.20.0/aws_lc_rs/signature/index.html ; https://github.com/aws/aws-lc-rs/security/advisories/GHSA-xv35-xp83-5wrf ; https://github.com/aws/aws-lc-rs/security/advisories .
 
 No new dependency added; AGENTS requires approval of the security-provider exception. After approval, isolate the adapter and exact lock graph from the dependency-free core; audit licenses/advisories and native build inputs, test real OpenSSL-produced vectors with the Rust provider, official NIST ACVP vectors, negative cases, Windows/Linux and old CPU capabilities. No fallback, no shell or external executable in production signature checks. Native issuance stays locked. No release or real chain activation.
+
+## Owner approval and implementation follow-up
+
+AWS-LC-RS 1.20.0 exception approved on 2026-12-24. See [shared crypto](blackchpok_crypto.md) for the new adapter and test gates. Existing independent oracle byte-compatibility test passed prior Windows/Linux CI (40/40 per configuration); direct cross-provider signature acceptance remains pending.

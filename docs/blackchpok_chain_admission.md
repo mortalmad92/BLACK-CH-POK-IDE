@@ -17,3 +17,7 @@ The new guarded adapter is documented in [Adaptive Shield](blackchpok_adaptive_s
 
 Exact commit 017bc1b8b0b6a1fca5b0cd4a53a3ae061b9d9071: [CI run 51643893331](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/51643893331), Ubuntu job 159633009800 and Windows job 159633010249. 39 passed, 0 failed, 0 ignored in each of four debug/release runs, including the 100,000 unknown-session loop and guarded admission recovery. 156 executions, 39 unique tests. Not a live network flood or real Rust PQ verification.
 Actual synthetic ML-DSA-65 message verified using local OpenSSL, 15/15 checks. [Provider evaluation](blackchpok_mldsa_oracle.md) records the exact bytes, limitations and pending explicit provider exception. New byte compatibility test not yet executed in Rust.
+
+## Shared provider adapter
+
+Owner-approved [BlackChpok Crypto](blackchpok_crypto.md) now implements the review verifier trait as an isolated optional adapter. Upstream opaque rejection fails closed as RejectedOrUnavailable; no false peer-fault classification. Actual real-provider tests pending CI. Existing 40 Chain tests passed prior Windows/Linux runs; no live admission.

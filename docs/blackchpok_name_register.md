@@ -64,3 +64,5 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 - BlackChpok Adaptive Shield (`blackchpok_adaptive_shield`, `BLACKCHPOK-ADAPTIVE-SHIELD`): owner-approved local deterministic defensive policy, first ingress slice tested. Standard token buckets and bounded fault cooldown, not cryptographic invention or general antivirus. See [contract](blackchpok_adaptive_shield.md).
 
 - BlackChpok ML-DSA Oracle (`blackchpok_mldsa_oracle`, `BLACKCHPOK-MLDSA-ORACLE`): development-only independent message/signature interoperability probe, not a new cryptographic primitive or a production provider. See [oracle](blackchpok_mldsa_oracle.md).
+
+- BlackChpok Crypto (`blackchpok_crypto`, `BLACKCHPOK-CRYPTO`) and Chain Crypto adapter (`blackchpok_chain_crypto`, `BLACKCHPOK-CHAIN-CRYPTO`): implemented-unverified first-party integration of owner-approved AWS-LC-RS 1.20.0, standard ML-DSA-65 not original cryptography; crate manifest naming tooling exception. See [crypto](blackchpok_crypto.md).

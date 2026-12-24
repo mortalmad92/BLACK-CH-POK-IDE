@@ -67,8 +67,13 @@ Owner decisions, 2026-12-24.
 
 ## Chain verification gate
 
-- Use `.github/workflows/blackchpok_chain_verification.yml` for standalone Chain compile/test on standard free public GitHub-hosted Windows/Linux runners, pinned Rust 1.88.0. Workflow directory and YAML are GitHub tooling conventions. No deployment, signing secrets, third-party actions or paid runners. Actual CI results are required before claiming tested state; do not replace them with source checks. Preserve the independent IDE build gate.
+- Use `.github/workflows/blackchpok_chain_verification.yml` for standalone Chain compile/test on standard free public GitHub-hosted Windows/Linux/macOS runners, pinned Rust 1.88.0. Workflow directory and YAML are GitHub tooling conventions. No deployment, signing secrets, third-party actions or paid runners. Actual CI results are required before claiming tested state; do not replace them with source checks. Preserve the independent IDE build gate.
 
 ## Adaptive Shield — mandatory local defense
 
 - Owner approves BlackChpok Adaptive Shield: autonomous deterministic Rust protection against automated/AI and human attacks, malformed or malicious input and resource exhaustion; no required AI model, GPU, external API or paid service. Local ingress quotas/cooldowns never determine consensus or economic validity. Host-authenticated session identity and monotonic time only. Require bounded data-only protocols, least privilege, signed updates, protected signer/ledger, inert suspect data, no arbitrary execution or automatic destructive quarantine. OS compromise and general malware detection are separate boundaries. See [Adaptive Shield](docs/blackchpok_adaptive_shield.md).
+
+## Cross-platform and cryptographic exception — owner approved 2026-12-24
+
+- Develop BlackChpok IDE, BlackChpok Chain and BlackChpok Light Node concurrently for Windows, Linux and macOS with one shared codebase. Native platform adapters must preserve identical security and protocol semantics. Test Windows/Linux x86_64 and macOS Intel/Apple Silicon from the first available implementation; no release claim on compile-only or missing targets. No paid developer services without consent.
+- Approved security-provider exception: exactly aws-lc-rs 1.20.0 in shared crypto crate, necessary transitive dependencies only, local execution, no AWS cloud service or new homegrown cryptography. Review actual dependency graph, lock, license, advisories, interoperability and target tests before acceptance. Keep core std-only; optional Chain adapter, no legacy key migration. Version/provider changes require documented review. See [crypto and platforms](docs/blackchpok_crypto.md).

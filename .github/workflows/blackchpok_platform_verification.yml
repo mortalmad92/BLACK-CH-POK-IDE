@@ -1,0 +1,102 @@
+name: BlackChpok platform verification
+on:
+  push:
+    branches: [RUST]
+    paths:
+      - 'crypto/**'
+      - 'chain/**'
+      - 'src/**'
+      - 'languages/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/blackchpok_platform_verification.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: blackchpok-platform-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  blackchpok_crypto:
+    if: github.ref == 'refs/heads/RUST' && github.event.repository.private == false
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025, macos-15, macos-15-intel]
+    env:
+      CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS: fallback
+    steps:
+      - name: Fetch exact public source
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch --no-tags --depth=1 origin "${GITHUB_SHA}"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "${GITHUB_SHA}"
+      - name: Select pinned compiler
+        shell: bash
+        run: |
+          rustup toolchain install 1.88.0 --profile minimal
+          rustc +1.88.0 -vV
+          cargo +1.88.0 --version
+      - name: Resolve initial provider lock or preserve reviewed lock
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -f crypto/Cargo.lock ]; then
+            cargo +1.88.0 generate-lockfile --manifest-path crypto/Cargo.toml
+          fi
+          cat crypto/Cargo.lock
+          cargo +1.88.0 tree --manifest-path crypto/Cargo.toml --locked --features chain-admission
+      - name: Build and test approved local crypto candidate
+        shell: bash
+        run: |
+          cargo +1.88.0 check --manifest-path crypto/Cargo.toml --locked --all-targets
+          cargo +1.88.0 test --manifest-path crypto/Cargo.toml --locked --features chain-admission
+          cargo +1.88.0 test --manifest-path crypto/Cargo.toml --locked --release --features chain-admission
+  blackchpok_ide:
+    if: github.ref == 'refs/heads/RUST' && github.event.repository.private == false
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025, macos-15, macos-15-intel]
+    env:
+      CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS: fallback
+    steps:
+      - name: Fetch exact public source
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch --no-tags --depth=1 origin "${GITHUB_SHA}"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "${GITHUB_SHA}"
+      - name: Select pinned compiler
+        shell: bash
+        run: |
+          rustup toolchain install 1.88.0 --profile minimal
+          rustc +1.88.0 -vV
+          cargo +1.88.0 --version
+      - name: Resolve initial IDE lock or preserve reviewed lock
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -f Cargo.lock ]; then
+            cargo +1.88.0 generate-lockfile
+          fi
+          cat Cargo.lock
+      - name: Compile and test current IDE shell without launching GUI
+        shell: bash
+        run: |
+          cargo +1.88.0 check --locked --all-targets
+          cargo +1.88.0 test --locked --all-targets

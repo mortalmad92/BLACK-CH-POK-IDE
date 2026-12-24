@@ -47,3 +47,5 @@ See [BlackChpok network simulation](blackchpok_network_simulation.md) for the ex
 - [BlackChpok Chain Admission](blackchpok_chain_admission.md): isolated signed-review framing and trusted-provider contract, no actual ML-DSA implementation integrated. Native supply stays locked. Production provider and identity provisioning remain gated.
 
 - Mandatory [BlackChpok Adaptive Shield](blackchpok_adaptive_shield.md): local ingress defense separate from consensus, no AI or paid dependency; initial guarded review path only. Malicious input, resource bounds, signer isolation and signed update gates required before production.
+
+- Owner-approved local AWS-LC-RS 1.20.0 verifier adapter implemented-unverified in [shared crypto](blackchpok_crypto.md). No consensus/real issuance enabled. Windows, Linux and macOS use identical protocol and verification rules; platform readiness requires actual tests.

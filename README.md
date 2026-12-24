@@ -39,3 +39,5 @@ Chain accounting and codec passed 24 tests on Windows and Linux, debug and relea
 The prior 32-test Chain suite passed Windows/Linux debug/release (CI 51640929750). [Adaptive Shield](docs/blackchpok_adaptive_shield.md) adds a std-only bounded local ingress guard, with 39 tests authored in total; new CI pending. General OS malware protection and real PQ authentication remain acceptance gates.
 
 Adaptive Shield and admission passed 39 tests on Windows/Linux debug/release (CI 51643893331). Independent [ML-DSA oracle](docs/blackchpok_mldsa_oracle.md) passed 15 local cryptographic checks on synthetic data; real Rust provider integration and approval remain pending.
+
+Windows, Linux and macOS are mandatory concurrent targets for all three native programs. The shared [BlackChpok Crypto](docs/blackchpok_crypto.md) crate integrates the owner-approved local AWS-LC-RS 1.20.0 ML-DSA-65 verifier. Four-target CI (including Intel and Apple Silicon macOS) now covers Chain and adds provider and existing IDE shell checks. New CI and exact provider/IDE lock audits pending; no released native apps claimed.

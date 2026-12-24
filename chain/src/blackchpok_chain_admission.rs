@@ -33,6 +33,8 @@ pub const BLACKCHPOK_SIGNED_REVIEW_MAX_BYTES: usize =
 pub enum BlackChpokVerificationError {
     InvalidSignature,
     Unavailable,
+    // Opaque provider failure: reject without asserting peer misconduct.
+    RejectedOrUnavailable,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

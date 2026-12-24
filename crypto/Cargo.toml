@@ -1,0 +1,18 @@
+[package]
+name = "blackchpok-crypto"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+publish = false
+license-file = "../LICENSE"
+
+[lib]
+path = "src/blackchpok_crypto.rs"
+
+[features]
+default = []
+chain-admission = ["dep:blackchpok-chain-core"]
+
+[dependencies]
+aws-lc-rs = { version = "=1.20.0", default-features = false, features = ["non-fips", "alloc"] }
+blackchpok-chain-core = { path = "../chain", optional = true }
