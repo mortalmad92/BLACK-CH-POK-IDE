@@ -86,3 +86,5 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 - BlackChpok Revision Continuity (`blackchpok_revision_continuity` documentation; shared implementation in WAL, Inventory and Storage Lease): exact certificate binding and logical prefix verification for consecutive review revisions. Implemented-unverified; not independent monotonic authority or novel cryptography. See [revision continuity](blackchpok_revision_continuity.md).
 
 - BlackChpok Revision Store (`blackchpok_revision_store` documentation; implementation in `blackchpok_storage_lease`): separate bounded local acceptance log and ordered publication. Implemented-unverified; no hardware anti-rollback or novel cryptography claim.
+
+- BlackChpok Wallet Protection (`blackchpok_wallet_protection` documentation): proposed shared Vault, Backup Sync and Wallet Authorization architecture for independent transaction approval. No implemented module or trademark clearance claimed.

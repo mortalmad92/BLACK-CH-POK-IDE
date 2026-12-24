@@ -81,3 +81,5 @@ WAL segments reuse the canonical first-party record/replay implementation and hi
 Storage lease: inspected historical rust/blackchpok_durable.rs writer options, native flock and persistent marker behavior; reused native ABI and cooperating-writer boundaries, not historical data formats. See docs/blackchpok_storage_lease.md.
 
 Revision continuity reuses canonical WAL/Inventory/Lease and pinned historical external checkpoint/uncertain outcome invariants. No copied old storage or cryptography. See docs/blackchpok_revision_continuity.md.
+
+Wallet protection: reviewed pinned historical gdrive_vault.py, encrypted_wallet_storage.py and tests/test_2fa_binding_protocol.py. Reuse explicit OAuth consent, encrypted scoped storage and anti-replacement invariants; reject historical TOTP commitment as transaction approval, no legacy key migration. See docs/blackchpok_wallet_protection.md.

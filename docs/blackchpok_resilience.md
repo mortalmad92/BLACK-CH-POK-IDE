@@ -73,3 +73,5 @@ See [deployment architecture](blackchpok_deployment.md): start with one owner va
 [BlackChpok WAL Anchor](blackchpok_wal_anchor.md) authenticates exact expected review sequence, journal scope, configured keys and WAL digest before replay. Authority is separately pinned; external durable freshness, segment rotation, quorum and crash acceptance remain open.
 
 [WAL segments](blackchpok_wal_segments.md) now support bounded rotation and exact-head reconstruction across files. No automatic deletion or rollback. Durable inventory, external freshness and physical crash acceptance pending.
+
+[Wallet protection](blackchpok_wallet_protection.md) separates encrypted wallet recovery, independent authentication factors and verified public archive backups. No sync of active WAL/validator keys or authority from cloud timestamps; independent recovery and finality remain required.

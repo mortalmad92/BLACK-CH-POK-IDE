@@ -65,3 +65,5 @@ Committed actual matching CI-generated Crypto and IDE lockfiles. [Bounded review
 [Revision continuity](docs/blackchpok_revision_continuity.md): exact certificate identity and prefix-checked successor validation under storage lease. Three new Crypto tests authored, CI pending; external durable monotonic authority remains required.
 
 [Revision Store](docs/blackchpok_revision_store.md) adds separate create-only acceptance log and ordered publication under both storage leases; three new tests authored, CI pending. Not a hardware monotonic counter or production finality.
+
+[Wallet protection](docs/blackchpok_wallet_protection.md): planned mandatory encrypted remote recovery enrollment and independent transaction authorization for spend-capable wallets. No mandatory specific vendor, cloud consensus dependency, live financial activation or plaintext key backup.
