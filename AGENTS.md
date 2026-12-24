@@ -75,7 +75,7 @@ Owner decisions, 2026-12-24.
 
 ## Cross-platform and cryptographic exception — owner approved 2026-12-24
 
-- Develop BlackChpok IDE, BlackChpok Chain and BlackChpok Light Node concurrently for Windows, Linux and macOS with one shared codebase. Native platform adapters must preserve identical security and protocol semantics. Test Windows x86_64/ARM64, Linux x86_64 and macOS Intel/Apple Silicon from the first available implementation; no release claim on compile-only or missing targets. No paid developer services without consent.
+- Develop BlackChpok IDE, BlackChpok Chain and BlackChpok Light Node concurrently for Windows, Linux and macOS with one shared codebase. Native platform adapters must preserve identical security and protocol semantics. Test Windows x86_64/ARM64, Linux x86_64/ARM64 and macOS Intel/Apple Silicon from the first available implementation; no release claim on compile-only or missing targets. No paid developer services without consent.
 - Approved security-provider exception: exactly aws-lc-rs 1.20.0 in shared crypto crate, necessary transitive dependencies only, local execution, no AWS cloud service or new homegrown cryptography. Review actual dependency graph, lock, license, advisories, interoperability and target tests before acceptance. Keep core std-only; optional Chain adapter, no legacy key migration. Version/provider changes require documented review. See [crypto and platforms](docs/blackchpok_crypto.md).
 
 ## Hybrid peer discovery — owner approved 2026-12-24
@@ -88,4 +88,8 @@ Owner decisions, 2026-12-24.
 
 - Support the practical zero-required-fee Internet discovery channels specified in [Discovery](docs/blackchpok_discovery.md): DHT, PEX, bounded gossip, configured/community seeds, DNS, optional website/HTTPS signed manifests, privacy-preserving cache and explicit invitations. Evaluate IPv4/IPv6, authenticated transport, ICE/STUN, consented relay/TURN and optional Tor/I2P separately from discovery. Automatic bounded source selection, no scanning unrelated networks, no paid fallback, no privacy downgrade. No mDNS, LAN broadcast, Bluetooth/BLE, Wi-Fi Direct or local/mobile hardware discovery. Desktop Internet scope now; future mobile clients reuse Internet-only protocol later. No new dependency or live endpoint authorized.
 
-- Windows ARM64 is a required native target (`aarch64-pc-windows-msvc`) alongside Windows x64, using the standard public GitHub `windows-11-arm` runner. Assert runner architecture and compiler host and compile/test for the exact target; emulated x64 does not count. Preserve all security boundaries and the approved provider; no insecure fallback or release claim for a failing target. Linux ARM64 remains a separate candidate pending scope and acceptance.
+- Windows ARM64 is a required native target (`aarch64-pc-windows-msvc`) alongside Windows x64, using the standard public GitHub `windows-11-arm` runner. Assert runner architecture and compiler host and compile/test for the exact target; emulated x64 does not count. Preserve all security boundaries and the approved provider; no insecure fallback or release claim for a failing target. Linux ARM64 is now mandatory in the native matrix.
+
+## Maximum maintained platform coverage
+
+- Owner approves broader OS/CPU coverage. Six mandatory native 64-bit targets; additional dependency-free Chain source checks for 32-bit, musl, RISC-V, PowerPC, IBM Z, LoongArch and Unix/BSD targets. No source-check-only release claims, no unsupported OS/security downgrade. Future mobile Internet-only scope unchanged. See [platform policy](docs/blackchpok_platforms.md).

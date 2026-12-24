@@ -12,7 +12,7 @@ permissions:
 
 concurrency:
   group: blackchpok-chain-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   blackchpok_chain:
@@ -26,6 +26,9 @@ jobs:
           - os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
             arch: X64
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            arch: ARM64
           - os: windows-2025
             target: x86_64-pc-windows-msvc
             arch: X64

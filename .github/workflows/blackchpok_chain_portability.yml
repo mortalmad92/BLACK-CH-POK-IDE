@@ -1,0 +1,70 @@
+name: BlackChpok Chain portability check
+on:
+  push:
+    branches: [RUST]
+    paths:
+      - 'chain/**'
+      - '.github/workflows/blackchpok_chain_portability.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: blackchpok-portability-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  blackchpok_portability:
+    if: github.ref == 'refs/heads/RUST' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: legacy32
+            targets: "i686-pc-windows-msvc i686-unknown-linux-gnu arm-unknown-linux-gnueabihf armv7-unknown-linux-gnueabihf"
+          - group: musl
+            targets: "x86_64-unknown-linux-musl aarch64-unknown-linux-musl armv7-unknown-linux-musleabihf"
+          - group: server-cpus
+            targets: "riscv64gc-unknown-linux-gnu powerpc64le-unknown-linux-gnu powerpc64-unknown-linux-gnu s390x-unknown-linux-gnu loongarch64-unknown-linux-gnu"
+          - group: unix
+            targets: "x86_64-unknown-freebsd aarch64-unknown-freebsd x86_64-unknown-netbsd x86_64-unknown-illumos"
+    steps:
+      - name: Fetch exact public source
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch --no-tags --depth=1 origin "${GITHUB_SHA}"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "${GITHUB_SHA}"
+      - name: Select pinned host compiler
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "${RUNNER_ARCH}" = X64
+          rustup toolchain install 1.88.0-x86_64-unknown-linux-gnu --profile minimal
+          rustc +1.88.0-x86_64-unknown-linux-gnu -vV
+          test "$(rustc +1.88.0-x86_64-unknown-linux-gnu -vV | sed -n 's/^host: //p')" = x86_64-unknown-linux-gnu
+      - name: Cross-check Chain source only (no linking or execution)
+        shell: bash
+        env:
+          BLACKCHPOK_TARGETS: ${{ matrix.targets }}
+        run: |
+          set -euo pipefail
+          failed=0
+          for target in $BLACKCHPOK_TARGETS; do
+            echo "::group::${target}"
+            if rustup target add --toolchain 1.88.0-x86_64-unknown-linux-gnu "$target" &&
+              cargo +1.88.0-x86_64-unknown-linux-gnu check --manifest-path chain/Cargo.toml --target "$target" --all-targets --offline --locked; then
+              echo "SOURCE_CHECK_ONLY $target PASS"
+            else
+              echo "SOURCE_CHECK_ONLY $target FAIL"
+              failed=1
+            fi
+            echo "::endgroup::"
+          done
+          exit "$failed"

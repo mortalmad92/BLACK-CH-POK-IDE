@@ -45,3 +45,5 @@ Windows, Linux and macOS are mandatory concurrent targets for all three native p
 Discovery scope is Internet-only: DHT, peer exchange, bounded gossip, independent configured/community/DNS seeds, optional website and signed HTTPS bootstrap manifests, scoped cache and invitations. NAT traversal and consented free/volunteer relays are separate transport mechanisms; Tor/I2P are optional reviewed privacy transports. No LAN probing, Bluetooth or Wi-Fi Direct, mandatory paid service or automatic privacy downgrade. Implementation pending; [requirements](docs/blackchpok_discovery.md).
 
 Native Windows ARM64 (`aarch64-pc-windows-msvc`) added to the public CI matrix alongside Windows/Linux x64 and both macOS architectures. ARM64 results and complete platform acceptance pending. [Platform requirements and evidence](docs/blackchpok_crypto.md).
+
+Six native 64-bit targets (Windows/Linux x64 and ARM64, macOS Intel/Apple Silicon), plus separate Chain-only source portability checks for 16 additional target triples. See [platform coverage](docs/blackchpok_platforms.md) for exact evidence and limitations. No claim of full application support for cross-check-only targets.

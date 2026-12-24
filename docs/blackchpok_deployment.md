@@ -114,4 +114,6 @@ All three independent desktop roles support peer discovery even when installed o
 
 Discovery transport scope is Internet-only on all three desktop platforms, with no local radio/LAN discovery adapters. Future mobile Internet clients remain separate future scope. See [approved channel matrix](blackchpok_discovery.md). No mandatory third-party hosting/relay account, no paid fallback.
 
-Windows ARM64 is included in the mandatory native desktop targets for all three products, not an emulated x64 release. Use the same protocol, crypto, Discovery and security contracts with architecture-specific runtime acceleration only when verified. Linux ARM64 remains a candidate; no production ARM builds or GPU/NPU performance claims. See [platform verification](blackchpok_crypto.md).
+Windows ARM64 is included in the mandatory native desktop targets for all three products, not an emulated x64 release. Use the same protocol, crypto, Discovery and security contracts with architecture-specific runtime acceleration only when verified. Linux ARM64 is now mandatory; no production ARM builds or GPU/NPU performance claims. See [platform verification](blackchpok_crypto.md).
+
+Broader OS/CPU coverage is owner-approved. Native matrix includes Linux ARM64; alternative Linux architectures, musl and BSD/Unix have separate source-only portability gates. Native role binaries and physical/service/crypto acceptance remain separate. See [platform policy](blackchpok_platforms.md).
