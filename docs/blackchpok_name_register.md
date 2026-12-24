@@ -1,0 +1,22 @@
+# BlackChpok name register — RUST
+
+Owner naming standard, 2026-12-24. Internal identifiers are namespaced to avoid collisions within the project. This register does not establish worldwide uniqueness, patent novelty or registered trademark rights.
+
+| Name | Scope | Status / provenance |
+|---|---|---|
+| BlackChpok Chain | New Layer 1 blockchain | Owner-approved product name; not implemented |
+| $CHPOK / CHPOK | Native asset display / machine symbol | Owner-approved; not issued |
+| BLACK CH·POK IDE | Desktop product | Established product name |
+| blackchpok_main | Rust binary source | Existing visual shell, renamed |
+| blackchpok_visual | Visual primitives module | Existing first-party source extracted from STABLE 40d1559 |
+| BlackChpokTheme | Visual theme type | Existing first-party type, renamed |
+| BlackChpokVisualFoundation | Shell state type | Existing first-party type, renamed |
+| blackchpok_run | Product entry implementation | Extracted from required Rust main |
+| blackchpok_visuals / blackchpok_label / blackchpok_toggle | Owned UI methods | Renamed existing behavior |
+| blackchpok_atom_icon / blackchpok_emblem / blackchpok_quick_action / blackchpok_panel_icon / blackchpok_language_button | Owned visual functions | Renamed existing behavior |
+| BLACKCHPOK_ICON_SIZE | Icon dimension constant | Renamed existing constant |
+| blackchpok_tests | Rust test module | Local to each source module |
+
+## Exceptions and provenance
+
+Rust requires `main`; Default requires `default`; the current eframe App trait requires `update` and defines `clear_color`. External API methods, standard algorithms (including NIST PQC), platform APIs, license names and required protocol identifiers keep their original names and attribution. Struct fields, enum variants and local names remain scoped and descriptive. Existing project artwork/code provenance is preserved. External name clearance has not been performed. New inventions must be assessed on their technical substance, not on renamed third-party code.

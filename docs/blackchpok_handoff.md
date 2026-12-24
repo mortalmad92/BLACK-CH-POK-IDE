@@ -7,3 +7,9 @@
 - Add binding contributor instructions and an initial protocol design. Existing `eframe` dependency and visual code remain unchanged; native replacement is future verified work.
 - Verification: source identity and manifest path to be checked against the committed tree. No local Rust compile, UI execution, protocol implementation, token issuance, live genesis, website deployment or old-chain mutation in this slice.
 - Next: specify canonical transaction/asset encoding, state-machine invariants and vetted post-quantum provider interface; implement isolated testnet core with Rust tests. Preserve existing visual foundation.
+
+## 2026-12-24 — first-party naming standard
+
+- Base: `0981e6d35484d80b9382fbba9b69bc9ba23f78e3`. Apply BlackChpok names to existing owned Rust types, functions, methods, constants and tests; preserve mandatory entrypoints and trait contracts. Register provenance and naming exceptions in `docs/blackchpok_name_register.md`.
+- Verification: mechanically review identifier definitions and references, retain visual behavior and test bodies. Rust compilation and UI execution not performed in this environment; no claim of passing tests or worldwide trademark uniqueness.
+- Next: continue blockchain-first protocol implementation under the namespacing rules; use vetted cryptographic providers and preserve STABLE/main.

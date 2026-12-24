@@ -2,18 +2,18 @@
 //! No process, filesystem, network, wallet or migration dependencies.
 use eframe::egui;
 
-pub(crate) fn atom_icon() -> egui::IconData {
-    const N: usize = 128;
-    let mut rgba = Vec::with_capacity(N * N * 4);
+pub(crate) fn blackchpok_atom_icon() -> egui::IconData {
+    const BLACKCHPOK_ICON_SIZE: usize = 128;
+    let mut rgba = Vec::with_capacity(BLACKCHPOK_ICON_SIZE * BLACKCHPOK_ICON_SIZE * 4);
     let colors = [[86, 240, 178], [107, 198, 255], [193, 150, 255]];
     let axes = [(0_f32, 1_f32), (0.8660254, -0.5), (0.8660254, 0.5)];
-    for j in 0..N {
-        for i in 0..N {
+    for j in 0..BLACKCHPOK_ICON_SIZE {
+        for i in 0..BLACKCHPOK_ICON_SIZE {
             let mut rgb = [0_u32; 3];
             let mut count = 0_u32;
             for sub in 0..4 {
-                let x = (i as f32 + 0.25 + 0.5 * (sub % 2) as f32) * 2. / N as f32 - 1.;
-                let y = (j as f32 + 0.25 + 0.5 * (sub / 2) as f32) * 2. / N as f32 - 1.;
+                let x = (i as f32 + 0.25 + 0.5 * (sub % 2) as f32) * 2. / BLACKCHPOK_ICON_SIZE as f32 - 1.;
+                let y = (j as f32 + 0.25 + 0.5 * (sub / 2) as f32) * 2. / BLACKCHPOK_ICON_SIZE as f32 - 1.;
                 let r = x * x + y * y;
                 if r > 1. {
                     continue;
@@ -51,18 +51,18 @@ pub(crate) fn atom_icon() -> egui::IconData {
     }
     egui::IconData {
         rgba,
-        width: N as u32,
-        height: N as u32,
+        width: BLACKCHPOK_ICON_SIZE as u32,
+        height: BLACKCHPOK_ICON_SIZE as u32,
     }
 }
 
-pub(crate) fn emblem(ui: &mut egui::Ui, size: f32, progress: f32) {
+pub(crate) fn blackchpok_emblem(ui: &mut egui::Ui, size: f32, progress: f32) {
     let id = egui::Id::new("blackchpok-atom");
     let texture = ui
         .ctx()
         .data(|d| d.get_temp::<egui::TextureHandle>(id))
         .unwrap_or_else(|| {
-            let icon = atom_icon();
+            let icon = blackchpok_atom_icon();
             let pixels = egui::ColorImage::from_rgba_unmultiplied(
                 [icon.width as usize, icon.height as usize],
                 &icon.rgba,
@@ -82,7 +82,7 @@ pub(crate) fn emblem(ui: &mut egui::Ui, size: f32, progress: f32) {
     );
 }
 
-pub(crate) fn quick_action(ui: &mut egui::Ui, label: &str, key: &str, icon: u8, color: egui::Color32) -> bool {
+pub(crate) fn blackchpok_quick_action(ui: &mut egui::Ui, label: &str, key: &str, icon: u8, color: egui::Color32) -> bool {
     use egui::{vec2, Button, RichText, Stroke};
     let width = ui.available_width().min(332.);
     let response = ui.add_sized(
@@ -145,7 +145,7 @@ pub(crate) fn quick_action(ui: &mut egui::Ui, label: &str, key: &str, icon: u8, 
     response.clicked()
 }
 
-pub(crate) fn panel_icon(
+pub(crate) fn blackchpok_panel_icon(
     ui: &mut egui::Ui,
     kind: usize,
     name: &str,
@@ -236,7 +236,7 @@ pub(crate) fn panel_icon(
     response.clicked()
 }
 
-pub(crate) fn language_button(ui: &mut egui::Ui, code: &str, name: &str, active: bool) -> egui::Response {
+pub(crate) fn blackchpok_language_button(ui: &mut egui::Ui, code: &str, name: &str, active: bool) -> egui::Response {
     use egui::{vec2, Color32 as C, Rect, Stroke};
     let uk = code == "uk";
     let id = if uk { "UA" } else { "EN" };
@@ -283,11 +283,11 @@ pub(crate) fn language_button(ui: &mut egui::Ui, code: &str, name: &str, active:
 }
 
 #[cfg(test)]
-mod tests {
+mod blackchpok_tests {
     use super::*;
     #[test]
-    fn icon_has_complete_rgba_buffer() {
-        let icon = atom_icon();
+    fn blackchpok_icon_has_complete_rgba_buffer() {
+        let icon = blackchpok_atom_icon();
         assert_eq!(icon.rgba.len(), (icon.width * icon.height * 4) as usize);
         assert!(icon.rgba.chunks_exact(4).any(|pixel| pixel[3] == 255));
         assert!(icon.rgba.chunks_exact(4).any(|pixel| pixel[3] == 0));
