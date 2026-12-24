@@ -93,3 +93,7 @@
 
 - Base: `3339f2c2ae7e79702d795e4c59468acff8665bd5`. Owner requires model-only selection, autonomous native inference, low-context tools, adaptive context, continuous chat across eviction, hot task reassignment and natural-language revisioned plans. Defined six shared proposed modules, exact prompt admission, source-backed scoped memory, durable work checkpoints and revision-fenced commits. Reviewed nine historical excerpts and public virtual-memory/paging/tool/interrupt references.
 - Executed isolated arithmetic model: 100,000 synthetic turns, 6144 max input in 8192 window with 2048 reserved, zero modeled budget violations, 100 exact-ID lookups and 1000 stale revision equality rejections. No real tokenizer, storage, GPU, semantic recall or concurrent mutation test. Documentation-only; no runtime code, dependency, deployment or model change. Blockchain-first order and three application roles unchanged. See docs/blackchpok_agent_architecture.md.
+
+## 2026-12-24 — owner-PC agent scenario simulation
+
+- Base: `6fab4a3aff8dcc0dd9e2e7b747f25572eb0f2958`. Verified public Qwen model configuration and GGUF size, computed 36 model placement cases, 24 synthetic prompt budgets and 1000 revision cycles. Recorded assumptions, hypothetical role rehearsal and physical acceptance limits in docs/blackchpok_agent_simulation.md. Historical decode rates only; no new model inference, GPU, persistence or concurrency test. Documentation only; no dependencies or other branch/site changes. Preserve Chain-first priority.
