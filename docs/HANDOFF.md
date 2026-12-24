@@ -268,3 +268,7 @@ Owner requests no fixed initial economic allocation, initial 21m and ongoing OWN
 ## 2026-12-24 — native-only ecosystem settlement
 
 Owner drops USD linkage and embedded fiat/card P2P exchange. Updated OI-012 and roadmap §7: native $CHPOK internal pricing, transfers, rewards and escrow; self-custody and ordinary authorized transfers without discretionary owner approval. Earlier dollar research superseded, not erased. Preserve finite issuance direction, governance, legacy records, third-party asset/SDK research and acceptance gates. No code, genesis, balances, live payments, deployment or tests changed. Documentation only.
+
+## 2026-12-24 — correction: economic discussion is not approval
+
+Owner explicitly clarified that none of the discussed economic options has been approved. Previous handoff wording suggesting a final native-only decision or binding adjustable monetary direction was premature and is superseded by this correction. OI-012 remains IDEA; roadmap §7 labels both options as unapproved research. All alternatives are retained. No change to existing legacy rules, implementation, balances, genesis, release gates or production; documentation-only correction. Require explicit owner approval before treating any economic design alternative as an accepted requirement.
