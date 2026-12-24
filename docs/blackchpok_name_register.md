@@ -54,3 +54,5 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 - BlackChpok Model Hub (`blackchpok_model_hub`): proposed autonomous IDE catalogue/download/admission module, continuation of historical Hub concept; no implemented new module or trademark claim. See [contract](blackchpok_model_hub.md).
 
 - BlackChpok Exact Edit (`blackchpok_exact_edit`): historical first-party name, retained for default localized editing and incremental file authoring. New implementation pending; see [contract](blackchpok_exact_edit.md). No novelty claim.
+
+- BlackChpok Chain Core (`blackchpok_chain_core`, `BLACKCHPOK-CHAIN-CORE`): deterministic multi-asset accounting library, implemented-unverified. Package name `blackchpok-chain-core` follows Cargo conventions; chain/Cargo.toml is a tooling exception. Public Rust types and operations retain BlackChpok prefixes. Internal asset ID is not a final protocol digest. See [scope](blackchpok_chain_core.md).

@@ -29,3 +29,7 @@ Windows release: `blackchpok.exe`, `blackchpok_chain.exe`, `blackchpok_light_nod
 Planned startup settings: manual BlackChpok IDE launch starts all three installed/eligible applications by default, or only Chain + IDE / IDE alone according to saved preference. Each application has a separate consented Windows autostart control; Windows-started IDE does not override those controls. See the [startup contract](docs/blackchpok_deployment.md#independent-launch-preferences-owner-clarification).
 
 Strict host policy: one instance per application role. The Windows IDE entrypoint uses a native global host lease (implementation unverified); Chain and Light Node must reuse the adapter when implemented. Other OS adapters and physical acceptance remain pending.
+
+## Isolated BlackChpok Chain Core
+
+The first native accounting library is under `chain/`, with no third-party dependencies and no IDE dependency. It is an in-memory execution component, not a running blockchain. Native issuance is locked. See [scope and verification](docs/blackchpok_chain_core.md). Run `cargo test --manifest-path chain/Cargo.toml --offline` in a Rust 1.88+ environment. Compilation and actual tests are pending; no released Chain executable.

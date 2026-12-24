@@ -1,0 +1,12 @@
+[package]
+name = "blackchpok-chain-core"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+publish = false
+license-file = "../LICENSE"
+
+[lib]
+path = "src/blackchpok_chain_core.rs"
+
+[dependencies]

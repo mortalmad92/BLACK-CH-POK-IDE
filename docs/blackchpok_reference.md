@@ -51,3 +51,7 @@ See [Model Hub contract](blackchpok_model_hub.md) for six historical Python/Rust
 ## Exact Edit reference
 
 See [Exact Edit contract](blackchpok_exact_edit.md) for pinned historical Python/Rust editor, Guardian and agent excerpts, regression fixtures and executed isolated simulation limits. Full relevant review remains required before implementation.
+
+## First Chain Core implementation reference
+
+Rechecked historical transfer ledger and tests, replay and actual Rust historical accounting (including incompatible 21m cap and fee rules). Adopt checked conservation, nonce and atomicity invariants, not legacy financial configuration. Private REVIEW migration drafts are low-trust reference only; manually reviewed PQ candidates require separate acceptance. See [Chain Core](blackchpok_chain_core.md) for pinned paths and evidence.
