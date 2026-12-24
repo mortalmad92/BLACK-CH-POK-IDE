@@ -71,3 +71,5 @@ Committed actual matching CI-generated Crypto and IDE lockfiles. [Bounded review
 Revision Store supports explicit recovery of a complete interrupted inventory candidate, retaining exact identity/prefix checks and create-only publication. Two tests authored; see docs/blackchpok_revision_store.md. No automatic adoption or production recovery guarantee.
 
 [Hardware wallet and offline recovery](docs/blackchpok_hardware_recovery.md) requirements include non-exportable device keys and verified encrypted offline archive/key-file backups. Actual device compatibility and implementation pending.
+
+Revision publication has four private deterministic failure-test boundaries and two new tests for restart/reconciliation and torn authority records. Previous recovery CI passed all six native targets; new tests pending. See docs/blackchpok_revision_store.md.
