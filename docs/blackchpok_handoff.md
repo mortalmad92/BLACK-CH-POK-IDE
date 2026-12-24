@@ -267,3 +267,8 @@ Base d2a2823195464ec6b1a8a5d96af328016499a69d: platform CI 51672537653 pending, 
 Added Round Store with bounded signed timeout history, exact independent identity and create-only sync before scheduler publication. Two new tests authored (65 Windows/66 Unix Crypto), CI pending. No new dependency/unsafe or production authority. External durable identity, full BFT and physical crash gates remain. See docs/blackchpok_round_store.md.
 
 Additional verified predecessor evidence: Apple Silicon Crypto job 159726581001 also passed 59/59 Debug and Release, bringing exact Vote Lock CI 51671683162 to 704 Crypto test executions on all six native targets, zero failed/ignored. Overall platform run still had Apple Silicon IDE queued. Round Store additionally exposes timeout certificate encoding and exact-confirmed proposer message via the existing scheduler, without separate mutable scheduler state or signing authority.
+
+## 2026-12-24 — durable review block archive
+
+Base 51906cce785ede5b68abfd8e344ebf5815780f5e: Round Store CI 51673254477 pending without jobs; preceding Consensus Rounds 51672537653 also has no jobs at inspection. Previous Vote Lock 51671683162 Crypto 704 successful executions on six native targets as recorded in handoff; no new runtime evidence.
+Added exact scoped create-only quorum block archive, streaming full signed replay and shared validation-before-sync-before-state-swap gate. Shared bounded checkpoint read used by Block and Round stores. Three Crypto tests authored (68 Windows/69 Unix), CI pending. No new dependencies/unsafe or production activation. Independent publication, physical crash, full BFT and scalable storage remain open. See docs/blackchpok_block_store.md.

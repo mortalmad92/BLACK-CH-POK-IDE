@@ -191,15 +191,28 @@ impl BlackChpokReviewBlocks {
     /// candidate ledger. No finality, durable receipt or real payment.
     pub fn blackchpok_accept_review(&mut self, bytes: &[u8], round: u64, certificate: &[u8])
         -> Result<BlackChpokBlockHead, BlackChpokBlockError> {
+        self.blackchpok_accept_after(bytes, round, certificate, |_| Ok(()))
+    }
+
+    /// Shared isolated acceptance. A trusted internal persistence callback
+    /// runs after all checks but before the infallible logical state swap.
+    /// Failure leaves the old in-memory state unchanged; storage uncertainty
+    /// must be handled by the caller. No duplicate transaction replay.
+    pub(crate) fn blackchpok_accept_after<T: From<BlackChpokBlockError>>(
+        &mut self, bytes: &[u8], round: u64, certificate: &[u8],
+        before_commit: impl FnOnce(BlackChpokBlockHead) -> Result<(), T>,
+    ) -> Result<BlackChpokBlockHead, T> {
         use BlackChpokBlockError as E;
         let (expected, frames) = self.blackchpok_parse(bytes)?;
         let statement = self.blackchpok_statement(bytes, round)?;
         self.set.blackchpok_verify_certificate(statement, certificate).map_err(E::Quorum)?;
         let (candidate, state) = self.blackchpok_stage(&frames)?;
-        if state != expected { return Err(E::StateMismatch); }
+        if state != expected { return Err(E::StateMismatch.into()); }
+        let head = BlackChpokBlockHead { height: statement.height, block: statement.block, state };
+        before_commit(head)?;
         self.admission = candidate;
-        self.head = BlackChpokBlockHead { height: statement.height, block: statement.block, state };
-        Ok(self.head)
+        self.head = head;
+        Ok(head)
     }
 }
 
@@ -349,5 +362,137 @@ mod blackchpok_tests {
         assert!(matches!(BlackChpokReviewBlocks::blackchpok_new(BLACKCHPOK_NET, 8,
             BlackChpokLedgerLimits { balances: BLACKCHPOK_BLOCK_MAX_BALANCES+1, ..BLACKCHPOK_LIMITS },
             &pins, blackchpok_set(&keys), [7;48]), Err(E::Capacity)));
+    }
+
+    struct BlackChpokBlockTestRoot(std::path::PathBuf);
+    impl BlackChpokBlockTestRoot {
+        fn blackchpok_new() -> Self {
+            use std::{fs, sync::atomic::{AtomicUsize, Ordering}};
+            static BLACKCHPOK_SEQ: AtomicUsize = AtomicUsize::new(0);
+            let root = std::env::temp_dir().canonicalize().unwrap();
+            for _ in 0..128 {
+                let n = BLACKCHPOK_SEQ.fetch_add(1, Ordering::Relaxed);
+                let path = root.join(format!("blackchpok_block_store_{}_{n}", std::process::id()));
+                let mut builder = fs::DirBuilder::new();
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::DirBuilderExt;
+                    builder.mode(0o700);
+                }
+                match builder.create(&path) {
+                    Ok(()) => return Self(path),
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(error) => panic!("synthetic block root: {error}"),
+                }
+            }
+            panic!("synthetic block root exhausted");
+        }
+        fn blackchpok_path(&self, height: u64) -> std::path::PathBuf {
+            self.0.join(format!("blackchpok_review_{height:016x}.bin"))
+        }
+    }
+    impl Drop for BlackChpokBlockTestRoot {
+        fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+    }
+
+    #[test]
+    fn blackchpok_durable_blocks_exact_restart_and_balances() {
+        use crate::blackchpok_storage_lease::blackchpok_block_store::{BlackChpokBlockStore, BlackChpokBlockStoreError as S};
+        let root = BlackChpokBlockTestRoot::blackchpok_new();
+        let actor = blackchpok_key();
+        let keys: Vec<_> = (0..4).map(|_| blackchpok_key()).collect();
+        let set = blackchpok_set(&keys);
+        let genesis = blackchpok_chain(&actor, &keys);
+        let initial = BlackChpokBlockStore::blackchpok_initial(&genesis).unwrap();
+        let mut store = BlackChpokBlockStore::blackchpok_claim(&root.0, genesis, initial).unwrap();
+        assert!(BlackChpokBlockStore::blackchpok_claim(&root.0, blackchpok_chain(&actor, &keys), initial).is_err());
+        let frames = [blackchpok_create(&actor), blackchpok_frame(&actor, 1, BlackChpokOperation::Transfer {
+            asset: BLACKCHPOK_ASSET, recipient: [2;32], amount: 30 })];
+        let mut identity = initial;
+        let mut first_identity = initial;
+        let mut first_bytes = Vec::new();
+        for (index, frame) in frames.iter().enumerate() {
+            let blocks = store.blackchpok_blocks(identity).unwrap();
+            let block = blocks.blackchpok_propose(&[frame]).unwrap();
+            let cert = blackchpok_cert(&set, &keys, blocks.blackchpok_validate(&block, 0).unwrap());
+            identity = store.blackchpok_publish(identity, &block, 0, &cert).unwrap().identity;
+            assert_eq!(identity.head.height, index as u64 + 1);
+            if index == 0 {
+                first_identity = identity;
+                first_bytes = std::fs::read(root.blackchpok_path(1)).unwrap();
+            }
+            assert!(matches!(store.blackchpok_blocks(initial), Err(S::IdentityMismatch)));
+        }
+        assert_eq!(std::fs::read(root.blackchpok_path(1)).unwrap(), first_bytes);
+        drop(store);
+        assert!(matches!(BlackChpokBlockStore::blackchpok_claim(&root.0, blackchpok_chain(&actor, &keys), first_identity),
+            Err(S::IdentityMismatch)));
+        let mut wrong = identity;
+        wrong.record_digest[0] ^= 1;
+        assert!(matches!(BlackChpokBlockStore::blackchpok_claim(&root.0, blackchpok_chain(&actor, &keys), wrong),
+            Err(S::IdentityMismatch)));
+        let store = BlackChpokBlockStore::blackchpok_claim(&root.0, blackchpok_chain(&actor, &keys), identity).unwrap();
+        let ledger = store.blackchpok_blocks(identity).unwrap().blackchpok_ledger();
+        assert_eq!(ledger.blackchpok_balance(BLACKCHPOK_ASSET, BLACKCHPOK_ACTOR), 70);
+        assert_eq!(ledger.blackchpok_balance(BLACKCHPOK_ASSET, [2;32]), 30);
+        assert_eq!(ledger.blackchpok_next_nonce(BLACKCHPOK_ACTOR), 2);
+    }
+
+    #[test]
+    fn blackchpok_block_store_refuses_invalid_quorum_and_uncertain_write() {
+        use crate::blackchpok_storage_lease::blackchpok_block_store::{BlackChpokBlockStore, BlackChpokBlockStoreError as S};
+        use blackchpok_chain_core::blackchpok_checkpoint_store::{blackchpok_store_candidate, BlackChpokCheckpointError};
+        let root = BlackChpokBlockTestRoot::blackchpok_new();
+        let actor = blackchpok_key();
+        let keys = [blackchpok_key()];
+        let genesis = blackchpok_chain(&actor, &keys);
+        let initial = BlackChpokBlockStore::blackchpok_initial(&genesis).unwrap();
+        let mut store = BlackChpokBlockStore::blackchpok_claim(&root.0, genesis, initial).unwrap();
+        let blocks = store.blackchpok_blocks(initial).unwrap();
+        let frame = blackchpok_create(&actor);
+        let block = blocks.blackchpok_propose(&[&frame]).unwrap();
+        let cert = blackchpok_cert(&blackchpok_set(&keys), &keys, blocks.blackchpok_validate(&block, 0).unwrap());
+        let mut bad = cert.clone();
+        *bad.last_mut().unwrap() ^= 1;
+        assert!(matches!(store.blackchpok_publish(initial, &block, 0, &bad), Err(S::Block(_))));
+        assert_eq!(store.blackchpok_identity(), Ok(initial));
+        assert!(!root.blackchpok_path(1).exists());
+        // Test-owned conflicting record; never overwrite on create failure.
+        blackchpok_store_candidate(&root.0, 1, b"preserve").unwrap();
+        assert_eq!(store.blackchpok_publish(initial, &block, 0, &cert),
+            Err(S::Storage(BlackChpokCheckpointError::AlreadyExists)));
+        assert_eq!(store.blackchpok_identity(), Err(S::Poisoned));
+        assert!(matches!(store.blackchpok_blocks(initial), Err(S::Poisoned)));
+        assert_eq!(store.blackchpok_publish(initial, &block, 0, &cert), Err(S::Poisoned));
+        assert_eq!(std::fs::read(root.blackchpok_path(1)).unwrap(), b"preserve");
+    }
+
+    #[test]
+    fn blackchpok_block_store_torn_and_oversized_records_fail_closed() {
+        use crate::blackchpok_storage_lease::blackchpok_block_store::{
+            BlackChpokBlockStore, BlackChpokBlockStoreError as S, BLACKCHPOK_BLOCK_RECORD_MAX};
+        use blackchpok_chain_core::blackchpok_checkpoint_store::BlackChpokCheckpointError;
+        let root = BlackChpokBlockTestRoot::blackchpok_new();
+        let actor = blackchpok_key();
+        let keys = [blackchpok_key()];
+        let genesis = blackchpok_chain(&actor, &keys);
+        let initial = BlackChpokBlockStore::blackchpok_initial(&genesis).unwrap();
+        let mut store = BlackChpokBlockStore::blackchpok_claim(&root.0, genesis, initial).unwrap();
+        let blocks = store.blackchpok_blocks(initial).unwrap();
+        let block = blocks.blackchpok_propose(&[]).unwrap();
+        let cert = blackchpok_cert(&blackchpok_set(&keys), &keys, blocks.blackchpok_validate(&block, 0).unwrap());
+        let identity = store.blackchpok_publish(initial, &block, 0, &cert).unwrap().identity;
+        drop(store);
+        let path = root.blackchpok_path(1);
+        let original = std::fs::read(&path).unwrap();
+        let torn = &original[..original.len()-1];
+        std::fs::write(&path, torn).unwrap();
+        assert!(BlackChpokBlockStore::blackchpok_claim(&root.0, blackchpok_chain(&actor, &keys), identity).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), torn);
+        let oversized = vec![0;BLACKCHPOK_BLOCK_RECORD_MAX+1];
+        std::fs::write(&path, &oversized).unwrap();
+        assert!(matches!(BlackChpokBlockStore::blackchpok_claim(&root.0, blackchpok_chain(&actor, &keys), identity),
+            Err(S::Storage(BlackChpokCheckpointError::Capacity))));
+        assert_eq!(std::fs::read(&path).unwrap(), oversized);
     }
 }

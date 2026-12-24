@@ -13,3 +13,5 @@ Five provider tests authored: independent two-block replay and replay rejection,
 Exact base 3a21f39f8aa4abeec2791e5680e04b04bb22ef43: CI 51669952175 actual Crypto logs Windows ARM64 159719633663 and x64 159719634129 49/49 each Debug/Release; Linux x64 159719634054, ARM64 159719634106 and macOS Intel 159719634163 50/50 each, 496 executions, zero failures/ignored. Apple Silicon queued at inspection.
 
 Next: actual CI, independent canonical byte vectors, signer lock/anti-equivocation durable before vote release and round protocol, durable block publication/availability. Physical crash and anti-rollback gates remain.
+
+[Block Store](blackchpok_block_store.md) reuses isolated execution and adds a sync-before-state-swap gate with exact independently selected archive replay. No production finality or external freshness proof.

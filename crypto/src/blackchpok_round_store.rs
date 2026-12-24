@@ -9,7 +9,7 @@
 use std::{io, path::Path};
 use aws_lc_rs::digest::{digest, SHA384};
 use blackchpok_chain_core::blackchpok_checkpoint_store::{
-    blackchpok_read_candidate, blackchpok_store_candidate, BlackChpokCheckpointError,
+    blackchpok_read_candidate_bounded, blackchpok_store_candidate, BlackChpokCheckpointError,
     BlackChpokCheckpointSync,
 };
 use crate::{
@@ -134,7 +134,7 @@ impl BlackChpokRoundStore {
         let mut rounds = BlackChpokConsensusRounds::blackchpok_new(blocks).map_err(E::Round)?;
         let mut identity = BlackChpokRoundIdentity { round: 0, digest: scope };
         for revision in 1..=count {
-            let bytes = blackchpok_read_candidate(&lease.root, revision).map_err(E::Storage)?;
+            let bytes = blackchpok_read_candidate_bounded(&lease.root, revision, BLACKCHPOK_ROUND_RECORD_MAX).map_err(E::Storage)?;
             let (certificate, next) = blackchpok_decode_round(scope, identity, &bytes)?;
             rounds.blackchpok_replay_timeout(blocks, certificate).map_err(E::Round)?;
             if rounds.blackchpok_round() != revision || next.round != revision { return Err(E::Layout); }

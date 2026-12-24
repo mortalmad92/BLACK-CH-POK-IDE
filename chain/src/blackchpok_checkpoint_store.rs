@@ -140,11 +140,21 @@ pub fn blackchpok_store_candidate(
 pub fn blackchpok_read_candidate(
     root: &Path, revision: u64,
 ) -> Result<Vec<u8>, BlackChpokCheckpointError> {
+    blackchpok_read_candidate_bounded(root, revision, BLACKCHPOK_REPLAY_MAX_BYTES)
+}
+
+/// Apply a stricter caller-specific byte limit before allocation, retaining
+/// the existing absolute replay limit and all file identity checks.
+pub fn blackchpok_read_candidate_bounded(
+    root: &Path, revision: u64, maximum: usize,
+) -> Result<Vec<u8>, BlackChpokCheckpointError> {
     use BlackChpokCheckpointError as E;
+    if maximum == 0 || maximum > BLACKCHPOK_REPLAY_MAX_BYTES { return Err(E::Capacity); }
     let root = blackchpok_root(root)?;
     let path = blackchpok_path(&root, revision)?;
     let before = fs::symlink_metadata(&path).map_err(|e| E::Io(e.kind()))?;
     blackchpok_file(&before)?;
+    if before.len() > maximum as u64 { return Err(E::Capacity); }
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(windows)]
@@ -165,6 +175,7 @@ pub fn blackchpok_read_candidate(
         }
     }
     let len = usize::try_from(actual.len()).map_err(|_| E::Capacity)?;
+    if len > maximum { return Err(E::Capacity); }
     let mut bytes = Vec::new();
     bytes.try_reserve_exact(len).map_err(|_| E::Allocation)?;
     bytes.resize(len, 0);
