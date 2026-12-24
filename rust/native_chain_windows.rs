@@ -256,14 +256,17 @@ impl Drop for BlackchpokHttpHandle{
     fn drop(&mut self){unsafe{WinHttpCloseHandle(self.0);}}
 }
 pub(super) fn blackchpok_read_publication_snapshot()->Result<(u16,Vec<u8>),Error>{
-    blackchpok_publication_exchange(None)
+    blackchpok_publication_exchange(None,false)
+}
+pub(super) fn blackchpok_read_retained_publication_snapshot()->Result<(u16,Vec<u8>),Error>{
+    blackchpok_publication_exchange(None,true)
 }
 pub(super) fn blackchpok_valid_publication_token(token:&str)->bool{
     (32..=256).contains(&token.len())&&token.bytes().all(|b|
         b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_'))
 }
 pub(super) fn blackchpok_put_publication_snapshot(body:&[u8],token:&str)->Result<(u16,Vec<u8>),Error>{
-    blackchpok_publication_exchange(Some((body,token)))
+    blackchpok_publication_exchange(Some((body,token)),false)
 }
 struct BlackchpokPublicationHeaders(Vec<u16>);
 impl Drop for BlackchpokPublicationHeaders{
@@ -272,7 +275,8 @@ impl Drop for BlackchpokPublicationHeaders{
         std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
     }
 }
-fn blackchpok_publication_exchange(put:Option<(&[u8],&str)>)->Result<(u16,Vec<u8>),Error>{
+fn blackchpok_publication_exchange(put:Option<(&[u8],&str)>,historical:bool)->Result<(u16,Vec<u8>),Error>{
+    if historical&&put.is_some(){return Err(Error::InvalidResponse);}
     use std::time::{Duration,Instant};
     use crate::blackchpok_public_feed::BLACKCHPOK_PUBLIC_WIRE_LIMIT;
     const ACCESS_NO_PROXY:u32=1;
@@ -312,7 +316,7 @@ fn blackchpok_publication_exchange(put:Option<(&[u8],&str)>)->Result<(u16,Vec<u8
     let host=wide("blackchpok.pages.dev");
     let connection=BlackchpokHttpHandle::blackchpok_owned(unsafe{WinHttpConnect(session.0,host.as_ptr(),443,0)})?;
     let verb=wide(if put.is_some(){"PUT"}else{"GET"});
-    let path=wide("/api/snapshot.json");
+    let path=wide(if historical{"/api/snapshot.json?view=history"}else{"/api/snapshot.json"});
     let json=wide("application/json");
     let accept=[json.as_ptr(),ptr::null()];
     let request=BlackchpokHttpHandle::blackchpok_owned(unsafe{

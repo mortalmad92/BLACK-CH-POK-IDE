@@ -854,6 +854,17 @@ pub fn blackchpok_reconcile_native_publisher_candidate(
     network:&str,expected_bundle:&str,consent:bool,
     verify:impl FnMut(&[u8;32],&[u8],&[u8;64])->bool,
 )->Result<String,Error>{
+    blackchpok_reconcile_native_publisher_observation(network,expected_bundle,consent,false,verify)
+}
+
+/// Internal expired recovery route. No PUT, token, archive or signing.
+/// Requires the explicitly retained historical site read mode; if it is
+/// not deployed or cannot return the exact envelope, fail closed.
+#[cfg(windows)]
+fn blackchpok_reconcile_native_publisher_observation(
+    network:&str,expected_bundle:&str,consent:bool,historical:bool,
+    verify:impl FnMut(&[u8;32],&[u8],&[u8;64])->bool,
+)->Result<String,Error>{
     use crate::blackchpok_public_feed::BlackchpokPublicFeedError as E;
     if !consent||!blackchpok_is_hex(network,64)||!blackchpok_is_hex(expected_bundle,64){return Err(Error::ControlUnavailable);}
     let root=blackchpok_chain_directory().ok_or(Error::ControlUnavailable)?.join("public_publisher");
@@ -863,14 +874,22 @@ pub fn blackchpok_reconcile_native_publisher_candidate(
             .map_err(|_|E::InvalidClock)?.as_millis();
         u64::try_from(ms).map_err(|_|E::InvalidClock)
     };
-    crate::blackchpok_public_feed::blackchpok_reconcile_native_pinned_publication(
-        &root,network,expected_bundle,clock,
-        ||windows::blackchpok_read_publication_snapshot().map_err(|_|E::PublicationUnresolved),
-        ||windows::blackchpok_read_publication_pin(network).map_err(|_|E::PublicationStorageUnavailable)?
-            .ok_or(E::PublicationStorageUnavailable),
-        |prior,next|windows::blackchpok_advance_publication_pin(network,prior,next).map_err(|_|E::PublicationUnresolved),
-        verify).map_err(|_|Error::ControlUnavailable)
+    use crate::blackchpok_public_feed as feed;
+    let load=||windows::blackchpok_read_publication_pin(network).map_err(|_|E::PublicationStorageUnavailable)?
+        .ok_or(E::PublicationStorageUnavailable);
+    let advance=|prior:&[u8],next:&[u8]|windows::blackchpok_advance_publication_pin(network,prior,next).map_err(|_|E::PublicationUnresolved);
+    let result=if historical{
+        feed::blackchpok_reconcile_expired_native_pinned_publication(&root,network,expected_bundle,clock,
+            ||windows::blackchpok_read_retained_publication_snapshot().map_err(|_|E::PublicationUnresolved),
+            load,advance,verify)
+    }else{
+        feed::blackchpok_reconcile_native_pinned_publication(&root,network,expected_bundle,clock,
+            ||windows::blackchpok_read_publication_snapshot().map_err(|_|E::PublicationUnresolved),
+            load,advance,verify)
+    };
+    result.map_err(|_|Error::ControlUnavailable)
 }
+
 
 /// Explicit, offline-gated integration candidate. Reconstruct the signed
 /// public packet from the native pinned historical review, not arbitrary
@@ -1003,7 +1022,10 @@ fn blackchpok_run_publisher_cycle_with_archive<'a>(
         ||windows::blackchpok_read_publication_pin(network).map_err(|_|E::PublicationStorageUnavailable)?
             .ok_or(E::PublicationStorageUnavailable),&mut verify).map_err(|_|Error::ControlUnavailable)?;
     match action{
-        N::ExpiredPending(sequence)=>Ok(C::ExpiredPending(sequence)),
+        N::ExpiredPending(sequence)=>{
+            blackchpok_reconcile_native_publisher_observation(network,&bundle,consent,true,&mut verify)?;
+            Ok(C::Reconciled(sequence))
+        },
         N::SequenceExhausted=>Ok(C::SequenceExhausted),
         N::Reconcile(sequence)=>{
             blackchpok_reconcile_native_publisher_candidate(network,&bundle,consent,&mut verify)?;

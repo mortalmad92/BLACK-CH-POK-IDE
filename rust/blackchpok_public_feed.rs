@@ -600,9 +600,14 @@ impl BlackchpokStoredPublicationRehearsal{
     /// Reconcile the original immutable bytes, without regenerating a
     /// signature or timestamps. Expired or ambiguous requests stay pending.
     pub fn blackchpok_reconcile_saved_readback(&mut self,status:u16,raw:&[u8],now_ms:u64)->BlackchpokResult<()>{
+        self.blackchpok_reconcile_saved_observation(status,raw,now_ms,false)
+    }
+    // Historical observation is private to the independently verified
+    // native selection and explicit historical HTTPS readback path.
+    fn blackchpok_reconcile_saved_observation(&mut self,status:u16,raw:&[u8],now_ms:u64,historical:bool)->BlackchpokResult<()>{
         let body=self.pending_body.as_deref().ok_or(BlackchpokPublicFeedError::InvalidPublicationJournal)?;
         if body!=raw{return Err(BlackchpokPublicFeedError::PublicationUnresolved);}
-        self.journal.blackchpok_reconcile_exact_readback(status,raw,now_ms)?;
+        self.journal.blackchpok_reconcile_exact_observation(status,raw,now_ms,historical)?;
         self.pending_body=None;
         Ok(())
     }
@@ -827,6 +832,35 @@ fn blackchpok_commit_publication_bundle(
 #[cfg(any(windows,test))]
 pub(crate) fn blackchpok_reconcile_native_pinned_publication(
     root:&std::path::Path,network:&str,expected_bundle:&str,
+    clock:impl FnMut()->BlackchpokResult<u64>,
+    readback:impl FnMut()->BlackchpokResult<(u16,Vec<u8>)>,
+    load:impl FnMut()->BlackchpokResult<Vec<u8>>,
+    advance:impl FnMut(&[u8],&[u8])->BlackchpokResult<()>,
+    verify:impl FnMut(&[u8;32],&[u8],&[u8;64])->bool,
+)->BlackchpokResult<String>{
+    blackchpok_reconcile_native_publication_observation(root,network,expected_bundle,false,clock,readback,load,advance,verify)
+}
+
+/// Only the explicit retained-history HTTPS route may supply readback.
+/// An expired reservation is never sent again. Exact retained signed
+/// bytes prove the public cache contains this packet, not live freshness,
+/// current chain state or independent consensus. A missing/different row
+/// remains unresolved and no sequence is released or reset.
+#[cfg(any(windows,test))]
+pub(crate) fn blackchpok_reconcile_expired_native_pinned_publication(
+    root:&std::path::Path,network:&str,expected_bundle:&str,
+    clock:impl FnMut()->BlackchpokResult<u64>,
+    readback:impl FnMut()->BlackchpokResult<(u16,Vec<u8>)>,
+    load:impl FnMut()->BlackchpokResult<Vec<u8>>,
+    advance:impl FnMut(&[u8],&[u8])->BlackchpokResult<()>,
+    verify:impl FnMut(&[u8;32],&[u8],&[u8;64])->bool,
+)->BlackchpokResult<String>{
+    blackchpok_reconcile_native_publication_observation(root,network,expected_bundle,true,clock,readback,load,advance,verify)
+}
+
+#[cfg(any(windows,test))]
+fn blackchpok_reconcile_native_publication_observation(
+    root:&std::path::Path,network:&str,expected_bundle:&str,historical:bool,
     mut clock:impl FnMut()->BlackchpokResult<u64>,
     mut readback:impl FnMut()->BlackchpokResult<(u16,Vec<u8>)>,
     mut load:impl FnMut()->BlackchpokResult<Vec<u8>>,
@@ -841,14 +875,15 @@ pub(crate) fn blackchpok_reconcile_native_pinned_publication(
     blackchpok_verify_pinned_pending(&stored,&pin,&mut verify)?;
     let pending=stored.journal.pending.as_ref().ok_or(E::PublicationUnresolved)?;
     let now=clock()?;
-    if now>BLACKCHPOK_SAFE_INTEGER||pending.issued_ms>now.saturating_add(5000)||pending.expires_ms<=now{
+    if now>BLACKCHPOK_SAFE_INTEGER||pending.issued_ms>now.saturating_add(5000)||
+        historical!=(pending.expires_ms<=now){
         return Err(E::PublicationUnresolved);
     }
     if load()?!=prior{return Err(E::PublicationUnresolved);}
     let (status,body)=readback()?;
     let after=clock()?;
     if after<now{return Err(E::PublicationUnresolved);}
-    stored.blackchpok_reconcile_saved_readback(status,&body,after)?;
+    stored.blackchpok_reconcile_saved_observation(status,&body,after,historical)?;
     pin.committed_sequence=stored.journal.blackchpok_committed_sequence();
     pin.pending_sequence=None;
     blackchpok_commit_publication_bundle(root,network,&prior,pin,&stored,&mut load,&mut advance,&mut verify)
@@ -982,11 +1017,14 @@ impl BlackchpokPublicationJournal{
         self.blackchpok_reconcile_exact_readback(status,readback,now_ms)
     }
     fn blackchpok_reconcile_exact_readback(&mut self,status:u16,readback:&[u8],now_ms:u64)->BlackchpokResult<()>{
+        self.blackchpok_reconcile_exact_observation(status,readback,now_ms,false)
+    }
+    fn blackchpok_reconcile_exact_observation(&mut self,status:u16,readback:&[u8],now_ms:u64,historical:bool)->BlackchpokResult<()>{
         use BlackchpokPublicFeedError as E;
         let pending=self.pending.as_ref().ok_or(E::InvalidPublicationJournal)?;
         if status!=200||readback.is_empty()||readback.len()>BLACKCHPOK_PUBLIC_WIRE_LIMIT||
             now_ms>BLACKCHPOK_SAFE_INTEGER||pending.issued_ms>now_ms.saturating_add(5000)||
-            pending.expires_ms<=now_ms||blackchpok_sha256(readback)!=pending.envelope_sha256{
+            historical!=(pending.expires_ms<=now_ms)||blackchpok_sha256(readback)!=pending.envelope_sha256{
             return Err(E::PublicationUnresolved);
         }
         self.committed=self.pending.take();
@@ -1041,7 +1079,8 @@ impl BlackchpokPublicationJournal{
         Ok(BlackchpokStoredPublicationRehearsal{journal:state,pending_body})
     }
     /// Derive the next operation without allocating a sequence or modifying
-    /// storage. Fresh pending requests are GET-only, expired ones blocked.
+    /// storage. Pending requests are GET-only; expired ones require explicit
+    /// retained-history readback and cannot allocate a new sequence.
     /// Refuse clocks before the last issued timestamp. Durable time high-water
     /// tracking against rollback after a previously observed expiry is separate.
     pub fn blackchpok_next_publication(&self,now_ms:u64)->BlackchpokResult<BlackchpokPublicationNext>{
@@ -2228,6 +2267,71 @@ mod tests{
         assert_eq!(verified.body,without.body); // no extra publication fields
         assert_eq!(journal.blackchpok_reserve_rehearsal(&verified,now),Ok(()));
         assert_eq!(journal.blackchpok_pending_sequence(),Some(2));
+    }
+
+    #[test]
+    #[cfg(any(windows,target_os="macos",all(target_os="linux",any(target_arch="x86",target_arch="x86_64"))))]
+    fn blackchpok_expired_publication_only_exact_retained_bytes_release_pending(){
+        use std::{cell::{Cell,RefCell},fs,sync::atomic::Ordering};
+        use BlackchpokPublicFeedError as E;
+        struct BlackchpokExpiredFixture(std::path::PathBuf);
+        impl Drop for BlackchpokExpiredFixture{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+        let path=std::env::temp_dir().join(format!("blackchpok-expired-publication-test-{}-{}",std::process::id(),
+            BLACKCHPOK_PUBLICATION_STAGE.fetch_add(1,Ordering::Relaxed)));
+        fs::create_dir(&path).unwrap();
+        let root=BlackchpokExpiredFixture(path);
+        let network="b".repeat(64);
+        let now=1_700_000_010_000;
+        let wire=blackchpok_journal_fixture(1);
+        let expired=wire.checkpoint.expires_ms+86_400_000;
+        let mut journal=BlackchpokPublicationJournal::blackchpok_new_rehearsal(&network).unwrap();
+        journal.blackchpok_reserve_rehearsal(&wire,now).unwrap();
+        let digest=journal.blackchpok_save_rehearsal(&root.0,Some(&wire)).unwrap();
+        let prior=BlackchpokPublicationPin{network:network.clone(),publication_public:[7;32],
+            bundle_sha256:digest.clone(),committed_sequence:None,pending_sequence:Some(1)}.blackchpok_bytes();
+        let state=RefCell::new(prior.clone());
+        let reads=Cell::new(0);
+        let writes=Cell::new(0);
+        let load=||Ok(state.borrow().clone());
+        let advance=|previous:&[u8],next:&[u8]|{
+            assert_eq!(state.borrow().as_slice(),previous);
+            writes.set(writes.get()+1);
+            *state.borrow_mut()=next.to_vec();
+            Ok(())
+        };
+        let verify=|key:&[u8;32],_:&[u8],sig:&[u8;64]|key==&[7;32]&&sig==&[9;64];
+        let exact=||{reads.set(reads.get()+1);Ok((200,wire.body.clone()))};
+        assert_eq!(blackchpok_reconcile_expired_native_pinned_publication(&root.0,&network,&digest,
+            ||Ok(now),exact,load,advance,verify),Err(E::PublicationUnresolved));
+        assert_eq!(reads.get(),0);
+        assert_eq!(blackchpok_reconcile_expired_native_pinned_publication(&root.0,&network,&digest,
+            ||Ok(expired),exact,load,advance,|_,_,_|false),Err(E::InvalidPublicationSignature));
+        assert_eq!(reads.get(),0);
+        for status in [404,409,503]{
+            assert_eq!(blackchpok_reconcile_expired_native_pinned_publication(&root.0,&network,&digest,
+                ||Ok(expired),||Ok((status,wire.body.clone())),load,advance,verify),Err(E::PublicationUnresolved));
+        }
+        assert_eq!(blackchpok_reconcile_expired_native_pinned_publication(&root.0,&network,&digest,
+            ||Ok(expired),||Ok((200,blackchpok_journal_fixture(2).body)),load,advance,verify),Err(E::PublicationUnresolved));
+        let samples=Cell::new(0);
+        assert_eq!(blackchpok_reconcile_expired_native_pinned_publication(&root.0,&network,&digest,
+            ||{samples.set(samples.get()+1);Ok(if samples.get()==1{expired}else{expired-1})},
+            exact,load,advance,verify),Err(E::PublicationUnresolved));
+        assert_eq!(writes.get(),0);
+        assert_eq!(*state.borrow(),prior);
+        assert_eq!(blackchpok_reconcile_native_pinned_publication(&root.0,&network,&digest,
+            ||Ok(expired),exact,load,advance,verify),Err(E::PublicationUnresolved));
+        assert_eq!(reads.get(),1);
+        let next=blackchpok_reconcile_expired_native_pinned_publication(&root.0,&network,&digest,
+            ||Ok(expired),exact,load,advance,verify).unwrap();
+        assert_eq!(reads.get(),2);
+        assert_eq!(writes.get(),1);
+        assert_ne!(next,digest);
+        let restored=blackchpok_restore_native_pinned_publication(&root.0,&network,load,verify).unwrap();
+        assert_eq!(restored.journal.blackchpok_committed_sequence(),Some(1));
+        assert_eq!(restored.journal.blackchpok_pending_sequence(),None);
+        assert_eq!(restored.journal.blackchpok_next_publication(expired),Ok(BlackchpokPublicationNext::Publish(2)));
+        assert!(root.0.join(blackchpok_publication_bundle_path(&digest).unwrap()).is_file());
     }
 
     #[test]
