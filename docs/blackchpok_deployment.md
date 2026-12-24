@@ -111,3 +111,5 @@ Windows, Linux and macOS are mandatory concurrent targets for all three native r
 ## Discovery participation across the ecosystem — owner decision
 
 All three independent desktop roles support peer discovery even when installed or running alone. The Chain networking layer participates without storing discovery data in finalized blocks. IDE has its own authorized discovery capability, with optional reuse of a local shared service where available; no dependency on local Chain or Light Node. Future Android/iOS apps use the same shared protocol and resource-aware client role, not additional mandatory desktop binaries. See [Discovery](blackchpok_discovery.md). Mobile and desktop discovery implementations and platform acceptance remain pending.
+
+Discovery transport scope is Internet-only on all three desktop platforms, with no local radio/LAN discovery adapters. Future mobile Internet clients remain separate future scope. See [approved channel matrix](blackchpok_discovery.md). No mandatory third-party hosting/relay account, no paid fallback.

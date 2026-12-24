@@ -53,3 +53,5 @@ See [BlackChpok network simulation](blackchpok_network_simulation.md) for the ex
 - Owner-approved [BlackChpok Discovery](blackchpok_discovery.md): active Chain, IDE, Light Node and future mobile discovery, DHT, authenticated peer exchange and optional website rendezvous with recipient-bound encrypted contact offers. Discovery hints never establish chain authority; no ordinary participant IPs or endpoints on-chain, no global census or guaranteed anonymity. Architecture only; no site deployment.
 
 Discovery is an off-chain networking function of every product role, never an immutable presence registry, financial transaction, source of consensus authority or prerequisite to wallet unlock. The same scoped protocol is required across desktop and future mobile platforms.
+
+- Discovery channel extension: Internet-only, no local hardware search; independent seeds, DNS, bounded gossip, signed HTTPS manifests, scoped cache and invitations augment existing DHT/PEX/website. Transport candidates and privacy/cost gates are separate. See [Discovery](blackchpok_discovery.md). No financial or consensus rule change.
