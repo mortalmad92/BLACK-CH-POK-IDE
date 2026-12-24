@@ -72,3 +72,8 @@
 
 - Base: `b4edd9d91606e46187d2a42fbb7acf693050009a`. Owner requires root-level `blackchpok.exe`, `blackchpok_chain.exe`, `blackchpok_light_node.exe`, no BAT/CMD or script-dependent Windows launch. Renamed existing IDE Cargo bin target from `blackchpok-ide` to `blackchpok`; source path and package/dependencies unchanged. Updated release layout, owner-approved name exception and documentation. Linux/macOS packaging remains open. Native autostart must invoke actual executable after consent.
 - Static manifest and tree verification only; no compiled exe, service registration, packaging or physical double-click test performed. Chain and Light Node targets still pending; no placeholder binaries created. STABLE/main/site unchanged.
+
+## 2026-12-24 — independent startup settings
+
+- Base: `ae589c01564515ba5b8a1d8be1fcbb337573f2c3`. Owner requests all three applications on manual IDE launch by default, optional IDE+Chain, independent Windows autostart for all three roles. Added IDE-only convenience profile and proposed clean-install Windows autostart off until explicit consent; OS-started IDE suppresses companion profile so separate startup flags remain independent. Existing services attach without duplicate launch or termination. Historical supervisor/lease source excerpts inspected; do not inherit parent lifetime coupling.
+- Documented in AGENTS, deployment, preferences and README. Documentation-only; no functional startup controls, preference schema changes, native registration, executable launches, runtime tests or builds. Chain/Light Node binaries and secured lifecycle API remain prerequisites. Test 3 manual profiles and 8 Windows combinations before acceptance. No STABLE/main/site changes.
