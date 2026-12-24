@@ -15,3 +15,7 @@ The current shell uses shared UTF-8 language maps under `languages/en` and `lang
 ## Autonomous preferences
 
 Fresh profiles use English. BlackChpok Preferences automatically saves language, theme, panel visibility and dimensions, window size and maximized state. See [preference contract](docs/blackchpok_preferences.md). Complex under the hood, simple on the outside.
+
+## BlackChpok Chain supply and scale
+
+Owner-approved maximum native issuance: **777,000,000 $CHPOK**. No actual issuance or genesis activation. See [protocol](docs/blackchpok_protocol.md) and [numerical scale research](docs/blackchpok_network_simulation.md).

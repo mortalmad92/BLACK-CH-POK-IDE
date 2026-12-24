@@ -30,3 +30,5 @@ Owner decisions, 2026-12-24.
 ## Reference-first engineering
 
 - Treat historical Python and Rust in STABLE as a mandatory engineering knowledge source for each relevant new capability. Review the actual source, tests, roadmap and prior failure evidence before implementation; record pinned references, useful invariants, limitations, decisions and regression tests. Improve rather than mechanically translate. Selectively reuse suitable verified first-party Rust when beneficial; no obsolete runtime or ledger migration. See [engineering knowledge reference](docs/blackchpok_reference.md). This is a per-capability gate, not a requirement to rescan all files on every change.
+
+- Owner-approved BlackChpok Chain maximum native issuance is 777,000,000 CHPOK. This is a hard protocol ceiling, not permission to issue or activate a genesis. Enforce in checked integer base units once precision is approved. No unapproved supply allocation, reward schedule or burn/remint rules. See [protocol](docs/blackchpok_protocol.md) and [network research](docs/blackchpok_network_simulation.md).

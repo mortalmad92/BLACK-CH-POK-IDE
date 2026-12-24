@@ -38,3 +38,9 @@
 - Base: `a69cead5f02f5ff4fcbea676739b8d1e7a6bb1b1`. STABLE reference: `40d155931fb66121775cc0b65c0cdcb255c8cdd8`. Added binding historical Python/Rust review gate and initial source-excerpt findings in `docs/blackchpok_reference.md`. Reuse lessons and suitable first-party code, not mechanical migration. Initial review covers transaction replay, synthetic conservation, durability, authority and relay admission; full relevant source/test review is still required before implementing each component.
 - Documentation-only change. No runtime code, dependencies, legacy branches, site, genesis or ledger changes. No tests or simulations run in this slice.
 - Next: review complete relevant BlackChpok Chain sources/tests and specify new canonical transaction and asset state contracts with independently verified post-quantum provider requirements.
+
+## 2026-12-24 — native issuance cap and PQ scale research
+
+- Base: `a68fda86ef4bd33182f2c2c8018ec717509556de`. Owner approved maximum issuance of 777,000,000 CHPOK; all other economics and actual issuance remain unapproved. Protocol and contributor rules updated.
+- Executed 35 numerical model invocations, 20 trials of 1800 slots each, 1,260,000 slots. Published assumptions, results, reproducible algorithm and limits in `docs/blackchpok_network_simulation.md`. No actual cryptographic execution, Rust build, network benchmark or consensus safety proof; container lacks Rust tools and direct GitHub DNS. No changes to runtime, genesis, old balances, website or other branches.
+- Next: implement canonical multi-asset state and cap invariants after precision and issuance policy decisions, verify audited PQ provider and model assumptions, build isolated testnet consensus.
