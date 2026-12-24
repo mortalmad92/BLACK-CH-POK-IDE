@@ -52,3 +52,5 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 - BlackChpok Engine (`blackchpok_engine`), BlackChpok Context (`blackchpok_context`), BlackChpok Memory (`blackchpok_memory`), BlackChpok Planner (`blackchpok_planner`), BlackChpok Tools (`blackchpok_tools`), BlackChpok Guardian (`blackchpok_guardian`): working names for shared first-party modules, not separate executables, implemented components or trademark/novelty claims. Guardian continues the historical first-party concept. See [architecture](blackchpok_agent_architecture.md) for provenance and boundaries.
 
 - BlackChpok Model Hub (`blackchpok_model_hub`): proposed autonomous IDE catalogue/download/admission module, continuation of historical Hub concept; no implemented new module or trademark claim. See [contract](blackchpok_model_hub.md).
+
+- BlackChpok Exact Edit (`blackchpok_exact_edit`): historical first-party name, retained for default localized editing and incremental file authoring. New implementation pending; see [contract](blackchpok_exact_edit.md). No novelty claim.

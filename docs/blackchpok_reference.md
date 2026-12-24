@@ -47,3 +47,7 @@ See [autonomous agent architecture](blackchpok_agent_architecture.md) for nine h
 ## Model Hub reference
 
 See [Model Hub contract](blackchpok_model_hub.md) for six historical Python/Rust source excerpts, public provider and resource references, and improved capability provenance, admission and resumable download requirements. Historical source inspection is not implementation acceptance.
+
+## Exact Edit reference
+
+See [Exact Edit contract](blackchpok_exact_edit.md) for pinned historical Python/Rust editor, Guardian and agent excerpts, regression fixtures and executed isolated simulation limits. Full relevant review remains required before implementation.

@@ -67,3 +67,5 @@ After Chain/Light Node priorities: independently test model loader and tokenizer
 - Owner-PC numerical scenario rehearsal: [agent simulation](blackchpok_agent_simulation.md). Capacity and prompt-budget sensitivity, sequential revision checks, imagined role scenarios only; no real inference or first-party performance claim.
 
 - [BlackChpok Model Hub](blackchpok_model_hub.md) is the autonomous model discovery, selection, download and admission UI within IDE; share Engine capability and resource evidence, no extra application.
+
+- [BlackChpok Exact Edit](blackchpok_exact_edit.md) is the default scoped editing and incremental new-file authoring contract for Tools/Guardian/Context. Historical first-party concept; reuse validated code rather than duplicate. Expand evidence when semantic correctness requires it.
