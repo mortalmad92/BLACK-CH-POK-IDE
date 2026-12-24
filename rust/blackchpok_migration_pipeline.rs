@@ -1377,13 +1377,15 @@ mod tests{
             fn translate(&self,_:&str)->Result<Completion,ModelError>{Ok(completion(DRAFT))}
             fn repair(&self,_:&str,_:&str,_:&Receipt)->Result<Completion,ModelError>{panic!("unexpected rewrite")}
         }
-        struct Probe(String,usize,Option<crate::native_migration_compiler::Compiler>);
+        struct Probe(String,usize,Option<crate::native_migration_compiler::Compiler>,String);
         impl Compiler for Probe{
             fn image(&self)->&str{&self.0}
             fn check(&mut self,text:&str)->Result<Receipt,CompilerError>{
                 self.1+=1;
                 if let Some(real)=&mut self.2{return real.check(text,&||false);}
-                let linked=text.contains("pub fn select_retention(")&&text.contains(DRAFT);
+                // Compare the complete pinned linked fixture, not the
+                // spelling of a function declaration (now const).
+                let linked=text==self.3.as_str();
                 Ok(Receipt{sha256:sha256(text.as_bytes()),image:self.0.clone(),
                     state:if linked{State::Compiled}else{State::Failed},
                     codes:if linked{vec![]}else{vec!["E0433".into()]},locations:vec![],suggestions:vec![]})
@@ -1394,7 +1396,10 @@ mod tests{
         let schedule=SourceSchedule::inventory(&src);
         let real=physical.then(||crate::native_migration_compiler::Compiler::from_env(&tmp.0).unwrap());
         let image=real.as_ref().map(|c|c.image().to_owned()).unwrap_or_else(||format!("sha256:{}","a".repeat(64)));
-        let mut probe=Probe(image,0,real);
+        let expected=crate::blackchpok_rust_migration_plan::blackchpok_interface_snapshot(&src[0],DRAFT).unwrap();
+        assert!(expected.contains("pub const fn select_retention("));
+        assert!(expected.ends_with(&format!("{DRAFT}\n}}\n")));
+        let mut probe=Probe(image,0,real,expected);
         for round in 1..=3{
             let store=Store::open(&tmp.0,&rev,&src).unwrap();
             if round==1{stage_originals_ordered(&store,&schedule,&Local,Some(&mut probe),read,&||false,&|_|{}).unwrap();}
