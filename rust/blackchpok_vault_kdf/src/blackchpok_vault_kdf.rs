@@ -229,6 +229,19 @@ pub fn blackchpok_check_encrypted_history_candidate(
         |salt,output|blackchpok_derive_into(phrase.as_bytes(),salt,output),verify)
 }
 
+/// Explicit offline inspection does not select a native recovery pin.
+#[cfg(windows)]
+pub fn blackchpok_inspect_selected_history_candidate(
+    path:&std::path::Path,phrase:&str,
+    verify:impl FnMut(&[u8;32],&[u8],&[u8;64])->bool,
+)->Result<blackchpok_point_edit::blackchpok_chain_client::BlackchpokHistoryInspection,
+    blackchpok_point_edit::blackchpok_chain_client::Error>{
+    use blackchpok_point_edit::blackchpok_chain_client::{Error,blackchpok_inspect_selected_encrypted_history_candidate};
+    if !(16..=1024).contains(&phrase.chars().count()){return Err(Error::InvalidResponse);}
+    blackchpok_inspect_selected_encrypted_history_candidate(path,
+        |salt,output|blackchpok_derive_into(phrase.as_bytes(),salt,output),verify)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

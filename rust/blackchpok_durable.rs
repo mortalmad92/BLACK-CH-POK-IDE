@@ -205,7 +205,7 @@ fn blackchpok_recovery_read(file:&mut File,size:usize)->io::Result<BlackchpokRec
 }
 // Do not let the cabinet's typed path initiate an arbitrary SMB/UNC or
 // device-namespace open. Explicitly mounted provider drives remain eligible.
-fn blackchpok_selected_local_path(path:&Path)->bool{
+pub(crate) fn blackchpok_selected_local_path(path:&Path)->bool{
     if !path.is_absolute(){return false;}
     #[cfg(windows)]{
         use std::path::{Component,Prefix};

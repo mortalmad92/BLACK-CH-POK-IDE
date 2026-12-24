@@ -678,18 +678,97 @@ fn blackchpok_decode_pinned_history_bundle(plain:&[u8],pin:&BlackchpokHistoryPin
     ->Result<Vec<u8>,Error>{
     use crate::blackchpok_public_feed::BlackchpokReviewReceipt;
     use crate::blackchpok_verification_compiler::blackchpok_sha256;
+    let e=Error::InvalidResponse;
+    BlackchpokReviewReceipt::blackchpok_parse(receipt,&pin.receipt).map_err(|_|e)?;
+    let (raw,embedded)=blackchpok_decode_history_bundle(plain)?;
+    if blackchpok_sha256(embedded.as_bytes())!=pin.receipt||blackchpok_sha256(&raw)!=pin.archive{return Err(e);}
+    Ok(raw)
+}
+
+// Shared structural decoder for pinned recovery and explicitly selected,
+// unpinned offline inspection. Neither decoding nor the filename grants
+// authority. All hashes and the OWNER review are checked separately.
+#[cfg(any(windows,test))]
+fn blackchpok_decode_history_bundle(plain:&[u8])->Result<(Vec<u8>,String),Error>{
+    use crate::blackchpok_public_feed::BlackchpokReviewReceipt;
+    use crate::blackchpok_verification_compiler::blackchpok_sha256;
     use crate::blackchpok_discovery::blackchpok_strict_base64;
     let e=Error::InvalidResponse;
     if plain.is_empty()||plain.len()>BLACKCHPOK_ENVELOPE_LIMIT{return Err(e);}
-    BlackchpokReviewReceipt::blackchpok_parse(receipt,&pin.receipt).map_err(|_|e)?;
-    let expected=decode_json(receipt).map_err(|_|e)?;
     let Json::Object(fields)=decode_json(plain).map_err(|_|e)? else{return Err(e)};
     if fields.len()!=4||fields.get("format").and_then(Json::text)!=Some("blackchpok-portable-history-review-v1")||
-        fields.get("activation_authorized")!=Some(&Json::Bool(false))||
-        fields.get("receipt")!=Some(&expected){return Err(e);}
+        fields.get("activation_authorized")!=Some(&Json::Bool(false)){return Err(e);}
+    let Some(Json::Object(review))=fields.get("receipt") else{return Err(e)};
+    if review.len()!=4||review.get("format").and_then(Json::text)!=Some("blackchpok-signed-state-review-v1")||
+        review.get("activation_authorized")!=Some(&Json::Bool(false)){return Err(e);}
+    let proposal=review.get("proposal_sha256").and_then(Json::text).filter(|s|blackchpok_is_hex(s,64)).ok_or(e)?;
+    let signature=review.get("signature").and_then(Json::text).filter(|s|blackchpok_is_hex(s,128)).ok_or(e)?;
+    let receipt=format!(r#"{{"activation_authorized":false,"format":"blackchpok-signed-state-review-v1","proposal_sha256":"{proposal}","signature":"{signature}"}}"#);
+    BlackchpokReviewReceipt::blackchpok_parse(receipt.as_bytes(),&blackchpok_sha256(receipt.as_bytes())).map_err(|_|e)?;
     let raw=blackchpok_strict_base64(fields.get("ledger_base64").and_then(Json::text).ok_or(e)?).ok_or(e)?;
-    if raw.is_empty()||blackchpok_sha256(&raw)!=pin.archive{return Err(e);}
-    Ok(raw)
+    if raw.is_empty(){return Err(e);}
+    Ok((raw,receipt))
+}
+
+/// The result of explicitly selected offline inspection, not an anchor,
+/// authorization, or assertion that the backup is the latest history.
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub struct BlackchpokHistoryInspection{
+    pub candidate_genesis_hash:String,
+    pub block_count:u64,
+    pub signed_review_verified:bool,
+}
+#[cfg(any(windows,test))]
+fn blackchpok_inspect_history_bundle(plain:&[u8],issued:u64,
+    verify:impl FnMut(&[u8;32],&[u8],&[u8;64])->bool,
+)->Result<BlackchpokHistoryInspection,Error>{
+    use crate::blackchpok_verification_compiler::blackchpok_sha256;
+    use crate::blackchpok_public_feed::blackchpok_prepare_historical_review_candidate;
+    let (raw,receipt)=blackchpok_decode_history_bundle(plain)?;
+    // This inspection has no selected network or sequence. The all-zero
+    // domain is used only to invoke the shared local audit; no projection
+    // or candidate packet escapes this function.
+    #[cfg(windows)]
+    let owned=windows::BlackchpokVaultPlaintext::blackchpok_from_bytes(raw);
+    #[cfg(windows)]
+    let raw=owned.blackchpok_bytes();
+    #[cfg(not(windows))]
+    let raw=raw.as_slice();
+    let doc=decode_json(raw).map_err(|_|Error::InvalidResponse)?;
+    let rows=doc.rows().filter(|r|!r.is_empty()).ok_or(Error::InvalidResponse)?;
+    let genesis=rows[0].field("block_hash").and_then(Json::text)
+        .filter(|s|blackchpok_is_hex(s,64)).ok_or(Error::InvalidResponse)?.to_owned();
+    let count=u64::try_from(rows.len()).map_err(|_|Error::InvalidResponse)?;
+    drop(doc);
+    let expires=issued.checked_add(60_000).ok_or(Error::InvalidResponse)?;
+    let signed=blackchpok_prepare_historical_review_candidate(raw,&blackchpok_sha256(raw),&genesis,
+        &"0".repeat(64),1,issued,expires,receipt.as_bytes(),&blackchpok_sha256(receipt.as_bytes()),verify).is_ok();
+    Ok(BlackchpokHistoryInspection{candidate_genesis_hash:genesis,block_count:count,signed_review_verified:signed})
+}
+
+/// Read only an explicitly selected encrypted backup for discovery. Its
+/// filename digest is a corruption check, not an independently retained
+/// pin. This path cannot restore a ledger or authorize a Publisher.
+#[cfg(windows)]
+pub fn blackchpok_inspect_selected_encrypted_history_candidate(path:&Path,
+    mut derive:impl FnMut(&[u8;16],&mut [u8;32])->Result<(),Error>,
+    verify:impl FnMut(&[u8;32],&[u8],&[u8;64])->bool,
+)->Result<BlackchpokHistoryInspection,Error>{
+    use crate::blackchpok_durable::{blackchpok_read_verified_file,blackchpok_selected_local_path};
+    if !blackchpok_selected_local_path(path){return Err(Error::InvalidResponse);}
+    let name=path.file_name().and_then(|v|v.to_str()).ok_or(Error::InvalidResponse)?;
+    let digest=name.strip_suffix(".chpok-history.enc").filter(|v|blackchpok_is_hex(v,64)).ok_or(Error::InvalidResponse)?;
+    let root=path.parent().ok_or(Error::InvalidResponse)?;
+    let read=||blackchpok_read_verified_file(root,Path::new(name),BLACKCHPOK_ENVELOPE_LIMIT)
+        .map_err(|_|Error::ControlUnavailable)?.map(|v|v.bytes).ok_or(Error::ControlUnavailable);
+    let encrypted=read()?;
+    let (salt,nonce,header,cipher)=blackchpok_history_backup_parts(&encrypted,digest)?;
+    let plain=windows::blackchpok_open_history_with_derivation(&salt,nonce,header,cipher,&mut derive)?;
+    let issued=u64::try_from(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_|Error::InvalidResponse)?.as_millis()).map_err(|_|Error::InvalidResponse)?;
+    let report=blackchpok_inspect_history_bundle(plain.blackchpok_bytes(),issued,verify)?;
+    if read()?!=encrypted{return Err(Error::ControlUnavailable);}
+    Ok(report)
 }
 
 #[cfg(windows)]
@@ -1621,6 +1700,19 @@ mod tests{
             std::fs::remove_file(alias).unwrap();
         }
         assert_eq!(std::fs::read(path).unwrap(),raw);
+    }
+
+    #[test]
+    fn blackchpok_selected_history_inspection_does_not_promote_unverified_review(){
+        let raw=format!(r#"[{{"block_hash":"{}"}}]"#,"a".repeat(64));
+        let encoded=crate::blackchpok_discovery::blackchpok_encode_base64(raw.as_bytes());
+        let bundle=format!(r#"{{"activation_authorized":false,"format":"blackchpok-portable-history-review-v1","ledger_base64":"{encoded}","receipt":{{"activation_authorized":false,"format":"blackchpok-signed-state-review-v1","proposal_sha256":"{}","signature":"{}"}}}}"#,
+            "b".repeat(64),"c".repeat(128));
+        let report=blackchpok_inspect_history_bundle(bundle.as_bytes(),1_700_000_000_000,|_,_,_|false).unwrap();
+        assert_eq!(report.candidate_genesis_hash,"a".repeat(64));
+        assert_eq!(report.block_count,1);
+        assert!(!report.signed_review_verified);
+        assert!(blackchpok_inspect_history_bundle(bundle.replace("false","true").as_bytes(),1_700_000_000_000,|_,_,_|true).is_err());
     }
 
     #[test]
