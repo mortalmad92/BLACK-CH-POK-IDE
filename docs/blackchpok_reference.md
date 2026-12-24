@@ -55,3 +55,7 @@ See [Exact Edit contract](blackchpok_exact_edit.md) for pinned historical Python
 ## First Chain Core implementation reference
 
 Rechecked historical transfer ledger and tests, replay and actual Rust historical accounting (including incompatible 21m cap and fee rules). Adopt checked conservation, nonce and atomicity invariants, not legacy financial configuration. Private REVIEW migration drafts are low-trust reference only; manually reviewed PQ candidates require separate acceptance. See [Chain Core](blackchpok_chain_core.md) for pinned paths and evidence.
+
+## Chain Codec reference
+
+Reviewed historical Python transfer/review-wire and wire regression fixtures and historical Rust signature preimage reconstruction at pinned STABLE. Reuse bounded canonical schema and domain binding; no legacy cryptography or old wire compatibility. See [codec](blackchpok_chain_codec.md).

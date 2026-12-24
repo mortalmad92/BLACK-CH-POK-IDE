@@ -8,6 +8,8 @@
 #![forbid(unsafe_code)]
 use std::collections::BTreeMap;
 
+pub mod blackchpok_chain_codec;
+
 pub const BLACKCHPOK_NATIVE_MAX_WHOLE: u128 = 777_000_000;
 pub type BlackChpokAccountId = [u8; 32];
 pub type BlackChpokNetworkId = [u8; 32];

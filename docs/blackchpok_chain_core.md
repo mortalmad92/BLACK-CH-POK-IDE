@@ -13,3 +13,7 @@ Authored 15 Rust tests covering cap/precision, invalid configuration, native loc
 Historical reference: STABLE 40d155931fb66121775cc0b65c0cdcb255c8cdd8: transfer_ledger_review.py SQL uniqueness, transaction and conservation (42–75, 291–315); tests/test_transfer_review.py replay/restart/tamper/concurrent conflict (49–89); consensus_rehearsal.py (67–110); rust/blackchpok_public_feed.rs (10–12, 82–120, 1439–1469) checked accounting but incompatible legacy 21m supply, fee/treasury, addresses and projection semantics. Reuse invariants, not old state, identities or economic rules. REVIEW archive generally contains migration drafts; separately reviewed PQ candidate is not adopted automatically. No private code imported.
 
 Next: compile and run actual tests; evaluate canonical bounded encoding and an approved vetted PQ provider; enforce authenticated admission before adding any service, genesis or native mint. Then durable journal/checkpoints and consensus. Keep IDE independent.
+
+## Codec integration
+
+The [BlackChpok Chain Codec](blackchpok_chain_codec.md) supplies bounded canonical review bytes for these request types. It performs syntax validation only and does not authenticate or invoke the ledger. Nine additional tests authored, all 24 Rust tests remain pending execution.
