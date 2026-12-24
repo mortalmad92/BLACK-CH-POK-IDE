@@ -75,3 +75,5 @@ Checkpoint storage: reviewed historical rust/blackchpok_durable.rs lines 23–86
 Review WAL: re-read historical operation journal/test uncertain-effect handling, durable.rs sync boundary and transfer ledger unique nonce. Reused prepare-before-side-effect and no blind retry invariants, not legacy storage implementation. See docs/blackchpok_review_wal.md.
 
 WAL anchor: inspected pinned historical public-feed external trusted digest/checkpoint and consensus rehearsal untrusted checkpoint boundaries; reused trust separation only. See docs/blackchpok_wal_anchor.md.
+
+WAL segments reuse the canonical first-party record/replay implementation and historical STABLE rust/blackchpok_durable.rs exclusive create/uncertain sync invariants. No historical format imported.

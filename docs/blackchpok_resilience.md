@@ -71,3 +71,5 @@ See [deployment architecture](blackchpok_deployment.md): start with one owner va
 ## Independent WAL head confirmation
 
 [BlackChpok WAL Anchor](blackchpok_wal_anchor.md) authenticates exact expected review sequence, journal scope, configured keys and WAL digest before replay. Authority is separately pinned; external durable freshness, segment rotation, quorum and crash acceptance remain open.
+
+[WAL segments](blackchpok_wal_segments.md) now support bounded rotation and exact-head reconstruction across files. No automatic deletion or rollback. Durable inventory, external freshness and physical crash acceptance pending.

@@ -76,3 +76,5 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 - BlackChpok Review WAL (`blackchpok_review_wal`, `BLACKCHPOK-REVIEW-WAL`): standard append-only write-ahead review journal with approved SHA-384 and ML-DSA-65, bounded exact-head recovery and local poison on I/O failure. Implemented-unverified, no novelty/finality claim. See [WAL](blackchpok_review_wal.md).
 
 - BlackChpok WAL Anchor (`blackchpok_wal_anchor`, `BLACKCHPOK-WAL-ANCHOR`): independently signed review head/configuration certificate using approved ML-DSA-65 and SHA-384. Implemented-unverified; not a novel crypto primitive or consensus. See [anchor](blackchpok_wal_anchor.md).
+
+- BlackChpok WAL Segments (`blackchpok_wal_segments` documentation; implementation in `blackchpok_review_wal`): bounded physical segment rotation preserving canonical record chain, implemented-unverified. No novel cryptographic claim. See [segments](blackchpok_wal_segments.md).

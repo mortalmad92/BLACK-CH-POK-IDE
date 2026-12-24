@@ -154,6 +154,18 @@ pub fn blackchpok_open_anchored_wal(file: File, scope: &BlackChpokAnchorScope<'_
         scope.limits, scope.pins, head).map_err(BlackChpokAnchorError::Wal)
 }
 
+/// Authenticate the exact logical history before replaying the host-selected
+/// segment layout. A certificate does not authenticate filenames, directory
+/// durability or the host's segment inventory. Full replay remains mandatory.
+pub fn blackchpok_open_anchored_segments(segments: Vec<(File, u64)>,
+    scope: &BlackChpokAnchorScope<'_>, expected_sequence: u64,
+    certificate: &[u8], segment_limit: u64) -> Result<BlackChpokReviewWal, BlackChpokAnchorError> {
+    let head = blackchpok_verify_anchor(scope, expected_sequence, certificate)?;
+    BlackChpokReviewWal::blackchpok_open_segments(segments, scope.network,
+        scope.decimals, scope.limits, scope.pins, head, segment_limit)
+        .map_err(BlackChpokAnchorError::Wal)
+}
+
 #[cfg(test)]
 mod blackchpok_tests {
     use super::*;
@@ -335,5 +347,41 @@ mod blackchpok_tests {
         wrong_head.digest[0] ^= 1;
         assert!(matches!(blackchpok_open_anchored_wal(File::open(&path).unwrap(), &scope, 1, &certificate(wrong_head)),
             Err(E::Wal(BlackChpokWalError::HeadMismatch))));
+    }
+
+    #[test]
+    fn blackchpok_anchored_segments_keep_exact_history() {
+        let root = BlackChpokTestDir::blackchpok_new();
+        let first = root.0.join("blackchpok_first.wal");
+        let second = root.0.join("blackchpok_second.wal");
+        let key = blackchpok_key();
+        let authority = blackchpok_public(&key);
+        let actor = blackchpok_key();
+        let pins = [([1;32], blackchpok_public(&actor))];
+        let scope = blackchpok_scope(&pins, &authority);
+        let certificate = |head| {
+            let message = blackchpok_anchor_message(&scope, head).unwrap();
+            blackchpok_anchor_envelope(&scope, head, &blackchpok_sign(&key, &message)).unwrap()
+        };
+        let empty = BlackChpokWalHead::blackchpok_empty();
+        let create = |path: &PathBuf| OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap();
+        let mut wal = blackchpok_open_anchored_segments(vec![(create(&first), 0)],
+            &scope, 0, &certificate(empty), 1).unwrap();
+        let request = BlackChpokExecutionRequest { network: scope.network, actor: [1;32], nonce: 0,
+            operation: BlackChpokOperation::CreateAsset { symbol: "TEST".into(), decimals: 2,
+                initial: 100, policy: BlackChpokSupplyPolicy::Fixed } };
+        let message = blackchpok_review_message(&request).unwrap();
+        let envelope = blackchpok_review_envelope(&request, &blackchpok_sign(&actor, &message)).unwrap();
+        let receipt = wal.blackchpok_append(&envelope).unwrap();
+        let head = wal.blackchpok_head().unwrap();
+        wal.blackchpok_rotate(create(&second)).unwrap();
+        drop(wal);
+        let cert = certificate(head);
+        let files = || vec![(File::open(&first).unwrap(), 1), (File::open(&second).unwrap(), 1)];
+        assert!(matches!(blackchpok_open_anchored_segments(files(), &scope, 1, &certificate(empty), 1),
+            Err(E::RevisionMismatch)));
+        let restored = blackchpok_open_anchored_segments(files(), &scope, 1, &cert, 1).unwrap();
+        assert_eq!(restored.blackchpok_head().unwrap(), head);
+        assert_eq!(restored.blackchpok_ledger().unwrap().blackchpok_balance(receipt.asset, [1;32]), 100);
     }
 }

@@ -19,3 +19,5 @@ Next inspect actual CI, implement independently authenticated revision/head and 
 ## Independent anchor adapter
 
 [BlackChpok WAL Anchor](blackchpok_wal_anchor.md) verifies an independent ML-DSA-65 certificate for the scoped exact head before opening this WAL. Still requires trusted externally maintained sequence and authority; no automatic re-sign or tail adoption. Existing raw trusted review APIs preserved. New provider tests pending.
+
+[WAL segment rotation](blackchpok_wal_segments.md) preserves the exact record format and global head across explicitly selected files. Total review cap unchanged. New CI pending; durable inventory and host lease still required.
