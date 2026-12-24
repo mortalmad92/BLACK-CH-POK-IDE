@@ -66,3 +66,5 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 - BlackChpok ML-DSA Oracle (`blackchpok_mldsa_oracle`, `BLACKCHPOK-MLDSA-ORACLE`): development-only independent message/signature interoperability probe, not a new cryptographic primitive or a production provider. See [oracle](blackchpok_mldsa_oracle.md).
 
 - BlackChpok Crypto (`blackchpok_crypto`, `BLACKCHPOK-CRYPTO`) and Chain Crypto adapter (`blackchpok_chain_crypto`, `BLACKCHPOK-CHAIN-CRYPTO`): implemented-unverified first-party integration of owner-approved AWS-LC-RS 1.20.0, standard ML-DSA-65 not original cryptography; crate manifest naming tooling exception. See [crypto](blackchpok_crypto.md).
+
+- BlackChpok Discovery (`blackchpok_discovery`, `BLACKCHPOK-DISCOVERY`): owner-approved shared Adaptive Swarm peer-discovery architecture (PROPOSED, implementation pending); DHT, peer exchange, active Light Node participation and optional website rendezvous. No novel cryptographic primitive or trademark claim. See [Discovery](blackchpok_discovery.md).

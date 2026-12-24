@@ -66,3 +66,7 @@ Cold 8 MiB dissemination to heterogeneous nodes alone exceeds the earlier 2-seco
 ## Next gates
 
 Build isolated first-party Rust simulation with local discovery views, sparse and diverse topology, congestion/latency measurement, concurrent blocks, realistic per-link and shared capacity, dynamic churn, partitions, NAT/relay, corruption, withholding and repair. Compare same bytes/conditions against direct, random, compact and coded schemes. Measure tail latency, bandwidth, RAM, CPU and consensus-safe validation. Only then propose new mechanism and run a narrower prior-art claim comparison. No performance or legal novelty claims before evidence.
+
+## Approved Discovery extension
+
+The owner approved active resource-aware Light Node discovery and optional website rendezvous in addition to DHT and peer exchange. See [BlackChpok Discovery](blackchpok_discovery.md) for bootstrap/key-establishment constraints, privacy limits, and acceptance gates. The earlier website-independent P2P design remains mandatory; website is not a required routing or consensus service. No simulated or real-network results added in this slice.

@@ -49,3 +49,5 @@ See [BlackChpok network simulation](blackchpok_network_simulation.md) for the ex
 - Mandatory [BlackChpok Adaptive Shield](blackchpok_adaptive_shield.md): local ingress defense separate from consensus, no AI or paid dependency; initial guarded review path only. Malicious input, resource bounds, signer isolation and signed update gates required before production.
 
 - Owner-approved local AWS-LC-RS 1.20.0 verifier adapter implemented-unverified in [shared crypto](blackchpok_crypto.md). No consensus/real issuance enabled. Windows, Linux and macOS use identical protocol and verification rules; platform readiness requires actual tests.
+
+- Owner-approved [BlackChpok Discovery](blackchpok_discovery.md): active Light Node discovery, DHT, authenticated peer exchange and optional website rendezvous with recipient-bound encrypted contact offers. Discovery hints never establish chain authority; no ordinary participant IPs or endpoints on-chain, no global census or guaranteed anonymity. Architecture only; no site deployment.

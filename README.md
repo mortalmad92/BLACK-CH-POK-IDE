@@ -22,7 +22,7 @@ Owner-approved maximum native issuance: **777,000,000 $CHPOK**. No actual issuan
 
 ## Independent native applications
 
-The intended deployment comprises BlackChpok IDE, BlackChpok Chain and BlackChpok Light Node as three independently installable native executables. Start on the owner's PC, add the older second PC as a CPU-only light node, and use the existing website solely for the read-only BlackChpok Explorer and retained verified cache. See [deployment requirements](docs/blackchpok_deployment.md). Only the existing visual shell is implemented; the separate Chain/Light Node binaries and BlackChpok Secure API are not built yet.
+The intended deployment comprises BlackChpok IDE, BlackChpok Chain and BlackChpok Light Node as three independently installable native executables. Start on the owner's PC, add the older second PC as a CPU-only light node, and use the existing website for the read-only BlackChpok Explorer and retained verified cache, plus optional isolated encrypted discovery rendezvous. Light Nodes actively participate in [BlackChpok Discovery](docs/blackchpok_discovery.md) through DHT and peer exchange. See [deployment requirements](docs/blackchpok_deployment.md). Only the existing visual shell is implemented; the separate Chain/Light Node binaries and BlackChpok Secure API are not built yet.
 
 Windows release: `blackchpok.exe`, `blackchpok_chain.exe`, `blackchpok_light_node.exe` in the application root, launched directly without BAT/CMD files or mandatory scripts. The existing IDE Cargo binary target is `blackchpok`; other executables and release packaging are pending. Linux/macOS packaging decisions remain open.
 
