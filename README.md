@@ -53,3 +53,5 @@ Committed actual matching CI-generated Crypto and IDE lockfiles. [Bounded review
 [Immutable review checkpoint storage](docs/blackchpok_checkpoint_store.md) adds bounded create-only disk candidates and independently authenticated digest/signed replay save/restore. Prior Chain replay 45/45 passed on six native targets; new tests pending. No live WAL, automatic rollback or physical power-loss guarantee.
 
 [BlackChpok Review WAL](docs/blackchpok_review_wal.md) adds an isolated bounded append-only signed journal, SHA-384 link and sync-before-accounting commit, with exact trusted-head recovery and fail-closed uncertain writes. New tests pending; independent durable head authority and physical crash acceptance remain required.
+
+[BlackChpok WAL Anchor](docs/blackchpok_wal_anchor.md) adds independent signed scope/head verification before review WAL recovery, with externally trusted exact revision and separate authority. Five new Crypto tests authored (19 total), CI pending; no production finality or durable freshness claim.

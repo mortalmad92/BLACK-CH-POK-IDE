@@ -67,3 +67,7 @@ See [deployment architecture](blackchpok_deployment.md): start with one owner va
 ## Review WAL first implementation
 
 [BlackChpok Review WAL](blackchpok_review_wal.md) validates accounting before durable file append and commits in RAM only after sync. Independently authenticated exact head required; poison on uncertain I/O, no automatic truncation or rollback. Segment/checkpoint authority, directory durability, crash injection and consensus remain pending.
+
+## Independent WAL head confirmation
+
+[BlackChpok WAL Anchor](blackchpok_wal_anchor.md) authenticates exact expected review sequence, journal scope, configured keys and WAL digest before replay. Authority is separately pinned; external durable freshness, segment rotation, quorum and crash acceptance remain open.

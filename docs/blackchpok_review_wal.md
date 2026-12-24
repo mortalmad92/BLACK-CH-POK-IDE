@@ -15,3 +15,7 @@ Reference-first: STABLE 40d155931fb66121775cc0b65c0cdcb255c8cdd8 operation_journ
 Exact prior commit 1a8cebdfac5c83f3c1dec5fd3ef4a98c54b3434b: [Chain CI 51656078347](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/51656078347) actual logs Windows x64 159673672515, ARM64 159673672399: 49/49 each debug/release; Linux x64 159673672605, ARM64 159673672629, macOS Intel 159673672037: 50/50 each; 496 executions, zero failed/ignored. Apple Silicon queued at inspection. [Platform CI 51656078302](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/51656078302) actual Linux x64 159673906181, ARM64 159673905897 Crypto logs 9/9 each debug/release, 36 executions. Remaining jobs not accepted. Portability 51656078289 15/16 source-only checks; FreeBSD ARM64 missing Rust 1.88.0 target artifacts.
 
 Next inspect actual CI, implement independently authenticated revision/head and segment checkpoint/rotation contract, trusted host storage lease, crash injection around write/sync/commit/publication, consensus gates. No manifest, lock or website changes.
+
+## Independent anchor adapter
+
+[BlackChpok WAL Anchor](blackchpok_wal_anchor.md) verifies an independent ML-DSA-65 certificate for the scoped exact head before opening this WAL. Still requires trusted externally maintained sequence and authority; no automatic re-sign or tail adoption. Existing raw trusted review APIs preserved. New provider tests pending.

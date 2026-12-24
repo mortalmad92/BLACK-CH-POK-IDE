@@ -43,6 +43,9 @@ pub mod blackchpok_checkpoint_crypto;
 #[cfg(feature = "chain-admission")]
 pub mod blackchpok_review_wal;
 
+#[cfg(feature = "chain-admission")]
+pub mod blackchpok_wal_anchor;
+
 #[cfg(test)]
 mod blackchpok_tests {
     use super::*;

@@ -73,3 +73,5 @@ Review history replay: inspected pinned historical trusted file reads/durability
 Checkpoint storage: reviewed historical rust/blackchpok_durable.rs lines 23–86 and 471–477, operation journal and tests; preserve trusted directory, bounded exact reads, create-only/uncertain-state boundaries and honest sync evidence. No imported historical database or platform FFI. See docs/blackchpok_checkpoint_store.md.
 
 Review WAL: re-read historical operation journal/test uncertain-effect handling, durable.rs sync boundary and transfer ledger unique nonce. Reused prepare-before-side-effect and no blind retry invariants, not legacy storage implementation. See docs/blackchpok_review_wal.md.
+
+WAL anchor: inspected pinned historical public-feed external trusted digest/checkpoint and consensus rehearsal untrusted checkpoint boundaries; reused trust separation only. See docs/blackchpok_wal_anchor.md.
