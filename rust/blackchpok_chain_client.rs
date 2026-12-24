@@ -649,6 +649,102 @@ fn blackchpok_with_pinned_history<T>(
     Ok(candidate)
 }
 
+// Python history_backup.py format. Deliberately bounded by the existing
+// generic verified-reader and strict Base64 budgets (1 MiB), rather than
+// claiming parity with the larger Python history export limit.
+#[cfg(any(windows,test))]
+const BLACKCHPOK_HISTORY_MAGIC:&[u8]=b"BLACKCHPOK-HISTORY-BACKUP-V1\0";
+#[cfg(any(windows,test))]
+const BLACKCHPOK_HISTORY_HEADER:usize=BLACKCHPOK_HISTORY_MAGIC.len()+16+12;
+#[cfg(any(windows,test))]
+fn blackchpok_history_backup_parts<'a>(raw:&'a [u8],expected:&str)
+    ->Result<([u8;16],[u8;12],&'a [u8],&'a [u8]),Error>{
+    use crate::blackchpok_verification_compiler::blackchpok_sha256;
+    if !blackchpok_is_hex(expected,64)||raw.len()<=BLACKCHPOK_HISTORY_HEADER+16||
+        raw.len()>BLACKCHPOK_ENVELOPE_LIMIT||!raw.starts_with(BLACKCHPOK_HISTORY_MAGIC)||
+        blackchpok_sha256(raw)!=expected{return Err(Error::InvalidResponse);}
+    let (header,cipher)=raw.split_at(BLACKCHPOK_HISTORY_HEADER);
+    let salt=header[BLACKCHPOK_HISTORY_MAGIC.len()..BLACKCHPOK_HISTORY_MAGIC.len()+16]
+        .try_into().map_err(|_|Error::InvalidResponse)?;
+    let nonce=header[BLACKCHPOK_HISTORY_MAGIC.len()+16..]
+        .try_into().map_err(|_|Error::InvalidResponse)?;
+    Ok((salt,nonce,header,cipher))
+}
+
+// Only used after authenticated decryption. The independent native receipt
+// and archive pins remain mandatory; parsing does NOT verify OWNER authority.
+#[cfg(any(windows,test))]
+fn blackchpok_decode_pinned_history_bundle(plain:&[u8],pin:&BlackchpokHistoryPin,receipt:&[u8])
+    ->Result<Vec<u8>,Error>{
+    use crate::blackchpok_public_feed::BlackchpokReviewReceipt;
+    use crate::blackchpok_verification_compiler::blackchpok_sha256;
+    use crate::blackchpok_discovery::blackchpok_strict_base64;
+    let e=Error::InvalidResponse;
+    if plain.is_empty()||plain.len()>BLACKCHPOK_ENVELOPE_LIMIT{return Err(e);}
+    BlackchpokReviewReceipt::blackchpok_parse(receipt,&pin.receipt).map_err(|_|e)?;
+    let expected=decode_json(receipt).map_err(|_|e)?;
+    let Json::Object(fields)=decode_json(plain).map_err(|_|e)? else{return Err(e)};
+    if fields.len()!=4||fields.get("format").and_then(Json::text)!=Some("blackchpok-portable-history-review-v1")||
+        fields.get("activation_authorized")!=Some(&Json::Bool(false))||
+        fields.get("receipt")!=Some(&expected){return Err(e);}
+    let raw=blackchpok_strict_base64(fields.get("ledger_base64").and_then(Json::text).ok_or(e)?).ok_or(e)?;
+    if raw.is_empty()||blackchpok_sha256(&raw)!=pin.archive{return Err(e);}
+    Ok(raw)
+}
+
+#[cfg(windows)]
+fn blackchpok_read_pinned_history_backup(local:&Path,cloud:&Path,pin:&BlackchpokHistoryPin)->Result<Vec<u8>,Error>{
+    use crate::blackchpok_durable::blackchpok_read_verified_file;
+    if !blackchpok_is_hex(&pin.backup,64){return Err(Error::InvalidResponse);}
+    let relative=Path::new("encrypted_history_backups").join(format!("{}.chpok-history.enc",pin.backup));
+    let read=|root:&Path|blackchpok_read_verified_file(root,&relative,BLACKCHPOK_ENVELOPE_LIMIT)
+        .map(|v|v.map(|f|f.bytes)).map_err(|_|Error::ControlUnavailable);
+    let left=read(local)?;
+    let right=read(cloud)?;
+    for bytes in [&left,&right].into_iter().flatten(){blackchpok_history_backup_parts(bytes,&pin.backup)?;}
+    match (left,right){
+        (Some(a),Some(b)) if a!=b=>Err(Error::InvalidResponse),
+        (Some(a),_)|(_,Some(a))=>Ok(a),
+        _=>Err(Error::ControlUnavailable),
+    }
+}
+
+/// Offline encrypted-history check, using only the independently selected
+/// backup ID and the existing read-only Drive discovery. No file restoration,
+/// repair, key export, activation, network request or new trust selection.
+/// Both providers must be trusted local implementations. A missing native
+/// startup/review checkpoint remains a hard failure.
+#[cfg(windows)]
+pub fn blackchpok_check_native_encrypted_history_candidate(
+    network:&str,expected_genesis:&str,
+    mut derive:impl FnMut(&[u8;16],&mut [u8;32])->Result<(),Error>,
+    verify:impl FnMut(&[u8;32],&[u8],&[u8;64])->bool,
+)->Result<crate::blackchpok_public_feed::BlackchpokHistoricalCounts,Error>{
+    if !blackchpok_is_hex(network,64)||!blackchpok_is_hex(expected_genesis,64){return Err(Error::InvalidResponse);}
+    let local=blackchpok_chain_directory().ok_or(Error::ControlUnavailable)?;
+    let cloud=match blackchpok_discover_drive(){
+        BlackchpokVaultDiscovery::Existing(path)=>path,
+        _=>return Err(Error::ControlUnavailable),
+    };
+    let selection=blackchpok_read_native_history_selection(&local)?;
+    let encrypted=blackchpok_read_pinned_history_backup(&local,&cloud,&selection.pin)?;
+    let (salt,nonce,header,cipher)=blackchpok_history_backup_parts(&encrypted,&selection.pin.backup)?;
+    let plain=windows::blackchpok_open_history_with_derivation(&salt,nonce,header,cipher,&mut derive)?;
+    let raw=windows::BlackchpokVaultPlaintext::blackchpok_from_bytes(
+        blackchpok_decode_pinned_history_bundle(plain.blackchpok_bytes(),&selection.pin,&selection.receipt)?);
+    drop(plain);
+    let issued=u64::try_from(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_|Error::InvalidResponse)?.as_millis()).map_err(|_|Error::InvalidResponse)?;
+    let expires=issued.checked_add(60_000).ok_or(Error::InvalidResponse)?;
+    let (candidate,checked)=blackchpok_prepare_selected_history(&local,raw.blackchpok_bytes(),
+        expected_genesis,network,1,issued,expires,None,verify)?;
+    if checked!=selection||blackchpok_read_native_history_selection(&local)?!=selection||
+        blackchpok_read_pinned_history_backup(&local,&cloud,&selection.pin)?!=encrypted{
+        return Err(Error::ControlUnavailable);
+    }
+    candidate.blackchpok_review_counts().map_err(|_|Error::InvalidResponse)
+}
+
 // Read exactly the independently selected archive. No directory scan,
 // alternate file name, automatic recovery, normalization or ledger write.
 // A matching digest alone is not a valid receipt or proof of ledger state.
@@ -1525,6 +1621,37 @@ mod tests{
             std::fs::remove_file(alias).unwrap();
         }
         assert_eq!(std::fs::read(path).unwrap(),raw);
+    }
+
+    #[test]
+    fn blackchpok_encrypted_history_framing_and_bundle_require_exact_pins(){
+        use crate::blackchpok_verification_compiler::blackchpok_sha256;
+        let mut blob=BLACKCHPOK_HISTORY_MAGIC.to_vec();
+        blob.extend(0u8..16);blob.extend(0u8..12);blob.extend([7u8;31]);
+        let id=blackchpok_sha256(&blob);
+        let (salt,nonce,header,cipher)=blackchpok_history_backup_parts(&blob,&id).unwrap();
+        assert_eq!(salt,std::array::from_fn::<_,16,_>(|i|i as u8));
+        assert_eq!(nonce,std::array::from_fn::<_,12,_>(|i|i as u8));
+        assert_eq!(header,&blob[..BLACKCHPOK_HISTORY_HEADER]);assert_eq!(cipher,&[7u8;31]);
+        assert!(blackchpok_history_backup_parts(&blob,&"0".repeat(64)).is_err());
+        assert!(blackchpok_history_backup_parts(&blob[..BLACKCHPOK_HISTORY_HEADER+16],&id).is_err());
+        blob[0]^=1;
+        assert!(blackchpok_history_backup_parts(&blob,&blackchpok_sha256(&blob)).is_err());
+        // Structural fixture only: synthetic receipt is NOT a valid OWNER signature.
+        let receipt=format!(r#"{{"activation_authorized":false,"format":"blackchpok-signed-state-review-v1","proposal_sha256":"{}","signature":"{}"}}"#,
+            "d".repeat(64),"e".repeat(128));
+        let pin=BlackchpokHistoryPin{archive:blackchpok_sha256(b"synthetic archive"),
+            receipt:blackchpok_sha256(receipt.as_bytes()),backup:id,rotation:None};
+        let plain=format!(r#"{{"activation_authorized":false,"format":"blackchpok-portable-history-review-v1","ledger_base64":"c3ludGhldGljIGFyY2hpdmU=","receipt":{receipt}}}"#);
+        assert_eq!(blackchpok_decode_pinned_history_bundle(plain.as_bytes(),&pin,receipt.as_bytes()).unwrap(),b"synthetic archive");
+        for altered in [plain.replacen("false","true",1),plain.replace("c3ludGhldGljIGFyY2hpdmU=","YQ=="),
+            plain.replace(&"e".repeat(128),&"f".repeat(128)),
+            plain.replacen("\"receipt\":","\"extra\":0,\"receipt\":",1),
+            plain.replacen("\"format\":","\"format\":\"duplicate\",\"format\":",1)]{
+            assert!(blackchpok_decode_pinned_history_bundle(altered.as_bytes(),&pin,receipt.as_bytes()).is_err());
+        }
+        let wrong=BlackchpokHistoryPin{archive:"0".repeat(64),..pin};
+        assert!(blackchpok_decode_pinned_history_bundle(plain.as_bytes(),&wrong,receipt.as_bytes()).is_err());
     }
 
     #[test]

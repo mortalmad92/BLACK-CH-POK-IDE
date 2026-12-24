@@ -214,6 +214,21 @@ pub fn blackchpok_authenticate_current_revision_txt_candidate(
     blackchpok_authenticate_current_revision_from_txt(path,role,blackchpok_derive_into)
 }
 
+/// Isolated historical backup inspection using the existing KDF.
+/// The caller must provide the independently admitted strict signature
+/// verifier. Passphrase is supplied locally, not through arguments or logs.
+#[cfg(windows)]
+pub fn blackchpok_check_encrypted_history_candidate(
+    network:&str,expected_genesis:&str,phrase:&str,
+    verify:impl FnMut(&[u8;32],&[u8],&[u8;64])->bool,
+)->Result<blackchpok_point_edit::blackchpok_public_feed::BlackchpokHistoricalCounts,
+    blackchpok_point_edit::blackchpok_chain_client::Error>{
+    use blackchpok_point_edit::blackchpok_chain_client::{Error,blackchpok_check_native_encrypted_history_candidate};
+    if !(16..=1024).contains(&phrase.chars().count()){return Err(Error::InvalidResponse);}
+    blackchpok_check_native_encrypted_history_candidate(network,expected_genesis,
+        |salt,output|blackchpok_derive_into(phrase.as_bytes(),salt,output),verify)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

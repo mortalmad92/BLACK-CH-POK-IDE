@@ -110,3 +110,10 @@ CREATE TABLE IF NOT EXISTS public_snapshot (
 ```
 
 Set `PUBLICATION_KEY` and `NETWORK_ID` as public runtime text values and in browser `site/assets/feed-config.js` only after verified enrollment; `PUBLISH_TOKEN` must be a separate Cloudflare secret and matching local environment value, never in GitHub or chat. Existing actual R12 Worker SQL and env names were inspected. No actual D1 schema or key/token creation, config write, site change, public request, real ledger access or activation. New Rust tests not executed.
+
+## 2026-12-24 — inspect independently pinned encrypted history backup in Rust
+
+- Owner reports missing canonical ledger and one 4,999-byte cloud historical backup with SHA256 matching its filename. Matching filename is not independent authenticity. Preserve original; do not create a new genesis or replace history.
+- Base: `20d7a5d9d2841f8b4af431d503e175481ba9b84c`. Reuse existing native pinned backup/receipt/anchor selection, bounded file reader, strict JSON/Base64, Argon2id provider and Windows CNG. Native read-only candidate reads only selected backup ID, verifies exact ciphertext and matching replicas if present, authenticates original binary header, checks exact archive and receipt, reuses complete existing signed historical review and rechecks selection/ciphertext. Return redacted counts only. No raw export, repair, active restore, publish, new dependencies or Python changes.
+- Verification: synthetic Argon2id/AESGCM fixture independently generated and verified locally; two new Rust regressions authored, not run (no local compiler). No actual owner backup/password or native store access. Existing vault AES test retained. See reference evidence.
+- Blockers: actual Rust/Windows tests, combined admitted KDF and Ed25519 host, native startup/recovery/receipt/anchor availability, independently trusted genesis/network, actual backup authentication and full audit, conservative 1 MiB limit and clean-history limitations. No live deployment or owner-PC update. Do not assume backup is latest or signed correctly.

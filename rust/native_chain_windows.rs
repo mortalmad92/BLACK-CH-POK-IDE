@@ -401,6 +401,7 @@ impl Drop for BlackchpokAesKey{
 // Plaintext remains in memory, never printable. Best-effort wipe on all exits.
 pub(super) struct BlackchpokVaultPlaintext(Vec<u8>);
 impl BlackchpokVaultPlaintext{
+    pub(super) fn blackchpok_from_bytes(bytes:Vec<u8>)->Self{Self(bytes)}
     pub(super) fn blackchpok_bytes(&self)->&[u8]{&self.0}
 }
 struct BlackchpokDerivedBuffer([u8;32]);
@@ -434,7 +435,26 @@ struct BlackchpokAuthModeInfo{
 /// Not connected to the cabinet or credential store until KDF parity is accepted.
 pub(super) fn blackchpok_open_v2_with_derived_key(key:&[u8;32],envelope:&super::BlackchpokVaultEnvelope)
     ->Result<BlackchpokVaultPlaintext,Error>{
-    if envelope.cipher.len()<=16||envelope.cipher.len()>super::BLACKCHPOK_ENVELOPE_LIMIT{return Err(Error::ControlUnavailable);}
+    blackchpok_open_aes_gcm(key,envelope.nonce,super::BLACKCHPOK_VAULT_V2_AAD,&envelope.cipher)
+}
+// History format authenticates its entire binary header, not the vault AAD.
+pub(super) fn blackchpok_open_history_with_derivation(
+    salt:&[u8;16],nonce:[u8;12],header:&[u8],cipher:&[u8],
+    derive:&mut impl FnMut(&[u8;16],&mut [u8;32])->Result<(),Error>,
+)->Result<BlackchpokVaultPlaintext,Error>{
+    if header.len()!=super::BLACKCHPOK_HISTORY_HEADER||!header.starts_with(super::BLACKCHPOK_HISTORY_MAGIC)||
+        header[super::BLACKCHPOK_HISTORY_MAGIC.len()..super::BLACKCHPOK_HISTORY_MAGIC.len()+16]!=salt[..]||
+        header[super::BLACKCHPOK_HISTORY_MAGIC.len()+16..]!=nonce[..]||
+        cipher.len()<=16||cipher.len()>super::BLACKCHPOK_ENVELOPE_LIMIT{return Err(Error::InvalidResponse);}
+    let mut key=BlackchpokDerivedBuffer([0;32]);
+    derive(salt,&mut key.0)?;
+    blackchpok_open_aes_gcm(&key.0,nonce,header,cipher)
+}
+fn blackchpok_open_aes_gcm(key:&[u8;32],mut nonce:[u8;12],aad:&[u8],encrypted:&[u8])
+    ->Result<BlackchpokVaultPlaintext,Error>{
+    if encrypted.len()<=16||encrypted.len()>super::BLACKCHPOK_ENVELOPE_LIMIT||aad.is_empty()||aad.len()>128{
+        return Err(Error::ControlUnavailable);
+    }
     let mut handle=ptr::null_mut();
     let status=unsafe{BCryptOpenAlgorithmProvider(&mut handle,wide("AES").as_ptr(),ptr::null(),0)};
     if status<0||handle.is_null(){return Err(Error::ControlUnavailable);}
@@ -448,11 +468,10 @@ pub(super) fn blackchpok_open_v2_with_derived_key(key:&[u8;32],envelope:&super::
     let status=unsafe{BCryptGenerateSymmetricKey(algorithm.0,&mut raw_key,ptr::null_mut(),0,key.as_ptr(),32,0)};
     if status<0||raw_key.is_null(){return Err(Error::ControlUnavailable);}
     let native_key=BlackchpokAesKey(raw_key);
-    let payload_len=envelope.cipher.len()-16;
-    let mut cipher=envelope.cipher[..payload_len].to_vec();
-    let mut tag=[0u8;16];tag.copy_from_slice(&envelope.cipher[payload_len..]);
-    let mut nonce=envelope.nonce;
-    let mut aad=super::BLACKCHPOK_VAULT_V2_AAD.to_vec();
+    let payload_len=encrypted.len()-16;
+    let mut cipher=encrypted[..payload_len].to_vec();
+    let mut tag=[0u8;16];tag.copy_from_slice(&encrypted[payload_len..]);
+    let mut aad=aad.to_vec();
     let mut info=BlackchpokAuthModeInfo{
         size:std::mem::size_of::<BlackchpokAuthModeInfo>() as u32,version:1,
         nonce:nonce.as_mut_ptr(),nonce_len:12,aad:aad.as_mut_ptr(),aad_len:aad.len() as u32,
@@ -654,6 +673,22 @@ mod tests{
         assert!(blackchpok_open_v2_with_derived_key(&key,&envelope).is_err());
         envelope.cipher[last]^=1;envelope.nonce[0]^=1;
         assert!(blackchpok_open_v2_with_derived_key(&key,&envelope).is_err());
+    }
+    #[test]
+    fn blackchpok_windows_history_aad_matches_independent_python_fixture(){
+        // Synthetic Argon2id + AESGCM fixture. No owner data or real receipt.
+        let key=[247,236,150,196,247,158,20,192,123,40,229,121,7,1,197,124,151,150,69,127,27,5,101,217,85,196,96,26,132,173,233,201];
+        let blob=[66,76,65,67,75,67,72,80,79,75,45,72,73,83,84,79,82,89,45,66,65,67,75,85,80,45,86,49,0,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,0,1,2,3,4,5,6,7,8,9,10,11,7,138,52,210,244,213,211,157,84,247,246,195,8,104,31,178,186,45,10,144,192,7,217,82,255,114,239,142,253,217,243];
+        let (salt,nonce,header,cipher)=super::super::blackchpok_history_backup_parts(&blob,
+            "dd686c68e62ece172e70d30fc678f1a65fcec0c465d2735f363b39350c5a15c9").unwrap();
+        let derive=|_:&[u8;16],out:&mut [u8;32]|{*out=key;Ok(())};
+        assert_eq!(blackchpok_open_history_with_derivation(&salt,nonce,header,cipher,&mut derive.clone()).unwrap().blackchpok_bytes(),b"history-fixture");
+        let mut wrong=cipher.to_vec();wrong[0]^=1;
+        assert!(blackchpok_open_history_with_derivation(&salt,nonce,header,&wrong,&mut derive.clone()).is_err());
+        let mut wrong=header.to_vec();wrong[0]^=1;
+        assert!(blackchpok_open_history_with_derivation(&salt,nonce,&wrong,cipher,&mut derive.clone()).is_err());
+        assert!(blackchpok_open_history_with_derivation(&salt,nonce,header,cipher,&mut |_,out|{*out=[0;32];Ok(())}).is_err());
+        assert!(blackchpok_open_aes_gcm(&key,nonce,super::super::BLACKCHPOK_VAULT_V2_AAD,cipher).is_err());
     }
     #[test]
     fn blackchpok_pin_metadata_and_normcase_preserve_native_contract(){
