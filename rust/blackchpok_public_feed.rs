@@ -1129,9 +1129,9 @@ pub fn blackchpok_prepare_historical_signature_candidate(
 
 /// Offline receipt-bound candidate for clean, ordinary monetary archives.
 /// Requires a separately retained canonical receipt digest, exact archive
-/// and genesis pins, and a trusted local signature provider. Issue-free
-/// member V2 bindings are supported; other control events and historical
-/// review issues remain unsupported here.
+/// and genesis pins, and a trusted local signature provider. The clean
+/// subset includes authenticated governance, member V2 bindings and chat
+/// with exact private accounting. Nonempty historical issues remain blocked.
 /// Never grants publication, wallet access, recovery or activation.
 pub fn blackchpok_prepare_historical_review_candidate(
     raw:&[u8],expected_archive:&str,expected_genesis:&str,network:&str,
@@ -1246,14 +1246,13 @@ fn blackchpok_prepare_historical_with_prefix(
             timestamp_ms:ms.floor() as u64,transactions:Vec::new(),
         };
         if matches!(recipient,"CHPOK_GOVERNANCE"|"CHPOK_2FA_BIND"|"CHPOK_GLOBAL_CHAT"){
-            // Python reconstruction accepts issue-free member V2 bindings:
-            // the commitment is signed, the embedded key derives the sender,
-            // and no value enters the control pseudo-address. Owner-scheme
-            // bindings fail Python's member_address MATCH requirement.
-            // Keep other control receipt classes blocked until their exact
-            // review parity is established. The shared signature audit below
-            // still rejects V1, malformed payloads and commitment conflicts.
-            if receipt.is_some()&&(recipient!="CHPOK_2FA_BIND"||!sig.starts_with("ed25519:")){
+            // Match Python's issue-free reconstruction: authenticated
+            // governance and chat can be reviewed alongside member V2
+            // bindings. Owner-scheme bindings still fail the reconstruction's
+            // member_address MATCH requirement. The shared audit below
+            // verifies governance authorization, binding continuity, chat
+            // signature, historical reward rate and the exact review receipt.
+            if receipt.is_some()&&recipient=="CHPOK_2FA_BIND"&&!sig.starts_with("ed25519:"){
                 return Err(E::UnsupportedReviewHistory);
             }
 
@@ -1625,6 +1624,72 @@ mod tests{
             1,1_700_000_010_000,1_700_000_070_000,receipt.as_bytes(),RECEIPT_PIN,|_,_,_|{calls+=1;calls==1});
         assert!(matches!(rejected,Err(E::InvalidReviewReceipt)));
         assert_eq!(calls,2);
+    }
+
+    #[test]
+    fn blackchpok_review_receipt_audits_governance_rewards_and_private_chat_together(){
+        use BlackchpokPublicFeedError as E;
+        // Python-generated member signatures and canonical receipt digests.
+        // OWNER governance and receipt signatures below are placeholders:
+        // this callback checks exact preimages, not OWNER cryptography.
+        const RAW:&[u8]=br#"[{"index":0,"timestamp":1700000000.125,"prev_hash":"0000000000000000000000000000000000000000000000000000000000000000","sender":"GENESIS","recipient":"chpok1owner044705e7ad01b86cbf6bd656e0e2379f","amount_chpok":1000000.0,"fee_treasury":0.0,"burned_chpok":0.0,"gpu_fingerprint":"GENESIS","tokens_computed":0,"signature":"synthetic-genesis","block_hash":"4683d02a7f44e0ab104d2c02fe9a68e9cf690a9c25f438f5631a4aa3a7a635c3"},{"index":1,"timestamp":1700000001.125,"prev_hash":"4683d02a7f44e0ab104d2c02fe9a68e9cf690a9c25f438f5631a4aa3a7a635c3","sender":"chpok1owner044705e7ad01b86cbf6bd656e0e2379f","recipient":"CHPOK_GOVERNANCE","amount_chpok":0.0,"fee_treasury":0.0,"burned_chpok":0.0,"gpu_fingerprint":"GOV:w=90:t=7:b=3:r=0.25","tokens_computed":0,"signature":"owner_ed25519:7eb67c2b757f40cf1a918a135a776b8e8a166868607d06ab803154c30a788146:11111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111","block_hash":"3260927fa07f1dd74467dad9834411bca2742ca95460a548c31ae99a53790e98"},{"index":2,"timestamp":1700000002.125,"prev_hash":"3260927fa07f1dd74467dad9834411bca2742ca95460a548c31ae99a53790e98","sender":"COINBASE_POI","recipient":"chpok1f185325ffbff8d4f3b245d8e9556a949212d61","amount_chpok":0.018,"fee_treasury":0.001,"burned_chpok":0.001,"gpu_fingerprint":"fixture|ALLOC:100%","tokens_computed":1000,"signature":"ed25519:962436d278d71d44391bd6c8cc1d48d88237cd825b7f6ecb612bd540912c9213:cf5c1ef8c461c1e467ab322ee49da7ed1bc1d8870cef7b809d4dc6d0de407c6f057a80a1089dea704ee23961c8a6ca09f4a267e6db848619623e41400d357a02","block_hash":"b6bbc216b21683b9395066db780e223c68b4d97efe94e18bf02fd8b06573a6d9"},{"index":3,"timestamp":1700000003.125,"prev_hash":"b6bbc216b21683b9395066db780e223c68b4d97efe94e18bf02fd8b06573a6d9","sender":"chpok1f185325ffbff8d4f3b245d8e9556a949212d61","recipient":"CHPOK_GLOBAL_CHAT","amount_chpok":0.0,"fee_treasury":4e-06,"burned_chpok":1e-06,"gpu_fingerprint":"CHAT:private-canary-message","tokens_computed":42,"signature":"ed25519:962436d278d71d44391bd6c8cc1d48d88237cd825b7f6ecb612bd540912c9213:245f6ae7323126ce0634f1c9f36da8922857bce58712216538b5e45f12dbb9bd443a3e956872414f4e9f1812030123256b83b89ca62028809dd6e3d87954300f","block_hash":"2e5242348fc41d5b73fd14129735368f191da224128d01f42fe3dc987cf0258a"}]"#;
+        const ARCHIVE_PIN:&str="442b5cdd386f1cb82a2238b0f42356828ec78d9e0dad609d2ba84c3e37e72df4";
+        const PROPOSAL_PIN:&str="a911ae7390efd1a8c9cf8c0153e8c9d6a387cec923c8fddc20d3c641b404a1ea";
+        const RECEIPT_PIN:&str="a2513bfebee1a575aa5b9fda372fdb6a243cc9badcba878e2f56f9335dcfb573";
+        const PUBLIC:&str="962436d278d71d44391bd6c8cc1d48d88237cd825b7f6ecb612bd540912c9213";
+        const MEMBER:&str="chpok1f185325ffbff8d4f3b245d8e9556a949212d61";
+        const P1:&str="3260927fa07f1dd74467dad9834411bca2742ca95460a548c31ae99a53790e98";
+        const P2:&str="b6bbc216b21683b9395066db780e223c68b4d97efe94e18bf02fd8b06573a6d9";
+        const S2:&str="cf5c1ef8c461c1e467ab322ee49da7ed1bc1d8870cef7b809d4dc6d0de407c6f057a80a1089dea704ee23961c8a6ca09f4a267e6db848619623e41400d357a02";
+        const S3:&str="245f6ae7323126ce0634f1c9f36da8922857bce58712216538b5e45f12dbb9bd443a3e956872414f4e9f1812030123256b83b89ca62028809dd6e3d87954300f";
+        let receipt=format!(r#"{{"activation_authorized":false,"format":"blackchpok-signed-state-review-v1","proposal_sha256":"{PROPOSAL_PIN}","signature":"{}"}}"#,"aa".repeat(64));
+        assert_eq!(blackchpok_sha256(RAW),ARCHIVE_PIN);
+        assert_eq!(blackchpok_sha256(receipt.as_bytes()),RECEIPT_PIN);
+        let owner=blackchpok_signature_hex::<32>(crate::blackchpok_chain_client::BLACKCHPOK_OWNER_SIGNING_PUBLIC).unwrap();
+        let member=blackchpok_signature_hex::<32>(PUBLIC).unwrap();
+        let expected=[
+            (owner,format!("TX:1:{GENESIS}:{BLACKCHPOK_TREASURY}:CHPOK_GOVERNANCE:0.0:0.0:0.0:GOV:w=90:t=7:b=3:r=0.25"),[0x11;64]),
+            (member,format!("POI:2:{P1}:{MEMBER}:0.018:0.001:0.001:1000"),blackchpok_signature_hex::<64>(S2).unwrap()),
+            (member,format!("TX:3:{P2}:{MEMBER}:CHPOK_GLOBAL_CHAT:0.0:4e-06:1e-06"),blackchpok_signature_hex::<64>(S3).unwrap()),
+        ];
+        let network="b".repeat(64);
+        for reject_at in 0..=4{
+            let mut calls=0;
+            let result=blackchpok_prepare_historical_review_candidate(RAW,ARCHIVE_PIN,GENESIS,&network,
+                1,1_700_000_010_000,1_700_000_070_000,receipt.as_bytes(),RECEIPT_PIN,
+                |pk,bytes,sig|{
+                    calls+=1;
+                    let matches=if let Some((key,message,signature))=expected.get(calls-1){
+                        pk==key&&bytes==message.as_bytes()&&sig==signature
+                    }else{
+                        calls==4&&pk==&owner&&sig==&[0xaa;64]&&blackchpok_sha256(bytes)==PROPOSAL_PIN
+                    };
+                    matches&&calls!=reject_at
+                });
+            if reject_at!=0{
+                assert!(matches!(result,Err(error) if error==if reject_at==4{E::InvalidReviewReceipt}else{E::InvalidSignature}));
+                assert_eq!(calls,reject_at);
+                continue;
+            }
+            let out=result.unwrap();
+            assert_eq!(calls,4);
+            let data=decode_json(out.blackchpok_bytes_for_review()).unwrap();
+            let blocks=data.field("blocks").unwrap().rows().unwrap();
+            assert_eq!(blocks.len(),4);
+            for index in [1,3]{
+                assert_eq!(blackchpok_uint(&blocks[index],"money_count").unwrap(),0);
+            }
+            let tx=data.field("transactions").unwrap().rows().unwrap();
+            assert_eq!(tx.len(),3);
+            assert!(tx.iter().all(|row|matches!(blackchpok_uint(row,"height"),Ok(0|2))));
+            assert_eq!(tx[1].field("amount_micro").and_then(Json::text),Some("18000"));
+            assert_eq!(tx[2].field("amount_micro").and_then(Json::text),Some("1000"));
+            let public=std::str::from_utf8(out.blackchpok_bytes_for_review()).unwrap();
+            for forbidden in ["GOV:","CHPOK_GOVERNANCE","CHPOK_GLOBAL_CHAT","private-canary-message","ALLOC:","gpu_fingerprint",
+                "tokens_computed","accounts_micro_chpok","proposal_sha256","signature",PUBLIC,S2,S3]{
+                assert!(!public.contains(forbidden));
+            }
+        }
     }
 
     #[test]
