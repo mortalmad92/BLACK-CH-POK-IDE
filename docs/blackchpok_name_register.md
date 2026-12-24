@@ -46,3 +46,7 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 - BlackChpok Host Lease / `blackchpok_host_lease` / `BLACKCHPOK-HOST-LEASE`: Windows lifecycle adapter with fixed role-specific global kernel names. Standard OS mutex, not a novelty claim. IDE integration implemented-unverified; other roles pending.
 
 - `blackchpok_model_capacity.md`: canonical requirements for automatic model residency and admission; no implemented runtime module or invention claimed.
+
+## Proposed autonomous agent modules
+
+- BlackChpok Engine (`blackchpok_engine`), BlackChpok Context (`blackchpok_context`), BlackChpok Memory (`blackchpok_memory`), BlackChpok Planner (`blackchpok_planner`), BlackChpok Tools (`blackchpok_tools`), BlackChpok Guardian (`blackchpok_guardian`): working names for shared first-party modules, not separate executables, implemented components or trademark/novelty claims. Guardian continues the historical first-party concept. See [architecture](blackchpok_agent_architecture.md) for provenance and boundaries.

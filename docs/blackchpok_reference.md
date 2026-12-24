@@ -39,3 +39,7 @@ Reviewed complete STABLE light_node/blackchpok_light/singleton.py, blackchpok_id
 ## Model resource admission reference
 
 See [automatic model capacity](blackchpok_model_capacity.md) for historical Python/Rust source excerpts, current public runtime references, independent memory budgets and multi-model admission requirements. Historical single-model lifecycle is evidence, not a fixed restriction of the new product.
+
+## Continuous agent reference
+
+See [autonomous agent architecture](blackchpok_agent_architecture.md) for nine historical Python/Rust excerpts, research provenance, virtual context and revision-fenced work requirements. No legacy runtime migration or framework import.

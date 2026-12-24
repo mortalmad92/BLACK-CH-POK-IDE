@@ -32,3 +32,7 @@ Public references consulted: https://docs.nvidia.com/cuda/archive/13.2.0/cuda-dr
 ## Acceptance
 
 Test exact fit, one-byte overflow, arithmetic overflow, missing/stale telemetry, GPU allocation failure, concurrent admission, pending reservation reconciliation, multi-GPU separation, shared memory, context growth, CPU offload, external VRAM pressure, active model protection, cancellation and restart. Verify no idle SSD writes and no orphan allocations. Physical tests on the owner's RTX 3060 12 GB with the existing Qwen2.5 14B Instruct and Coder Q4_K_M artifacts, plus representative smaller models if already available and approved. Record actual model/context/compute peak bytes, resident count, inference latency and responsiveness; do not claim that both 14B models fit on one GPU without evidence. No functional allocator or model concurrency benchmark in this documentation slice.
+
+## Engine integration
+
+See [autonomous agent architecture](blackchpok_agent_architecture.md) for first-party model execution, exact token admission, shared work state and hot task revision. Model residency and execution concurrency remain separate; no mandatory external inference server.

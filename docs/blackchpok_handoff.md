@@ -88,3 +88,8 @@
 
 - Base: `a95c853f65f4a6999027517a4002eaa371126d11`. Owner requires automatically determined simultaneous model count based on available VRAM and model weights. Recorded complete peak-memory budgeting, per-device and RAM separation, serialized admission, active-task protection, adaptive queue/eviction, safe allocation failure and write-on-change evidence. Reviewed relevant historical Python/Rust excerpts and public CUDA/runtime fitting documentation; see docs/blackchpok_model_capacity.md.
 - Documentation-only. No new model allocator, runtime changes, dependencies, download, GPU measurement, compilation or inference test. Blockchain-first implementation order unchanged. No site or legacy branch changes.
+
+## 2026-12-24 — first-party engine and continuous agent architecture
+
+- Base: `3339f2c2ae7e79702d795e4c59468acff8665bd5`. Owner requires model-only selection, autonomous native inference, low-context tools, adaptive context, continuous chat across eviction, hot task reassignment and natural-language revisioned plans. Defined six shared proposed modules, exact prompt admission, source-backed scoped memory, durable work checkpoints and revision-fenced commits. Reviewed nine historical excerpts and public virtual-memory/paging/tool/interrupt references.
+- Executed isolated arithmetic model: 100,000 synthetic turns, 6144 max input in 8192 window with 2048 reserved, zero modeled budget violations, 100 exact-ID lookups and 1000 stale revision equality rejections. No real tokenizer, storage, GPU, semantic recall or concurrent mutation test. Documentation-only; no runtime code, dependency, deployment or model change. Blockchain-first order and three application roles unchanged. See docs/blackchpok_agent_architecture.md.
