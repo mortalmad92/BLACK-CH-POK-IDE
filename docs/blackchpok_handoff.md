@@ -32,3 +32,9 @@
 
 - Base: `0daac80fc904314d6227244f12b0394991a88559`. Remove recurring two-second failure retries. BlackChpokSavePolicy gates attempts by actual changed snapshots, coalesces geometry changes, skips identical disk snapshots and initial window baseline, and does not retry a failed unchanged snapshot on shutdown. Panel sizes are captured during pointer gestures only; physical splitter precision and OS resize attribution remain platform acceptance tasks.
 - Added two pure policy regression tests (10,000 unchanged observations, failure without retry, coalesced geometry and revert). Existing four preference tests retained. No new dependencies. Static review only until Rust toolchain/Windows checks can run; no actual SSD write count measured.
+
+## 2026-12-24 — mandatory reference-first engineering
+
+- Base: `a69cead5f02f5ff4fcbea676739b8d1e7a6bb1b1`. STABLE reference: `40d155931fb66121775cc0b65c0cdcb255c8cdd8`. Added binding historical Python/Rust review gate and initial source-excerpt findings in `docs/blackchpok_reference.md`. Reuse lessons and suitable first-party code, not mechanical migration. Initial review covers transaction replay, synthetic conservation, durability, authority and relay admission; full relevant source/test review is still required before implementing each component.
+- Documentation-only change. No runtime code, dependencies, legacy branches, site, genesis or ledger changes. No tests or simulations run in this slice.
+- Next: review complete relevant BlackChpok Chain sources/tests and specify new canonical transaction and asset state contracts with independently verified post-quantum provider requirements.

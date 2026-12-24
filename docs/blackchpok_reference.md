@@ -1,0 +1,25 @@
+# BlackChpok engineering knowledge reference
+
+Owner directive, 2026-12-24: the previous Python and Rust implementations are a knowledge well, not a migration target.
+
+## Mandatory reference-first workflow
+
+Before designing or implementing each capability in RUST, inspect relevant historical Python AND Rust source, tests, roadmap, known failure evidence and architectural decisions at a pinned STABLE revision. Identify applicable invariants, proven patterns, shortcomings and lessons. Record exact source paths/revision, the decision to reuse, improve or reject a pattern, and the regression tests needed. Read deeper into the actual implementation as needed; a filename, comment or historical test claim alone does not establish correctness. If one language has no relevant implementation, document the gap. Use current authoritative standards when needed. Do not repeat a full repository scan for unrelated changes; reuse recorded evidence after checking applicability.
+
+Build first-party Rust from the new design. Reuse verified first-party code selectively where it demonstrably fits; preserve attribution. No automatic file-by-file translation, mandatory legacy visual parity, legacy ledger migration, old genesis or reactivation of obsolete protocols. Never copy third-party code to disguise its origin. Preserve STABLE and main as historical sources for this scope; do not import legacy runtime dependencies or credentials.
+
+## Initial reference reading — BlackChpok Chain and adjacent boundaries
+
+Reference revision: 40d155931fb66121775cc0b65c0cdcb255c8cdd8. The following are findings from source excerpts actually read on 2026-12-24, not a full audit or executed test suite.
+
+| Historical file and lines inspected | Useful lesson | New implementation direction |
+|---|---|---|
+| blackchpok_ide/consensus_rehearsal.py:1–85 | Bounded in-memory deterministic replay, exact fields, integer-only amounts, domain separation, sequence and previous-event binding; explicitly not live finality | Design canonical multi-asset transactions, network-bound signatures and deterministic state transitions independently of consensus |
+| chain_node/transfer_ledger_review.py:1–110 | Synthetic ledger uses unique sender/nonce, nonnegative balances and supply conservation including reserved funds and burned amounts | Enforce checked per-asset conservation and atomic state changes; keep testnet fixtures separate from real issuance; do not inherit SQLite or historical token economics by default |
+| chain_node/tests/test_transfer_review.py:1–110 | Regression cases cover signed replay after restart, wrong scope, tampering, expiry, insufficient balance and conflicting nonce concurrency | Preserve scenario coverage in Rust, add asset-specific authority/cap and cross-network tests |
+| blackchpok_ide/ledger_transition.py:1–85 | Legacy migration depends on explicit attribution and separate authority, rejects unsupported historical states | No migration for the new chain; preserve separation of identities and reject ambiguous authority |
+| rust/blackchpok_durable.rs:1–110 and blackchpok_ide/durable_io.py:1–85 | Bounded checked file access, link/reparse checks, same-directory publication and explicit limitations of flush guarantees | Design crash-safe ledger durability and test platform semantics; distinguish user settings write-on-change from required ledger commits |
+| rust/blackchpok_chain_client.rs:1–110 | Read-only health/client state must not confer wallet or OWNER authority; revoked/expired session checks | Keep BlackChpok IDE, BlackChpok Wallet and BlackChpok Chain authorization boundaries distinct; do not reuse legacy pinned identities |
+| light_node/blackchpok_light/relay_policy.py:1–110 | Scoped admission, authenticated peer binding, expiry, quota and replay controls in RAM; not a complete transport | Apply these invariants to BlackChpok Light Node and BlackChpok Web Node with vetted post-quantum authentication; do not reuse legacy Ed25519 protocol |
+
+Historical sources include synthetic/review-only code. Their presence does not establish production readiness or passing tests. Future work must inspect full relevant modules and tests before implementation. The new chain remains testnet-only until separately authorized.
