@@ -214,3 +214,9 @@
 - Next: exact CI and real physical outcome; inspect existing held provider evidence before any authorized recovery. Running owner build unchanged.
 
 - Fixture follow-up: point dispatch test uses one parent with two functions, as required by the existing strict partitioner; whole mode retains two parents. All assertions retained; tests pending.
+
+## 2026-12-24 — Windows Publisher binary delivery
+
+- Base: `c3fa4d4883ebe80e6bb887fe25c4b27cf78d7a85`. Existing Ed25519 Windows matrix job now builds the two executable candidates after its tests and uploads a bounded candidate artifact with exact lock, SHA-256 checksums and commit/run provenance. No new job, dependency, permissions, test removal or production release. Retained Linux/macOS jobs and existing concurrency policy.
+- Verification: prior 7daf417 agent and filename policy passed; provider run 51481999605 pending, no compiler locally. Reviewed actual workflow and manifest, GitHub artifact documentation. New workflow not executed. No Python/Rust functional change. Site R12 still has null public browser config, owner D1 binding exists but schema unverified.
+- Blockers: actual successful Windows build, full three-OS checks, lock review/admission and physical acceptance, independent real archive/genesis/network, Cloudflare schema/credentials/browser configuration. No automatic install, deployment or owner data access.
