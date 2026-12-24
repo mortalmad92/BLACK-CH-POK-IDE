@@ -153,8 +153,16 @@ impl BlackChpokBlockStore {
     /// the independently authorized archive identity. No latest selection,
     /// suffix adoption or fallback. Reverify every certificate and operation.
     /// Bound each file before allocation; keep only one record at a time.
-    pub fn blackchpok_claim(root: &Path, mut blocks: BlackChpokReviewBlocks,
+    pub fn blackchpok_claim(root: &Path, blocks: BlackChpokReviewBlocks,
         expected: BlackChpokBlockIdentity) -> Result<Self, BlackChpokBlockStoreError> {
+        Self::blackchpok_claim_observing(root, blocks, expected, |_, _| {})
+    }
+
+    // Internal observation during the existing verified replay. No public
+    // callback or partially recovered executor escapes this operation.
+    pub(super) fn blackchpok_claim_observing(root: &Path, mut blocks: BlackChpokReviewBlocks,
+        expected: BlackChpokBlockIdentity, mut observe: impl FnMut(BlackChpokBlockHead, u64))
+        -> Result<Self, BlackChpokBlockStoreError> {
         use BlackChpokBlockStoreError as E;
         if expected.head.height > BLACKCHPOK_BLOCK_STORE_MAX_HEIGHT { return Err(E::Capacity); }
         let mut identity = Self::blackchpok_initial(&blocks)?;
@@ -168,6 +176,7 @@ impl BlackChpokBlockStore {
             let record = blackchpok_decode_record(scope, identity, &bytes)?;
             let head = blocks.blackchpok_accept_review(record.block, record.round, record.certificate)?;
             if head.height != height { return Err(E::Layout); }
+            observe(head, record.round);
             identity = BlackChpokBlockIdentity { head, record_digest: record.digest };
         }
         if identity != expected { return Err(E::IdentityMismatch); }

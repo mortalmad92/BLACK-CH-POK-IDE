@@ -102,3 +102,5 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 - BlackChpok Round Store (`blackchpok_round_store`, `BLACKCHPOK-ROUND-STORE`): bounded signed review round history under native lease, implemented-unverified. Not novel cryptography or production consensus.
 
 - BlackChpok Block Store (`blackchpok_block_store`, `BLACKCHPOK-BLOCK-STORE`): bounded create-only review block archive and exact signed replay, implemented-unverified; not novel crypto or production finality.
+
+- BlackChpok Consensus Recovery (`blackchpok_consensus_recovery`, `BLACKCHPOK-CONSENSUS-RECOVERY`): exact bounded review bundle recovery, implemented-unverified; not full BFT or new cryptography.

@@ -495,4 +495,108 @@ mod blackchpok_tests {
             Err(S::Storage(BlackChpokCheckpointError::Capacity))));
         assert_eq!(std::fs::read(&path).unwrap(), oversized);
     }
+
+    #[test]
+    fn blackchpok_coordinated_recovery_matches_committed_and_pending_votes() {
+        use crate::blackchpok_storage_lease::{
+            blackchpok_block_store::BlackChpokBlockStore,
+            blackchpok_vote_lock::BlackChpokVoteLock,
+            blackchpok_round_store::BlackChpokRoundStore,
+            blackchpok_consensus_recovery::{BlackChpokRecoveredConsensus, BlackChpokRecoveryIdentity, BlackChpokRecoveryError as R},
+        };
+        let block_root = BlackChpokBlockTestRoot::blackchpok_new();
+        let vote_root = BlackChpokBlockTestRoot::blackchpok_new();
+        let old_round_root = BlackChpokBlockTestRoot::blackchpok_new();
+        let round_root = BlackChpokBlockTestRoot::blackchpok_new();
+        let actor = blackchpok_key();
+        let keys = [blackchpok_key()];
+        let genesis = blackchpok_chain(&actor, &keys);
+        let initial = BlackChpokBlockStore::blackchpok_initial(&genesis).unwrap();
+        let mut lock = BlackChpokVoteLock::blackchpok_claim(&vote_root.0, &genesis, 0, None).unwrap();
+        let mut store = BlackChpokBlockStore::blackchpok_claim(&block_root.0, genesis, initial).unwrap();
+        let blocks = store.blackchpok_blocks(initial).unwrap();
+        let round = BlackChpokRoundStore::blackchpok_initial(blocks).unwrap();
+        let rounds = BlackChpokRoundStore::blackchpok_claim(&old_round_root.0, blocks, &lock, round).unwrap();
+        let frame = blackchpok_create(&actor);
+        let proposal = blocks.blackchpok_propose(&[&frame]).unwrap();
+        let (_, message) = rounds.blackchpok_proposal_message(blocks, round, &proposal).unwrap();
+        let reserved = rounds.blackchpok_reserve(blocks, &mut lock, round, &proposal, 0,
+            &blackchpok_sign(&keys[0], &message), None).unwrap();
+        let vote = lock.blackchpok_sign_reserved(blocks, &proposal, 0, reserved.identity,
+            |message| Ok(blackchpok_sign(&keys[0], message))).unwrap();
+        let cert = blocks.blackchpok_set().blackchpok_encode_certificate(reserved.statement, &[vote]).unwrap();
+        drop(rounds);
+        let block = store.blackchpok_publish(initial, &proposal, 0, &cert).unwrap().identity;
+        let blocks = store.blackchpok_blocks(block).unwrap();
+        let round = BlackChpokRoundStore::blackchpok_initial(blocks).unwrap();
+        let mut rounds = BlackChpokRoundStore::blackchpok_claim(&round_root.0, blocks, &lock, round).unwrap();
+        let message = rounds.blackchpok_timeout_message(blocks).unwrap();
+        let cert = rounds.blackchpok_encode_timeout(blocks, &[BlackChpokCommitVote {
+            index: 0, signature: blackchpok_sign(&keys[0], &message) }]).unwrap();
+        let round = rounds.blackchpok_advance(blocks, &lock, round, &cert).unwrap().identity;
+        let proposal = blocks.blackchpok_propose(&[]).unwrap();
+        let (_, message) = rounds.blackchpok_proposal_message(blocks, round, &proposal).unwrap();
+        let pending = rounds.blackchpok_reserve(blocks, &mut lock, round, &proposal, 0,
+            &blackchpok_sign(&keys[0], &message), Some(reserved.identity)).unwrap();
+        drop(rounds);
+        drop(lock);
+        drop(store);
+        let expected = BlackChpokRecoveryIdentity { block, round, vote: Some(pending.identity) };
+        let recover = |identity| BlackChpokRecoveredConsensus::blackchpok_recover(
+            &block_root.0, &round_root.0, &vote_root.0, blackchpok_chain(&actor, &keys), 0, identity);
+        let mut stale = expected;
+        stale.vote = Some(reserved.identity);
+        assert!(matches!(recover(stale), Err(R::VoteIdentityMismatch)));
+        let recovered = recover(expected).unwrap();
+        assert_eq!(recovered.blackchpok_identity(), expected);
+        assert_eq!(recovered.blackchpok_proposer(), Ok(0));
+        assert_eq!(recovered.blackchpok_blocks().unwrap().blackchpok_ledger()
+            .blackchpok_balance(BLACKCHPOK_ASSET, BLACKCHPOK_ACTOR), 100);
+        assert!(recover(expected).is_err());
+        drop(recovered);
+        assert!(recover(expected).is_ok());
+        assert!(matches!(BlackChpokRecoveredConsensus::blackchpok_recover(
+            &block_root.0, &block_root.0, &vote_root.0, blackchpok_chain(&actor, &keys), 0, expected),
+            Err(R::RootOverlap)));
+    }
+
+    #[test]
+    fn blackchpok_coordinated_recovery_refuses_individually_valid_conflicting_history() {
+        use crate::blackchpok_storage_lease::{
+            blackchpok_block_store::BlackChpokBlockStore,
+            blackchpok_vote_lock::BlackChpokVoteLock,
+            blackchpok_round_store::BlackChpokRoundStore,
+            blackchpok_consensus_recovery::{BlackChpokRecoveredConsensus, BlackChpokRecoveryIdentity, BlackChpokRecoveryError as R},
+        };
+        let block_root = BlackChpokBlockTestRoot::blackchpok_new();
+        let vote_root = BlackChpokBlockTestRoot::blackchpok_new();
+        let round_root = BlackChpokBlockTestRoot::blackchpok_new();
+        let actor = blackchpok_key();
+        let keys = [blackchpok_key()];
+        let genesis = blackchpok_chain(&actor, &keys);
+        let initial = BlackChpokBlockStore::blackchpok_initial(&genesis).unwrap();
+        let mut lock = BlackChpokVoteLock::blackchpok_claim(&vote_root.0, &genesis, 0, None).unwrap();
+        let proposal = genesis.blackchpok_propose(&[]).unwrap();
+        let reservation = lock.blackchpok_reserve(&genesis, &proposal, 0, None).unwrap();
+        drop(lock);
+        let mut store = BlackChpokBlockStore::blackchpok_claim(&block_root.0, genesis, initial).unwrap();
+        let blocks = store.blackchpok_blocks(initial).unwrap();
+        let frame = blackchpok_create(&actor);
+        let different = blocks.blackchpok_propose(&[&frame]).unwrap();
+        // Isolated synthetic Byzantine fixture: valid signature from a key
+        // bypassing its reservation. Recovery must refuse the contradiction.
+        let cert = blackchpok_cert(&blackchpok_set(&keys), &keys, blocks.blackchpok_validate(&different, 0).unwrap());
+        let block = store.blackchpok_publish(initial, &different, 0, &cert).unwrap().identity;
+        let round = BlackChpokRoundStore::blackchpok_initial(store.blackchpok_blocks(block).unwrap()).unwrap();
+        drop(store);
+        let expected = BlackChpokRecoveryIdentity { block, round, vote: Some(reservation.identity) };
+        let archive = std::fs::read(block_root.blackchpok_path(1)).unwrap();
+        let vote = std::fs::read(vote_root.blackchpok_path(1)).unwrap();
+        assert!(matches!(BlackChpokRecoveredConsensus::blackchpok_recover(
+            &block_root.0, &round_root.0, &vote_root.0, blackchpok_chain(&actor, &keys), 0, expected),
+            Err(R::VoteHistoryMismatch { height: 1 })));
+        assert_eq!(std::fs::read(block_root.blackchpok_path(1)).unwrap(), archive);
+        assert_eq!(std::fs::read(vote_root.blackchpok_path(1)).unwrap(), vote);
+        assert_eq!(std::fs::read_dir(&round_root.0).unwrap().count(), 0);
+    }
 }

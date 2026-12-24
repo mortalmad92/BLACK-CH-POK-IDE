@@ -144,6 +144,14 @@ impl BlackChpokVoteLock {
     /// contiguous record and exact floor, never adopt a malformed suffix.
     pub fn blackchpok_claim(root: &Path, blocks: &BlackChpokReviewBlocks, index: u16,
         floor: Option<BlackChpokVoteIdentity>) -> Result<Self, BlackChpokVoteLockError> {
+        Self::blackchpok_claim_observing(root, blocks, index, floor, |_| {})
+    }
+
+    // Internal observer for coordinated archive recovery. Each statement
+    // has passed the canonical scope and predecessor checks.
+    pub(super) fn blackchpok_claim_observing(root: &Path, blocks: &BlackChpokReviewBlocks,
+        index: u16, floor: Option<BlackChpokVoteIdentity>,
+        mut observe: impl FnMut(BlackChpokCommitStatement)) -> Result<Self, BlackChpokVoteLockError> {
         use BlackChpokVoteLockError as E;
         let scope = blackchpok_lock_scope(blocks, index)?;
         let public = blocks.blackchpok_set().blackchpok_member(index).map_err(E::Quorum)?.public;
@@ -163,6 +171,7 @@ impl BlackChpokVoteLock {
             if floor.is_some_and(|id| id.height == height && id != record.identity) {
                 return Err(E::FloorMismatch);
             }
+            observe(record.statement);
             latest = Some(record);
         }
         Ok(Self { lease, scope, index, public, genesis, latest, poisoned: false })

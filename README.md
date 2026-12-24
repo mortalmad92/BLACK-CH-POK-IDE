@@ -87,3 +87,5 @@ Explicit round reconstruction verifies the independently retained ordered timeou
 [Review Round Store](docs/blackchpok_round_store.md): exact identity recovery and create-only signed timeout history, two tests authored; CI pending. External freshness and production BFT remain open.
 
 [Review Block Store](docs/blackchpok_block_store.md): durable create-only quorum block history, exact independent identity recovery, shared bounded read. Three new tests authored, CI pending; no production finality.
+
+[Consensus Recovery](docs/blackchpok_consensus_recovery.md) adds exact block/round/vote recovery and cross-history consistency under existing leases, two tests authored, CI pending. [Engineering progress rubric](docs/blackchpok_progress.md) records provisional weighted maturity, not release certification.

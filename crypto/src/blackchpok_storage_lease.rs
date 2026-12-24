@@ -51,6 +51,9 @@ pub mod blackchpok_round_store;
 #[path = "blackchpok_block_store.rs"]
 pub mod blackchpok_block_store;
 
+#[path = "blackchpok_consensus_recovery.rs"]
+pub mod blackchpok_consensus_recovery;
+
 
 fn blackchpok_invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "invalid private storage object")
