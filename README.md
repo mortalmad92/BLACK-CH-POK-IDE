@@ -59,3 +59,5 @@ Committed actual matching CI-generated Crypto and IDE lockfiles. [Bounded review
 [Bounded WAL segment rotation](docs/blackchpok_wal_segments.md) preserves the global hash chain and verifies exact independently anchored history across retained files. 24 Crypto tests authored; new CI pending. Durable inventory and production storage remain open.
 
 [WAL inventory](docs/blackchpok_wal_inventory.md): bounded signed layout and create-only candidate storage, new tests pending.
+
+[Native storage lease](docs/blackchpok_storage_lease.md): exclusive cooperating review storage and leased signed inventory recovery, six new tests authored, CI pending. No production storage or consensus acceptance.

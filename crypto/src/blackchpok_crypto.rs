@@ -4,7 +4,9 @@
 //! INVARIANT: exact message and raw fixed-width key/signature; no fallback.
 //! BOUNDARY: verification is not identity provisioning, ledger authorization or signing.
 //! HANDOFF: docs/blackchpok_handoff.md
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
+// Single scoped native file-lock exception: blackchpok_storage_lease::blackchpok_lock.
+// All other first-party unsafe code remains denied.
 
 use aws_lc_rs::signature::{UnparsedPublicKey, ML_DSA_65};
 
@@ -48,6 +50,9 @@ pub mod blackchpok_wal_anchor;
 
 #[cfg(feature = "chain-admission")]
 pub mod blackchpok_wal_inventory;
+
+#[cfg(feature = "chain-admission")]
+pub mod blackchpok_storage_lease;
 
 #[cfg(test)]
 mod blackchpok_tests {

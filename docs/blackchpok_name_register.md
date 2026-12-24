@@ -80,3 +80,5 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 - BlackChpok WAL Segments (`blackchpok_wal_segments` documentation; implementation in `blackchpok_review_wal`): bounded physical segment rotation preserving canonical record chain, implemented-unverified. No novel cryptographic claim. See [segments](blackchpok_wal_segments.md).
 
 - BlackChpok WAL Inventory (`blackchpok_wal_inventory`, `BLACKCHPOK-WAL-INVENTORY`): signed bounded segment layout, implemented-unverified. See [inventory](blackchpok_wal_inventory.md).
+
+- BlackChpok Storage Lease (`blackchpok_storage_lease`, `BLACKCHPOK-STORAGE-LEASE`): native cooperating writer lifetime lock and leased review recovery, implemented-unverified. Standard OS primitive, not novel crypto. See [lease](blackchpok_storage_lease.md).

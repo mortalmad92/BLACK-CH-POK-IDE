@@ -200,3 +200,8 @@ Exact commit a0e4570abe64991cdb57b7506d0a7375a085892e, [run 51640006053](https:/
 
 Base c72f809e925bc7546e6030bcdfafcb3a4c1e88c7: platform CI 51658183921 verified Crypto 24/24 Debug and Release on Windows x64/ARM64, Linux x64/ARM64 and macOS Intel, 240 executions. Apple Silicon queued. Prior Chain partial 516 executions on five platforms. No full matrix acceptance.
 Implemented signed bounded layout, exact revision/head, verified resolution and create-only persistence. Four new Crypto tests authored, not executed. See docs/blackchpok_wal_inventory.md. End-to-end disk test, independent publication/lease and crash gates remain open.
+
+## 2026-12-24 — native review storage lease
+
+Base ba4d08a56f1b652cac0464f27d16645fc200bc56: inventory CI 51659441679 pending, no jobs at inspection. Previous 51658183921 Crypto 24/24 Debug/Release on five native platforms (240 executions), Apple Silicon queued. No newer result claimed.
+Added cooperative native lifetime lock, canonical numeric segment resolver and lease-borrowed signed inventory save/recovery. Six tests authored (33 Windows/34 Unix Crypto including subprocess helper); pending CI. Single scoped Linux/macOS flock FFI exception, crypto root deny unsafe otherwise, Chain forbid unchanged. No new dependency. Private ACLs, local filesystem, external durable revision/head and crash/finality gates remain. See docs/blackchpok_storage_lease.md.

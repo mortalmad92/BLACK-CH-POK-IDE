@@ -77,3 +77,5 @@ Review WAL: re-read historical operation journal/test uncertain-effect handling,
 WAL anchor: inspected pinned historical public-feed external trusted digest/checkpoint and consensus rehearsal untrusted checkpoint boundaries; reused trust separation only. See docs/blackchpok_wal_anchor.md.
 
 WAL segments reuse the canonical first-party record/replay implementation and historical STABLE rust/blackchpok_durable.rs exclusive create/uncertain sync invariants. No historical format imported.
+
+Storage lease: inspected historical rust/blackchpok_durable.rs writer options, native flock and persistent marker behavior; reused native ABI and cooperating-writer boundaries, not historical data formats. See docs/blackchpok_storage_lease.md.
