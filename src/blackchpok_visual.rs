@@ -1,3 +1,8 @@
+//! First-party material under BCCL-1.0; see LICENSE. Third-party rights are preserved.
+//! BLACKCHPOK_AI: MODULE=BLACKCHPOK-VISUAL; STATE=IMPLEMENTED_UNVERIFIED
+//! BLACKCHPOK_AI: PURPOSE=Preserve original icon and visual primitives.
+//! BLACKCHPOK_AI: INVARIANT=Rendering only; do not add network, wallet or filesystem authority.
+//! BLACKCHPOK_AI: HANDOFF=docs/blackchpok_handoff.md
 //! Presentation primitives extracted from STABLE 40d155931fb66121775cc0b65c0cdcb255c8cdd8.
 //! No process, filesystem, network, wallet or migration dependencies.
 use eframe::egui;

@@ -7,3 +7,7 @@ The presentation-only shell preserves existing artwork and UI primitives from ST
 See [contributor rules](AGENTS.md), [protocol requirements](docs/blackchpok_protocol.md) and [handoff](docs/blackchpok_handoff.md). First-party filenames use `blackchpok_` except established tool/legal conventions. Current visual backend is eframe 0.33.3 pending a verified first-party replacement.
 
 Build: `cargo check`; tests: `cargo test`; run: `cargo run`. Rust 1.88+. The seed has not been compile-tested in this environment. Generate and review Cargo.lock at the first verified build. STABLE and main remain unchanged.
+
+## Language packs and continuity
+
+The current shell uses shared UTF-8 language maps under `languages/en` and `languages/uk`. Copy an existing folder to `languages/it`, edit only the values and restart to add Italian. Release maps belong beside the executable. See [language instructions](docs/blackchpok_languages.md), [AI continuity](docs/blackchpok_ai_continuity.md) and [legal baseline](docs/blackchpok_legal.md). No additional dependency is used for language loading.

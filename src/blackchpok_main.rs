@@ -1,7 +1,14 @@
+//! First-party material under BCCL-1.0; see LICENSE. Third-party rights are preserved.
+//! BLACKCHPOK_AI: MODULE=BLACKCHPOK-UI-SHELL; STATE=IMPLEMENTED_UNVERIFIED
+//! BLACKCHPOK_AI: PURPOSE=Connect the visual shell to centralized translations.
+//! BLACKCHPOK_AI: INVARIANT=The UI does not own chain state or execute translation content.
+//! BLACKCHPOK_AI: HANDOFF=docs/blackchpok_handoff.md
 //! Independent presentation-only starting point for the new Rust product.
 #![forbid(unsafe_code)]
 use eframe::egui;
 mod blackchpok_visual;
+mod blackchpok_language;
+use blackchpok_language::{BlackChpokLanguage, BlackChpokLanguages};
 use blackchpok_visual::{blackchpok_atom_icon, blackchpok_emblem, blackchpok_language_button, blackchpok_panel_icon, blackchpok_quick_action};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -16,22 +23,23 @@ impl BlackChpokTheme {
         };
         v
     }
-    fn blackchpok_label(self, uk: bool) -> &'static str {
-        match (self, uk) {
-            (Self::Dark, true) => "Темна", (Self::Dark, false) => "Dark",
-            (Self::Light, true) => "Світла", (Self::Light, false) => "Light",
-            (Self::Black, true) => "Чорна", (Self::Black, false) => "Black",
-        }
+    fn blackchpok_label(self, language: &BlackChpokLanguage) -> &str {
+        language.blackchpok_text(match self {
+            Self::Dark => "blackchpok_theme_dark",
+            Self::Light => "blackchpok_theme_light",
+            Self::Black => "blackchpok_theme_black",
+        })
     }
 }
 struct BlackChpokVisualFoundation {
-    uk: bool,
+    language: String,
+    languages: BlackChpokLanguages,
     theme: BlackChpokTheme,
     visible: [bool; 6],
 }
 impl Default for BlackChpokVisualFoundation {
     fn default() -> Self {
-        Self { uk: true, theme: BlackChpokTheme::Dark, visible: [true, true, false, true, false, true] }
+        Self { language: "uk".to_owned(), languages: BlackChpokLanguages::blackchpok_bundled(), theme: BlackChpokTheme::Dark, visible: [true, true, false, true, false, true] }
     }
 }
 impl BlackChpokVisualFoundation {
@@ -47,10 +55,9 @@ impl eframe::App for BlackChpokVisualFoundation {
         egui::Rgba::from(egui::Color32::from_rgb(r, g, b)).to_array()
     }
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
-        let uk = self.uk;
-        let tr = |en: &'static str, ua: &'static str| if uk { ua } else { en };
-        let labels = [tr("Activity", "Навігація"), tr("Files", "Файли"), tr("Terminal", "Термінал"),
-            tr("Agent", "Агент"), tr("Queue", "Черга"), tr("Editor", "Редактор")];
+        let locale = self.languages.blackchpok_current(&self.language);
+        let tr = |key: &str| locale.blackchpok_text(key);
+        let labels = [tr("blackchpok_panel_activity"), tr("blackchpok_panel_files"), tr("blackchpok_panel_terminal"), tr("blackchpok_panel_agent"), tr("blackchpok_panel_queue"), tr("blackchpok_panel_editor")];
         let accent = if self.theme == BlackChpokTheme::Light { egui::Color32::from_rgb(180, 83, 43) }
             else { egui::Color32::from_rgb(101, 231, 172) };
         egui::TopBottomPanel::top("header").show(ctx, |ui| {
@@ -62,8 +69,8 @@ impl eframe::App for BlackChpokVisualFoundation {
                 for kind in [0, 1, 3, 5, 2, 4] {
                     if blackchpok_panel_icon(ui, kind, labels[kind], self.visible[kind], accent) { self.blackchpok_toggle(kind); }
                 }
-                ui.menu_button(tr("Layout", "Панелі"), |ui| {
-                    if ui.button(tr("Restore layout", "Відновити розкладку")).clicked() {
+                ui.menu_button(tr("blackchpok_layout"), |ui| {
+                    if ui.button(tr("blackchpok_restore_layout")).clicked() {
                         self.visible = Self::default().visible;
                         ui.close();
                     }
@@ -71,21 +78,38 @@ impl eframe::App for BlackChpokVisualFoundation {
                         if ui.selectable_label(self.visible[kind], *label).clicked() { self.blackchpok_toggle(kind); }
                     }
                 });
-                for (code, name) in [("uk", "Українська"), ("en", "English")] {
-                    if blackchpok_language_button(ui, code, name, self.uk == (code == "uk")).clicked() { self.uk = code == "uk"; }
+                for code in ["uk", "en"] {
+                    let pack = self.languages.blackchpok_current(code);
+                    let name = pack.blackchpok_text("blackchpok_meta_name");
+                    if blackchpok_language_button(ui, code, name, self.language == code).clicked() {
+                        self.language = code.to_owned();
+                    }
+                }
+                let choices = self.languages.blackchpok_choices();
+                if choices.len() > 2 {
+                    egui::ComboBox::from_id_salt("blackchpok-language")
+                        .selected_text(tr("blackchpok_language_menu"))
+                        .show_ui(ui, |ui| {
+                            for (code, name) in choices {
+                                ui.selectable_value(&mut self.language, code, name);
+                            }
+                        });
                 }
                 let previous = self.theme;
-                egui::ComboBox::from_id_salt("desktop-theme").selected_text(self.theme.blackchpok_label(uk)).width(92.)
+                egui::ComboBox::from_id_salt("desktop-theme").selected_text(self.theme.blackchpok_label(&locale)).width(92.)
                     .show_ui(ui, |ui| {
                         for value in [BlackChpokTheme::Dark, BlackChpokTheme::Light, BlackChpokTheme::Black] {
-                            ui.selectable_value(&mut self.theme, value, value.blackchpok_label(uk));
+                            ui.selectable_value(&mut self.theme, value, value.blackchpok_label(&locale));
                         }
                     });
                 if previous != self.theme { ctx.set_visuals(self.theme.blackchpok_visuals()); }
             });
         });
         egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
-            ui.label(tr("RUST · Visual foundation · No backend connected", "RUST · Візуальна основа · Без підключеного ядра"));
+            ui.label(tr("blackchpok_status_foundation"));
+            if self.languages.blackchpok_rejected() > 0 {
+                ui.label(format!("{} {}", tr("blackchpok_language_invalid"), self.languages.blackchpok_rejected()));
+            }
         });
         if self.visible[2] {
             egui::TopBottomPanel::bottom("terminal").resizable(true).default_height(194.).show(ctx, |ui| { ui.heading(labels[2]); });
@@ -109,10 +133,10 @@ impl eframe::App for BlackChpokVisualFoundation {
                     ui.add_space(36.);
                     blackchpok_emblem(ui, 96., 1.);
                     ui.heading("BLACK CH·POK IDE");
-                    ui.label(tr("Rust visual foundation", "Візуальна основа Rust"));
+                    ui.label(tr("blackchpok_foundation"));
                     ui.add_space(12.);
-                    if blackchpok_quick_action(ui, tr("Files panel", "Панель файлів"), "", 1, accent) { self.blackchpok_toggle(1); }
-                    if blackchpok_quick_action(ui, tr("Agent panel", "Панель агента"), "", 2, accent) { self.blackchpok_toggle(3); }
+                    if blackchpok_quick_action(ui, tr("blackchpok_action_files"), "", 1, accent) { self.blackchpok_toggle(1); }
+                    if blackchpok_quick_action(ui, tr("blackchpok_action_agent"), "", 2, accent) { self.blackchpok_toggle(3); }
                 });
             }
         });
@@ -132,7 +156,7 @@ fn blackchpok_run() -> eframe::Result<()> {
         ..Default::default()
     };
     eframe::run_native("BLACK CH·POK IDE", options, Box::new(|cc| {
-        let app = BlackChpokVisualFoundation::default();
+        let app = BlackChpokVisualFoundation { languages: BlackChpokLanguages::blackchpok_load(), ..Default::default() };
         cc.egui_ctx.set_visuals(app.theme.blackchpok_visuals());
         Ok(Box::new(app))
     }))

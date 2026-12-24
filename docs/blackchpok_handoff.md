@@ -13,3 +13,10 @@
 - Base: `0981e6d35484d80b9382fbba9b69bc9ba23f78e3`. Apply BlackChpok names to existing owned Rust types, functions, methods, constants and tests; preserve mandatory entrypoints and trait contracts. Register provenance and naming exceptions in `docs/blackchpok_name_register.md`.
 - Verification: mechanically review identifier definitions and references, retain visual behavior and test bodies. Rust compilation and UI execution not performed in this environment; no claim of passing tests or worldwide trademark uniqueness.
 - Next: continue blockchain-first protocol implementation under the namespacing rules; use vetted cryptographic providers and preserve STABLE/main.
+
+## 2026-12-24 — language maps and AI continuity
+
+- Base: `db2f08d23f5c5e6b468f54352d87fb2ccb1f07ff`. Add first-party std-only language map parser, EN/UK maps, startup discovery and a selector for additional locales. Replace current shell translations with shared keys; retain original logo, theme colors, flags and panel controls.
+- Add English source notices and BLACKCHPOK_AI markers, legal/provenance and localization contracts. Existing BCCL-1.0 terms and eframe dependency remain unchanged. No Python, old branch, site or chain changes.
+- Verification: static source and key coverage checked before commit. Rust compilation, parser tests, release language packaging and physical UI checks (including 180 Hz) not executed in this environment. No acceptance credit or legal registration claimed.
+- Next: run cargo check and cargo test; verify Italian folder discovery and UA/EN switching on Windows, then continue blockchain-first core. Maintain both maps and module markers as new capabilities are introduced.

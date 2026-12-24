@@ -20,3 +20,10 @@ Owner naming standard, 2026-12-24. Internal identifiers are namespaced to avoid 
 ## Exceptions and provenance
 
 Rust requires `main`; Default requires `default`; the current eframe App trait requires `update` and defines `clear_color`. External API methods, standard algorithms (including NIST PQC), platform APIs, license names and required protocol identifiers keep their original names and attribution. Struct fields, enum variants and local names remain scoped and descriptive. Existing project artwork/code provenance is preserved. External name clearance has not been performed. New inventions must be assessed on their technical substance, not on renamed third-party code.
+
+## Localization and continuity additions
+
+- `blackchpok_language`, `BlackChpokLanguage`, `BlackChpokLanguages`: first-party language registry and bounded text parser.
+- `blackchpok_language.txt`: canonical per-locale map filename; locale folder names use standard language codes, not the project prefix.
+- `BLACKCHPOK_AI:`: project-owned searchable source-comment convention; not an external protocol or claim of invention.
+- `BLACKCHPOK-I18N`, `BLACKCHPOK-UI-SHELL`, `BLACKCHPOK-VISUAL`: stable source marker IDs. Owned functions, methods, constants and translation keys use the required project namespace.

@@ -1,0 +1,9 @@
+# BlackChpok language maps
+
+Built-in English (en) and Ukrainian (uk) are compiled in as a fallback. All current visual shell labels, tooltips, language names and user-visible language-pack warnings use the same language map. Brand names, protocol identifiers, symbols and internal diagnostics are not translated.
+
+Each locale is one UTF-8 text file, `languages/<locale>/blackchpok_language.txt`. Lines starting with # are comments. Every other nonempty line is key=value. Keep keys exactly as in the English template; translate only values. Duplicate, unknown, missing or malformed keys, empty values and oversized files are rejected as a whole. A rejected EN/UK override does not remove the bundled map. Unknown selected locale falls back to English. The current implementation loads at startup; no live file watcher or persisted selection yet. Default is Ukrainian.
+
+To add Italian: copy `languages/en` to `languages/it`, change `blackchpok_meta_name=Italiano`, translate the remaining values and restart the program. It appears in the language selector. No Rust edits or recompilation needed. During development with cargo run maps come from the source tree if no languages directory sits beside the executable. For release place the languages directory beside the executable. Keep UTF-8; ordinary text editors are sufficient.
+
+First-party parser uses std only, no new Cargo dependency. Locale codes are bounded lowercase language/subtag strings (uk, en, it, pt-br). Loading is bounded to 64 directory entries, 64 KiB per map and 2 KiB per value. Files are treated as local untrusted text, never executable. Do not place private data in translations. Full production packaging, bidi/RTL, plural rules, formatting placeholders, font coverage and physical UI acceptance must be verified as relevant features are added.
