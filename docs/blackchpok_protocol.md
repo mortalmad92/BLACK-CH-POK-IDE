@@ -63,3 +63,5 @@ Discovery is an off-chain networking function of every product role, never an im
 [Review blocks](blackchpok_review_block.md) bind canonical ordered signed operations, prior/resulting state and pinned validator set to exact quorum statement. Volatile isolated evaluation only, not production finality.
 
 - BlackChpok Vote Lock (`blackchpok_vote_lock`, `BLACKCHPOK-VOTE-LOCK`): bounded durable review reservation and conservative anti-equivocation gate, implemented-unverified. Not novel crypto or full consensus.
+
+[Review consensus rounds](blackchpok_consensus_rounds.md) adds scoped timeout quorum and scheduled proposer authentication without unlocking existing durable votes. Volatile review scheduling only.

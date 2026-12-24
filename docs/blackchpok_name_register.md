@@ -96,3 +96,5 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 - BlackChpok Review Block (`blackchpok_review_block`, `BLACKCHPOK-REVIEW-BLOCK`): bounded canonical block and deterministic isolated state evaluation through existing admission/quorum, implemented-unverified. No novel crypto or finality claim.
 
 [Review vote lock](blackchpok_vote_lock.md) adds conservative durable one-statement-per-height reservations and external exact confirmation before trusted signing. Not BFT round-lock protocol, external anchor implementation or finality.
+
+- BlackChpok Consensus Rounds (`blackchpok_consensus_rounds`, `BLACKCHPOK-CONSENSUS-ROUNDS`): bounded authenticated review round scheduling and proposer verification, implemented-unverified. Not novel crypto or complete BFT.

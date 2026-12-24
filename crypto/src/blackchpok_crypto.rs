@@ -59,6 +59,9 @@ pub mod blackchpok_consensus_quorum;
 #[cfg(feature = "chain-admission")]
 pub mod blackchpok_review_block;
 
+#[cfg(feature = "chain-admission")]
+pub mod blackchpok_consensus_rounds;
+
 #[cfg(test)]
 mod blackchpok_tests {
     use super::*;

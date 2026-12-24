@@ -110,6 +110,9 @@ impl BlackChpokValidatorSet {
 
     pub fn blackchpok_commitment(&self) -> [u8;48] { self.commitment }
 
+    #[cfg(feature = "chain-admission")]
+    pub(crate) fn blackchpok_member_count(&self) -> usize { self.validators.len() }
+
     pub fn blackchpok_required_votes(&self) -> usize {
         (2 * self.validators.len()) / 3 + 1
     }
@@ -141,7 +144,17 @@ impl BlackChpokValidatorSet {
         use BlackChpokQuorumError as E;
         if votes.len() > self.validators.len() { return Err(E::Capacity); }
         if votes.len() < self.blackchpok_required_votes() { return Err(E::InsufficientVotes); }
-        let mut bytes = self.blackchpok_vote_message(statement)?;
+        let bytes = self.blackchpok_vote_message(statement)?;
+        self.blackchpok_encode_scoped(bytes, votes)
+    }
+
+    // Only internally constructed, domain-separated messages may use this
+    // shared codec. Never expose arbitrary external messages as votes.
+    pub(crate) fn blackchpok_encode_scoped(&self, mut bytes: Vec<u8>,
+        votes: &[BlackChpokCommitVote]) -> Result<Vec<u8>, BlackChpokQuorumError> {
+        use BlackChpokQuorumError as E;
+        if votes.len() > self.validators.len() { return Err(E::Capacity); }
+        if votes.len() < self.blackchpok_required_votes() { return Err(E::InsufficientVotes); }
         bytes.extend_from_slice(&(votes.len() as u16).to_be_bytes());
         let mut previous = None;
         for vote in votes {
@@ -172,16 +185,28 @@ impl BlackChpokValidatorSet {
         if bytes.len() > BLACKCHPOK_QUORUM_MAX_BYTES { return Err(E::Capacity); }
         if bytes.len() < BLACKCHPOK_VOTE_BYTES + 2 { return Err(E::Framing); }
         let message = self.blackchpok_vote_message(expected)?;
-        if bytes[..BLACKCHPOK_VOTE_BYTES] != message[..] { return Err(E::ScopeMismatch); }
-        let count = u16::from_be_bytes(bytes[BLACKCHPOK_VOTE_BYTES..BLACKCHPOK_VOTE_BYTES+2]
+        let count = self.blackchpok_verify_scoped(&message, bytes)?;
+        Ok(BlackChpokVerifiedQuorum { statement: expected, set_commitment: self.commitment,
+            verified_votes: count, required_votes: self.blackchpok_required_votes() })
+    }
+
+    pub(crate) fn blackchpok_verify_scoped(&self, message: &[u8], bytes: &[u8])
+        -> Result<usize, BlackChpokQuorumError> {
+        use BlackChpokQuorumError as E;
+        if bytes.len() > message.len() + 2 + BLACKCHPOK_MAX_VALIDATORS * BLACKCHPOK_VOTE_ENTRY_BYTES {
+            return Err(E::Capacity);
+        }
+        if bytes.len() < message.len() + 2 { return Err(E::Framing); }
+        if bytes[..message.len()] != message[..] { return Err(E::ScopeMismatch); }
+        let count = u16::from_be_bytes(bytes[message.len()..message.len()+2]
             .try_into().map_err(|_| E::Framing)?) as usize;
         if count > self.validators.len() { return Err(E::Capacity); }
-        if bytes.len() != BLACKCHPOK_VOTE_BYTES + 2 + count * BLACKCHPOK_VOTE_ENTRY_BYTES {
+        if bytes.len() != message.len() + 2 + count * BLACKCHPOK_VOTE_ENTRY_BYTES {
             return Err(E::Framing);
         }
         let required = self.blackchpok_required_votes();
         if count < required { return Err(E::InsufficientVotes); }
-        let entries = &bytes[BLACKCHPOK_VOTE_BYTES+2..];
+        let entries = &bytes[message.len()+2..];
         let mut previous = None;
         for entry in entries.chunks_exact(BLACKCHPOK_VOTE_ENTRY_BYTES) {
             let index = u16::from_be_bytes([entry[0], entry[1]]);
@@ -191,11 +216,10 @@ impl BlackChpokValidatorSet {
         for entry in entries.chunks_exact(BLACKCHPOK_VOTE_ENTRY_BYTES) {
             let index = u16::from_be_bytes([entry[0], entry[1]]);
             let signature = entry[2..].try_into().map_err(|_| E::Framing)?;
-            blackchpok_verify_mldsa65(&self.validators[index as usize].public, &message, signature)
+            blackchpok_verify_mldsa65(&self.validators[index as usize].public, message, signature)
                 .map_err(|_| E::SignatureRejected { index })?;
         }
-        Ok(BlackChpokVerifiedQuorum { statement: expected, set_commitment: self.commitment,
-            verified_votes: count, required_votes: required })
+        Ok(count)
     }
 }
 

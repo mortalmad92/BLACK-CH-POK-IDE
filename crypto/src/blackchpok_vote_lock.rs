@@ -173,6 +173,29 @@ impl BlackChpokVoteLock {
         else { Ok(self.latest.map(|record| record.identity)) }
     }
 
+    /// A scheduling change cannot override a durable reservation. In
+    /// particular, a timeout certificate is not permission to unlock.
+    pub(crate) fn blackchpok_check_round(&self, blocks: &BlackChpokReviewBlocks,
+        round: u64) -> Result<(), BlackChpokVoteLockError> {
+        use BlackChpokVoteLockError as E;
+        self.blackchpok_latest()?;
+        if blackchpok_lock_scope(blocks, self.index)? != self.scope { return Err(E::Scope); }
+        let height = blocks.blackchpok_head().height.checked_add(1).ok_or(E::Capacity)?;
+        if let Some(old) = self.latest {
+            if old.statement.height > height
+                || (old.statement.height == height && old.statement.round != round) {
+                return Err(E::Conflict);
+            }
+            if old.statement.height < height && (old.statement.height.checked_add(1) != Some(height)
+                || old.statement.block != blocks.blackchpok_head().block) {
+                return Err(E::Conflict);
+            }
+        } else if height != 1 {
+            return Err(E::Conflict);
+        }
+        Ok(())
+    }
+
     /// Validate the complete proposal before recording any decision. New
     /// heights require the independently confirmed prior reservation and
     /// a review executor already advanced through the matching parent.
