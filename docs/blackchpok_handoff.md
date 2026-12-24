@@ -77,3 +77,9 @@
 
 - Base: `ae589c01564515ba5b8a1d8be1fcbb337573f2c3`. Owner requests all three applications on manual IDE launch by default, optional IDE+Chain, independent Windows autostart for all three roles. Added IDE-only convenience profile and proposed clean-install Windows autostart off until explicit consent; OS-started IDE suppresses companion profile so separate startup flags remain independent. Existing services attach without duplicate launch or termination. Historical supervisor/lease source excerpts inspected; do not inherit parent lifetime coupling.
 - Documented in AGENTS, deployment, preferences and README. Documentation-only; no functional startup controls, preference schema changes, native registration, executable launches, runtime tests or builds. Chain/Light Node binaries and secured lifecycle API remain prerequisites. Test 3 manual profiles and 8 Windows combinations before acceptance. No STABLE/main/site changes.
+
+## 2026-12-24 — strict per-host application exclusivity
+
+- Base: `621ff5ce9b3ced2e31f94e35b5b1b14b3b726884`. Owner requires one IDE, one Chain, one Light Node per PC, independently launchable/autostartable. Added Windows Global named-mutex adapter, fixed role names, IDE guard before GUI/preferences and three Windows tests. Narrow unsafe FFI exception only in adapter; no dependencies, disk lock or service registration. Reviewed historical complete lease modules and official Win32 docs.
+- Static verification only; no Rust toolchain or Windows execution. Chain/Light Node integration, native autostart, other OS adapters and focus-existing-window IPC pending. OS namespace singleton is cooperative, not physical hardware proof; no bypass on access denied. No other branch/site/genesis change authorized.
+- Next: compile/test on Windows, verify cross-process/session and crash/restart; integrate same guard into independent Chain and Light Node before acceptance. Continue canonical ledger/PQ provider work.

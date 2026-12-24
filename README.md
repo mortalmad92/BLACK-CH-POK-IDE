@@ -27,3 +27,5 @@ The intended deployment comprises BlackChpok IDE, BlackChpok Chain and BlackChpo
 Windows release: `blackchpok.exe`, `blackchpok_chain.exe`, `blackchpok_light_node.exe` in the application root, launched directly without BAT/CMD files or mandatory scripts. The existing IDE Cargo binary target is `blackchpok`; other executables and release packaging are pending. Linux/macOS packaging decisions remain open.
 
 Planned startup settings: manual BlackChpok IDE launch starts all three installed/eligible applications by default, or only Chain + IDE / IDE alone according to saved preference. Each application has a separate consented Windows autostart control; Windows-started IDE does not override those controls. See the [startup contract](docs/blackchpok_deployment.md#independent-launch-preferences-owner-clarification).
+
+Strict host policy: one instance per application role. The Windows IDE entrypoint uses a native global host lease (implementation unverified); Chain and Light Node must reuse the adapter when implemented. Other OS adapters and physical acceptance remain pending.

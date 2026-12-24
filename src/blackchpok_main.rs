@@ -4,7 +4,11 @@
 //! BLACKCHPOK_AI: INVARIANT=The UI does not own chain state or execute translation content.
 //! BLACKCHPOK_AI: HANDOFF=docs/blackchpok_handoff.md
 //! Independent presentation-only starting point for the new Rust product.
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
+// The only unsafe-code exception is the narrow Windows kernel lease adapter.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod blackchpok_host_lease;
 use eframe::egui;
 mod blackchpok_visual;
 mod blackchpok_language;
@@ -224,6 +228,21 @@ impl eframe::App for BlackChpokVisualFoundation {
     }
 }
 fn main() -> eframe::Result<()> {
+    // Acquire before preferences, GUI, or future companion launches.
+    #[cfg(windows)]
+    let _host_lease = match blackchpok_host_lease::BlackChpokHostLease::blackchpok_claim(
+        blackchpok_host_lease::BlackChpokHostRole::Ide,
+    ) {
+        Ok(lease) => lease,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            eprintln!("BlackChpok IDE is already running.");
+            return Ok(());
+        }
+        Err(error) => {
+            eprintln!("BlackChpok IDE host lease unavailable: {error}");
+            std::process::exit(1);
+        }
+    };
     blackchpok_run()
 }
 
