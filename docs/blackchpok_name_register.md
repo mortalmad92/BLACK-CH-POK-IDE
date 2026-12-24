@@ -44,3 +44,5 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 - BlackChpok Secure API / `blackchpok_secure_api`: proposed versioned process interface with Chain-side authority and OS-authenticated IPC; working name, not implemented or a cryptographic invention. Windows binary targets `blackchpok` (BlackChpok IDE), `blackchpok_chain`, `blackchpok_light_node` (`.exe`) are owner-required deployment architecture, not released binaries. The exact `blackchpok.exe` name is an explicit owner-approved exception to the first-party filename prefix rule. The Cargo package name `blackchpok-ide` and product name BlackChpok IDE remain unchanged. See [deployment](blackchpok_deployment.md).
 
 - BlackChpok Host Lease / `blackchpok_host_lease` / `BLACKCHPOK-HOST-LEASE`: Windows lifecycle adapter with fixed role-specific global kernel names. Standard OS mutex, not a novelty claim. IDE integration implemented-unverified; other roles pending.
+
+- `blackchpok_model_capacity.md`: canonical requirements for automatic model residency and admission; no implemented runtime module or invention claimed.

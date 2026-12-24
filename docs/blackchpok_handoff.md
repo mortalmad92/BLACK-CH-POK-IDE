@@ -83,3 +83,8 @@
 - Base: `621ff5ce9b3ced2e31f94e35b5b1b14b3b726884`. Owner requires one IDE, one Chain, one Light Node per PC, independently launchable/autostartable. Added Windows Global named-mutex adapter, fixed role names, IDE guard before GUI/preferences and three Windows tests. Narrow unsafe FFI exception only in adapter; no dependencies, disk lock or service registration. Reviewed historical complete lease modules and official Win32 docs.
 - Static verification only; no Rust toolchain or Windows execution. Chain/Light Node integration, native autostart, other OS adapters and focus-existing-window IPC pending. OS namespace singleton is cooperative, not physical hardware proof; no bypass on access denied. No other branch/site/genesis change authorized.
 - Next: compile/test on Windows, verify cross-process/session and crash/restart; integrate same guard into independent Chain and Light Node before acceptance. Continue canonical ledger/PQ provider work.
+
+## 2026-12-24 — automatic local model capacity
+
+- Base: `a95c853f65f4a6999027517a4002eaa371126d11`. Owner requires automatically determined simultaneous model count based on available VRAM and model weights. Recorded complete peak-memory budgeting, per-device and RAM separation, serialized admission, active-task protection, adaptive queue/eviction, safe allocation failure and write-on-change evidence. Reviewed relevant historical Python/Rust excerpts and public CUDA/runtime fitting documentation; see docs/blackchpok_model_capacity.md.
+- Documentation-only. No new model allocator, runtime changes, dependencies, download, GPU measurement, compilation or inference test. Blockchain-first implementation order unchanged. No site or legacy branch changes.

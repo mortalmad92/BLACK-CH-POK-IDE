@@ -35,3 +35,7 @@ See [deployment architecture](blackchpok_deployment.md) for the historical Pytho
 ## Host lease reference
 
 Reviewed complete STABLE light_node/blackchpok_light/singleton.py, blackchpok_ide/chain_process.py and blackchpok_ide/wallet_process_lock.py at 40d155931fb66121775cc0b65c0cdcb255c8cdd8. Preserve OS lifetime and independent data locks; replace port/path-scoped singleton with fixed role-specific Windows global kernel object. See deployment contract for sources and limits.
+
+## Model resource admission reference
+
+See [automatic model capacity](blackchpok_model_capacity.md) for historical Python/Rust source excerpts, current public runtime references, independent memory budgets and multi-model admission requirements. Historical single-model lifecycle is evidence, not a fixed restriction of the new product.
