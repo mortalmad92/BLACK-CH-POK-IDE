@@ -13,3 +13,5 @@ Three new provider tests: layout preservation and rotation, exact-certificate su
 Exact base 0a481c7fb00d43cbd4de0f88426669369c8b186a: inventory predecessor ba4d08a56f1b652cac0464f27d16645fc200bc56 platform run 51659441679 has actual 28/28 Debug/Release test logs on Windows x64 job 159688342179, Windows ARM64 159688342285, Linux x64 159688342360, Linux ARM64 159688342273, macOS Intel 159688342475; 280 executions, zero failed/ignored. Apple Silicon Crypto cancelled; run overall failure. Storage Lease run 51660847700 actual Linux x64 159695510855 and ARM64 159695510292 each 34/34 Debug/Release; 136 executions, zero failed/ignored. Remaining platform jobs incomplete at inspection; no full acceptance.
 
 Next: independent durable accepted-identity publication and crash reconciliation (no local-only rollback guarantee), protected segment creation/rotation, fault injection, consensus acceptance.
+
+[Revision Store](blackchpok_revision_store.md) adds separate trusted local publication and floor-checked recovery; external anti-rollback and orphan reconciliation remain pending.
