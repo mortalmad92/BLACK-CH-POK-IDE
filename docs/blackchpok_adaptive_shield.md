@@ -2,7 +2,7 @@
 
 Owner-approved requirement, 2026-12-24: defend against human and automated/AI attacks and malicious payloads without any required AI model, GPU, cloud API, payment or external detection service. Rust std-only. No claim of universal AI identification, antivirus replacement or invulnerability.
 
-## Implemented first slice (IMPLEMENTED_UNVERIFIED)
+## Implemented first slice (TESTED)
 
 Reusable `chain/src/blackchpok_adaptive_shield.rs`: bounded registry (hard maximum 4096 sessions), configurable frame maximum (hard maximum 64 KiB), shared global and per-session token buckets with integer fractional refill, fault-window threshold, temporary local cooldown and event-driven recovery. No payload, IP, filesystem, telemetry upload, timer, thread or model retained/started. Host explicitly registers independently authenticated opaque transport sessions; unknown session attempts never allocate entries. Shared global budget survives session churn. Trusted monotonic milliseconds; regression rejected, overflow-safe arithmetic. Parameters are evaluation limits, not consensus constants or measured optimal defaults. Cooldown does not extend due to blocked requests. At clock exhaustion a saturated cooldown remains closed.
 
@@ -22,3 +22,7 @@ STABLE 40d155931fb66121775cc0b65c0cdcb255c8cdd8: light_node/blackchpok_light/rel
 Exact prior commit 10e87cbab6be3867ce0ebc490229caf14bf13480: [CI run 51640929750](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/51640929750), Windows job 159623152944 and Linux job 159623153302, all 32 passed in each debug/release run (128 executions, no failed or ignored tests). This covers the existing fixture admission, not real ML-DSA or the newly added guard.
 
 Six shield unit tests plus one guarded-admission integration test authored, 39 Chain tests total; new CI not yet inspected. Includes 100,000 unknown session attempts, local/global quota and reconnect, cooldown/recovery, clock regression/overflow, invalid frames and unchanged ledger on blocked signature requests. This is not measured flood resistance on a live socket, actual malware detection, CPU/RAM benchmark, or real PQ test. Next: inspect exact new CI and correct defects; complete approved PQ provider and authenticated transport/durability/consensus gates. No live activation.
+
+## Actual shield CI evidence
+
+Exact commit 017bc1b8b0b6a1fca5b0cd4a53a3ae061b9d9071: [CI run 51643893331](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/51643893331), Ubuntu job 159633009800 and Windows job 159633010249. 39 passed, 0 failed, 0 ignored in each of four debug/release runs, including the 100,000 unknown-session loop and guarded admission recovery. 156 executions, 39 unique tests. Not a live network flood or real Rust PQ verification.

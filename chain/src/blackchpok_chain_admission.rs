@@ -365,4 +365,18 @@ mod blackchpok_tests {
         let receipt = admission.blackchpok_submit_guarded(&mut shield, session, 2000, &valid).unwrap();
         assert_eq!(admission.blackchpok_ledger().blackchpok_balance(receipt.asset, BLACKCHPOK_A), 100);
     }
+
+    #[test]
+    fn blackchpok_independent_mldsa_message_vector() {
+        // Independently constructed and signed using OpenSSL 3.5.5.
+        // This is a byte-compatibility test, not a signature verifier.
+        let request = BlackChpokExecutionRequest {
+            network: [9;32], actor: [1;32], nonce: 7,
+            operation: BlackChpokOperation::Burn { asset: BlackChpokAssetId::Native, amount: 258 },
+        };
+        let message = blackchpok_review_message(&request).unwrap();
+        let hex = message.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+        assert_eq!(hex, "424c41434b4348504f4b3a434841494e3a4d4c2d4453412d36353a5349474e45442d5245564945573a763100007f424c41434b4348504f4b3a434841494e3a455845435554494f4e3a5245564945573a763100090909090909090909090909090909090909090909090909090909090909090901010101010101010101010101010101010101010101010101010101010101010000000000000007040000000000000000000000000000000102");
+        assert_eq!(message.len(), 173);
+    }
 }

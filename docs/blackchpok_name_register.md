@@ -61,4 +61,6 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 
 - BlackChpok Chain Admission (`blackchpok_chain_admission`, `BLACKCHPOK-CHAIN-ADMISSION`): tested fixture-based signed-review framing and trusted-provider admission boundary, no integrated crypto provider or live authority. See [admission](blackchpok_chain_admission.md).
 
-- BlackChpok Adaptive Shield (`blackchpok_adaptive_shield`, `BLACKCHPOK-ADAPTIVE-SHIELD`): owner-approved local deterministic defensive policy, first ingress slice implemented-unverified. Standard token buckets and bounded fault cooldown, not cryptographic invention or general antivirus. See [contract](blackchpok_adaptive_shield.md).
+- BlackChpok Adaptive Shield (`blackchpok_adaptive_shield`, `BLACKCHPOK-ADAPTIVE-SHIELD`): owner-approved local deterministic defensive policy, first ingress slice tested. Standard token buckets and bounded fault cooldown, not cryptographic invention or general antivirus. See [contract](blackchpok_adaptive_shield.md).
+
+- BlackChpok ML-DSA Oracle (`blackchpok_mldsa_oracle`, `BLACKCHPOK-MLDSA-ORACLE`): development-only independent message/signature interoperability probe, not a new cryptographic primitive or a production provider. See [oracle](blackchpok_mldsa_oracle.md).

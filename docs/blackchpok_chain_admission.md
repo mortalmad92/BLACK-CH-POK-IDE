@@ -12,3 +12,8 @@ Eight authored Rust tests cover fixture success/replay, payload/signature tamper
 
 Exact prior commit 10e87cbab6be3867ce0ebc490229caf14bf13480: [CI run 51640929750](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/51640929750), Windows job 159623152944 and Linux job 159623153302, all 32 passed in each debug/release run (128 executions, no failed or ignored tests). This covers the existing fixture admission, not real ML-DSA or the newly added guard.
 The new guarded adapter is documented in [Adaptive Shield](blackchpok_adaptive_shield.md). It does not implement a real crypto provider.
+
+## Independent cryptographic oracle
+
+Exact commit 017bc1b8b0b6a1fca5b0cd4a53a3ae061b9d9071: [CI run 51643893331](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/51643893331), Ubuntu job 159633009800 and Windows job 159633010249. 39 passed, 0 failed, 0 ignored in each of four debug/release runs, including the 100,000 unknown-session loop and guarded admission recovery. 156 executions, 39 unique tests. Not a live network flood or real Rust PQ verification.
+Actual synthetic ML-DSA-65 message verified using local OpenSSL, 15/15 checks. [Provider evaluation](blackchpok_mldsa_oracle.md) records the exact bytes, limitations and pending explicit provider exception. New byte compatibility test not yet executed in Rust.

@@ -1,5 +1,5 @@
 //! First-party material under BCCL-1.0; see LICENSE. Third-party rights are preserved.
-//! BLACKCHPOK_AI: MODULE=BLACKCHPOK-ADAPTIVE-SHIELD; STATE=IMPLEMENTED_UNVERIFIED
+//! BLACKCHPOK_AI: MODULE=BLACKCHPOK-ADAPTIVE-SHIELD; STATE=TESTED
 //! PURPOSE: local, bounded, dependency-free ingress protection.
 //! INVARIANT: no economic or consensus authority; no per-packet identity allocation.
 //! BOUNDARY: session registration and monotonic time belong to trusted host transport.

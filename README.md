@@ -37,3 +37,5 @@ The first native accounting library is under `chain/`, with no third-party depen
 Chain accounting and codec passed 24 tests on Windows and Linux, debug and release (96 executions, CI run 51640006053). The standalone lockfile is committed. Signed-review admission is implemented-unverified, with a mandatory trusted verifier contract and no concrete crypto provider yet; see [admission](docs/blackchpok_chain_admission.md).
 
 The prior 32-test Chain suite passed Windows/Linux debug/release (CI 51640929750). [Adaptive Shield](docs/blackchpok_adaptive_shield.md) adds a std-only bounded local ingress guard, with 39 tests authored in total; new CI pending. General OS malware protection and real PQ authentication remain acceptance gates.
+
+Adaptive Shield and admission passed 39 tests on Windows/Linux debug/release (CI 51643893331). Independent [ML-DSA oracle](docs/blackchpok_mldsa_oracle.md) passed 15 local cryptographic checks on synthetic data; real Rust provider integration and approval remain pending.
