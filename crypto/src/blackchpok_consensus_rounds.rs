@@ -34,6 +34,7 @@ pub enum BlackChpokRoundError {
 /// Recreate at the next independently accepted parent. On restart, replay
 /// independently retained timeout certificates in order; the context alone
 /// is not a durable round counter or signing authority.
+#[derive(Clone)]
 pub struct BlackChpokConsensusRounds {
     parent: BlackChpokBlockHead,
     genesis: BlackChpokBlockHead,
@@ -59,9 +60,7 @@ impl BlackChpokConsensusRounds {
         if certificates.len() > BLACKCHPOK_MAX_REVIEW_ROUND as usize { return Err(E::Capacity); }
         let mut rounds = Self::blackchpok_new(blocks)?;
         for certificate in certificates {
-            let message = rounds.blackchpok_timeout_message(blocks)?;
-            blocks.blackchpok_set().blackchpok_verify_scoped(&message, certificate).map_err(E::Quorum)?;
-            rounds.round += 1;
+            rounds.blackchpok_replay_timeout(blocks, certificate)?;
         }
         lock.blackchpok_check_round(blocks, rounds.round).map_err(E::Lock)?;
         Ok(rounds)
@@ -118,12 +117,21 @@ impl BlackChpokConsensusRounds {
     pub fn blackchpok_advance(&mut self, blocks: &BlackChpokReviewBlocks,
         lock: &BlackChpokVoteLock, certificate: &[u8]) -> Result<u64, BlackChpokRoundError> {
         use BlackChpokRoundError as E;
-        let message = self.blackchpok_timeout_message(blocks)?;
+        self.blackchpok_timeout_message(blocks)?;
         let next = self.round + 1;
         lock.blackchpok_check_round(blocks, next).map_err(E::Lock)?;
-        blocks.blackchpok_set().blackchpok_verify_scoped(&message, certificate).map_err(E::Quorum)?;
-        self.round = next;
-        Ok(next)
+        self.blackchpok_replay_timeout(blocks, certificate)
+    }
+
+    // Private-to-crate replay step. Callers reconstruct a private candidate
+    // and check the durable reservation before exposing the final round.
+    pub(crate) fn blackchpok_replay_timeout(&mut self, blocks: &BlackChpokReviewBlocks,
+        certificate: &[u8]) -> Result<u64, BlackChpokRoundError> {
+        let message = self.blackchpok_timeout_message(blocks)?;
+        blocks.blackchpok_set().blackchpok_verify_scoped(&message, certificate)
+            .map_err(BlackChpokRoundError::Quorum)?;
+        self.round += 1;
+        Ok(self.round)
     }
 
     /// Bind proposer authentication to the actual validated block and
@@ -351,5 +359,89 @@ mod blackchpok_tests {
             &[&history[0], &history[1]]).unwrap();
         assert_eq!(restored.blackchpok_round(), 2);
         assert_eq!(lock.blackchpok_latest(), Ok(Some(reservation.identity)));
+    }
+
+    #[test]
+    fn blackchpok_round_store_exact_restart_and_locked_reservation() {
+        use crate::blackchpok_storage_lease::blackchpok_round_store::{BlackChpokRoundStore, BlackChpokRoundStoreError as S};
+        let root = BlackChpokTestRoot::blackchpok_new();
+        let lock_root = BlackChpokTestRoot::blackchpok_new();
+        let actor = blackchpok_key();
+        let keys = [blackchpok_key()];
+        let blocks = blackchpok_chain(&actor, &keys, [7;48]);
+        let mut lock = BlackChpokVoteLock::blackchpok_claim(&lock_root.0, &blocks, 0, None).unwrap();
+        let initial = BlackChpokRoundStore::blackchpok_initial(&blocks).unwrap();
+        let mut store = BlackChpokRoundStore::blackchpok_claim(&root.0, &blocks, &lock, initial).unwrap();
+        assert!(BlackChpokRoundStore::blackchpok_claim(&root.0, &blocks, &lock, initial).is_err());
+        let mut expected = initial;
+        for _ in 0..2 {
+            let msg = store.blackchpok_timeout_message(&blocks).unwrap();
+            let cert = store.blackchpok_encode_timeout(&blocks, &blackchpok_votes(&keys, &msg)).unwrap();
+            let receipt = store.blackchpok_advance(&blocks, &lock, expected, &cert).unwrap();
+            expected = receipt.identity;
+        }
+        let proposal = blocks.blackchpok_propose(&[]).unwrap();
+        assert_eq!(store.blackchpok_proposal_message(&blocks, initial, &proposal), Err(S::IdentityMismatch));
+        let (_, msg) = store.blackchpok_proposal_message(&blocks, expected, &proposal).unwrap();
+        let sig = blackchpok_sign(&keys[0], &msg);
+        assert_eq!(store.blackchpok_reserve(&blocks, &mut lock, initial, &proposal, 0, &sig, None), Err(S::IdentityMismatch));
+        let reservation = store.blackchpok_reserve(&blocks, &mut lock, expected, &proposal, 0, &sig, None).unwrap();
+        let third = store.blackchpok_encode_timeout(&blocks,
+            &blackchpok_votes(&keys, &store.blackchpok_timeout_message(&blocks).unwrap())).unwrap();
+        assert_eq!(store.blackchpok_advance(&blocks, &lock, expected, &third),
+            Err(S::Round(E::Lock(BlackChpokVoteLockError::Conflict))));
+        drop(store);
+        drop(lock);
+        let lock = BlackChpokVoteLock::blackchpok_claim(&lock_root.0, &blocks, 0, Some(reservation.identity)).unwrap();
+        assert!(matches!(BlackChpokRoundStore::blackchpok_claim(&root.0, &blocks, &lock, initial), Err(S::IdentityMismatch)));
+        let mut wrong = expected;
+        wrong.digest[0] ^= 1;
+        assert!(matches!(BlackChpokRoundStore::blackchpok_claim(&root.0, &blocks, &lock, wrong), Err(S::IdentityMismatch)));
+        let restored = BlackChpokRoundStore::blackchpok_claim(&root.0, &blocks, &lock, expected).unwrap();
+        assert_eq!(restored.blackchpok_identity(), Ok(expected));
+        assert_eq!(restored.blackchpok_proposer(&blocks), Ok(0));
+        assert_eq!(fs::read_dir(&root.0).unwrap().count(), 3);
+    }
+
+    #[test]
+    fn blackchpok_round_store_corruption_and_unexpected_write_preserve_evidence() {
+        use crate::blackchpok_storage_lease::blackchpok_round_store::{BlackChpokRoundStore, BlackChpokRoundStoreError as S};
+        use blackchpok_chain_core::blackchpok_checkpoint_store::{blackchpok_store_candidate, BlackChpokCheckpointError};
+        let root = BlackChpokTestRoot::blackchpok_new();
+        let lock_root = BlackChpokTestRoot::blackchpok_new();
+        let actor = blackchpok_key();
+        let keys = [blackchpok_key()];
+        let blocks = blackchpok_chain(&actor, &keys, [7;48]);
+        let lock = BlackChpokVoteLock::blackchpok_claim(&lock_root.0, &blocks, 0, None).unwrap();
+        let initial = BlackChpokRoundStore::blackchpok_initial(&blocks).unwrap();
+        let mut store = BlackChpokRoundStore::blackchpok_claim(&root.0, &blocks, &lock, initial).unwrap();
+        let rounds = BlackChpokConsensusRounds::blackchpok_new(&blocks).unwrap();
+        let cert = rounds.blackchpok_encode_timeout(&blocks,
+            &blackchpok_votes(&keys, &store.blackchpok_timeout_message(&blocks).unwrap())).unwrap();
+        let mut bad = cert.clone();
+        *bad.last_mut().unwrap() ^= 1;
+        assert!(matches!(store.blackchpok_advance(&blocks, &lock, initial, &bad), Err(S::Round(_))));
+        assert_eq!(store.blackchpok_identity(), Ok(initial));
+        let first = store.blackchpok_advance(&blocks, &lock, initial, &cert).unwrap().identity;
+        drop(store);
+        let path = root.0.join("blackchpok_review_0000000000000001.bin");
+        let original = fs::read(&path).unwrap();
+        let torn = &original[..original.len()-1];
+        fs::write(&path, torn).unwrap();
+        assert!(matches!(BlackChpokRoundStore::blackchpok_claim(&root.0, &blocks, &lock, first), Err(S::Layout)));
+        assert_eq!(fs::read(&path).unwrap(), torn);
+        // Restore only this test-owned synthetic file.
+        fs::write(&path, &original).unwrap();
+        let mut store = BlackChpokRoundStore::blackchpok_claim(&root.0, &blocks, &lock, first).unwrap();
+        let rounds = BlackChpokConsensusRounds::blackchpok_restore(&blocks, &lock, &[&cert]).unwrap();
+        let cert = rounds.blackchpok_encode_timeout(&blocks,
+            &blackchpok_votes(&keys, &store.blackchpok_timeout_message(&blocks).unwrap())).unwrap();
+        blackchpok_store_candidate(&root.0, 2, b"preserve").unwrap();
+        assert_eq!(store.blackchpok_advance(&blocks, &lock, first, &cert),
+            Err(S::Storage(BlackChpokCheckpointError::AlreadyExists)));
+        assert_eq!(store.blackchpok_identity(), Err(S::Poisoned));
+        assert_eq!(store.blackchpok_advance(&blocks, &lock, first, &cert), Err(S::Poisoned));
+        assert_eq!(fs::read(root.0.join("blackchpok_review_0000000000000002.bin")).unwrap(), b"preserve");
+        assert_eq!(fs::read(&path).unwrap(), original);
     }
 }

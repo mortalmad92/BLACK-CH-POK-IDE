@@ -45,6 +45,9 @@ fn blackchpok_candidate_count(root: &Path, maximum_count: u64) -> Result<u64, Bl
 #[path = "blackchpok_vote_lock.rs"]
 pub mod blackchpok_vote_lock;
 
+#[path = "blackchpok_round_store.rs"]
+pub mod blackchpok_round_store;
+
 
 fn blackchpok_invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "invalid private storage object")

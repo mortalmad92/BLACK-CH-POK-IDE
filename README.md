@@ -83,3 +83,5 @@ Revision publication has four private deterministic failure-test boundaries and 
 [Review consensus rounds](docs/blackchpok_consensus_rounds.md) adds authenticated bounded timeout quorum and deterministic proposer scheduling; no automatic vote unlock, production BFT or durable round state. Five tests authored, CI pending.
 
 Explicit round reconstruction verifies the independently retained ordered timeout certificates in a private temporary context, then checks the durable reservation at the final round before exposing the restored scheduler. A fifth test covers restoration at round two, missing/reordered certificate history and the retained lock. No durable certificate archive or independent freshness proof is added.
+
+[Review Round Store](docs/blackchpok_round_store.md): exact identity recovery and create-only signed timeout history, two tests authored; CI pending. External freshness and production BFT remain open.

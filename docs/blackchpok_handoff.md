@@ -260,3 +260,10 @@ Base ad171f8a3209e80a9680b3292ebede644453c539: platform CI 51671683162 pending, 
 Added bounded scoped timeout quorum, deterministic proposer rotation and authenticated reservation adapter; local Vote Lock cannot be overridden by a timeout. Five tests authored (63 Windows/64 Unix Crypto), pending CI. No production BFT/liveness or durable round authority; strict lock can halt. See docs/blackchpok_consensus_rounds.md.
 
 Explicit round reconstruction verifies the independently retained ordered timeout certificates in a private temporary context, then checks the durable reservation at the final round before exposing the restored scheduler. A fifth test covers restoration at round two, missing/reordered certificate history and the retained lock. No durable certificate archive or independent freshness proof is added.
+
+## 2026-12-24 — exact durable review round history
+
+Base d2a2823195464ec6b1a8a5d96af328016499a69d: platform CI 51672537653 pending, no jobs at inspection. Previous Vote Lock ad171f8a3209e80a9680b3292ebede644453c539 run 51671683162 actual Windows x64 159726580663 and ARM64 159726580882 58/58 each Debug/Release; Linux x64 159726580417, ARM64 159726580694 and macOS Intel 159726580818 59/59 each; 586 executions, zero failed/ignored. Apple Silicon running at inspection.
+Added Round Store with bounded signed timeout history, exact independent identity and create-only sync before scheduler publication. Two new tests authored (65 Windows/66 Unix Crypto), CI pending. No new dependency/unsafe or production authority. External durable identity, full BFT and physical crash gates remain. See docs/blackchpok_round_store.md.
+
+Additional verified predecessor evidence: Apple Silicon Crypto job 159726581001 also passed 59/59 Debug and Release, bringing exact Vote Lock CI 51671683162 to 704 Crypto test executions on all six native targets, zero failed/ignored. Overall platform run still had Apple Silicon IDE queued. Round Store additionally exposes timeout certificate encoding and exact-confirmed proposer message via the existing scheduler, without separate mutable scheduler state or signing authority.

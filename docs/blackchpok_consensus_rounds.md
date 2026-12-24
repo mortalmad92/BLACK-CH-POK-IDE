@@ -13,3 +13,5 @@ Base ad171f8a3209e80a9680b3292ebede644453c539: platform CI 51671683162 pending, 
 Next: inspect CI, independently durable reservation/round authority and restart recovery, reviewed full BFT phase/lock protocol, block persistence and membership transition. Physical crash and rollback gates remain.
 
 Explicit round reconstruction verifies the independently retained ordered timeout certificates in a private temporary context, then checks the durable reservation at the final round before exposing the restored scheduler. A fifth test covers restoration at round two, missing/reordered certificate history and the retained lock. No durable certificate archive or independent freshness proof is added.
+
+[Round Store](blackchpok_round_store.md) provides exact independently selected durable timeout history and checked recovery; no automatic unlocking or durable external anchor.

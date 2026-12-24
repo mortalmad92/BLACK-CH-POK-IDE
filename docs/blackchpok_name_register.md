@@ -98,3 +98,5 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 [Review vote lock](blackchpok_vote_lock.md) adds conservative durable one-statement-per-height reservations and external exact confirmation before trusted signing. Not BFT round-lock protocol, external anchor implementation or finality.
 
 - BlackChpok Consensus Rounds (`blackchpok_consensus_rounds`, `BLACKCHPOK-CONSENSUS-ROUNDS`): bounded authenticated review round scheduling and proposer verification, implemented-unverified. Not novel crypto or complete BFT.
+
+- BlackChpok Round Store (`blackchpok_round_store`, `BLACKCHPOK-ROUND-STORE`): bounded signed review round history under native lease, implemented-unverified. Not novel cryptography or production consensus.
