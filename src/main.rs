@@ -1,0 +1,145 @@
+//! Independent presentation-only starting point for the new Rust product.
+#![forbid(unsafe_code)]
+use eframe::egui;
+mod blackchpok_visual;
+use blackchpok_visual::{atom_icon, emblem, language_button, panel_icon, quick_action};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Theme { Dark, Light, Black }
+impl Theme {
+    fn visuals(self) -> egui::Visuals {
+        let mut v = match self { Self::Light => egui::Visuals::light(), _ => egui::Visuals::dark() };
+        v.panel_fill = match self {
+            Self::Dark => egui::Color32::from_rgb(20, 24, 32),
+            Self::Light => egui::Color32::from_rgb(251, 250, 247),
+            Self::Black => egui::Color32::BLACK,
+        };
+        v
+    }
+    fn label(self, uk: bool) -> &'static str {
+        match (self, uk) {
+            (Self::Dark, true) => "Темна", (Self::Dark, false) => "Dark",
+            (Self::Light, true) => "Світла", (Self::Light, false) => "Light",
+            (Self::Black, true) => "Чорна", (Self::Black, false) => "Black",
+        }
+    }
+}
+struct VisualFoundation {
+    uk: bool,
+    theme: Theme,
+    visible: [bool; 6],
+}
+impl Default for VisualFoundation {
+    fn default() -> Self {
+        Self { uk: true, theme: Theme::Dark, visible: [true, true, false, true, false, true] }
+    }
+}
+impl VisualFoundation {
+    fn toggle(&mut self, index: usize) {
+        if !self.visible[index] || self.visible.iter().filter(|&&value| value).count() > 1 {
+            self.visible[index] = !self.visible[index];
+        }
+    }
+}
+impl eframe::App for VisualFoundation {
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        let [r, g, b, _] = visuals.panel_fill.to_array();
+        egui::Rgba::from(egui::Color32::from_rgb(r, g, b)).to_array()
+    }
+    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        let uk = self.uk;
+        let tr = |en: &'static str, ua: &'static str| if uk { ua } else { en };
+        let labels = [tr("Activity", "Навігація"), tr("Files", "Файли"), tr("Terminal", "Термінал"),
+            tr("Agent", "Агент"), tr("Queue", "Черга"), tr("Editor", "Редактор")];
+        let accent = if self.theme == Theme::Light { egui::Color32::from_rgb(180, 83, 43) }
+            else { egui::Color32::from_rgb(101, 231, 172) };
+        egui::TopBottomPanel::top("header").show(ctx, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.set_min_height(38.);
+                emblem(ui, 32., 1.);
+                ui.label(egui::RichText::new("BLACK CH·POK").strong().size(16.));
+                ui.separator();
+                for kind in [0, 1, 3, 5, 2, 4] {
+                    if panel_icon(ui, kind, labels[kind], self.visible[kind], accent) { self.toggle(kind); }
+                }
+                ui.menu_button(tr("Layout", "Панелі"), |ui| {
+                    if ui.button(tr("Restore layout", "Відновити розкладку")).clicked() {
+                        self.visible = Self::default().visible;
+                        ui.close();
+                    }
+                    for (kind, label) in labels.iter().enumerate() {
+                        if ui.selectable_label(self.visible[kind], *label).clicked() { self.toggle(kind); }
+                    }
+                });
+                for (code, name) in [("uk", "Українська"), ("en", "English")] {
+                    if language_button(ui, code, name, self.uk == (code == "uk")).clicked() { self.uk = code == "uk"; }
+                }
+                let previous = self.theme;
+                egui::ComboBox::from_id_salt("desktop-theme").selected_text(self.theme.label(uk)).width(92.)
+                    .show_ui(ui, |ui| {
+                        for value in [Theme::Dark, Theme::Light, Theme::Black] {
+                            ui.selectable_value(&mut self.theme, value, value.label(uk));
+                        }
+                    });
+                if previous != self.theme { ctx.set_visuals(self.theme.visuals()); }
+            });
+        });
+        egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
+            ui.label(tr("RUST · Visual foundation · No backend connected", "RUST · Візуальна основа · Без підключеного ядра"));
+        });
+        if self.visible[2] {
+            egui::TopBottomPanel::bottom("terminal").resizable(true).default_height(194.).show(ctx, |ui| { ui.heading(labels[2]); });
+        }
+        if self.visible[4] {
+            egui::TopBottomPanel::bottom("queue").resizable(true).default_height(120.).show(ctx, |ui| { ui.heading(labels[4]); });
+        }
+        if self.visible[0] {
+            egui::SidePanel::left("activity").resizable(true).default_width(118.).show(ctx, |ui| { ui.heading(labels[0]); });
+        }
+        if self.visible[1] {
+            egui::SidePanel::left("files").resizable(true).default_width(244.).show(ctx, |ui| { ui.heading(labels[1]); });
+        }
+        if self.visible[3] {
+            egui::SidePanel::right("agent").resizable(true).default_width(376.).show(ctx, |ui| { ui.heading(labels[3]); });
+        }
+        egui::CentralPanel::default().show(ctx, |ui| {
+            if self.visible[5] {
+                ui.heading(labels[5]);
+                ui.vertical_centered(|ui| {
+                    ui.add_space(36.);
+                    emblem(ui, 96., 1.);
+                    ui.heading("BLACK CH·POK IDE");
+                    ui.label(tr("Rust visual foundation", "Візуальна основа Rust"));
+                    ui.add_space(12.);
+                    if quick_action(ui, tr("Files panel", "Панель файлів"), "", 1, accent) { self.toggle(1); }
+                    if quick_action(ui, tr("Agent panel", "Панель агента"), "", 2, accent) { self.toggle(3); }
+                });
+            }
+        });
+    }
+}
+fn main() -> eframe::Result<()> {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default().with_inner_size([1390., 880.]).with_icon(atom_icon()),
+        renderer: eframe::Renderer::Glow,
+        vsync: true,
+        multisampling: 0,
+        hardware_acceleration: eframe::HardwareAcceleration::Preferred,
+        ..Default::default()
+    };
+    eframe::run_native("BLACK CH·POK IDE", options, Box::new(|cc| {
+        let app = VisualFoundation::default();
+        cc.egui_ctx.set_visuals(app.theme.visuals());
+        Ok(Box::new(app))
+    }))
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn cannot_hide_last_panel() {
+        let mut app = VisualFoundation::default();
+        for i in 0..6 { if app.visible[i] { app.toggle(i); } }
+        assert_eq!(app.visible.iter().filter(|&&value| value).count(), 1);
+    }
+}

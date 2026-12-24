@@ -1,24 +1,10 @@
 [package]
-name = "blackchpok-point-edit"
+name = "blackchpok-ide"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.88"
 publish = false
 license-file = "LICENSE"
 
-[workspace]
-members = ["."]
-resolver = "2"
-
-[lib]
-path = "rust/point_edit_ffi.rs"
-crate-type = ["rlib", "cdylib"]
-
-[[bin]]
-name = "blackchpok-migration"
-path = "rust/migration_main.rs"
-
-[features]
-local-formulas = []
-
 [dependencies]
+eframe = { version = "=0.33.3", default-features = false, features = ["default_fonts", "glow", "wayland", "x11", "accesskit"] }
