@@ -479,6 +479,10 @@ impl BlackChpokPhaseStreamIngress {
         self.pending.values().map(|frame| frame.deadline_ms).min()
     }
 
+    pub(crate) fn blackchpok_session_deadline(&self, session: BlackChpokShieldSession) -> Option<u64> {
+        self.pending.get(&session).map(|frame| frame.deadline_ms)
+    }
+
     /// Called by the host's event loop even when no new bytes arrive.
     /// Expiry is inclusive and never extended by a fragment. Return bounded
     /// session handles for transport closure; also unregister them here.

@@ -127,3 +127,5 @@ Phase Scheduler owns the retained signer facade and enforces monotonic local tim
 Phase Ingress adds fixed-size vote frames, separate bounded two-phase inbox and reusable Shield quotas before cryptographic verification. Three tests authored, CI pending; authenticated transport remains open.
 
 Phase Stream Ingress charges vote quotas before fixed-frame assembly, bounds concurrent partial frames and enforces absolute monotonic deadlines. Three tests authored, CI pending. Actual authenticated transport remains open.
+
+[Phase Transport](docs/blackchpok_phase_transport.md) owns bounded nonblocking vote readers and the existing Shield lane; four tests authored, CI pending. Standard encrypted transport backend remains open.

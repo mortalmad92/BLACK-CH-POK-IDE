@@ -65,6 +65,9 @@ pub mod blackchpok_consensus_rounds;
 #[cfg(feature = "chain-admission")]
 pub mod blackchpok_consensus_phases;
 
+#[cfg(feature = "chain-admission")]
+pub mod blackchpok_phase_transport;
+
 #[cfg(test)]
 mod blackchpok_tests {
     use super::*;

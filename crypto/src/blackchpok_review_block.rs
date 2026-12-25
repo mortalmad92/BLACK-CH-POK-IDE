@@ -2671,4 +2671,148 @@ mod blackchpok_tests {
         assert_eq!(lane.blackchpok_pending_count(), 0);
         assert_eq!(lane.blackchpok_push(&mut next, b, &frame, 1), Err(S::NoPendingFrame));
     }
+
+    #[test]
+    fn blackchpok_transport_reads_coalesced_votes_without_crossing_frame_boundary() {
+        use crate::blackchpok_consensus_phases::*;
+        use crate::blackchpok_phase_transport::*;
+        use std::io::Cursor;
+        use BlackChpokTransportProgress as P;
+        let actor = blackchpok_key();
+        let keys = [blackchpok_key()];
+        let blocks = blackchpok_chain(&actor, &keys);
+        let mut inbox = BlackChpokPhaseInbox::blackchpok_new(&blocks, 0).unwrap();
+        let mut bytes = Vec::new();
+        for phase in [BlackChpokVotePhase::Prevote, BlackChpokVotePhase::Precommit] {
+            let context = BlackChpokPhaseContext::blackchpok_new(&blocks, 0, phase).unwrap();
+            let value = BlackChpokPhaseValue::Nil;
+            let message = context.blackchpok_message(value).unwrap();
+            bytes.extend_from_slice(&blackchpok_phase_frame(&context, value, &BlackChpokCommitVote {
+                index: 0, signature: blackchpok_sign(&keys[0], &message) }).unwrap());
+        }
+        let mut transport = BlackChpokPhaseTransport::blackchpok_new(blackchpok_vote_ingress_limits(), 30_000).unwrap();
+        let session = transport.blackchpok_attach_authenticated(Cursor::new(bytes)).unwrap();
+        let mut complete = 0;
+        for _ in 0..12 {
+            match transport.blackchpok_read_ready(&mut inbox, session).unwrap() {
+                P::Complete(BlackChpokPhaseObservation::Accepted) => complete += 1,
+                P::Pending { remaining } => assert!(remaining > 0 && remaining < BLACKCHPOK_PHASE_FRAME_BYTES),
+                P::Closed => break,
+                other => panic!("unexpected progress: {other:?}"),
+            }
+        }
+        assert_eq!(complete, 2);
+        assert_eq!(transport.blackchpok_session_count(), 0);
+        assert_eq!(transport.blackchpok_wait_ms(), Ok(None));
+        for phase in [BlackChpokVotePhase::Prevote, BlackChpokVotePhase::Precommit] {
+            assert_eq!(inbox.blackchpok_count(phase, BlackChpokPhaseValue::Nil), 1);
+        }
+        let next = transport.blackchpok_attach_authenticated(Cursor::new(Vec::new())).unwrap();
+        assert_ne!(session, next);
+        assert_eq!(transport.blackchpok_read_ready(&mut inbox, session), Err(BlackChpokTransportError::UnknownSession));
+    }
+
+    #[test]
+    fn blackchpok_transport_idle_and_interrupted_do_not_charge_or_spin() {
+        use crate::blackchpok_consensus_phases::*;
+        use crate::blackchpok_phase_transport::*;
+        use std::io::{self, Read, Cursor};
+        struct BlackChpokTestReader {
+            calls: usize,
+            data: Cursor<Vec<u8>>,
+        }
+        impl Read for BlackChpokTestReader {
+            fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+                self.calls += 1;
+                match self.calls {
+                    1..=4 => Err(io::ErrorKind::WouldBlock.into()),
+                    5 => Err(io::ErrorKind::Interrupted.into()),
+                    _ => self.data.read(out),
+                }
+            }
+        }
+        let actor = blackchpok_key();
+        let keys = [blackchpok_key()];
+        let blocks = blackchpok_chain(&actor, &keys);
+        let context = BlackChpokPhaseContext::blackchpok_new(&blocks, 0, BlackChpokVotePhase::Prevote).unwrap();
+        let value = BlackChpokPhaseValue::Nil;
+        let msg = context.blackchpok_message(value).unwrap();
+        let frame = blackchpok_phase_frame(&context, value, &BlackChpokCommitVote {
+            index: 0, signature: blackchpok_sign(&keys[0], &msg) }).unwrap();
+        let mut inbox = BlackChpokPhaseInbox::blackchpok_new(&blocks, 0).unwrap();
+        let mut limits = blackchpok_vote_ingress_limits();
+        limits.global_burst = 1;
+        limits.session_burst = 1;
+        let mut transport = BlackChpokPhaseTransport::blackchpok_new(limits, 30_000).unwrap();
+        let session = transport.blackchpok_attach_authenticated(BlackChpokTestReader { calls: 0, data: Cursor::new(frame) }).unwrap();
+        for _ in 0..5 {
+            assert_eq!(transport.blackchpok_read_ready(&mut inbox, session), Ok(BlackChpokTransportProgress::Idle));
+            assert_eq!(transport.blackchpok_wait_ms(), Ok(None));
+        }
+        for _ in 0..5 {
+            transport.blackchpok_read_ready(&mut inbox, session).unwrap();
+        }
+        assert_eq!(inbox.blackchpok_count(BlackChpokVotePhase::Prevote, value), 1);
+        assert_eq!(transport.blackchpok_wait_ms(), Ok(None));
+    }
+
+    #[test]
+    fn blackchpok_transport_closes_truncated_stream_without_counting_and_bounds_sessions() {
+        use crate::blackchpok_consensus_phases::*;
+        use crate::blackchpok_phase_transport::*;
+        use std::io::Cursor;
+        let actor = blackchpok_key();
+        let keys = [blackchpok_key()];
+        let blocks = blackchpok_chain(&actor, &keys);
+        let mut inbox = BlackChpokPhaseInbox::blackchpok_new(&blocks, 0).unwrap();
+        let mut transport = BlackChpokPhaseTransport::blackchpok_new(blackchpok_vote_ingress_limits(), 30_000).unwrap();
+        let a = transport.blackchpok_attach_authenticated(Cursor::new(vec![1])).unwrap();
+        let b = transport.blackchpok_attach_authenticated(Cursor::new(Vec::new())).unwrap();
+        assert_eq!(transport.blackchpok_attach_authenticated(Cursor::new(Vec::new())), Err(BlackChpokTransportError::Capacity));
+        assert_eq!(transport.blackchpok_read_ready(&mut inbox, a),
+            Ok(BlackChpokTransportProgress::Pending { remaining: BLACKCHPOK_PHASE_FRAME_BYTES-1 }));
+        assert!(transport.blackchpok_wait_ms().unwrap().is_some());
+        assert_eq!(transport.blackchpok_read_ready(&mut inbox, a), Err(BlackChpokTransportError::Truncated));
+        assert_eq!(transport.blackchpok_session_count(), 1);
+        assert_eq!(transport.blackchpok_wait_ms(), Ok(None));
+        assert_eq!(inbox.blackchpok_count(BlackChpokVotePhase::Prevote, BlackChpokPhaseValue::Nil), 0);
+        assert_eq!(transport.blackchpok_read_ready(&mut inbox, b), Ok(BlackChpokTransportProgress::Closed));
+        assert_eq!(transport.blackchpok_session_count(), 0);
+    }
+
+    #[test]
+    fn blackchpok_transport_expiry_reports_owned_handle_and_drops_partial_reader() {
+        use crate::blackchpok_consensus_phases::*;
+        use crate::blackchpok_phase_transport::*;
+        use std::{io::{self, Read, Cursor}, rc::Rc, cell::Cell};
+        struct BlackChpokDropReader {
+            data: Cursor<Vec<u8>>,
+            dropped: Rc<Cell<usize>>,
+        }
+        impl Read for BlackChpokDropReader {
+            fn read(&mut self, out: &mut [u8]) -> io::Result<usize> { self.data.read(out) }
+        }
+        impl Drop for BlackChpokDropReader {
+            fn drop(&mut self) { self.dropped.set(self.dropped.get()+1); }
+        }
+        let actor = blackchpok_key();
+        let keys = [blackchpok_key()];
+        let blocks = blackchpok_chain(&actor, &keys);
+        let mut inbox = BlackChpokPhaseInbox::blackchpok_new(&blocks, 0).unwrap();
+        let dropped = Rc::new(Cell::new(0));
+        let mut transport = BlackChpokPhaseTransport::blackchpok_new(blackchpok_vote_ingress_limits(), 30_000).unwrap();
+        let a = transport.blackchpok_attach_authenticated(BlackChpokDropReader {
+            data: Cursor::new(vec![1]), dropped: dropped.clone() }).unwrap();
+        let b = transport.blackchpok_attach_authenticated(BlackChpokDropReader {
+            data: Cursor::new(vec![]), dropped: dropped.clone() }).unwrap();
+        assert!(matches!(transport.blackchpok_read_ready(&mut inbox, a), Ok(BlackChpokTransportProgress::Pending { .. })));
+        let deadline = transport.blackchpok_next_deadline().unwrap();
+        assert!(transport.blackchpok_test_expire_at(deadline-1).unwrap().is_empty());
+        assert_eq!(transport.blackchpok_test_expire_at(deadline).unwrap(), vec![a]);
+        assert_eq!(dropped.get(), 1);
+        assert_eq!(transport.blackchpok_session_count(), 1);
+        assert_eq!(transport.blackchpok_next_deadline(), None);
+        assert!(transport.blackchpok_close(b));
+        assert_eq!(dropped.get(), 2);
+    }
 }

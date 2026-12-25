@@ -78,3 +78,6 @@ Phase Scheduler maturity 50; phase vote ingress maturity 30 pending CI. Chain 30
 
 Exact base 37bad7f52190fb3fdfc2a84edd4e9d3d07009fb0 CI 51826073726: 12/12 jobs success. Actual Crypto logs Windows x64 160223835623 and ARM64 160223835720 each 112/112 Debug/Release; Linux x64 160223835646, ARM64 160223835440, macOS Intel 160223835802 and Apple Silicon 160223835860 each 113/113 Debug/Release. 1352 executions, zero failed/ignored. No physical acceptance.
 Phase Ingress maturity 50 (representative CI); incremental phase stream ingress maturity 30 (authored, CI pending). Chain 30%, Mobile 10%, project 18%, remaining 82%. No production acceptance increase.
+
+Exact base fd97ffdce38b91fae9bc103f18824763eaf3a9fa CI 51827765228: actual Crypto logs Windows x64 160229242351 and ARM64 160229242261 each 115/115 Debug and Release; Linux x64 160229242476, ARM64 160229242189, macOS Intel 160229242459 and Apple Silicon 160229242379 each 116/116 Debug and Release. 1388 executions, zero failed/ignored. Five IDE jobs successful, Apple Silicon IDE running at inspection. No physical acceptance.
+Phase Stream Ingress maturity 50; bounded nonblocking receive adapter maturity 30 pending CI. Chain 30%, Mobile 10%, project 18%, remaining 82%. No production acceptance increase.
