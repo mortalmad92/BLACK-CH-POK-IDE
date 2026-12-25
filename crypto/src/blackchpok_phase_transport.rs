@@ -39,6 +39,7 @@ pub enum BlackChpokTransportError {
     SendFrame(BlackChpokPhaseIngressError),
     DeadlineOverflow,
     WriterContract,
+    ReadyBatchCapacity,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -187,9 +188,23 @@ impl<R: Read> BlackChpokPhaseTransport<R> {
     pub fn blackchpok_read_ready(&mut self, inbox: &mut BlackChpokPhaseInbox<'_>,
         session: BlackChpokShieldSession)
         -> Result<BlackChpokTransportProgress, BlackChpokTransportError> {
+        self.blackchpok_read_with_clock(inbox, session, Self::blackchpok_now)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn blackchpok_test_read_at(&mut self, inbox: &mut BlackChpokPhaseInbox<'_>,
+        session: BlackChpokShieldSession, before: u64, after: u64)
+        -> Result<BlackChpokTransportProgress, BlackChpokTransportError> {
+        let mut times = [before, after].into_iter();
+        self.blackchpok_read_with_clock(inbox, session, |_| times.next().ok_or(BlackChpokTransportError::Clock))
+    }
+
+    fn blackchpok_read_with_clock(&mut self, inbox: &mut BlackChpokPhaseInbox<'_>,
+        session: BlackChpokShieldSession, mut clock: impl FnMut(&Self) -> Result<u64, BlackChpokTransportError>)
+        -> Result<BlackChpokTransportProgress, BlackChpokTransportError> {
         use BlackChpokTransportError as E;
         use BlackChpokTransportProgress as P;
-        let now = self.blackchpok_now()?;
+        let now = clock(self)?;
         if self.blackchpok_close_expired(session, now) { return Ok(P::Closed); }
         let mut scratch = [0u8;BLACKCHPOK_TRANSPORT_READ_BYTES];
         let (remaining, limit, result) = {
@@ -200,10 +215,13 @@ impl<R: Read> BlackChpokPhaseTransport<R> {
         };
         // Read is required to be nonblocking, but recheck actual time after
         // it returns so a late final fragment cannot pass an old timestamp.
-        let now = match self.blackchpok_now() {
+        let now = match clock(self) {
             Ok(now) => now,
             Err(error) => { self.blackchpok_close(session); return Err(error); }
         };
+        // The opposite direction may have expired during this read too.
+        // Do not dispatch a vote on a channel whose outbound deadline passed.
+        if self.blackchpok_close_expired(session, now) { return Ok(P::Closed); }
         let count = match result {
             Ok(0) => {
                 self.blackchpok_close(session);
@@ -304,5 +322,79 @@ impl<R: Read + Write> BlackChpokPhaseTransport<R> {
         let frame = state.outbound.as_mut().ok_or(E::UnknownSession)?;
         frame.offset += count;
         Ok(P::Pending { remaining: frame.bytes.len() - frame.offset })
+    }
+}
+
+
+// BLACKCHPOK_AI: BOUNDARY=BLACKCHPOK-PHASE-DISPATCH; STATE=IMPLEMENTED_UNVERIFIED
+// Bounded trusted readiness batch, not an OS poller or a TLS implementation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlackChpokTransportReady {
+    pub session: BlackChpokShieldSession,
+    pub readable: bool,
+    pub writable: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlackChpokTransportEvent {
+    pub session: BlackChpokShieldSession,
+    pub read: Option<Result<BlackChpokTransportProgress, BlackChpokTransportError>>,
+    pub write: Option<Result<BlackChpokTransportSendProgress, BlackChpokTransportError>>,
+    pub closed: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlackChpokTransportBatch {
+    pub expired: Vec<BlackChpokShieldSession>,
+    pub events: Vec<BlackChpokTransportEvent>,
+}
+
+impl<R: Read + Write> BlackChpokPhaseTransport<R> {
+    /// Service one bounded snapshot of readiness. The trusted OS/backend
+    /// adapter supplies at most one entry per direction per live channel,
+    /// coalescing larger event sets before calling. Duplicate entries
+    /// within this bound are merged; stale local handles are ignored.
+    /// A read that closes a channel prevents any subsequent write on it.
+    /// No internal spin, socket registration or automatic quorum action.
+    /// The caller must reschedule channels with remaining work, including
+    /// backend-buffered plaintext, rather than rely on edge-only readiness.
+    pub fn blackchpok_service_ready(&mut self, inbox: &mut BlackChpokPhaseInbox<'_>,
+        ready: &[BlackChpokTransportReady])
+        -> Result<BlackChpokTransportBatch, BlackChpokTransportError> {
+        use BlackChpokTransportError as E;
+        if ready.len() > 2 * BLACKCHPOK_TRANSPORT_MAX_SESSIONS {
+            return Err(E::ReadyBatchCapacity);
+        }
+        // Expiry runs even on an empty readiness snapshot.
+        let mut expired = self.blackchpok_expire()?;
+        let mut pending = BTreeMap::<BlackChpokShieldSession, (bool, bool)>::new();
+        for event in ready {
+            if !self.sessions.contains_key(&event.session) || !(event.readable || event.writable) {
+                continue;
+            }
+            let flags = pending.entry(event.session).or_insert((false, false));
+            flags.0 |= event.readable;
+            flags.1 |= event.writable;
+        }
+        let mut events = Vec::with_capacity(pending.len());
+        for (session, (readable, writable)) in pending {
+            // At most one bounded read and one bounded write/flush per
+            // live session. A failed channel cannot abort its peers.
+            let read = if readable { Some(self.blackchpok_read_ready(inbox, session)) } else { None };
+            let write = if writable && self.sessions.contains_key(&session) {
+                Some(self.blackchpok_write_ready(session))
+            } else { None };
+            events.push(BlackChpokTransportEvent { session, read, write,
+                closed: !self.sessions.contains_key(&session) });
+        }
+        // Other sessions may have expired while this batch was serviced.
+        // Include their handles once; do not hide event-local closures.
+        expired.extend(self.blackchpok_expire()?);
+        expired.sort_unstable();
+        expired.dedup();
+        for event in &mut events {
+            event.closed = !self.sessions.contains_key(&event.session);
+        }
+        Ok(BlackChpokTransportBatch { expired, events })
     }
 }

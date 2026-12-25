@@ -2937,4 +2937,145 @@ mod blackchpok_tests {
         assert!(bytes.borrow().is_empty());
         assert_eq!(transport.blackchpok_next_deadline(), None);
     }
+
+    struct BlackChpokDispatchTestChannel {
+        input: std::io::Cursor<Vec<u8>>,
+        reads: std::rc::Rc<std::cell::Cell<usize>>,
+        writes: std::rc::Rc<std::cell::Cell<usize>>,
+        fail_read: bool,
+    }
+
+    impl std::io::Read for BlackChpokDispatchTestChannel {
+        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+            self.reads.set(self.reads.get()+1);
+            if self.fail_read { return Err(std::io::ErrorKind::ConnectionReset.into()); }
+            std::io::Read::read(&mut self.input, out)
+        }
+    }
+
+    impl std::io::Write for BlackChpokDispatchTestChannel {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.writes.set(self.writes.get()+1);
+            assert!(bytes.len() <= 1024);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+    }
+
+    #[test]
+    fn blackchpok_dispatch_coalesces_readiness_and_bounds_each_channel_work() {
+        use crate::blackchpok_consensus_phases::*;
+        use crate::blackchpok_phase_transport::*;
+        use std::{rc::Rc, cell::Cell, io::Cursor};
+        let actor = blackchpok_key();
+        let keys = [blackchpok_key()];
+        let blocks = blackchpok_chain(&actor, &keys);
+        let context = BlackChpokPhaseContext::blackchpok_new(&blocks, 0, BlackChpokVotePhase::Prevote).unwrap();
+        let value = BlackChpokPhaseValue::Nil;
+        let message = context.blackchpok_message(value).unwrap();
+        let vote = BlackChpokCommitVote { index: 0, signature: blackchpok_sign(&keys[0], &message) };
+        let frame = blackchpok_phase_frame(&context, value, &vote).unwrap();
+        let mut inbox = BlackChpokPhaseInbox::blackchpok_new(&blocks, 0).unwrap();
+        let mut transport = BlackChpokPhaseTransport::blackchpok_new(blackchpok_vote_ingress_limits(), 30_000).unwrap();
+        let reads = Rc::new(Cell::new(0));
+        let writes = Rc::new(Cell::new(0));
+        let session = transport.blackchpok_attach_authenticated(BlackChpokDispatchTestChannel {
+            input: Cursor::new(frame), reads: reads.clone(), writes: writes.clone(), fail_read: false }).unwrap();
+        transport.blackchpok_queue_vote(session, &context, value, &vote).unwrap();
+        let ready = BlackChpokTransportReady { session, readable: true, writable: true };
+        let oversized = vec![ready; 2 * BLACKCHPOK_TRANSPORT_MAX_SESSIONS + 1];
+        assert_eq!(transport.blackchpok_service_ready(&mut inbox, &oversized),
+            Err(BlackChpokTransportError::ReadyBatchCapacity));
+        assert_eq!((reads.get(), writes.get()), (0,0));
+        let batch = transport.blackchpok_service_ready(&mut inbox, &[
+            ready, BlackChpokTransportReady { session, readable: true, writable: false },
+            BlackChpokTransportReady { session: [99;32], readable: true, writable: true },
+            BlackChpokTransportReady { session, readable: false, writable: true },
+        ]).unwrap();
+        assert_eq!(batch.events.len(), 1);
+        assert!(batch.expired.is_empty());
+        assert_eq!((reads.get(), writes.get()), (1,1));
+        assert!(matches!(batch.events[0].read, Some(Ok(BlackChpokTransportProgress::Pending { .. }))));
+        assert!(matches!(batch.events[0].write, Some(Ok(BlackChpokTransportSendProgress::Pending { .. }))));
+        assert!(!batch.events[0].closed);
+        for _ in 0..4 {
+            transport.blackchpok_service_ready(&mut inbox, &[ready,ready]).unwrap();
+        }
+        assert_eq!((reads.get(), writes.get()), (5,4));
+        assert_eq!(inbox.blackchpok_count(BlackChpokVotePhase::Prevote, value), 1);
+        assert!(!transport.blackchpok_wants_write(session));
+        assert!(transport.blackchpok_service_ready(&mut inbox, &[]).unwrap().events.is_empty());
+        assert!(transport.blackchpok_close(session));
+        assert!(transport.blackchpok_service_ready(&mut inbox, &[ready]).unwrap().events.is_empty());
+    }
+
+    #[test]
+    fn blackchpok_dispatch_isolates_failed_channel_without_writing_after_close() {
+        use crate::blackchpok_consensus_phases::*;
+        use crate::blackchpok_phase_transport::*;
+        use std::{rc::Rc, cell::Cell, io::{Cursor, ErrorKind}};
+        let actor = blackchpok_key();
+        let keys = [blackchpok_key()];
+        let blocks = blackchpok_chain(&actor, &keys);
+        let context = BlackChpokPhaseContext::blackchpok_new(&blocks, 0, BlackChpokVotePhase::Prevote).unwrap();
+        let value = BlackChpokPhaseValue::Nil;
+        let message = context.blackchpok_message(value).unwrap();
+        let vote = BlackChpokCommitVote { index: 0, signature: blackchpok_sign(&keys[0], &message) };
+        let frame = blackchpok_phase_frame(&context, value, &vote).unwrap();
+        let mut inbox = BlackChpokPhaseInbox::blackchpok_new(&blocks, 0).unwrap();
+        let mut transport = BlackChpokPhaseTransport::blackchpok_new(blackchpok_vote_ingress_limits(), 30_000).unwrap();
+        let bad_writes = Rc::new(Cell::new(0));
+        let good_writes = Rc::new(Cell::new(0));
+        let bad = transport.blackchpok_attach_authenticated(BlackChpokDispatchTestChannel {
+            input: Cursor::new(Vec::new()), reads: Rc::new(Cell::new(0)), writes: bad_writes.clone(), fail_read: true }).unwrap();
+        let good = transport.blackchpok_attach_authenticated(BlackChpokDispatchTestChannel {
+            input: Cursor::new(frame), reads: Rc::new(Cell::new(0)), writes: good_writes.clone(), fail_read: false }).unwrap();
+        for session in [bad, good] { transport.blackchpok_queue_vote(session, &context, value, &vote).unwrap(); }
+        let ready = [bad, good].map(|session| BlackChpokTransportReady { session, readable: true, writable: true });
+        let batch = transport.blackchpok_service_ready(&mut inbox, &ready).unwrap();
+        assert_eq!(batch.events.len(), 2);
+        let failed = batch.events.iter().find(|event| event.session == bad).unwrap();
+        assert_eq!(failed.read, Some(Err(BlackChpokTransportError::Io(ErrorKind::ConnectionReset))));
+        assert_eq!(failed.write, None);
+        assert!(failed.closed);
+        let healthy = batch.events.iter().find(|event| event.session == good).unwrap();
+        assert!(!healthy.closed);
+        assert!(matches!(healthy.read, Some(Ok(BlackChpokTransportProgress::Pending { .. }))));
+        assert!(matches!(healthy.write, Some(Ok(BlackChpokTransportSendProgress::Pending { .. }))));
+        assert_eq!((bad_writes.get(), good_writes.get()), (0,1));
+        assert_eq!(transport.blackchpok_session_count(), 1);
+    }
+
+    #[test]
+    fn blackchpok_dispatch_late_read_cannot_count_vote_after_outbound_deadline() {
+        use crate::blackchpok_consensus_phases::*;
+        use crate::blackchpok_phase_transport::*;
+        use std::{rc::Rc, cell::Cell, io::Cursor};
+        let actor = blackchpok_key();
+        let keys = [blackchpok_key()];
+        let blocks = blackchpok_chain(&actor, &keys);
+        let context = BlackChpokPhaseContext::blackchpok_new(&blocks, 0, BlackChpokVotePhase::Prevote).unwrap();
+        let value = BlackChpokPhaseValue::Nil;
+        let message = context.blackchpok_message(value).unwrap();
+        let vote = BlackChpokCommitVote { index: 0, signature: blackchpok_sign(&keys[0], &message) };
+        let frame = blackchpok_phase_frame(&context, value, &vote).unwrap();
+        let mut inbox = BlackChpokPhaseInbox::blackchpok_new(&blocks, 0).unwrap();
+        let mut transport = BlackChpokPhaseTransport::blackchpok_new(blackchpok_vote_ingress_limits(), 30_000).unwrap();
+        let session = transport.blackchpok_attach_authenticated(BlackChpokDispatchTestChannel {
+            input: Cursor::new(frame), reads: Rc::new(Cell::new(0)), writes: Rc::new(Cell::new(0)), fail_read: false }).unwrap();
+        transport.blackchpok_queue_vote(session, &context, value, &vote).unwrap();
+        let deadline = transport.blackchpok_next_deadline().unwrap();
+        // Begin the inbound frame one millisecond before the already
+        // queued outbound deadline, so inbound expiry is strictly later.
+        for _ in 0..4 {
+            assert!(matches!(transport.blackchpok_test_read_at(&mut inbox, session, deadline-1, deadline-1),
+                Ok(BlackChpokTransportProgress::Pending { .. })));
+        }
+        assert_eq!(inbox.blackchpok_count(BlackChpokVotePhase::Prevote, value), 0);
+        assert_eq!(transport.blackchpok_test_read_at(&mut inbox, session, deadline-1, deadline),
+            Ok(BlackChpokTransportProgress::Closed));
+        assert_eq!(inbox.blackchpok_count(BlackChpokVotePhase::Prevote, value), 0);
+        assert_eq!(transport.blackchpok_session_count(), 0);
+        assert_eq!(transport.blackchpok_next_deadline(), None);
+    }
 }

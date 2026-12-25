@@ -84,3 +84,6 @@ Phase Stream Ingress maturity 50; bounded nonblocking receive adapter maturity 3
 
 Exact base fed09f7c1435f84fd653e89711050f4655efb42b CI 51829719792 completed 12/12 jobs successfully. Actual Crypto logs Windows x64 160235481138 and ARM64 160235481284 each 119/119 Debug/Release; Linux x64 160235480821, ARM64 160235481254, macOS Intel 160235481408 and Apple Silicon 160235481232 each 120/120 Debug/Release. 1436 executions, zero failed/ignored. No physical acceptance.
 Receive adapter maturity 50 (native CI); outbound path maturity 30 pending CI. Chain 30%, Mobile 10%, project 18%, remaining 82%; no production acceptance increase.
+
+Exact base a8512792faae3567f8e75fd65a6ea73946099e32 CI 51831842996 completed 12/12 jobs successfully. Actual Crypto logs Windows x64 160242257127 and ARM64 160242257117 each 122/122 Debug/Release; Linux x64 160242257002, ARM64 160242257106, macOS Intel 160242257211 and Apple Silicon 160242257147 each 123/123 Debug/Release. 1472 executions, zero failed/ignored. No physical acceptance.
+Bidirectional Phase Transport maturity 50 (native CI); phase readiness dispatch maturity 30 pending CI. Chain 30%, Mobile 10%, project 18%, remaining 82%; no production acceptance increase.

@@ -133,3 +133,5 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 - BlackChpok Phase Stream Ingress (`BlackChpokPhaseStreamIngress`, `BLACKCHPOK-PHASE-STREAM-INGRESS`): bounded incremental fixed-frame assembly and absolute deadline gate for authenticated transport; implemented-unverified, not a transport or cryptographic primitive.
 
 - BlackChpok Phase Transport (`blackchpok_phase_transport`, `BLACKCHPOK-PHASE-TRANSPORT`): bounded receive adapter for already authenticated nonblocking streams; implemented-unverified, not TLS or novel cryptography.
+
+- BlackChpok Phase Dispatch (`blackchpok_service_ready`, `BlackChpokTransportBatch`, `BLACKCHPOK-PHASE-DISPATCH`): bounded readiness batch for existing phase transport, implemented-unverified; not an OS poller or TLS backend.
