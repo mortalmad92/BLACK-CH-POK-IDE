@@ -111,3 +111,5 @@ Recovery Authority can retrieve an already independently retained exact confirma
 [Consensus Phases](docs/blackchpok_consensus_phases.md) adds isolated Prevote/Precommit and NIL/block evidence with bounded distinct-validator collection. Two tests authored; CI pending. No production phase signing or finality.
 
 [Phase Lock](docs/blackchpok_phase_lock.md) adds durable conservative one-parent phase reservations with exact external head, verified evidence replay and no NIL unlock. Two tests authored; CI pending. Not full BFT finality or liveness.
+
+BlackChpok Phase Review accepts isolated review blocks only after exact same-round Prevote and Precommit certificates and deterministic state execution. Three tests authored, CI pending; no production finality or durable phase archive.

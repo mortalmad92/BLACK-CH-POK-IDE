@@ -216,6 +216,60 @@ impl BlackChpokReviewBlocks {
     }
 }
 
+/// BLACKCHPOK_AI: BOUNDARY=BLACKCHPOK-PHASE-REVIEW; STATE=IMPLEMENTED_UNVERIFIED
+/// Separate volatile executor for two-phase review acceptance. Ownership of
+/// the legacy executor is transferred at genesis and never exposed mutably.
+/// This prevents legacy one-certificate acceptance through this facade.
+/// It does not prove correct distributed signing, physical durability or finality.
+pub struct BlackChpokPhaseReview {
+    blocks: BlackChpokReviewBlocks,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlackChpokPhaseReviewError {
+    NotGenesis,
+    Block(BlackChpokBlockError),
+    Prevote(crate::blackchpok_consensus_phases::BlackChpokPhaseError),
+    Precommit(crate::blackchpok_consensus_phases::BlackChpokPhaseError),
+}
+
+impl BlackChpokPhaseReview {
+    pub fn blackchpok_new(blocks: BlackChpokReviewBlocks) -> Result<Self, BlackChpokPhaseReviewError> {
+        if blocks.blackchpok_head() != blocks.blackchpok_genesis() {
+            return Err(BlackChpokPhaseReviewError::NotGenesis);
+        }
+        Ok(Self { blocks })
+    }
+
+    /// Immutable proposal and phase context access; no legacy mutation path.
+    pub fn blackchpok_blocks(&self) -> &BlackChpokReviewBlocks { &self.blocks }
+
+    /// Require independent pinned quorums for the same non-NIL proposal,
+    /// parent and round in both phases. Re-execute every signed operation
+    /// once and compare the proposed state before changing either ledger
+    /// or head. Certificates alone never authorize installing external state.
+    /// Review-only until durable publication and signer coordination exist.
+    pub fn blackchpok_accept(&mut self, proposal: &[u8], round: u64,
+        prevote: &[u8], precommit: &[u8]) -> Result<BlackChpokBlockHead, BlackChpokPhaseReviewError> {
+        use BlackChpokPhaseReviewError as E;
+        use crate::blackchpok_consensus_phases::{BlackChpokPhaseContext,
+            BlackChpokPhaseValue, BlackChpokVotePhase};
+        let (expected, frames) = self.blocks.blackchpok_parse(proposal).map_err(E::Block)?;
+        let statement = self.blocks.blackchpok_statement(proposal, round).map_err(E::Block)?;
+        let value = BlackChpokPhaseValue::Block(statement.block);
+        BlackChpokPhaseContext::blackchpok_new(&self.blocks, round, BlackChpokVotePhase::Prevote)
+            .map_err(E::Prevote)?.blackchpok_verify_certificate(value, prevote).map_err(E::Prevote)?;
+        BlackChpokPhaseContext::blackchpok_new(&self.blocks, round, BlackChpokVotePhase::Precommit)
+            .map_err(E::Precommit)?.blackchpok_verify_certificate(value, precommit).map_err(E::Precommit)?;
+        let (candidate, state) = self.blocks.blackchpok_stage(&frames).map_err(E::Block)?;
+        if state != expected { return Err(E::Block(BlackChpokBlockError::StateMismatch)); }
+        let head = BlackChpokBlockHead { height: statement.height, block: statement.block, state };
+        self.blocks.admission = candidate;
+        self.blocks.head = head;
+        Ok(head)
+    }
+}
+
 #[cfg(test)]
 mod blackchpok_tests {
     use super::*;
@@ -1707,5 +1761,89 @@ mod blackchpok_tests {
         let wrong = crate::blackchpok_storage_lease::blackchpok_phase_lock::BlackChpokPhaseLockHead {
             revision: 2, digest: [1;48] };
         assert!(matches!(BlackChpokPhaseLock::blackchpok_claim(&root.0, &blocks, 0, wrong), Err(L::Layout)));
+    }
+
+    #[test]
+    fn blackchpok_phase_review_accepts_exact_two_phase_history() {
+        use crate::blackchpok_consensus_phases::{BlackChpokPhaseValue as V, BlackChpokVotePhase as P};
+        let actor = blackchpok_key();
+        let keys: Vec<_> = (0..4).map(|_| blackchpok_key()).collect();
+        let mut a = BlackChpokPhaseReview::blackchpok_new(blackchpok_chain(&actor, &keys)).unwrap();
+        let mut b = BlackChpokPhaseReview::blackchpok_new(blackchpok_chain(&actor, &keys)).unwrap();
+        let first = blackchpok_create(&actor);
+        let second = blackchpok_frame(&actor, 1, BlackChpokOperation::Transfer {
+            asset: BLACKCHPOK_ASSET, recipient: [2;32], amount: 30 });
+        for frame in [&first, &second] {
+            let blocks = a.blackchpok_blocks();
+            let proposal = blocks.blackchpok_propose(&[frame]).unwrap();
+            let value = V::Block(blocks.blackchpok_validate(&proposal, 1).unwrap().block);
+            let prevote = blackchpok_phase_test_certificate(blocks, &keys, 1, P::Prevote, value);
+            let precommit = blackchpok_phase_test_certificate(blocks, &keys, 1, P::Precommit, value);
+            let head = a.blackchpok_accept(&proposal, 1, &prevote, &precommit).unwrap();
+            assert_eq!(b.blackchpok_accept(&proposal, 1, &prevote, &precommit), Ok(head));
+            assert!(a.blackchpok_accept(&proposal, 1, &prevote, &precommit).is_err());
+            assert_eq!(a.blackchpok_blocks().blackchpok_head(), head);
+        }
+        assert_eq!(a.blackchpok_blocks().blackchpok_head().height, 2);
+        assert_eq!(a.blackchpok_blocks().blackchpok_ledger(), b.blackchpok_blocks().blackchpok_ledger());
+        assert_eq!(a.blackchpok_blocks().blackchpok_ledger().blackchpok_balance(BLACKCHPOK_ASSET, [2;32]), 30);
+    }
+
+    #[test]
+    fn blackchpok_phase_review_rejects_mixed_evidence_and_legacy_certificate() {
+        use crate::blackchpok_consensus_phases::{BlackChpokPhaseValue as V, BlackChpokVotePhase as P};
+        use BlackChpokPhaseReviewError as R;
+        let actor = blackchpok_key();
+        let keys: Vec<_> = (0..4).map(|_| blackchpok_key()).collect();
+        let mut review = BlackChpokPhaseReview::blackchpok_new(blackchpok_chain(&actor, &keys)).unwrap();
+        let blocks = review.blackchpok_blocks();
+        let genesis = blocks.blackchpok_head();
+        let proposal = blocks.blackchpok_propose(&[&blackchpok_create(&actor)]).unwrap();
+        let statement = blocks.blackchpok_validate(&proposal, 0).unwrap();
+        let value = V::Block(statement.block);
+        let prevote = blackchpok_phase_test_certificate(blocks, &keys, 0, P::Prevote, value);
+        let precommit = blackchpok_phase_test_certificate(blocks, &keys, 0, P::Precommit, value);
+        let wrong_round = blackchpok_phase_test_certificate(blocks, &keys, 1, P::Precommit, value);
+        let nil = blackchpok_phase_test_certificate(blocks, &keys, 0, P::Precommit, V::Nil);
+        let other = blocks.blackchpok_propose(&[]).unwrap();
+        let other_value = V::Block(blocks.blackchpok_validate(&other, 0).unwrap().block);
+        let other_commit = blackchpok_phase_test_certificate(blocks, &keys, 0, P::Precommit, other_value);
+        let legacy = blackchpok_cert(blocks.blackchpok_set(), &keys, statement);
+        for wrong in [&wrong_round, &nil, &other_commit, &prevote, &legacy] {
+            assert!(matches!(review.blackchpok_accept(&proposal, 0, &prevote, wrong), Err(R::Precommit(_))));
+            assert_eq!(review.blackchpok_blocks().blackchpok_head(), genesis);
+        }
+        assert!(matches!(review.blackchpok_accept(&proposal, 0, &legacy, &precommit), Err(R::Prevote(_))));
+        let mut broken = precommit.clone();
+        *broken.last_mut().unwrap() ^= 1;
+        assert!(matches!(review.blackchpok_accept(&proposal, 0, &prevote, &broken), Err(R::Precommit(_))));
+        assert_eq!(review.blackchpok_blocks().blackchpok_ledger(),
+            blackchpok_chain(&actor, &keys).blackchpok_ledger());
+        let mut legacy_blocks = blackchpok_chain(&actor, &keys);
+        assert!(legacy_blocks.blackchpok_accept_review(&proposal, 0, &precommit).is_err());
+        legacy_blocks.blackchpok_accept_review(&proposal, 0, &legacy).unwrap();
+        assert!(matches!(BlackChpokPhaseReview::blackchpok_new(legacy_blocks), Err(R::NotGenesis)));
+        assert_eq!(review.blackchpok_accept(&proposal, 0, &prevote, &precommit).unwrap().height, 1);
+    }
+
+    #[test]
+    fn blackchpok_phase_review_reexecutes_even_when_both_quorums_are_signed() {
+        use crate::blackchpok_consensus_phases::{BlackChpokPhaseValue as V, BlackChpokVotePhase as P};
+        let actor = blackchpok_key();
+        let keys: Vec<_> = (0..4).map(|_| blackchpok_key()).collect();
+        let mut review = BlackChpokPhaseReview::blackchpok_new(blackchpok_chain(&actor, &keys)).unwrap();
+        let blocks = review.blackchpok_blocks();
+        let genesis = blocks.blackchpok_head();
+        let mut proposal = blocks.blackchpok_propose(&[&blackchpok_create(&actor)]).unwrap();
+        // Mutate the claimed resulting state without altering valid signed transactions.
+        proposal[blocks.blackchpok_prefix().unwrap().len()] ^= 1;
+        let value = V::Block(blackchpok_block_digest(&proposal));
+        let prevote = blackchpok_phase_test_certificate(blocks, &keys, 0, P::Prevote, value);
+        let precommit = blackchpok_phase_test_certificate(blocks, &keys, 0, P::Precommit, value);
+        assert_eq!(review.blackchpok_accept(&proposal, 0, &prevote, &precommit),
+            Err(BlackChpokPhaseReviewError::Block(BlackChpokBlockError::StateMismatch)));
+        assert_eq!(review.blackchpok_blocks().blackchpok_head(), genesis);
+        assert_eq!(review.blackchpok_blocks().blackchpok_ledger(),
+            blackchpok_chain(&actor, &keys).blackchpok_ledger());
     }
 }

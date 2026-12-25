@@ -117,3 +117,5 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 - BlackChpok Consensus Phases (`blackchpok_consensus_phases`, `BLACKCHPOK-CONSENSUS-PHASES`): bounded phase-specific BFT review evidence; implemented-unverified, standard quorum concepts, not a novel or complete consensus protocol.
 
 - BlackChpok Phase Lock (`blackchpok_phase_lock`, `BLACKCHPOK-PHASE-LOCK`): bounded conservative durable phase reservation and replay; implemented-unverified, standard BFT locking concepts, not new cryptography or complete consensus.
+
+- BlackChpok Phase Review (`BlackChpokPhaseReview`, `BLACKCHPOK-PHASE-REVIEW`): isolated volatile dual-quorum block acceptance facade; implemented-unverified, not a new consensus algorithm or production finality.
