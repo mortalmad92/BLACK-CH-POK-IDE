@@ -25,10 +25,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "blackchpok-chain-core"
+version = "0.1.0"
+
+[[package]]
+name = "blackchpok-crypto"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "blackchpok-chain-core",
+]
+
+[[package]]
 name = "blackchpok-tls-probe"
 version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
+ "blackchpok-chain-core",
+ "blackchpok-crypto",
  "rustls",
 ]
 

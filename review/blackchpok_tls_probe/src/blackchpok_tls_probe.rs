@@ -789,7 +789,7 @@ mod blackchpok_tests {
     impl BlackChpokTlsChannel {
         fn blackchpok_wants_wire_read(&self) -> bool {
             self.channel.as_ref().is_some_and(|(conn, _)|
-                conn.wants_read() && !conn.wants_write())
+                conn.wants_read())
         }
 
         fn blackchpok_wants_wire_write(&self) -> bool {
@@ -800,9 +800,11 @@ mod blackchpok_tests {
 
         // Exactly one bounded encrypted write and one bounded encrypted
         // read per call. No spin, no automatic retry, no complete_io.
-        // Honor wants_read to avoid accumulating received plaintext;
-        // drain pending ciphertext first to bound response generation.
-        // This conservative scheduling needs external frame/idle deadlines.
+        // Honor wants_read to avoid accumulating received plaintext.
+        // Do not disable reads merely because a write is pending: both
+        // TCP send queues may be blocked. Bound generated TLS output after
+        // processing packets; this is not a hard internal allocation limit.
+        // External frame/idle deadlines and fair scheduling remain required.
         fn blackchpok_service_wire(&mut self, readable: bool, writable: bool)
             -> std::io::Result<()> {
             use std::io::ErrorKind as K;
@@ -819,12 +821,15 @@ mod blackchpok_tests {
                     Err(error) => return Err(error),
                 }
             }
-            if readable && conn.wants_read() && !conn.wants_write() {
+            if readable && conn.wants_read() {
                 let mut reader = (&mut io).take(BLACKCHPOK_TLS_CHANNEL_STEP as u64);
                 match conn.read_tls(&mut reader) {
                     Ok(0) => return Err(K::UnexpectedEof.into()),
                     Ok(n) if n <= BLACKCHPOK_TLS_CHANNEL_STEP => {
                         let state = conn.process_new_packets().map_err(|_| K::InvalidData)?;
+                        if state.tls_bytes_to_write() > BLACKCHPOK_TLS_CHANNEL_BUFFER {
+                            return Err(K::InvalidData.into());
+                        }
                         // Conservative review policy: close on peer shutdown,
                         // even if the last record coalesces with plaintext.
                         if state.peer_has_closed() { return Err(K::ConnectionAborted.into()); }
@@ -1220,5 +1225,88 @@ mod blackchpok_tests {
         assert_eq!(inbox_b.blackchpok_count(P::Prevote, value), 0);
         assert_eq!(b.transport.blackchpok_session_count(), 0);
         assert!(b.wire.borrow().blackchpok_is_closed());
+    }
+
+    #[test]
+    fn blackchpok_tls_channel_reads_when_both_writers_are_not_ready() {
+        use std::io::ErrorKind as K;
+        let (mut client, mut server) = blackchpok_channel_pair();
+        let first_a = b"first client record";
+        let first_b = b"first server record";
+        let second_a = b"second client record";
+        let second_b = b"second server record";
+        assert_eq!(client.write(first_a).unwrap(), first_a.len());
+        assert_eq!(server.write(first_b).unwrap(), first_b.len());
+
+        // Make one genuine encrypted record available in each TCP receive
+        // queue before simulating the absence of writable readiness.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        for _ in 0..10_000 {
+            assert!(std::time::Instant::now() < deadline);
+            client.blackchpok_service_wire(false, true).unwrap();
+            server.blackchpok_service_wire(false, true).unwrap();
+            if !client.blackchpok_wants_wire_write() && !server.blackchpok_wants_wire_write() { break; }
+            std::thread::yield_now();
+        }
+        client.flush().unwrap();
+        server.flush().unwrap();
+        assert_eq!(client.write(second_a).unwrap(), second_a.len());
+        assert_eq!(server.write(second_b).unwrap(), second_b.len());
+
+        let mut at_client = Vec::new();
+        let mut at_server = Vec::new();
+        let mut scratch = [0u8; 64];
+        for _ in 0..10_000 {
+            assert!(std::time::Instant::now() < deadline);
+            for (channel, received, limit) in [
+                (&mut client, &mut at_client, first_b.len()),
+                (&mut server, &mut at_server, first_a.len()),
+            ] {
+                assert!(channel.blackchpok_wants_wire_write());
+                if received.len() == limit { continue; }
+                assert!(channel.blackchpok_wants_wire_read());
+                // No writable callback: the second record must remain queued.
+                channel.blackchpok_service_wire(true, false).unwrap();
+                match channel.read(&mut scratch) {
+                    Ok(n) => { assert!(n > 0); received.extend_from_slice(&scratch[..n]); }
+                    Err(error) if error.kind() == K::WouldBlock => {}
+                    Err(error) => panic!("Unexpected read error: {:?}", error.kind()),
+                }
+                assert!(received.len() <= limit);
+                assert_eq!(channel.flush().unwrap_err().kind(), K::WouldBlock);
+            }
+            if at_client.len() == first_b.len() && at_server.len() == first_a.len() { break; }
+            std::thread::yield_now();
+        }
+        assert_eq!(at_client.as_slice(), first_b);
+        assert_eq!(at_server.as_slice(), first_a);
+
+        // Writable readiness resumes; no lost, overwritten or duplicate bytes.
+        let expected_a = [first_a.as_slice(), second_a.as_slice()].concat();
+        let expected_b = [first_b.as_slice(), second_b.as_slice()].concat();
+        for _ in 0..10_000 {
+            assert!(std::time::Instant::now() < deadline);
+            client.blackchpok_service_wire(true, true).unwrap();
+            server.blackchpok_service_wire(true, true).unwrap();
+            for (channel, received, limit) in [
+                (&mut client, &mut at_client, expected_b.len()),
+                (&mut server, &mut at_server, expected_a.len()),
+            ] {
+                if received.len() == limit { continue; }
+                match channel.read(&mut scratch) {
+                    Ok(n) => { assert!(n > 0); received.extend_from_slice(&scratch[..n]); }
+                    Err(error) if error.kind() == K::WouldBlock => {}
+                    Err(error) => panic!("Unexpected read error: {:?}", error.kind()),
+                }
+                assert!(received.len() <= limit);
+            }
+            if at_client.len() == expected_b.len() && at_server.len() == expected_a.len()
+                && client.flush().is_ok() && server.flush().is_ok() { break; }
+            std::thread::yield_now();
+        }
+        assert_eq!(at_client, expected_b);
+        assert_eq!(at_server, expected_a);
+        client.flush().unwrap();
+        server.flush().unwrap();
     }
 }

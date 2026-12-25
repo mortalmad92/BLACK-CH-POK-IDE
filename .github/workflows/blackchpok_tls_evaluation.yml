@@ -65,6 +65,7 @@ jobs:
             echo "Unexpected second active crypto provider"; exit 1
           fi
           cargo +1.88.0-${{ matrix.target }} metadata --locked --format-version 1
+          git diff --exit-code -- Cargo.lock
       - name: Verify isolated native TLS handshakes
         shell: bash
         working-directory: review/blackchpok_tls_probe
@@ -72,6 +73,7 @@ jobs:
           set -euo pipefail
           cargo +1.88.0-${{ matrix.target }} test --locked
           cargo +1.88.0-${{ matrix.target }} test --locked --offline --release
+          git diff --exit-code -- Cargo.lock
 
 
   blackchpok_tls_advisory_audit:

@@ -147,3 +147,5 @@ TLS Handshake Gate passed six native targets and RustSec; isolated handshake poo
 TLS Handshake Pool passed six native targets and RustSec; isolated TLS application channel adds bounded bidirectional plaintext/record I/O after verified handoff. Three tests authored, CI pending; Phase Transport integration remains open.
 
 TLS Channel passed native CI. Isolated encrypted phase transport integration adds two genuine signed-vote loopback regressions and a constrained Cargo local-path lock transition; new CI pending. Production dependencies unchanged.
+
+Encrypted Phase Transport integration passed six native targets and RustSec. Retained the exact Cargo-generated integration lock; independent TLS read readiness fixes write-first blocking in the review channel. One regression authored, CI pending; no production activation.
