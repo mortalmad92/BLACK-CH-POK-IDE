@@ -27,3 +27,8 @@ Prior Recovery Journal has representative native runtime evidence (maturity 50);
 
 Exact base 953d8aba068f72c4e9164a12e7d744f8456169dd: Chain CI 51794850131 6/6 jobs, 52/52 Windows and 53/53 Unix each Debug/Release (632 executions). Platform CI 51794850134 12/12 jobs, Crypto 76/76 Windows and 77/77 Unix each Debug/Release (920 executions), six IDE jobs successful. Actual logs confirm zero failures/ignored. Portability CI 51794850163: 15/16 source targets; aarch64-unknown-freebsd lacks Rust 1.88.0 prebuilt artifacts, not a demonstrated code failure. No physical acceptance.
 Replica/resync maturity 50; new freshness slice 30. Chain remains 30%, Mobile 10%, project 18%, remaining 82%. Independent durable external authority and full BFT/physical acceptance still required under existing rubric.
+
+## 2026-12-25 — authority-side archive extension review
+
+Exact base b8946ca3ad6d1c4696e5e3362b7079baab820d5d platform CI 51796400566: actual Crypto logs Windows x64 160129308485 and ARM64 160129308908 each 79/79 Debug/Release; Linux x64 160129308945, ARM64 160129308791, macOS Intel 160129308907, Apple Silicon 160129308803 each 80/80 Debug/Release. 956 executions, zero failures/ignored. Five IDE jobs successful, Apple Silicon IDE queued at inspection. No physical acceptance.
+Recovery Freshness maturity 50; new authority-side extension verification 30 (CI pending). Chain 30%, Mobile 10%, project 18%, remaining 82%. Unchanged rubric; physical external authority, complete BFT, networking and production acceptance still open.

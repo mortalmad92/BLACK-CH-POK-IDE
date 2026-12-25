@@ -34,6 +34,9 @@ pub enum BlackChpokRecoveryError {
     Vote(BlackChpokVoteLockError),
     VoteIdentityMismatch,
     VoteHistoryMismatch { height: u64 },
+    PrefixMismatch,
+    PendingProposalMismatch,
+    PendingBlock(crate::blackchpok_review_block::BlackChpokBlockError),
 }
 
 /// Read-only recovered session holds all three native leases until dropped.
@@ -60,7 +63,24 @@ impl BlackChpokRecoveredConsensus {
         genesis: BlackChpokReviewBlocks, validator: u16,
         expected: BlackChpokRecoveryIdentity,
     ) -> Result<Self, BlackChpokRecoveryError> {
+        Self::blackchpok_recover_extending(block_root, round_root, vote_root,
+            genesis, validator, expected, None)
+    }
+
+    // Reuse the complete bounded replay, comparing exact trusted prior
+    // identities at their original positions rather than just heights.
+    // Caller checks the permitted one-transition metadata policy.
+    pub(super) fn blackchpok_recover_extending(
+        block_root: &Path, round_root: &Path, vote_root: &Path,
+        genesis: BlackChpokReviewBlocks, validator: u16,
+        expected: BlackChpokRecoveryIdentity, prior: Option<BlackChpokRecoveryIdentity>,
+    ) -> Result<Self, BlackChpokRecoveryError> {
         use BlackChpokRecoveryError as E;
+        let initial = BlackChpokBlockStore::blackchpok_initial(&genesis).map_err(E::Block)?;
+        if prior.is_some_and(|old| old.block.head.height > expected.block.head.height
+            || (old.block.head.height == 0 && old.block != initial)) {
+            return Err(E::PrefixMismatch);
+        }
         let roots = [block_root, round_root, vote_root].map(|root| {
             blackchpok_checked_root(root).map_err(|error| E::Io(error.kind()))
         });
@@ -72,9 +92,15 @@ impl BlackChpokRecoveredConsensus {
             if left.starts_with(right) || right.starts_with(left) { return Err(E::RootOverlap); }
         }
         let mut statements = Vec::new();
+        let prior_vote = prior.and_then(|old| old.vote);
+        let mut vote_prefix = prior_vote.is_none();
         let vote = BlackChpokVoteLock::blackchpok_claim_observing(
-            &vote_root, &genesis, validator, expected.vote, |statement| statements.push(statement)
+            &vote_root, &genesis, validator, expected.vote, |statement, identity| {
+                statements.push(statement);
+                if Some(identity) == prior_vote { vote_prefix = true; }
+            }
         ).map_err(E::Vote)?;
+        if !vote_prefix { return Err(E::PrefixMismatch); }
         if vote.blackchpok_latest().map_err(E::Vote)? != expected.vote {
             return Err(E::VoteIdentityMismatch);
         }
@@ -84,9 +110,16 @@ impl BlackChpokRecoveredConsensus {
             return Err(E::VoteHistoryMismatch { height });
         }
         let mut conflict = None;
+        let mut block_prefix = prior.is_none_or(|old| old.block == initial);
+        let mut committed_round = None;
         let mut parent = genesis.blackchpok_head().block;
         let blocks = BlackChpokBlockStore::blackchpok_claim_observing(
-            &block_root, genesis, expected.block, |head, round| {
+            &block_root, genesis, expected.block, |identity, round| {
+                let head = identity.head;
+                if prior.is_some_and(|old| old.block == identity) { block_prefix = true; }
+                if prior.is_some_and(|old| old.block.head.height.checked_add(1) == Some(head.height)) {
+                    committed_round = Some(round);
+                }
                 // Consecutive block replay starts at one and is bounded.
                 let matches = statements.get((head.height - 1) as usize).is_some_and(|statement| {
                     statement.height == head.height && statement.parent == parent
@@ -99,6 +132,12 @@ impl BlackChpokRecoveredConsensus {
             }
         ).map_err(E::Block)?;
         if let Some(height) = conflict { return Err(E::VoteHistoryMismatch { height }); }
+        if !block_prefix { return Err(E::PrefixMismatch); }
+        if let Some(old) = prior {
+            if old.block != expected.block && committed_round != Some(old.round.round) {
+                return Err(E::PrefixMismatch);
+            }
+        }
         let executor = blocks.blackchpok_blocks(expected.block).map_err(E::Block)?;
         if count > height {
             let pending = &statements[height as usize];
@@ -107,9 +146,30 @@ impl BlackChpokRecoveredConsensus {
                 return Err(E::VoteHistoryMismatch { height: pending.height });
             }
         }
-        let rounds = BlackChpokRoundStore::blackchpok_claim(&round_root, executor, &vote, expected.round)
-            .map_err(E::Round)?;
+        let round_prefix = prior.filter(|old| old.block == expected.block).map(|old| old.round);
+        let rounds = BlackChpokRoundStore::blackchpok_claim_extending(
+            &round_root, executor, &vote, expected.round, round_prefix).map_err(E::Round)?;
         Ok(Self { blocks, rounds, _vote: vote, identity: expected })
+    }
+
+    // For authority-side review, a pending reservation is not proof that
+    // its proposal bytes are available. Revalidate that exact proposal.
+    pub(super) fn blackchpok_check_pending(&self, proposal: Option<&[u8]>)
+        -> Result<(), BlackChpokRecoveryError> {
+        use BlackChpokRecoveryError as E;
+        let pending = self.identity.vote.is_some_and(|vote| vote.height > self.identity.block.head.height);
+        match (pending, proposal) {
+            (false, None) => Ok(()),
+            (true, Some(bytes)) => {
+                let statement = self.blackchpok_blocks()?.blackchpok_validate(bytes, self.identity.round.round)
+                    .map_err(E::PendingBlock)?;
+                if self._vote.blackchpok_latest_statement().map_err(E::Vote)? != Some(statement) {
+                    return Err(E::PendingProposalMismatch);
+                }
+                Ok(())
+            }
+            _ => Err(E::PendingProposalMismatch),
+        }
     }
 
     pub fn blackchpok_identity(&self) -> BlackChpokRecoveryIdentity { self.identity }

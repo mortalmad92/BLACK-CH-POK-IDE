@@ -125,20 +125,35 @@ impl BlackChpokRoundStore {
     pub fn blackchpok_claim(root: &Path, blocks: &BlackChpokReviewBlocks,
         lock: &BlackChpokVoteLock, expected: BlackChpokRoundIdentity)
         -> Result<Self, BlackChpokRoundStoreError> {
+        Self::blackchpok_claim_extending(root, blocks, lock, expected, None)
+    }
+
+    // Require a previously trusted prefix in the same parent's history.
+    // Never treat a new valid timeout signature as proof of continuity.
+    pub(super) fn blackchpok_claim_extending(root: &Path, blocks: &BlackChpokReviewBlocks,
+        lock: &BlackChpokVoteLock, expected: BlackChpokRoundIdentity, prefix: Option<BlackChpokRoundIdentity>)
+        -> Result<Self, BlackChpokRoundStoreError> {
         use BlackChpokRoundStoreError as E;
         if expected.round > BLACKCHPOK_MAX_REVIEW_ROUND { return Err(E::Capacity); }
+        if prefix.is_some_and(|prior| prior.round > expected.round) { return Err(E::IdentityMismatch); }
         let scope = blackchpok_round_scope(blocks)?;
         let lease = BlackChpokStorageLease::blackchpok_claim(root).map_err(|e| E::Io(e.kind()))?;
         let count = blackchpok_candidate_count(&lease.root, BLACKCHPOK_MAX_REVIEW_ROUND).map_err(E::Directory)?;
         if count != expected.round { return Err(E::IdentityMismatch); }
         let mut rounds = BlackChpokConsensusRounds::blackchpok_new(blocks).map_err(E::Round)?;
         let mut identity = BlackChpokRoundIdentity { round: 0, digest: scope };
+        if prefix.is_some_and(|prior| prior.round == 0 && prior != identity) {
+            return Err(E::IdentityMismatch);
+        }
         for revision in 1..=count {
             let bytes = blackchpok_read_candidate_bounded(&lease.root, revision, BLACKCHPOK_ROUND_RECORD_MAX).map_err(E::Storage)?;
             let (certificate, next) = blackchpok_decode_round(scope, identity, &bytes)?;
             rounds.blackchpok_replay_timeout(blocks, certificate).map_err(E::Round)?;
             if rounds.blackchpok_round() != revision || next.round != revision { return Err(E::Layout); }
             identity = next;
+            if prefix.is_some_and(|prior| prior.round == revision && prior != identity) {
+                return Err(E::IdentityMismatch);
+            }
         }
         if identity != expected { return Err(E::IdentityMismatch); }
         lock.blackchpok_check_round(blocks, identity.round).map_err(E::Lock)?;

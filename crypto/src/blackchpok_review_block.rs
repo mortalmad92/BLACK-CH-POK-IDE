@@ -955,4 +955,145 @@ mod blackchpok_tests {
         assert_eq!(journal.blackchpok_latest(), Ok((head, Some(id))));
         assert_eq!(std::fs::read(root.blackchpok_path(1)).unwrap(), cert);
     }
+
+    #[test]
+    fn blackchpok_authority_review_checks_real_pending_proposal_and_exact_history() {
+        use crate::blackchpok_storage_lease::{
+            blackchpok_block_store::BlackChpokBlockStore,
+            blackchpok_round_store::BlackChpokRoundStore,
+            blackchpok_vote_lock::BlackChpokVoteLock,
+            blackchpok_consensus_recovery::*,
+            blackchpok_recovery_journal::{BlackChpokRecoveryJournal, BlackChpokRecoveryJournalError as J},
+        };
+        let journal_root = BlackChpokBlockTestRoot::blackchpok_new();
+        let block_root = BlackChpokBlockTestRoot::blackchpok_new();
+        let vote_root = BlackChpokBlockTestRoot::blackchpok_new();
+        let round_root = BlackChpokBlockTestRoot::blackchpok_new();
+        let next_round_root = BlackChpokBlockTestRoot::blackchpok_new();
+        let actor = blackchpok_key();
+        let keys = [blackchpok_key()];
+        let authority = blackchpok_key();
+        let public = blackchpok_public(&authority);
+        let genesis = blackchpok_chain(&actor, &keys);
+        let scope = BlackChpokRecoveryScope { journal: [5;32], validator: 0, authority: &public };
+        let initial = BlackChpokRecoveryJournal::blackchpok_initial(&genesis, &scope).unwrap();
+        let mut journal = BlackChpokRecoveryJournal::blackchpok_claim(&journal_root.0, &genesis, &scope, initial).unwrap();
+        let block = BlackChpokBlockStore::blackchpok_initial(&genesis).unwrap();
+        let round = BlackChpokRoundStore::blackchpok_initial(&genesis).unwrap();
+        let mut id = BlackChpokRecoveryConfirmation { revision: 1,
+            identity: BlackChpokRecoveryIdentity { block, round, vote: None } };
+        let reviewed = journal.blackchpok_review_next(initial, id, &block_root.0, &round_root.0,
+            &vote_root.0, blackchpok_chain(&actor, &keys), None).unwrap();
+        assert_eq!(reviewed.blackchpok_identity(), id.identity);
+        let cert = blackchpok_recovery_envelope(&genesis, &scope, id,
+            &blackchpok_sign(&authority, reviewed.blackchpok_message())).unwrap();
+        drop(reviewed);
+        let first = journal.blackchpok_publish(initial, id, &cert).unwrap().head;
+        let proposal = genesis.blackchpok_propose(&[]).unwrap();
+        let different = genesis.blackchpok_propose(&[&blackchpok_create(&actor)]).unwrap();
+        let mut lock = BlackChpokVoteLock::blackchpok_claim(&vote_root.0, &genesis, 0, None).unwrap();
+        let reservation = lock.blackchpok_reserve(&genesis, &proposal, 0, None).unwrap();
+        drop(lock);
+        id.revision = 2;
+        id.identity.vote = Some(reservation.identity);
+        assert!(matches!(journal.blackchpok_review_next(first, id, &block_root.0, &round_root.0,
+            &vote_root.0, blackchpok_chain(&actor, &keys), None),
+            Err(J::Recovery(BlackChpokRecoveryError::PendingProposalMismatch))));
+        assert!(matches!(journal.blackchpok_review_next(first, id, &block_root.0, &round_root.0,
+            &vote_root.0, blackchpok_chain(&actor, &keys), Some(&different)),
+            Err(J::Recovery(BlackChpokRecoveryError::PendingProposalMismatch))));
+        let reviewed = journal.blackchpok_review_next(first, id, &block_root.0, &round_root.0,
+            &vote_root.0, blackchpok_chain(&actor, &keys), Some(&proposal)).unwrap();
+        let cert = blackchpok_recovery_envelope(&genesis, &scope, id,
+            &blackchpok_sign(&authority, reviewed.blackchpok_message())).unwrap();
+        drop(reviewed);
+        let second = journal.blackchpok_publish(first, id, &cert).unwrap().head;
+        let lock = BlackChpokVoteLock::blackchpok_claim(&vote_root.0, &genesis, 0, Some(reservation.identity)).unwrap();
+        let vote = lock.blackchpok_sign_reserved(&genesis, &proposal, 0, reservation.identity,
+            |msg| Ok(blackchpok_sign(&keys[0], msg))).unwrap();
+        let cert = genesis.blackchpok_set().blackchpok_encode_certificate(reservation.statement, &[vote]).unwrap();
+        drop(lock);
+        let mut store = BlackChpokBlockStore::blackchpok_claim(&block_root.0, blackchpok_chain(&actor, &keys), block).unwrap();
+        let next = store.blackchpok_publish(block, &proposal, 0, &cert).unwrap().identity;
+        let round = BlackChpokRoundStore::blackchpok_initial(store.blackchpok_blocks(next).unwrap()).unwrap();
+        drop(store);
+        id.revision = 3;
+        id.identity.block = next;
+        id.identity.round = round;
+        let reviewed = journal.blackchpok_review_next(second, id, &block_root.0, &next_round_root.0,
+            &vote_root.0, blackchpok_chain(&actor, &keys), None).unwrap();
+        let cert = blackchpok_recovery_envelope(&genesis, &scope, id,
+            &blackchpok_sign(&authority, reviewed.blackchpok_message())).unwrap();
+        drop(reviewed);
+        let third = journal.blackchpok_publish(second, id, &cert).unwrap().head;
+        assert_eq!(journal.blackchpok_latest(), Ok((third, Some(id))));
+    }
+
+    #[test]
+    fn blackchpok_authority_review_rejects_valid_alternative_timeout_prefix() {
+        use crate::blackchpok_storage_lease::{
+            blackchpok_block_store::BlackChpokBlockStore,
+            blackchpok_round_store::{BlackChpokRoundStore, BlackChpokRoundStoreError},
+            blackchpok_vote_lock::BlackChpokVoteLock,
+            blackchpok_consensus_recovery::*,
+            blackchpok_recovery_journal::{BlackChpokRecoveryJournal, BlackChpokRecoveryJournalError as J},
+        };
+        let journal_root = BlackChpokBlockTestRoot::blackchpok_new();
+        let block_root = BlackChpokBlockTestRoot::blackchpok_new();
+        let vote_root = BlackChpokBlockTestRoot::blackchpok_new();
+        let first_root = BlackChpokBlockTestRoot::blackchpok_new();
+        let alternate_root = BlackChpokBlockTestRoot::blackchpok_new();
+        let actor = blackchpok_key();
+        let keys: Vec<_> = (0..4).map(|_| blackchpok_key()).collect();
+        let authority = blackchpok_key();
+        let public = blackchpok_public(&authority);
+        let genesis = blackchpok_chain(&actor, &keys);
+        let scope = BlackChpokRecoveryScope { journal: [5;32], validator: 0, authority: &public };
+        let initial = BlackChpokRecoveryJournal::blackchpok_initial(&genesis, &scope).unwrap();
+        let mut journal = BlackChpokRecoveryJournal::blackchpok_claim(&journal_root.0, &genesis, &scope, initial).unwrap();
+        let block = BlackChpokBlockStore::blackchpok_initial(&genesis).unwrap();
+        let round = BlackChpokRoundStore::blackchpok_initial(&genesis).unwrap();
+        let mut id = BlackChpokRecoveryConfirmation { revision: 1,
+            identity: BlackChpokRecoveryIdentity { block, round, vote: None } };
+        let reviewed = journal.blackchpok_review_next(initial, id, &block_root.0, &first_root.0,
+            &vote_root.0, blackchpok_chain(&actor, &keys), None).unwrap();
+        let cert = blackchpok_recovery_envelope(&genesis, &scope, id,
+            &blackchpok_sign(&authority, reviewed.blackchpok_message())).unwrap();
+        drop(reviewed);
+        let first = journal.blackchpok_publish(initial, id, &cert).unwrap().head;
+        let lock = BlackChpokVoteLock::blackchpok_claim(&vote_root.0, &genesis, 0, None).unwrap();
+        let mut rounds = BlackChpokRoundStore::blackchpok_claim(&first_root.0, &genesis, &lock, round).unwrap();
+        let mut alternate = BlackChpokRoundStore::blackchpok_claim(&alternate_root.0, &genesis, &lock, round).unwrap();
+        let msg = rounds.blackchpok_timeout_message(&genesis).unwrap();
+        let votes: Vec<_> = keys.iter().enumerate().map(|(index, key)| BlackChpokCommitVote {
+            index: index as u16, signature: blackchpok_sign(key, &msg) }).collect();
+        let cert = rounds.blackchpok_encode_timeout(&genesis, &votes[..3]).unwrap();
+        let first_round = rounds.blackchpok_advance(&genesis, &lock, round, &cert).unwrap().identity;
+        let cert = alternate.blackchpok_encode_timeout(&genesis, &votes[1..]).unwrap();
+        let other_round = alternate.blackchpok_advance(&genesis, &lock, round, &cert).unwrap().identity;
+        assert_ne!(first_round, other_round);
+        let msg = alternate.blackchpok_timeout_message(&genesis).unwrap();
+        let votes: Vec<_> = keys.iter().enumerate().map(|(index, key)| BlackChpokCommitVote {
+            index: index as u16, signature: blackchpok_sign(key, &msg) }).collect();
+        let cert = alternate.blackchpok_encode_timeout(&genesis, &votes[..3]).unwrap();
+        let alternate_head = alternate.blackchpok_advance(&genesis, &lock, other_round, &cert).unwrap().identity;
+        drop(alternate);
+        drop(rounds);
+        drop(lock);
+        id.revision = 2;
+        id.identity.round = first_round;
+        let reviewed = journal.blackchpok_review_next(first, id, &block_root.0, &first_root.0,
+            &vote_root.0, blackchpok_chain(&actor, &keys), None).unwrap();
+        let cert = blackchpok_recovery_envelope(&genesis, &scope, id,
+            &blackchpok_sign(&authority, reviewed.blackchpok_message())).unwrap();
+        drop(reviewed);
+        let second = journal.blackchpok_publish(first, id, &cert).unwrap().head;
+        let mut next = id;
+        next.revision = 3;
+        next.identity.round = alternate_head;
+        assert!(matches!(journal.blackchpok_review_next(second, next, &block_root.0, &alternate_root.0,
+            &vote_root.0, blackchpok_chain(&actor, &keys), None),
+            Err(J::Recovery(BlackChpokRecoveryError::Round(BlackChpokRoundStoreError::IdentityMismatch)))));
+        assert_eq!(journal.blackchpok_latest(), Ok((second, Some(id))));
+    }
 }

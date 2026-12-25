@@ -19,7 +19,8 @@ use super::{
     blackchpok_round_store::BlackChpokRoundStore,
     blackchpok_consensus_recovery::{
         BlackChpokRecoveryScope, BlackChpokRecoveryConfirmation, BlackChpokRecoveryIdentity,
-        BlackChpokRecoveryCertificateError, BLACKCHPOK_RECOVERY_CERTIFICATE_BYTES,
+        BlackChpokRecoveryCertificateError, BlackChpokRecoveredConsensus, BlackChpokRecoveryError,
+        blackchpok_recovery_message, BLACKCHPOK_RECOVERY_CERTIFICATE_BYTES,
         blackchpok_recovery_scope, blackchpok_decode_recovery_confirmation,
         blackchpok_verify_recovery_confirmation,
     },
@@ -50,8 +51,26 @@ pub enum BlackChpokRecoveryJournalError {
     Scope,
     AnchorMismatch,
     Transition,
+    Recovery(BlackChpokRecoveryError),
     Capacity,
     Poisoned,
+}
+
+/// Read-only exact candidate keeps all three archive leases held while
+/// an independent signer reviews the canonical confirmation message.
+/// It grants no permission to sign votes or spend funds.
+pub struct BlackChpokReviewedRecovery<'s> {
+    recovered: BlackChpokRecoveredConsensus,
+    message: Vec<u8>,
+    _journal: &'s BlackChpokRecoveryJournalHead,
+}
+
+impl BlackChpokReviewedRecovery<'_> {
+    pub fn blackchpok_message(&self) -> &[u8] { &self.message }
+
+    pub fn blackchpok_identity(&self) -> BlackChpokRecoveryIdentity {
+        self.recovered.blackchpok_identity()
+    }
 }
 
 pub struct BlackChpokRecoveryJournal<'a> {
@@ -202,6 +221,35 @@ impl<'a> BlackChpokRecoveryJournal<'a> {
         Option<BlackChpokRecoveryConfirmation>), BlackChpokRecoveryJournalError> {
         if self.poisoned { Err(BlackChpokRecoveryJournalError::Poisoned) }
         else { Ok((self.head, self.latest)) }
+    }
+
+    /// Independent authority-side review of an exact next candidate.
+    /// The caller must protect its journal, retain the exact prior anchor,
+    /// provide independently provisioned genesis and separate archive roots.
+    /// No external signature is needed to review the candidate; the signer
+    /// may sign only the returned message while its leases remain held.
+    /// The existing publish API still requires the separately produced
+    /// signature. This is not a signing service or rollback-proof storage.
+    pub fn blackchpok_review_next<'s>(&'s self, confirmed: BlackChpokRecoveryJournalHead,
+        next: BlackChpokRecoveryConfirmation, block_root: &Path, round_root: &Path,
+        vote_root: &Path, genesis: BlackChpokReviewBlocks, pending_proposal: Option<&[u8]>)
+        -> Result<BlackChpokReviewedRecovery<'s>, BlackChpokRecoveryJournalError> {
+        use BlackChpokRecoveryJournalError as E;
+        let (head, previous) = self.blackchpok_latest()?;
+        if head != confirmed { return Err(E::AnchorMismatch); }
+        if head.revision >= BLACKCHPOK_RECOVERY_JOURNAL_MAX { return Err(E::Capacity); }
+        if head.revision.checked_add(1) != Some(next.revision) { return Err(E::Transition); }
+        blackchpok_transition(self.genesis, previous, next)?;
+        if blackchpok_recovery_scope(&genesis, self.scope).map_err(E::Certificate)?
+            != blackchpok_recovery_scope(self.genesis, self.scope).map_err(E::Certificate)? {
+            return Err(E::Scope);
+        }
+        let message = blackchpok_recovery_message(self.genesis, self.scope, next).map_err(E::Certificate)?;
+        let recovered = BlackChpokRecoveredConsensus::blackchpok_recover_extending(
+            block_root, round_root, vote_root, genesis, self.scope.validator,
+            next.identity, previous.map(|prior| prior.identity)).map_err(E::Recovery)?;
+        recovered.blackchpok_check_pending(pending_proposal).map_err(E::Recovery)?;
+        Ok(BlackChpokReviewedRecovery { recovered, message, _journal: &self.head })
     }
 
     /// Produce a scoped response message for an independently controlled

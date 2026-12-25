@@ -144,14 +144,14 @@ impl BlackChpokVoteLock {
     /// contiguous record and exact floor, never adopt a malformed suffix.
     pub fn blackchpok_claim(root: &Path, blocks: &BlackChpokReviewBlocks, index: u16,
         floor: Option<BlackChpokVoteIdentity>) -> Result<Self, BlackChpokVoteLockError> {
-        Self::blackchpok_claim_observing(root, blocks, index, floor, |_| {})
+        Self::blackchpok_claim_observing(root, blocks, index, floor, |_, _| {})
     }
 
     // Internal observer for coordinated archive recovery. Each statement
     // has passed the canonical scope and predecessor checks.
     pub(super) fn blackchpok_claim_observing(root: &Path, blocks: &BlackChpokReviewBlocks,
         index: u16, floor: Option<BlackChpokVoteIdentity>,
-        mut observe: impl FnMut(BlackChpokCommitStatement)) -> Result<Self, BlackChpokVoteLockError> {
+        mut observe: impl FnMut(BlackChpokCommitStatement, BlackChpokVoteIdentity)) -> Result<Self, BlackChpokVoteLockError> {
         use BlackChpokVoteLockError as E;
         let scope = blackchpok_lock_scope(blocks, index)?;
         let public = blocks.blackchpok_set().blackchpok_member(index).map_err(E::Quorum)?.public;
@@ -171,7 +171,7 @@ impl BlackChpokVoteLock {
             if floor.is_some_and(|id| id.height == height && id != record.identity) {
                 return Err(E::FloorMismatch);
             }
-            observe(record.statement);
+            observe(record.statement, record.identity);
             latest = Some(record);
         }
         Ok(Self { lease, scope, index, public, genesis, latest, poisoned: false })
@@ -180,6 +180,12 @@ impl BlackChpokVoteLock {
     pub fn blackchpok_latest(&self) -> Result<Option<BlackChpokVoteIdentity>, BlackChpokVoteLockError> {
         if self.poisoned { Err(BlackChpokVoteLockError::Poisoned) }
         else { Ok(self.latest.map(|record| record.identity)) }
+    }
+
+    pub(super) fn blackchpok_latest_statement(&self)
+        -> Result<Option<BlackChpokCommitStatement>, BlackChpokVoteLockError> {
+        self.blackchpok_latest()?;
+        Ok(self.latest.map(|record| record.statement))
     }
 
     /// A scheduling change cannot override a durable reservation. In

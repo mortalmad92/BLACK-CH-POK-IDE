@@ -97,3 +97,5 @@ Explicit round reconstruction verifies the independently retained ordered timeou
 Recovery Journal supports exact signed extension replication and explicit single orphan reconciliation with independent prior/successor heads and same-handle checked resync. No automatic repair or external freshness proof; new tests pending.
 
 [Recovery Freshness](docs/blackchpok_recovery_freshness.md) adds single-use scoped head challenge and signed local-floor comparison. Three tests authored, CI pending. Independent durable authority remains necessary.
+
+Recovery Journal offers an authority-side review-next gate comparing actual verified archive prefixes and requiring pending proposal bytes before producing an exact signing message. Two tests authored, CI pending; existing trusted direct APIs and independent external anchor boundary remain.
