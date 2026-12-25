@@ -137,3 +137,5 @@ Phase Transport now supports bounded coalesced readiness batches and isolates fa
 A bounded test-only three-node phase exchange exercises mixed round recovery, durable lock replay and matching dual-quorum state through Phase Transport. One integration test authored, CI pending; no TLS or live consensus claim.
 
 Owner-approved conditional Rustls evaluation is isolated in `review/blackchpok_tls_probe`: pinned PQ mutual TLS tests and six-target dependency audit workflow. No production dependency change; verification pending.
+
+TLS probe passed six native targets; [exact dependency evidence](docs/blackchpok_tls_dependencies.md) retains Cargo lock and strict RustSec audit gate. Tampered ciphertext regression authored; new CI pending.

@@ -243,4 +243,31 @@ mod blackchpok_tests {
         let mut server = blackchpok_server(server_key, client_pin);
         assert!(blackchpok_pump(&mut client, &mut server).is_err());
     }
+
+    #[test]
+    fn blackchpok_tls_rejects_modified_ciphertext_before_plaintext_delivery() {
+        let (client_key, client_pin) = blackchpok_ephemeral_identity();
+        let (server_key, server_pin) = blackchpok_ephemeral_identity();
+        let mut client = blackchpok_client(Some(client_key), server_pin, false);
+        let mut server = blackchpok_server(server_key, client_pin);
+        blackchpok_pump(&mut client, &mut server).unwrap();
+        let payload = b"blackchpok authenticated record regression";
+        client.writer().write_all(payload).unwrap();
+        let mut wire = Vec::new();
+        client.write_tls(&mut wire).unwrap();
+        assert!(wire.len() > payload.len());
+        *wire.last_mut().unwrap() ^= 1;
+        let mut cursor = Cursor::new(wire.as_slice());
+        let mut rejected = false;
+        while (cursor.position() as usize) < wire.len() {
+            assert_ne!(server.read_tls(&mut cursor).unwrap(), 0);
+            if server.process_new_packets().is_err() {
+                rejected = true;
+                break;
+            }
+        }
+        assert!(rejected);
+        let mut received = [0u8; 128];
+        assert!(!matches!(server.reader().read(&mut received), Ok(n) if n > 0));
+    }
 }

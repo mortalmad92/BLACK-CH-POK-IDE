@@ -48,16 +48,21 @@ jobs:
           rustup toolchain install "1.88.0-${{ matrix.target }}" --profile minimal
           test "$(rustc +1.88.0-${{ matrix.target }} -vV | tr -d '\r' | sed -n 's/^host: //p')" = "${{ matrix.target }}"
           test -z "${CARGO_BUILD_TARGET:-}"
-      - name: Resolve isolated evaluation graph and record evidence
+      - name: Verify retained dependency graph and record evidence
         shell: bash
         working-directory: review/blackchpok_tls_probe
         run: |
           set -euo pipefail
-          # First resolution is evidence gathering only; never refresh a retained lock.
-          if test ! -f Cargo.lock; then cargo +1.88.0-${{ matrix.target }} generate-lockfile; fi
+          test -f Cargo.lock
           cat Cargo.lock
-          cargo +1.88.0-${{ matrix.target }} tree --locked -e features
+          cargo +1.88.0-${{ matrix.target }} tree --locked --target "${{ matrix.target }}" -e features
+          cargo +1.88.0-${{ matrix.target }} tree --locked --target "${{ matrix.target }}" -e normal,build,dev > "${RUNNER_TEMP}/blackchpok_tls_tree.txt"
+          cat "${RUNNER_TEMP}/blackchpok_tls_tree.txt"
+          if grep -E '(^|[[:space:]])ring v[0-9]' "${RUNNER_TEMP}/blackchpok_tls_tree.txt"; then
+            echo "Unexpected second active crypto provider"; exit 1
+          fi
           cargo +1.88.0-${{ matrix.target }} metadata --locked --format-version 1
+          git diff --exit-code -- Cargo.lock
       - name: Verify isolated native TLS handshakes
         shell: bash
         working-directory: review/blackchpok_tls_probe
@@ -65,3 +70,30 @@ jobs:
           set -euo pipefail
           cargo +1.88.0-${{ matrix.target }} test --locked
           cargo +1.88.0-${{ matrix.target }} test --locked --offline --release
+
+
+  blackchpok_tls_advisory_audit:
+    if: github.ref == 'refs/heads/RUST' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Fetch exact public source
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch --no-tags --depth=1 origin "${GITHUB_SHA}"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "${GITHUB_SHA}"
+      - name: Audit retained lock against RustSec
+        shell: bash
+        run: |
+          set -euo pipefail
+          lock="${GITHUB_WORKSPACE}/review/blackchpok_tls_probe/Cargo.lock"
+          test -f "$lock"
+          cd "${RUNNER_TEMP}"
+          rustc +stable -V
+          cargo +stable install cargo-audit --version 0.23.0 --locked --no-default-features --root "${RUNNER_TEMP}/blackchpok_audit_tool"
+          "${RUNNER_TEMP}/blackchpok_audit_tool/bin/cargo-audit" audit --version
+          "${RUNNER_TEMP}/blackchpok_audit_tool/bin/cargo-audit" audit --file "$lock" --deny warnings
