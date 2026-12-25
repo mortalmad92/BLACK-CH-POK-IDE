@@ -624,3 +624,171 @@ where S: FnMut(&[u8]) -> Result<[u8;BLACKCHPOK_ML_DSA_SIGNATURE_BYTES], ()>,
         Ok(BlackChpokPhaseSignerReceipt { floor: next, local_sync: receipt.block.sync, anchor_sync })
     }
 }
+
+/// BLACKCHPOK_AI: BOUNDARY=BLACKCHPOK-PHASE-SCHEDULER; STATE=IMPLEMENTED_UNVERIFIED
+/// Trusted local timing policy for the existing durable signer authority.
+/// Timing never substitutes for authenticated quorum evidence. Raw review
+/// APIs remain available for offline tests; do not expose those alongside
+/// this facade on a live signing host.
+use std::{path::PathBuf, time::{Duration, Instant}};
+use super::blackchpok_phase_lock::{BlackChpokPhaseLockState, BLACKCHPOK_PHASE_LOCK_MAX_RECORDS};
+
+const BLACKCHPOK_PHASE_TIMEOUT_BASE_MS: u64 = 1000;
+const BLACKCHPOK_PHASE_TIMEOUT_ROUND_MS: u64 = 250;
+const BLACKCHPOK_PHASE_TIMEOUT_MAX_MS: u64 = 30_000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlackChpokPhaseSchedulerError {
+    Signer(BlackChpokPhaseSignerError),
+    TooEarly,
+    Clock,
+    NextRoot,
+    Poisoned,
+}
+
+pub struct BlackChpokPhaseScheduler<S> {
+    authority: BlackChpokPhaseSignerAuthority<S>,
+    phase_root: PathBuf,
+    state: BlackChpokPhaseLockState,
+    started: Instant,
+    poisoned: bool,
+}
+
+fn blackchpok_phase_timeout(round: u64) -> Duration {
+    Duration::from_millis(BLACKCHPOK_PHASE_TIMEOUT_BASE_MS
+        .saturating_add(round.saturating_mul(BLACKCHPOK_PHASE_TIMEOUT_ROUND_MS))
+        .min(BLACKCHPOK_PHASE_TIMEOUT_MAX_MS))
+}
+
+impl<S> BlackChpokPhaseScheduler<S>
+where S: FnMut(&[u8]) -> Result<[u8;BLACKCHPOK_ML_DSA_SIGNATURE_BYTES], ()>,
+{
+    /// Recover the exact durable phase before starting a fresh local
+    /// timeout. Never persist wall-clock timestamps or infer elapsed
+    /// offline time. Restart may delay progress, never accelerate it.
+    pub fn blackchpok_new(authority: BlackChpokPhaseSignerAuthority<S>, phase_root: &Path)
+        -> Result<Self, BlackChpokPhaseSchedulerError> {
+        use BlackChpokPhaseSchedulerError as E;
+        let phase_root = blackchpok_signer_root(&authority.archive, phase_root,
+            Some(authority.anchor.blackchpok_root())).map_err(E::Signer)?;
+        let state = Self::blackchpok_read_state(&authority, &phase_root)?;
+        Ok(Self { authority, phase_root, state, started: Instant::now(), poisoned: false })
+    }
+
+    fn blackchpok_read_state(authority: &BlackChpokPhaseSignerAuthority<S>, root: &Path)
+        -> Result<BlackChpokPhaseLockState, BlackChpokPhaseSchedulerError> {
+        use BlackChpokPhaseSchedulerError as E;
+        let floor = authority.blackchpok_floor().map_err(E::Signer)?;
+        let blocks = authority.blackchpok_blocks().map_err(E::Signer)?;
+        let lock = BlackChpokPhaseLock::blackchpok_claim(root, blocks, authority.index, floor.phase)
+            .map_err(|error| E::Signer(BlackChpokPhaseSignerError::Lock(error)))?;
+        lock.blackchpok_latest().map(|(_, state)| state)
+            .map_err(|error| E::Signer(BlackChpokPhaseSignerError::Lock(error)))
+    }
+
+    pub fn blackchpok_floor(&self) -> Result<BlackChpokPhaseSignerFloor, BlackChpokPhaseSchedulerError> {
+        if self.poisoned { return Err(BlackChpokPhaseSchedulerError::Poisoned); }
+        self.authority.blackchpok_floor().map_err(BlackChpokPhaseSchedulerError::Signer)
+    }
+
+    pub fn blackchpok_state(&self) -> Result<BlackChpokPhaseLockState, BlackChpokPhaseSchedulerError> {
+        self.blackchpok_floor()?;
+        Ok(self.state)
+    }
+
+    pub fn blackchpok_blocks(&self) -> Result<&BlackChpokReviewBlocks, BlackChpokPhaseSchedulerError> {
+        self.blackchpok_floor()?;
+        self.authority.blackchpok_blocks().map_err(BlackChpokPhaseSchedulerError::Signer)
+    }
+
+    /// Event-driven scheduling: no idle disk writes, polling thread,
+    /// persisted timer or caller-provided time in the live interface.
+    pub fn blackchpok_remaining(&self) -> Result<Duration, BlackChpokPhaseSchedulerError> {
+        self.blackchpok_floor()?;
+        let elapsed = Instant::now().checked_duration_since(self.started)
+            .ok_or(BlackChpokPhaseSchedulerError::Clock)?;
+        Ok(blackchpok_phase_timeout(self.state.round).saturating_sub(elapsed))
+    }
+
+    fn blackchpok_refresh(&mut self) -> Result<(), BlackChpokPhaseSchedulerError> {
+        // A transition has already been retained. If replay fails, never
+        // release a receipt, sign or retry using an uncertain cached state.
+        self.poisoned = true;
+        self.state = Self::blackchpok_read_state(&self.authority, &self.phase_root)?;
+        self.started = Instant::now();
+        self.poisoned = false;
+        Ok(())
+    }
+
+    pub fn blackchpok_reserve(&mut self, confirmed: BlackChpokPhaseSignerFloor,
+        action: BlackChpokPhaseAction<'_>)
+        -> Result<BlackChpokPhaseSignerReceipt, BlackChpokPhaseSchedulerError> {
+        self.blackchpok_reserve_at(confirmed, action, Instant::now())
+    }
+
+    fn blackchpok_reserve_at(&mut self, confirmed: BlackChpokPhaseSignerFloor,
+        action: BlackChpokPhaseAction<'_>, now: Instant)
+        -> Result<BlackChpokPhaseSignerReceipt, BlackChpokPhaseSchedulerError> {
+        use BlackChpokPhaseSchedulerError as E;
+        if self.blackchpok_floor()? != confirmed {
+            return Err(E::Signer(BlackChpokPhaseSignerError::FloorMismatch));
+        }
+        let elapsed = now.checked_duration_since(self.started).ok_or(E::Clock)?;
+        let timed = matches!(&action, BlackChpokPhaseAction::PrevoteNil |
+            BlackChpokPhaseAction::PrecommitNil | BlackChpokPhaseAction::AdvanceNil { .. } |
+            BlackChpokPhaseAction::AdvanceMixed { .. });
+        if timed && elapsed < blackchpok_phase_timeout(self.state.round) {
+            return Err(E::TooEarly);
+        }
+        // The authority still enforces order, lock, evidence and retention.
+        // No timer event alone can manufacture a quorum or move height.
+        let receipt = self.authority.blackchpok_reserve(confirmed, &self.phase_root, action)
+            .map_err(E::Signer)?;
+        self.blackchpok_refresh()?;
+        Ok(receipt)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn blackchpok_test_reserve_elapsed(&mut self, confirmed: BlackChpokPhaseSignerFloor,
+        action: BlackChpokPhaseAction<'_>, elapsed: Duration)
+        -> Result<BlackChpokPhaseSignerReceipt, BlackChpokPhaseSchedulerError> {
+        let now = self.started.checked_add(elapsed).ok_or(BlackChpokPhaseSchedulerError::Clock)?;
+        self.blackchpok_reserve_at(confirmed, action, now)
+    }
+
+    pub fn blackchpok_sign_reserved(&mut self, confirmed: BlackChpokPhaseSignerFloor)
+        -> Result<BlackChpokCommitVote, BlackChpokPhaseSchedulerError> {
+        self.blackchpok_floor()?;
+        self.authority.blackchpok_sign_reserved(confirmed, &self.phase_root)
+            .map_err(BlackChpokPhaseSchedulerError::Signer)
+    }
+
+    /// A verified block may arrive at any step or after the timer expires.
+    /// Validate a separate empty next-parent root before mutating history.
+    /// No old log is deleted. The trusted host alone supplies private roots.
+    pub fn blackchpok_advance(&mut self, confirmed: BlackChpokPhaseSignerFloor,
+        next_phase_root: &Path, proposal: &[u8], round: u64, prevote: &[u8], precommit: &[u8])
+        -> Result<BlackChpokPhaseSignerReceipt, BlackChpokPhaseSchedulerError> {
+        use BlackChpokPhaseSchedulerError as E;
+        if self.blackchpok_floor()? != confirmed {
+            return Err(E::Signer(BlackChpokPhaseSignerError::FloorMismatch));
+        }
+        let root = blackchpok_signer_root(&self.authority.archive, next_phase_root,
+            Some(self.authority.anchor.blackchpok_root())).map_err(E::Signer)?;
+        if root.starts_with(&self.phase_root) || self.phase_root.starts_with(&root) {
+            return Err(E::NextRoot);
+        }
+        let lease = BlackChpokStorageLease::blackchpok_claim(&root).map_err(|_| E::NextRoot)?;
+        if blackchpok_candidate_count(&lease.root, BLACKCHPOK_PHASE_LOCK_MAX_RECORDS)
+            .map_err(|_| E::NextRoot)? != 0 { return Err(E::NextRoot); }
+        let receipt = self.authority.blackchpok_advance(confirmed, &self.phase_root,
+            proposal, round, prevote, precommit).map_err(E::Signer)?;
+        // Hold the preflight lease until archive advancement is retained.
+        // Reclaim through the usual exact replay path; trusted raw writers
+        // must not modify roots between these operations.
+        drop(lease);
+        self.phase_root = root;
+        self.blackchpok_refresh()?;
+        Ok(receipt)
+    }
+}

@@ -2344,4 +2344,92 @@ mod blackchpok_tests {
         }
         assert_eq!((cases, conflicts, mixed_only, below_quorum), (512, 0, 273, 107));
     }
+
+    #[test]
+    fn blackchpok_scheduler_waits_for_each_phase_and_restarts_full_timeout() {
+        use std::time::Duration;
+        use crate::blackchpok_consensus_phases::{BlackChpokPhaseValue as V, BlackChpokVotePhase as P};
+        use crate::blackchpok_storage_lease::{
+            blackchpok_phase_block_store::{BlackChpokPhaseArchiveAuthority as A, BlackChpokPhaseArchiveFloor,
+                BlackChpokPhaseSignerAuthority as S, BlackChpokPhaseScheduler as T,
+                BlackChpokPhaseSchedulerError as E},
+            blackchpok_phase_lock::{BlackChpokPhaseAction as L, BlackChpokPhaseStep},
+        };
+        let archive = BlackChpokBlockTestRoot::blackchpok_new();
+        let anchor = BlackChpokBlockTestRoot::blackchpok_new();
+        let signer_anchor = BlackChpokBlockTestRoot::blackchpok_new();
+        let phase = BlackChpokBlockTestRoot::blackchpok_new();
+        let actor = blackchpok_key();
+        let keys: Vec<_> = (0..4).map(|_| blackchpok_key()).collect();
+        let host = A::blackchpok_initialize(&archive.0, &anchor.0, blackchpok_chain(&actor, &keys)).unwrap();
+        let signer = S::blackchpok_initialize(host, 0, &signer_anchor.0, &phase.0,
+            |msg: &[u8]| Ok(blackchpok_sign(&keys[0], msg))).unwrap();
+        let mut timer = T::blackchpok_new(signer, &phase.0).unwrap();
+        let initial = timer.blackchpok_floor().unwrap();
+        let ms = Duration::from_millis;
+        assert_eq!(timer.blackchpok_test_reserve_elapsed(initial, L::PrevoteNil, ms(999)), Err(E::TooEarly));
+        assert!(!phase.blackchpok_path(1).exists());
+        let first = timer.blackchpok_test_reserve_elapsed(initial, L::PrevoteNil, ms(1000)).unwrap().floor;
+        assert_eq!(timer.blackchpok_state().unwrap().step, BlackChpokPhaseStep::Precommit);
+        timer.blackchpok_sign_reserved(first).unwrap();
+        assert_eq!(timer.blackchpok_test_reserve_elapsed(first, L::PrecommitNil, ms(999)), Err(E::TooEarly));
+        let second = timer.blackchpok_test_reserve_elapsed(first, L::PrecommitNil, ms(1000)).unwrap().floor;
+        let proof = blackchpok_phase_test_certificate(timer.blackchpok_blocks().unwrap(), &keys, 0, P::Precommit, V::Nil);
+        assert_eq!(timer.blackchpok_test_reserve_elapsed(second, L::AdvanceNil { proof: &proof }, ms(999)), Err(E::TooEarly));
+        assert!(timer.blackchpok_test_reserve_elapsed(second, L::AdvanceNil { proof: &[] }, ms(1000)).is_err());
+        assert_eq!(timer.blackchpok_floor(), Ok(second));
+        drop(timer);
+        let host = A::blackchpok_claim(&archive.0, &anchor.0, blackchpok_chain(&actor, &keys),
+            BlackChpokPhaseArchiveFloor::blackchpok_from_identity(second.archive)).unwrap();
+        let signer = S::blackchpok_claim(host, 0, &signer_anchor.0, &phase.0, second,
+            |msg: &[u8]| Ok(blackchpok_sign(&keys[0], msg))).unwrap();
+        let mut timer = T::blackchpok_new(signer, &phase.0).unwrap();
+        assert_eq!(timer.blackchpok_state().unwrap().step, BlackChpokPhaseStep::AwaitRound);
+        assert_eq!(timer.blackchpok_test_reserve_elapsed(second, L::AdvanceNil { proof: &proof }, ms(999)), Err(E::TooEarly));
+        let third = timer.blackchpok_test_reserve_elapsed(second, L::AdvanceNil { proof: &proof }, ms(1000)).unwrap().floor;
+        assert_eq!(timer.blackchpok_state().unwrap().round, 1);
+        assert_eq!(timer.blackchpok_test_reserve_elapsed(third, L::PrevoteNil, ms(1249)), Err(E::TooEarly));
+        timer.blackchpok_test_reserve_elapsed(third, L::PrevoteNil, ms(1250)).unwrap();
+        assert_eq!(timer.blackchpok_blocks().unwrap().blackchpok_head().height, 0);
+    }
+
+    #[test]
+    fn blackchpok_scheduler_accepts_verified_block_without_waiting_and_preserves_old_root() {
+        use crate::blackchpok_consensus_phases::{BlackChpokPhaseValue as V, BlackChpokVotePhase as P};
+        use crate::blackchpok_storage_lease::{
+            blackchpok_phase_block_store::{BlackChpokPhaseArchiveAuthority as A, BlackChpokPhaseSignerAuthority as S,
+                BlackChpokPhaseScheduler as T, BlackChpokPhaseSchedulerError as E},
+            blackchpok_phase_lock::{BlackChpokPhaseAction as L, BlackChpokPhaseStep},
+        };
+        let archive = BlackChpokBlockTestRoot::blackchpok_new();
+        let anchor = BlackChpokBlockTestRoot::blackchpok_new();
+        let signer_anchor = BlackChpokBlockTestRoot::blackchpok_new();
+        let phase = BlackChpokBlockTestRoot::blackchpok_new();
+        let next_phase = BlackChpokBlockTestRoot::blackchpok_new();
+        let actor = blackchpok_key();
+        let keys: Vec<_> = (0..4).map(|_| blackchpok_key()).collect();
+        let host = A::blackchpok_initialize(&archive.0, &anchor.0, blackchpok_chain(&actor, &keys)).unwrap();
+        let signer = S::blackchpok_initialize(host, 0, &signer_anchor.0, &phase.0,
+            |msg: &[u8]| Ok(blackchpok_sign(&keys[0], msg))).unwrap();
+        let mut timer = T::blackchpok_new(signer, &phase.0).unwrap();
+        let initial = timer.blackchpok_floor().unwrap();
+        let first = timer.blackchpok_test_reserve_elapsed(initial, L::PrevoteNil,
+            std::time::Duration::from_millis(1000)).unwrap().floor;
+        let before = std::fs::read(phase.blackchpok_path(1)).unwrap();
+        let blocks = timer.blackchpok_blocks().unwrap();
+        let proposal = blocks.blackchpok_propose(&[]).unwrap();
+        let value = V::Block(blocks.blackchpok_validate(&proposal, 0).unwrap().block);
+        let prevote = blackchpok_phase_test_certificate(blocks, &keys, 0, P::Prevote, value);
+        let precommit = blackchpok_phase_test_certificate(blocks, &keys, 0, P::Precommit, value);
+        assert_eq!(timer.blackchpok_advance(first, &phase.0, &proposal, 0, &prevote, &precommit), Err(E::NextRoot));
+        assert_eq!(timer.blackchpok_floor(), Ok(first));
+        let next = timer.blackchpok_advance(first, &next_phase.0, &proposal, 0, &prevote, &precommit).unwrap().floor;
+        assert_eq!(next.archive.head.height, 1);
+        assert_eq!(timer.blackchpok_state().unwrap().step, BlackChpokPhaseStep::Prevote);
+        assert_eq!(timer.blackchpok_state().unwrap().round, 0);
+        assert_eq!(timer.blackchpok_test_reserve_elapsed(next, L::PrevoteNil,
+            std::time::Duration::from_millis(999)), Err(E::TooEarly));
+        assert_eq!(std::fs::read(phase.blackchpok_path(1)).unwrap(), before);
+        assert!(!next_phase.blackchpok_path(1).exists());
+    }
 }

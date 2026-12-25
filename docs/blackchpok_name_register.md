@@ -125,3 +125,5 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 - BlackChpok Phase Archive Authority (`BlackChpokPhaseArchiveAuthority`, `BLACKCHPOK-PHASE-ARCHIVE-AUTHORITY`): protected dual-phase archive plus scoped persistent anchor, implemented-unverified; not independent hardware or production finality.
 
 - BlackChpok Phase Signer Authority (`BlackChpokPhaseSignerAuthority`, `BLACKCHPOK-PHASE-SIGNER-AUTHORITY`): monotonic cross-parent review signing coordinator, implemented-unverified; not hardware custody or full BFT.
+
+- BlackChpok Phase Scheduler (`BlackChpokPhaseScheduler`, `BLACKCHPOK-PHASE-SCHEDULER`): local monotonic review timeout coordinator, implemented-unverified, not full BFT network scheduling.

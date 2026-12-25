@@ -69,3 +69,6 @@ Phase Archive Authority maturity 50; cross-parent signer authority maturity 30 p
 
 Exact base 01e6d131a49e7d4d201b69e7949f862c22f38e88 platform CI 51822108094: actual Windows x64 160211264714 and ARM64 160211264775 each 104/104 Debug/Release; Linux x64 160211264806, ARM64 160211264758, macOS Intel 160211264404 and Apple Silicon 160211264642 each 105/105 Debug/Release. 1256 Crypto executions, zero failed/ignored. Five IDE jobs success, Apple Silicon IDE queued at inspection. No physical acceptance.
 Phase Signer Authority maturity 50; mixed precommit round progress and adversarial tests maturity 30 pending CI. Chain 30%, Mobile 10%, project 18%, remaining 82%. No production acceptance increase.
+
+Exact base 9247f4d076bc9cfa7362539d27c9c54bd89f0628 CI 51823384478: Windows x64 160215308930 and ARM64 160215308631 each 107/107 Debug/Release; Linux x64 160215308913, ARM64 160215309042, macOS Intel 160215308895, Apple Silicon 160215309071 each 108/108 Debug/Release. Actual logs: 1292 executions, zero failed/ignored; five IDE jobs success, Apple Silicon IDE queued at inspection. No physical acceptance.
+Mixed precommit evidence maturity 50; local phase scheduler maturity 30 pending CI. Chain 30%, Mobile 10%, project 18%, remaining 82%; no production acceptance increase.

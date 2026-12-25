@@ -121,3 +121,5 @@ Phase Archive Authority gates dual-phase archive receipts and read-only state on
 Phase Signer Authority binds durable phase reservations and retained parent changes to a single monotonic signer anchor. Two tests authored, CI pending. Trusted local review only.
 
 Phase Lock accepts bounded authenticated mixed precommit evidence for conservative round advance without unlocking. Three adversarial regression tests authored, CI pending; full scheduler and distributed finality remain open.
+
+Phase Scheduler owns the retained signer facade and enforces monotonic local timeouts before NIL/mixed phase transitions. Two tests authored, CI pending. Full network coordination remains open.
