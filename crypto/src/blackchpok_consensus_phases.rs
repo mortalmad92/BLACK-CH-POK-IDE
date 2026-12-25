@@ -17,6 +17,11 @@ const BLACKCHPOK_PHASE_DOMAIN: &[u8] = b"BLACKCHPOK:CONSENSUS:REVIEW-PHASE:v1\0"
 const BLACKCHPOK_PHASE_MESSAGE_BYTES: usize = BLACKCHPOK_PHASE_DOMAIN.len() + 32 + 48 * 6 + 8 * 2 + 2;
 pub const BLACKCHPOK_PHASE_CERTIFICATE_MAX_BYTES: usize = BLACKCHPOK_PHASE_MESSAGE_BYTES + 2
     + BLACKCHPOK_MAX_VALIDATORS * (2 + BLACKCHPOK_ML_DSA_SIGNATURE_BYTES);
+const BLACKCHPOK_MIXED_DOMAIN: &[u8] = b"BLACKCHPOK:CONSENSUS:MIXED-PRECOMMIT:v1\0";
+const BLACKCHPOK_MIXED_HEADER: usize = BLACKCHPOK_MIXED_DOMAIN.len() + BLACKCHPOK_PHASE_MESSAGE_BYTES + 2;
+const BLACKCHPOK_MIXED_ENTRY: usize = 2 + 1 + 48 + BLACKCHPOK_ML_DSA_SIGNATURE_BYTES;
+pub const BLACKCHPOK_MIXED_PRECOMMIT_MAX_BYTES: usize =
+    BLACKCHPOK_MIXED_HEADER + BLACKCHPOK_MAX_VALIDATORS * BLACKCHPOK_MIXED_ENTRY;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BlackChpokVotePhase { Prevote, Precommit }
@@ -29,6 +34,7 @@ pub enum BlackChpokPhaseError {
     Capacity,
     InvalidValue,
     Quorum(BlackChpokQuorumError),
+    InvalidMixedProof,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,6 +102,60 @@ impl<'a> BlackChpokPhaseContext<'a> {
         let message = self.blackchpok_message(value)?;
         self.set.blackchpok_verify_scoped(&message, bytes).map_err(BlackChpokPhaseError::Quorum)
     }
+
+    /// Distinct, authenticated precommits for the exact current context.
+    /// This is evidence to allow a conservative round advance after the
+    /// host's timeout, never a block certificate or proof that no block
+    /// certificate exists elsewhere. No single value may reach quorum
+    /// within this proof; use the existing homogeneous path otherwise.
+    pub fn blackchpok_verify_mixed_precommits(&self, bytes: &[u8])
+        -> Result<usize, BlackChpokPhaseError> {
+        use BlackChpokPhaseError as E;
+        use BlackChpokQuorumError as Q;
+        if self.phase != BlackChpokVotePhase::Precommit { return Err(E::InvalidMixedProof); }
+        if bytes.len() > BLACKCHPOK_MIXED_PRECOMMIT_MAX_BYTES { return Err(E::Capacity); }
+        if bytes.len() < BLACKCHPOK_MIXED_HEADER || !bytes.starts_with(BLACKCHPOK_MIXED_DOMAIN) {
+            return Err(E::Quorum(Q::Framing));
+        }
+        let offset = BLACKCHPOK_MIXED_DOMAIN.len();
+        let scope = self.blackchpok_message(BlackChpokPhaseValue::Nil)?;
+        if bytes[offset..offset+BLACKCHPOK_PHASE_MESSAGE_BYTES] != scope {
+            return Err(E::Quorum(Q::ScopeMismatch));
+        }
+        let count = u16::from_be_bytes(bytes[BLACKCHPOK_MIXED_HEADER-2..BLACKCHPOK_MIXED_HEADER]
+            .try_into().map_err(|_| E::Quorum(Q::Framing))?) as usize;
+        if count > self.set.blackchpok_member_count() { return Err(E::Capacity); }
+        if count < self.set.blackchpok_required_votes() { return Err(E::Quorum(Q::InsufficientVotes)); }
+        if bytes.len() != BLACKCHPOK_MIXED_HEADER + count * BLACKCHPOK_MIXED_ENTRY {
+            return Err(E::Quorum(Q::Framing));
+        }
+        let mut entries = Vec::with_capacity(count);
+        let mut previous = None;
+        // Complete bounded structural preflight before expensive signatures.
+        for raw in bytes[BLACKCHPOK_MIXED_HEADER..].chunks_exact(BLACKCHPOK_MIXED_ENTRY) {
+            let index = u16::from_be_bytes(raw[..2].try_into().map_err(|_| E::Quorum(Q::Framing))?);
+            if previous.is_some_and(|prior| prior >= index) { return Err(E::Quorum(Q::InvalidSignerOrder)); }
+            self.set.blackchpok_member(index).map_err(E::Quorum)?;
+            let block: [u8;48] = raw[3..51].try_into().map_err(|_| E::Quorum(Q::Framing))?;
+            let value = match raw[2] {
+                0 if block == [0;48] => BlackChpokPhaseValue::Nil,
+                1 if block != [0;48] && block != self.parent.block => BlackChpokPhaseValue::Block(block),
+                _ => return Err(E::InvalidValue),
+            };
+            let signature: &[u8;BLACKCHPOK_ML_DSA_SIGNATURE_BYTES] = raw[51..]
+                .try_into().map_err(|_| E::Quorum(Q::Framing))?;
+            entries.push((index, value, signature));
+            previous = Some(index);
+        }
+        if entries.iter().any(|entry| entries.iter().filter(|other| other.1 == entry.1).count()
+            >= self.set.blackchpok_required_votes()) { return Err(E::InvalidMixedProof); }
+        for (index, value, signature) in entries {
+            let member = self.set.blackchpok_member(index).map_err(E::Quorum)?;
+            blackchpok_verify_mldsa65(&member.public, &self.blackchpok_message(value)?, signature)
+                .map_err(|_| E::Quorum(Q::SignatureRejected { index }))?;
+        }
+        Ok(count)
+    }
 }
 
 struct BlackChpokCountedPhaseVote {
@@ -157,5 +217,33 @@ impl<'a> BlackChpokPhaseVotes<'a> {
             .map(|entry| BlackChpokCommitVote { index: entry.vote.index, signature: entry.vote.signature })
             .collect();
         self.context.set.blackchpok_encode_scoped(message, &votes).map_err(E::Quorum)
+    }
+
+    /// Encode a bounded canonical set of already authenticated distinct
+    /// precommits. The recipient independently verifies each signature.
+    pub fn blackchpok_mixed_precommits(&self) -> Result<Vec<u8>, BlackChpokPhaseError> {
+        use BlackChpokPhaseError as E;
+        if self.context.phase != BlackChpokVotePhase::Precommit { return Err(E::InvalidMixedProof); }
+        let count = self.votes.iter().flatten().count();
+        let required = self.context.set.blackchpok_required_votes();
+        if count < required { return Err(E::Quorum(BlackChpokQuorumError::InsufficientVotes)); }
+        if self.votes.iter().flatten().any(|entry| self.blackchpok_count(entry.value) >= required) {
+            return Err(E::InvalidMixedProof);
+        }
+        let mut bytes = Vec::with_capacity(BLACKCHPOK_MIXED_HEADER + count * BLACKCHPOK_MIXED_ENTRY);
+        bytes.extend_from_slice(BLACKCHPOK_MIXED_DOMAIN);
+        bytes.extend_from_slice(&self.context.blackchpok_message(BlackChpokPhaseValue::Nil)?);
+        bytes.extend_from_slice(&(count as u16).to_be_bytes());
+        for entry in self.votes.iter().flatten() {
+            bytes.extend_from_slice(&entry.vote.index.to_be_bytes());
+            let (tag, block) = match entry.value {
+                BlackChpokPhaseValue::Nil => (0, [0;48]),
+                BlackChpokPhaseValue::Block(block) => (1, block),
+            };
+            bytes.push(tag);
+            bytes.extend_from_slice(&block);
+            bytes.extend_from_slice(&entry.vote.signature);
+        }
+        Ok(bytes)
     }
 }

@@ -119,3 +119,5 @@ BlackChpok Phase Review accepts isolated review blocks only after exact same-rou
 Phase Archive Authority gates dual-phase archive receipts and read-only state on protected scoped anchor retention; three tests authored, CI pending. Separate-device deployment and full BFT remain open.
 
 Phase Signer Authority binds durable phase reservations and retained parent changes to a single monotonic signer anchor. Two tests authored, CI pending. Trusted local review only.
+
+Phase Lock accepts bounded authenticated mixed precommit evidence for conservative round advance without unlocking. Three adversarial regression tests authored, CI pending; full scheduler and distributed finality remain open.

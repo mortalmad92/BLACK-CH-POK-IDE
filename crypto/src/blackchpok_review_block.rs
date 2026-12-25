@@ -2168,4 +2168,180 @@ mod blackchpok_tests {
         assert_eq!(std::fs::read(phase.blackchpok_path(1)).unwrap(), preserved);
         assert_eq!(std::fs::read(signer_anchor.blackchpok_path(2)).unwrap(), b"preserve");
     }
+
+    #[test]
+    fn blackchpok_mixed_precommits_restore_round_progress_without_unlocking() {
+        use crate::blackchpok_consensus_phases::{BlackChpokPhaseValue as V, BlackChpokVotePhase as P,
+            BlackChpokPhaseContext, BlackChpokPhaseVotes, BlackChpokPhaseError};
+        use crate::blackchpok_storage_lease::blackchpok_phase_lock::{BlackChpokPhaseLock, BlackChpokPhaseAction as A,
+            BlackChpokPhaseLockError as L, blackchpok_phase_proposal_message};
+        use crate::blackchpok_consensus_quorum::BlackChpokQuorumError as Q;
+        let actor = blackchpok_key();
+        let keys: Vec<_> = (0..4).map(|_| blackchpok_key()).collect();
+        let blocks = blackchpok_chain(&actor, &keys);
+        let proposal = blocks.blackchpok_propose(&[]).unwrap();
+        let different = blocks.blackchpok_propose(&[&blackchpok_create(&actor)]).unwrap();
+        let (_, value, message) = blackchpok_phase_proposal_message(&blocks, 0, &proposal, None).unwrap();
+        let signature = blackchpok_sign(&keys[0], &message);
+        let roots: Vec<_> = (0..3).map(|_| BlackChpokBlockTestRoot::blackchpok_new()).collect();
+        let mut locks: Vec<_> = roots.iter().enumerate().map(|(i, root)| {
+            let index = (i+1) as u16;
+            let head = BlackChpokPhaseLock::blackchpok_initial(&blocks, index).unwrap();
+            BlackChpokPhaseLock::blackchpok_claim(&root.0, &blocks, index, head).unwrap()
+        }).collect();
+        let mut prevotes = BlackChpokPhaseVotes::blackchpok_new(
+            BlackChpokPhaseContext::blackchpok_new(&blocks, 0, P::Prevote).unwrap());
+        for (i, lock) in locks.iter_mut().enumerate() {
+            let head = lock.blackchpok_latest().unwrap().0;
+            let head = lock.blackchpok_reserve(head, A::PrevoteBlock { proposal: &proposal,
+                valid_round: None, proof: &[], proposer_signature: &signature }).unwrap().head;
+            let vote = lock.blackchpok_sign_reserved(head, |msg| Ok(blackchpok_sign(&keys[i+1], msg))).unwrap();
+            prevotes.blackchpok_submit(value, vote).unwrap();
+        }
+        let proof = prevotes.blackchpok_certificate(value).unwrap();
+        let mut precommits = BlackChpokPhaseVotes::blackchpok_new(
+            BlackChpokPhaseContext::blackchpok_new(&blocks, 0, P::Precommit).unwrap());
+        for (i, lock) in locks.iter_mut().enumerate() {
+            let head = lock.blackchpok_latest().unwrap().0;
+            // Only one honest validator receives the block prevote quorum
+            // before its timeout. Byzantine proposer stops sending.
+            let (action, voted) = if i == 0 { (A::PrecommitBlock { proof: &proof }, value) }
+                else { (A::PrecommitNil, V::Nil) };
+            let head = lock.blackchpok_reserve(head, action).unwrap().head;
+            let vote = lock.blackchpok_sign_reserved(head, |msg| Ok(blackchpok_sign(&keys[i+1], msg))).unwrap();
+            precommits.blackchpok_submit(voted, vote).unwrap();
+            if i == 1 {
+                assert_eq!(precommits.blackchpok_mixed_precommits(),
+                    Err(BlackChpokPhaseError::Quorum(Q::InsufficientVotes)));
+            }
+        }
+        assert!(precommits.blackchpok_certificate(value).is_err());
+        assert!(precommits.blackchpok_certificate(V::Nil).is_err());
+        let mixed = precommits.blackchpok_mixed_precommits().unwrap();
+        let context = BlackChpokPhaseContext::blackchpok_new(&blocks, 0, P::Precommit).unwrap();
+        assert_eq!(context.blackchpok_verify_mixed_precommits(&mixed), Ok(3));
+        let next_context = BlackChpokPhaseContext::blackchpok_new(&blocks, 1, P::Precommit).unwrap();
+        assert!(next_context.blackchpok_verify_mixed_precommits(&mixed).is_err());
+        let prevote_context = BlackChpokPhaseContext::blackchpok_new(&blocks, 0, P::Prevote).unwrap();
+        assert!(prevote_context.blackchpok_verify_mixed_precommits(&mixed).is_err());
+        let mut corrupt = mixed.clone();
+        *corrupt.last_mut().unwrap() ^= 1;
+        assert!(context.blackchpok_verify_mixed_precommits(&corrupt).is_err());
+        let mut duplicate = mixed.clone();
+        let entry = 2 + 1 + 48 + crate::BLACKCHPOK_ML_DSA_SIGNATURE_BYTES;
+        let start = duplicate.len() - 3 * entry;
+        let first_index = [duplicate[start], duplicate[start+1]];
+        duplicate[start+entry..start+entry+2].copy_from_slice(&first_index);
+        assert_eq!(context.blackchpok_verify_mixed_precommits(&duplicate),
+            Err(BlackChpokPhaseError::Quorum(Q::InvalidSignerOrder)));
+        let mut retained = Vec::new();
+        for lock in &mut locks {
+            let (head, before) = lock.blackchpok_latest().unwrap();
+            assert!(lock.blackchpok_reserve(head, A::AdvanceNil { proof: &mixed }).is_err());
+            assert_eq!(lock.blackchpok_latest().unwrap(), (head, before));
+            let next = lock.blackchpok_reserve(head, A::AdvanceMixed { proof: &mixed }).unwrap().head;
+            let state = lock.blackchpok_latest().unwrap().1;
+            assert_eq!(state.round, 1);
+            assert_eq!(state.locked, before.locked);
+            retained.push((next, state));
+        }
+        drop(locks);
+        let mut lock = BlackChpokPhaseLock::blackchpok_claim(&roots[0].0, &blocks, 1, retained[0].0).unwrap();
+        assert_eq!(lock.blackchpok_latest().unwrap(), retained[0]);
+        assert!(retained[0].1.locked.is_some());
+        let (index, _, message) = blackchpok_phase_proposal_message(&blocks, 1, &different, None).unwrap();
+        let signature = blackchpok_sign(&keys[index as usize], &message);
+        assert_eq!(lock.blackchpok_reserve(retained[0].0, A::PrevoteBlock { proposal: &different,
+            valid_round: None, proof: &[], proposer_signature: &signature }), Err(L::Locked));
+        assert_eq!(blocks.blackchpok_head().height, 0);
+    }
+
+    #[test]
+    fn blackchpok_partitioned_equivocation_never_counts_twice() {
+        use crate::blackchpok_consensus_phases::{BlackChpokPhaseValue as V, BlackChpokVotePhase as P,
+            BlackChpokPhaseContext, BlackChpokPhaseVotes, BlackChpokPhaseObservation as O};
+        let actor = blackchpok_key();
+        let keys: Vec<_> = (0..4).map(|_| blackchpok_key()).collect();
+        let mut left = BlackChpokPhaseReview::blackchpok_new(blackchpok_chain(&actor, &keys)).unwrap();
+        let mut right = BlackChpokPhaseReview::blackchpok_new(blackchpok_chain(&actor, &keys)).unwrap();
+        let blocks = left.blackchpok_blocks();
+        let proposal_a = blocks.blackchpok_propose(&[]).unwrap();
+        let proposal_b = blocks.blackchpok_propose(&[&blackchpok_create(&actor)]).unwrap();
+        let a = V::Block(blocks.blackchpok_validate(&proposal_a, 0).unwrap().block);
+        let b = V::Block(blocks.blackchpok_validate(&proposal_b, 0).unwrap().block);
+        let context = BlackChpokPhaseContext::blackchpok_new(blocks, 0, P::Prevote).unwrap();
+        let msg_a = context.blackchpok_message(a).unwrap();
+        let msg_b = context.blackchpok_message(b).unwrap();
+        let mut group_a = BlackChpokPhaseVotes::blackchpok_new(context);
+        let mut group_b = BlackChpokPhaseVotes::blackchpok_new(
+            BlackChpokPhaseContext::blackchpok_new(blocks, 0, P::Prevote).unwrap());
+        let vote_a = blackchpok_sign(&keys[0], &msg_a);
+        let vote_b = blackchpok_sign(&keys[0], &msg_b);
+        // Same Byzantine identity sends different signed votes into
+        // two delivery groups. Honest voters never equivocate.
+        for index in [0,1] {
+            group_a.blackchpok_submit(a, BlackChpokCommitVote { index,
+                signature: blackchpok_sign(&keys[index as usize], &msg_a) }).unwrap();
+        }
+        for index in [0,2] {
+            group_b.blackchpok_submit(b, BlackChpokCommitVote { index,
+                signature: blackchpok_sign(&keys[index as usize], &msg_b) }).unwrap();
+        }
+        assert!(group_a.blackchpok_certificate(a).is_err());
+        assert!(group_b.blackchpok_certificate(b).is_err());
+        assert_eq!(group_a.blackchpok_submit(b, BlackChpokCommitVote { index: 0, signature: vote_b }), Ok(O::Equivocation));
+        assert_eq!(group_b.blackchpok_submit(a, BlackChpokCommitVote { index: 0, signature: vote_a }), Ok(O::Equivocation));
+        // Healing brings the third honest vote for B. A still lacks quorum.
+        group_b.blackchpok_submit(b, BlackChpokCommitVote { index: 3,
+            signature: blackchpok_sign(&keys[3], &msg_b) }).unwrap();
+        assert!(group_a.blackchpok_certificate(a).is_err());
+        let prevote = group_b.blackchpok_certificate(b).unwrap();
+        let context = BlackChpokPhaseContext::blackchpok_new(blocks, 0, P::Precommit).unwrap();
+        let msg = context.blackchpok_message(b).unwrap();
+        let mut commits = BlackChpokPhaseVotes::blackchpok_new(context);
+        for index in [0,2,3] {
+            commits.blackchpok_submit(b, BlackChpokCommitVote { index,
+                signature: blackchpok_sign(&keys[index as usize], &msg) }).unwrap();
+        }
+        let precommit = commits.blackchpok_certificate(b).unwrap();
+        assert!(commits.blackchpok_mixed_precommits().is_err());
+        drop(commits);
+        drop(group_a);
+        drop(group_b);
+        assert!(left.blackchpok_accept(&proposal_a, 0, &prevote, &precommit).is_err());
+        assert_eq!(left.blackchpok_blocks().blackchpok_head().height, 0);
+        let head = left.blackchpok_accept(&proposal_b, 0, &prevote, &precommit).unwrap();
+        assert_eq!(right.blackchpok_accept(&proposal_b, 0, &prevote, &precommit), Ok(head));
+        assert_eq!(left.blackchpok_blocks().blackchpok_ledger(), right.blackchpok_blocks().blackchpok_ledger());
+    }
+
+    #[test]
+    fn blackchpok_small_quorum_schedule_exhaustion() {
+        // Exact finite abstract enumeration, not a distributed BFT proof.
+        // NIL, A, B, absent for each honest validator; one Byzantine may
+        // sign any subset. Test possible votes, not delivery timing.
+        let mut cases = 0;
+        let mut conflicts = 0;
+        let mut mixed_only = 0;
+        let mut below_quorum = 0;
+        for a in 0..4 {
+            for b in 0..4 {
+                for c in 0..4 {
+                    let honest = [a,b,c];
+                    for mask in 0..8 {
+                        let counts: Vec<_> = (0..3).map(|value|
+                            honest.iter().filter(|&&vote| vote == value).count()
+                            + ((mask >> value) & 1)).collect();
+                        let distinct = honest.iter().filter(|&&vote| vote != 3).count()
+                            + usize::from(mask != 0);
+                        cases += 1;
+                        if counts[1] >= 3 && counts[2] >= 3 { conflicts += 1; }
+                        if distinct < 3 { below_quorum += 1; }
+                        if distinct >= 3 && counts.iter().all(|&count| count < 3) { mixed_only += 1; }
+                    }
+                }
+            }
+        }
+        assert_eq!((cases, conflicts, mixed_only, below_quorum), (512, 0, 273, 107));
+    }
 }

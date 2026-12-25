@@ -16,7 +16,7 @@ use crate::{
     blackchpok_verify_mldsa65, BLACKCHPOK_ML_DSA_SIGNATURE_BYTES,
     blackchpok_consensus_quorum::{BlackChpokCommitVote, BLACKCHPOK_MAX_VALIDATORS},
     blackchpok_consensus_phases::{BlackChpokPhaseContext, BlackChpokPhaseError,
-        BlackChpokPhaseValue, BlackChpokVotePhase},
+        BlackChpokPhaseValue, BlackChpokVotePhase, BLACKCHPOK_MIXED_PRECOMMIT_MAX_BYTES},
     blackchpok_consensus_rounds::BLACKCHPOK_MAX_REVIEW_ROUND,
     blackchpok_review_block::{BlackChpokReviewBlocks, BlackChpokBlockError, BLACKCHPOK_BLOCK_MAX_BYTES},
 };
@@ -25,7 +25,10 @@ use super::{BlackChpokStorageLease, BlackChpokRevisionError, blackchpok_candidat
 const BLACKCHPOK_PHASE_LOCK_DOMAIN: &[u8] = b"BLACKCHPOK:CONSENSUS:PHASE-LOCK:v1\0";
 const BLACKCHPOK_PHASE_LOCK_SCOPE: &[u8] = b"BLACKCHPOK:CONSENSUS:PHASE-LOCK-SCOPE:v1\0";
 const BLACKCHPOK_PHASE_PROPOSER: &[u8] = b"BLACKCHPOK:CONSENSUS:PHASE-PROPOSER:v1\0";
-const BLACKCHPOK_PHASE_PROOF_MAX: usize = 1024 + BLACKCHPOK_MAX_VALIDATORS * (2 + BLACKCHPOK_ML_DSA_SIGNATURE_BYTES);
+const BLACKCHPOK_PHASE_PROOF_MAX: usize = if BLACKCHPOK_MIXED_PRECOMMIT_MAX_BYTES
+    > 1024 + BLACKCHPOK_MAX_VALIDATORS * (2 + BLACKCHPOK_ML_DSA_SIGNATURE_BYTES) {
+    BLACKCHPOK_MIXED_PRECOMMIT_MAX_BYTES
+} else { 1024 + BLACKCHPOK_MAX_VALIDATORS * (2 + BLACKCHPOK_ML_DSA_SIGNATURE_BYTES) };
 const BLACKCHPOK_PHASE_LOCK_HEADER: usize = BLACKCHPOK_PHASE_LOCK_DOMAIN.len() + 48 + 48 + 1 + 8 + 4 + 4;
 const BLACKCHPOK_PHASE_LOCK_MAX_BYTES: usize = BLACKCHPOK_PHASE_LOCK_HEADER + BLACKCHPOK_BLOCK_MAX_BYTES
     + BLACKCHPOK_PHASE_PROOF_MAX + BLACKCHPOK_ML_DSA_SIGNATURE_BYTES;
@@ -80,6 +83,8 @@ pub enum BlackChpokPhaseAction<'a> {
     PrecommitNil,
     PrecommitBlock { proof: &'a [u8] },
     AdvanceNil { proof: &'a [u8] },
+    // The trusted scheduler must enforce the precommit timeout.
+    AdvanceMixed { proof: &'a [u8] },
 }
 
 /// One immutable parent per instance. Never share this signing identity
@@ -199,6 +204,17 @@ fn blackchpok_phase_transition(blocks: &BlackChpokReviewBlocks, mut state: Black
             state.prevote = None;
             state.reserved = None;
         }
+        (S::AwaitRound, A::AdvanceMixed { proof }) => {
+            if state.round >= BLACKCHPOK_MAX_REVIEW_ROUND { return Err(E::Capacity); }
+            BlackChpokPhaseContext::blackchpok_new(blocks, state.round, P::Precommit).map_err(E::Phase)?
+                .blackchpok_verify_mixed_precommits(proof).map_err(E::Phase)?;
+            state.round += 1;
+            state.step = S::Prevote;
+            state.prevote = None;
+            state.reserved = None;
+            // Preserve the exact previous block lock. Mixed evidence is
+            // not a valid-round proof and cannot unlock or commit a block.
+        }
         _ => return Err(E::Order),
     }
     Ok(state)
@@ -215,6 +231,7 @@ fn blackchpok_phase_record(scope: [u8;48], prior: BlackChpokPhaseLockHead,
         A::PrecommitNil => (2, None, &[], &[], &[]),
         A::PrecommitBlock { proof } => (3, None, &[], proof, &[]),
         A::AdvanceNil { proof } => (4, None, &[], proof, &[]),
+        A::AdvanceMixed { proof } => (5, None, &[], proof, &[]),
     };
     if valid == Some(u64::MAX) { return Err(E::InvalidProof); }
     if proposal.len() > BLACKCHPOK_BLOCK_MAX_BYTES || proof.len() > BLACKCHPOK_PHASE_PROOF_MAX {
@@ -265,6 +282,7 @@ fn blackchpok_phase_decode(scope: [u8;48], prior: BlackChpokPhaseLockHead, bytes
         2 if payload.is_empty() && valid_round.is_none() => Ok(A::PrecommitNil),
         3 if p == 0 && c > 0 && signature.is_empty() && valid_round.is_none() => Ok(A::PrecommitBlock { proof }),
         4 if p == 0 && c > 0 && signature.is_empty() && valid_round.is_none() => Ok(A::AdvanceNil { proof }),
+        5 if p == 0 && c > 0 && signature.is_empty() && valid_round.is_none() => Ok(A::AdvanceMixed { proof }),
         _ => Err(E::Layout),
     }
 }
