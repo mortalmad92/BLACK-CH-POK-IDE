@@ -1603,4 +1603,109 @@ mod blackchpok_tests {
         assert_eq!(votes.blackchpok_count(block), 1);
         assert_eq!(blocks.blackchpok_head().height, 0);
     }
+
+    fn blackchpok_phase_test_certificate(blocks: &BlackChpokReviewBlocks, keys: &[PqdsaKeyPair],
+        round: u64, phase: crate::blackchpok_consensus_phases::BlackChpokVotePhase,
+        value: crate::blackchpok_consensus_phases::BlackChpokPhaseValue) -> Vec<u8> {
+        use crate::blackchpok_consensus_phases::*;
+        let context = BlackChpokPhaseContext::blackchpok_new(blocks, round, phase).unwrap();
+        let message = context.blackchpok_message(value).unwrap();
+        let mut votes = BlackChpokPhaseVotes::blackchpok_new(context);
+        for (index,key) in keys.iter().enumerate().skip(1).take(blocks.blackchpok_set().blackchpok_required_votes()) {
+            votes.blackchpok_submit(value, BlackChpokCommitVote {
+                index: index as u16, signature: blackchpok_sign(key, &message) }).unwrap();
+        }
+        votes.blackchpok_certificate(value).unwrap()
+    }
+
+    #[test]
+    fn blackchpok_phase_lock_survives_restart_and_requires_later_proof() {
+        use crate::blackchpok_consensus_phases::{BlackChpokPhaseValue as V, BlackChpokVotePhase as P};
+        use crate::blackchpok_storage_lease::blackchpok_phase_lock::{BlackChpokPhaseLock, BlackChpokPhaseAction as A,
+            BlackChpokPhaseLockError as L, blackchpok_phase_proposal_message};
+        let root = BlackChpokBlockTestRoot::blackchpok_new();
+        let actor = blackchpok_key();
+        let keys: Vec<_> = (0..4).map(|_| blackchpok_key()).collect();
+        let blocks = blackchpok_chain(&actor, &keys);
+        let proposal = blocks.blackchpok_propose(&[]).unwrap();
+        let different = blocks.blackchpok_propose(&[&blackchpok_create(&actor)]).unwrap();
+        let initial = BlackChpokPhaseLock::blackchpok_initial(&blocks, 0).unwrap();
+        let mut lock = BlackChpokPhaseLock::blackchpok_claim(&root.0, &blocks, 0, initial).unwrap();
+        let (index, value, msg) = blackchpok_phase_proposal_message(&blocks, 0, &proposal, None).unwrap();
+        let signature = blackchpok_sign(&keys[index as usize], &msg);
+        let first = lock.blackchpok_reserve(initial, A::PrevoteBlock {
+            proposal: &proposal, valid_round: None, proof: &[], proposer_signature: &signature }).unwrap().head;
+        assert!(matches!(lock.blackchpok_sign_reserved(initial, |_| panic!("stale anchor reached signer")),
+            Err(L::AnchorMismatch)));
+        assert!(matches!(lock.blackchpok_reserve(first, A::PrevoteNil), Err(L::Order)));
+        assert!(matches!(lock.blackchpok_sign_reserved(first, |msg| Ok(blackchpok_sign(&actor,msg))), Err(L::SignerRejected)));
+        lock.blackchpok_sign_reserved(first, |msg| Ok(blackchpok_sign(&keys[0],msg))).unwrap();
+        let proof = blackchpok_phase_test_certificate(&blocks, &keys, 0, P::Prevote, value);
+        let second = lock.blackchpok_reserve(first, A::PrecommitBlock { proof: &proof }).unwrap().head;
+        let V::Block(block) = value else { panic!("block expected"); };
+        assert_eq!(lock.blackchpok_latest().unwrap().1.locked, Some((0, block)));
+        // Synthetic signed nil quorum: represents other validators not
+        // completing this block; the local block lock must survive.
+        let nil = blackchpok_phase_test_certificate(&blocks, &keys, 0, P::Precommit, V::Nil);
+        let third = lock.blackchpok_reserve(second, A::AdvanceNil { proof: &nil }).unwrap().head;
+        assert!(matches!(lock.blackchpok_sign_reserved(third, |_| panic!("round transition reached signer")), Err(L::Order)));
+        drop(lock);
+        assert!(matches!(BlackChpokPhaseLock::blackchpok_claim(&root.0, &blocks, 0, second), Err(L::AnchorMismatch)));
+        let mut lock = BlackChpokPhaseLock::blackchpok_claim(&root.0, &blocks, 0, third).unwrap();
+        assert_eq!(lock.blackchpok_latest().unwrap().1.locked, Some((0, block)));
+        let (index, other, msg) = blackchpok_phase_proposal_message(&blocks, 1, &different, None).unwrap();
+        let signature = blackchpok_sign(&keys[index as usize], &msg);
+        assert!(matches!(lock.blackchpok_reserve(third, A::PrevoteBlock { proposal: &different,
+            valid_round: None, proof: &[], proposer_signature: &signature }), Err(L::Locked)));
+        let fourth = lock.blackchpok_reserve(third, A::PrevoteNil).unwrap().head;
+        let fifth = lock.blackchpok_reserve(fourth, A::PrecommitNil).unwrap().head;
+        let nil = blackchpok_phase_test_certificate(&blocks, &keys, 1, P::Precommit, V::Nil);
+        let sixth = lock.blackchpok_reserve(fifth, A::AdvanceNil { proof: &nil }).unwrap().head;
+        assert_eq!(lock.blackchpok_latest().unwrap().1.locked, Some((0, block)));
+        let (index, _, msg) = blackchpok_phase_proposal_message(&blocks, 2, &different, Some(1)).unwrap();
+        let signature = blackchpok_sign(&keys[index as usize], &msg);
+        let proof = blackchpok_phase_test_certificate(&blocks, &keys, 1, P::Prevote, other);
+        let seventh = lock.blackchpok_reserve(sixth, A::PrevoteBlock { proposal: &different,
+            valid_round: Some(1), proof: &proof, proposer_signature: &signature }).unwrap().head;
+        assert_eq!(lock.blackchpok_latest().unwrap().1.locked, Some((0, block)));
+        assert!(lock.blackchpok_reserve(seventh, A::PrecommitBlock { proof: &proof }).is_err());
+        let proof = blackchpok_phase_test_certificate(&blocks, &keys, 2, P::Prevote, other);
+        let eighth = lock.blackchpok_reserve(seventh, A::PrecommitBlock { proof: &proof }).unwrap().head;
+        let V::Block(other_block) = other else { panic!("block expected"); };
+        assert_eq!(lock.blackchpok_latest().unwrap().1.locked, Some((2, other_block)));
+        let state = lock.blackchpok_latest().unwrap();
+        drop(lock);
+        let lock = BlackChpokPhaseLock::blackchpok_claim(&root.0, &blocks, 0, eighth).unwrap();
+        assert_eq!(lock.blackchpok_latest().unwrap(), state);
+        assert_eq!(blocks.blackchpok_head().height, 0);
+    }
+
+    #[test]
+    fn blackchpok_phase_lock_refuses_unconfirmed_or_corrupt_reservations() {
+        use crate::blackchpok_storage_lease::blackchpok_phase_lock::{BlackChpokPhaseLock, BlackChpokPhaseAction as A,
+            BlackChpokPhaseLockError as L};
+        use blackchpok_chain_core::blackchpok_checkpoint_store::{blackchpok_store_candidate, BlackChpokCheckpointError};
+        let root = BlackChpokBlockTestRoot::blackchpok_new();
+        let actor = blackchpok_key();
+        let keys = [blackchpok_key()];
+        let blocks = blackchpok_chain(&actor, &keys);
+        let initial = BlackChpokPhaseLock::blackchpok_initial(&blocks, 0).unwrap();
+        let mut lock = BlackChpokPhaseLock::blackchpok_claim(&root.0, &blocks, 0, initial).unwrap();
+        assert!(BlackChpokPhaseLock::blackchpok_claim(&root.0, &blocks, 0, initial).is_err());
+        assert_eq!(lock.blackchpok_reserve(initial, A::PrecommitNil), Err(L::Order));
+        let first = lock.blackchpok_reserve(initial, A::PrevoteNil).unwrap().head;
+        let before = std::fs::read(root.blackchpok_path(1)).unwrap();
+        blackchpok_store_candidate(&root.0, 2, b"preserve").unwrap();
+        assert_eq!(lock.blackchpok_reserve(first, A::PrecommitNil),
+            Err(L::Storage(BlackChpokCheckpointError::AlreadyExists)));
+        assert_eq!(lock.blackchpok_latest(), Err(L::Poisoned));
+        assert!(matches!(lock.blackchpok_sign_reserved(first, |_| panic!("poisoned reached signer")), Err(L::Poisoned)));
+        drop(lock);
+        assert_eq!(std::fs::read(root.blackchpok_path(1)).unwrap(), before);
+        assert_eq!(std::fs::read(root.blackchpok_path(2)).unwrap(), b"preserve");
+        assert!(matches!(BlackChpokPhaseLock::blackchpok_claim(&root.0, &blocks, 0, first), Err(L::AnchorMismatch)));
+        let wrong = crate::blackchpok_storage_lease::blackchpok_phase_lock::BlackChpokPhaseLockHead {
+            revision: 2, digest: [1;48] };
+        assert!(matches!(BlackChpokPhaseLock::blackchpok_claim(&root.0, &blocks, 0, wrong), Err(L::Layout)));
+    }
 }

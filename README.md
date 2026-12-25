@@ -109,3 +109,5 @@ Recovery Authority can retrieve an already independently retained exact confirma
 [Recovery Anchor Store](docs/blackchpok_recovery_anchor_store.md): concrete protected disk-backed retention, exclusive CAS and exact floor recovery. Three tests authored; CI pending. No remote backend or physical anti-rollback guarantee.
 
 [Consensus Phases](docs/blackchpok_consensus_phases.md) adds isolated Prevote/Precommit and NIL/block evidence with bounded distinct-validator collection. Two tests authored; CI pending. No production phase signing or finality.
+
+[Phase Lock](docs/blackchpok_phase_lock.md) adds durable conservative one-parent phase reservations with exact external head, verified evidence replay and no NIL unlock. Two tests authored; CI pending. Not full BFT finality or liveness.
