@@ -1523,4 +1523,84 @@ mod blackchpok_tests {
         assert_eq!(std::fs::read_dir(&anchor_root.0).unwrap().count(), 3);
         assert_eq!(std::fs::read_dir(&journal_root.0).unwrap().count(), 2);
     }
+
+    #[test]
+    fn blackchpok_phase_quorum_rejects_other_phase_round_and_commit() {
+        use crate::blackchpok_consensus_phases::*;
+        use crate::blackchpok_consensus_quorum::BlackChpokQuorumError as Q;
+        let actor = blackchpok_key();
+        let keys: Vec<_> = (0..4).map(|_| blackchpok_key()).collect();
+        let blocks = blackchpok_chain(&actor, &keys);
+        let proposal = blocks.blackchpok_propose(&[]).unwrap();
+        let statement = blocks.blackchpok_validate(&proposal, 0).unwrap();
+        let value = BlackChpokPhaseValue::Block(statement.block);
+        let prevote = BlackChpokPhaseContext::blackchpok_new(&blocks, 0, BlackChpokVotePhase::Prevote).unwrap();
+        let message = prevote.blackchpok_message(value).unwrap();
+        let mut votes = BlackChpokPhaseVotes::blackchpok_new(prevote);
+        for index in [2usize, 0, 1] {
+            assert_eq!(votes.blackchpok_submit(value, BlackChpokCommitVote {
+                index: index as u16, signature: blackchpok_sign(&keys[index], &message) }),
+                Ok(BlackChpokPhaseObservation::Accepted));
+        }
+        let certificate = votes.blackchpok_certificate(value).unwrap();
+        let prevote = BlackChpokPhaseContext::blackchpok_new(&blocks, 0, BlackChpokVotePhase::Prevote).unwrap();
+        assert_eq!(prevote.blackchpok_verify_certificate(value, &certificate), Ok(3));
+        for (round, phase) in [(1, BlackChpokVotePhase::Prevote), (0, BlackChpokVotePhase::Precommit)] {
+            let other = BlackChpokPhaseContext::blackchpok_new(&blocks, round, phase).unwrap();
+            assert_eq!(other.blackchpok_verify_certificate(value, &certificate),
+                Err(BlackChpokPhaseError::Quorum(Q::ScopeMismatch)));
+        }
+        assert_eq!(prevote.blackchpok_verify_certificate(BlackChpokPhaseValue::Nil, &certificate),
+            Err(BlackChpokPhaseError::Quorum(Q::ScopeMismatch)));
+        assert!(blocks.blackchpok_set().blackchpok_verify_certificate(statement, &certificate).is_err());
+        assert!(prevote.blackchpok_message(BlackChpokPhaseValue::Block([0;48])).is_err());
+        assert!(prevote.blackchpok_message(BlackChpokPhaseValue::Block(blocks.blackchpok_head().block)).is_err());
+        let mut bad = certificate.clone();
+        *bad.last_mut().unwrap() ^= 1;
+        assert!(prevote.blackchpok_verify_certificate(value, &bad).is_err());
+        assert!(prevote.blackchpok_verify_certificate(value, &certificate[..certificate.len()-1]).is_err());
+    }
+
+    #[test]
+    fn blackchpok_phase_accumulator_counts_distinct_authenticated_values_only() {
+        use crate::blackchpok_consensus_phases::*;
+        use crate::blackchpok_consensus_quorum::BlackChpokQuorumError as Q;
+        use BlackChpokPhaseObservation as O;
+        let actor = blackchpok_key();
+        let keys: Vec<_> = (0..4).map(|_| blackchpok_key()).collect();
+        let blocks = blackchpok_chain(&actor, &keys);
+        let context = BlackChpokPhaseContext::blackchpok_new(&blocks, 0, BlackChpokVotePhase::Prevote).unwrap();
+        let nil = BlackChpokPhaseValue::Nil;
+        let block = BlackChpokPhaseValue::Block([8;48]);
+        let nil_message = context.blackchpok_message(nil).unwrap();
+        let block_message = context.blackchpok_message(block).unwrap();
+        let mut votes = BlackChpokPhaseVotes::blackchpok_new(context);
+        let first = blackchpok_sign(&keys[0], &nil_message);
+        assert_eq!(votes.blackchpok_submit(nil, BlackChpokCommitVote { index: 0, signature: [0;3309] }),
+            Err(BlackChpokPhaseError::Quorum(Q::SignatureRejected { index: 0 })));
+        assert_eq!(votes.blackchpok_count(nil), 0);
+        assert_eq!(votes.blackchpok_submit(nil, BlackChpokCommitVote { index: 0, signature: first }), Ok(O::Accepted));
+        assert_eq!(votes.blackchpok_submit(nil, BlackChpokCommitVote { index: 0, signature: first }), Ok(O::Duplicate));
+        assert_eq!(votes.blackchpok_submit(block, BlackChpokCommitVote { index: 0, signature: first }),
+            Err(BlackChpokPhaseError::Quorum(Q::SignatureRejected { index: 0 })));
+        assert_eq!(votes.blackchpok_submit(block, BlackChpokCommitVote { index: 0,
+            signature: blackchpok_sign(&keys[0], &block_message) }), Ok(O::Equivocation));
+        assert_eq!(votes.blackchpok_count(block), 0);
+        assert_eq!(votes.blackchpok_submit(block, BlackChpokCommitVote { index: 3,
+            signature: blackchpok_sign(&keys[3], &block_message) }), Ok(O::Accepted));
+        assert_eq!(votes.blackchpok_submit(nil, BlackChpokCommitVote { index: 1,
+            signature: blackchpok_sign(&keys[1], &nil_message) }), Ok(O::Accepted));
+        assert_eq!(votes.blackchpok_certificate(nil),
+            Err(BlackChpokPhaseError::Quorum(Q::InsufficientVotes)));
+        assert_eq!(votes.blackchpok_submit(nil, BlackChpokCommitVote { index: 4, signature: first }),
+            Err(BlackChpokPhaseError::Quorum(Q::UnknownSigner)));
+        assert_eq!(votes.blackchpok_submit(nil, BlackChpokCommitVote { index: 2,
+            signature: blackchpok_sign(&keys[2], &nil_message) }), Ok(O::Accepted));
+        let certificate = votes.blackchpok_certificate(nil).unwrap();
+        let context = BlackChpokPhaseContext::blackchpok_new(&blocks, 0, BlackChpokVotePhase::Prevote).unwrap();
+        assert_eq!(context.blackchpok_verify_certificate(nil, &certificate), Ok(3));
+        assert_eq!(votes.blackchpok_count(nil), 3);
+        assert_eq!(votes.blackchpok_count(block), 1);
+        assert_eq!(blocks.blackchpok_head().height, 0);
+    }
 }

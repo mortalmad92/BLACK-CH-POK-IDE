@@ -107,3 +107,5 @@ Recovery Journal adds a host-owned authority facade with exact independent-head 
 Recovery Authority can retrieve an already independently retained exact confirmation after a lost response, without signing again or adopting an unconfirmed suffix. Platform CI isolates exact revisions; three new tests versus the prior RUST HEAD, pending CI.
 
 [Recovery Anchor Store](docs/blackchpok_recovery_anchor_store.md): concrete protected disk-backed retention, exclusive CAS and exact floor recovery. Three tests authored; CI pending. No remote backend or physical anti-rollback guarantee.
+
+[Consensus Phases](docs/blackchpok_consensus_phases.md) adds isolated Prevote/Precommit and NIL/block evidence with bounded distinct-validator collection. Two tests authored; CI pending. No production phase signing or finality.

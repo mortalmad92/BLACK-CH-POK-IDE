@@ -113,3 +113,5 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 - BlackChpok Recovery Freshness (`blackchpok_recovery_freshness`, `BLACKCHPOK-RECOVERY-FRESHNESS`): one-shot scoped signed head observation; implemented-unverified, standard challenge/response, not a new cryptographic primitive or freshness guarantee against a compromised authority.
 
 - BlackChpok Recovery Anchor Store (`blackchpok_recovery_anchor_store`, `BLACKCHPOK-RECOVERY-ANCHOR-STORE`): concrete protected disk-backed anchor adapter, implemented-unverified; not new cryptography, hardware monotonic storage or production finality.
+
+- BlackChpok Consensus Phases (`blackchpok_consensus_phases`, `BLACKCHPOK-CONSENSUS-PHASES`): bounded phase-specific BFT review evidence; implemented-unverified, standard quorum concepts, not a novel or complete consensus protocol.
