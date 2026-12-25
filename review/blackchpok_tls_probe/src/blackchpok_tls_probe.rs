@@ -270,4 +270,275 @@ mod blackchpok_tests {
         let mut received = [0u8; 128];
         assert!(!matches!(server.reader().read(&mut received), Ok(n) if n > 0));
     }
+
+    // BLACKCHPOK_AI: BOUNDARY=BLACKCHPOK-TLS-HANDSHAKE-GATE; STATE=IMPLEMENTED_UNVERIFIED
+    // Isolated prototype: only the strict private fixture factories above
+    // may construct the connections. No production attachment or public listener.
+    const BLACKCHPOK_HANDSHAKE_STEP_BYTES: usize = 1024;
+    const BLACKCHPOK_HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+    const BLACKCHPOK_HANDSHAKE_PIN_MAX: usize = 4096;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum BlackChpokHandshakeError {
+        Closed,
+        Timeout,
+        Capacity,
+        Io(std::io::ErrorKind),
+        Rejected,
+        Policy,
+    }
+
+    struct BlackChpokHandshakeWriter<'a, W> {
+        writer: &'a mut W,
+        limit: usize,
+    }
+
+    impl<W: Write> Write for BlackChpokHandshakeWriter<'_, W> {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            let limit = self.limit.min(bytes.len());
+            let count = self.writer.write(&bytes[..limit])?;
+            if count > limit { return Err(std::io::ErrorKind::InvalidData.into()); }
+            self.limit -= count;
+            Ok(count)
+        }
+        fn flush(&mut self) -> std::io::Result<()> { self.writer.flush() }
+    }
+
+    // Own the candidate TLS state and underlying nonblocking I/O until
+    // the complete handshake and policy gate succeed. Errors drop both,
+    // including partial handshake state. No app plaintext interface here.
+    struct BlackChpokHandshakeGate<R> {
+        channel: Option<(rustls::Connection, R)>,
+        peer: Vec<u8>,
+        deadline: std::time::Instant,
+        received: usize,
+        sent: usize,
+        wire_limit: usize,
+        ready: bool,
+    }
+
+    impl<R: Read + Write> BlackChpokHandshakeGate<R> {
+        fn blackchpok_new(mut conn: rustls::Connection, io: R, peer: Vec<u8>)
+            -> Result<Self, BlackChpokHandshakeError> {
+            use BlackChpokHandshakeError as E;
+            if peer.is_empty() || peer.len() > BLACKCHPOK_HANDSHAKE_PIN_MAX || !conn.is_handshaking() {
+                return Err(E::Policy);
+            }
+            let deadline = std::time::Instant::now().checked_add(BLACKCHPOK_HANDSHAKE_TIMEOUT)
+                .ok_or(E::Timeout)?;
+            // Rustls' limit controls queued plaintext/outbound TLS data,
+            // not all handshake allocations. The wire counters below are
+            // additional bounds, not a guarantee of total memory usage.
+            conn.set_buffer_limit(Some(BLACKCHPOK_WIRE_MAX));
+            Ok(Self { channel: Some((conn, io)), peer, deadline, received: 0,
+                sent: 0, wire_limit: BLACKCHPOK_WIRE_MAX, ready: false })
+        }
+
+        fn blackchpok_check_deadline(&self) -> Result<(), BlackChpokHandshakeError> {
+            if std::time::Instant::now() >= self.deadline { Err(BlackChpokHandshakeError::Timeout) }
+            else { Ok(()) }
+        }
+
+        fn blackchpok_policy(&self, conn: &rustls::Connection) -> Result<(), BlackChpokHandshakeError> {
+            use BlackChpokHandshakeError as E;
+            let pins = conn.peer_certificates().ok_or(E::Policy)?;
+            if conn.is_handshaking() || conn.wants_write()
+                || conn.protocol_version() != Some(ProtocolVersion::TLSv1_3)
+                || conn.negotiated_key_exchange_group().map(|group| group.name()) != Some(NamedGroup::X25519MLKEM768)
+                || conn.negotiated_cipher_suite().map(|suite| suite.suite()) != Some(CipherSuite::TLS13_AES_256_GCM_SHA384)
+                || conn.alpn_protocol() != Some(BLACKCHPOK_ALPN)
+                || pins.len() != 1 || pins[0].as_ref() != self.peer.as_slice() {
+                return Err(E::Policy);
+            }
+            Ok(())
+        }
+
+        // A single event-loop step permits at most one bounded TLS write
+        // and one bounded read. The owner must schedule expiry even when
+        // the socket is idle and cap the number of simultaneous handshakes.
+        fn blackchpok_step(&mut self) -> Result<bool, BlackChpokHandshakeError> {
+            use BlackChpokHandshakeError as E;
+            let (mut conn, mut io) = self.channel.take().ok_or(E::Closed)?;
+            self.blackchpok_check_deadline()?;
+            if !self.ready {
+                if conn.wants_write() {
+                    let limit = self.wire_limit.saturating_sub(self.sent).min(BLACKCHPOK_HANDSHAKE_STEP_BYTES);
+                    if limit == 0 { return Err(E::Capacity); }
+                    let mut writer = BlackChpokHandshakeWriter { writer: &mut io, limit };
+                    match conn.write_tls(&mut writer) {
+                        Ok(0) => return Err(E::Io(std::io::ErrorKind::WriteZero)),
+                        Ok(n) if n <= limit => self.sent += n,
+                        Ok(_) => return Err(E::Capacity),
+                        Err(error) if matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted) => {}
+                        Err(error) => return Err(E::Io(error.kind())),
+                    }
+                    self.blackchpok_check_deadline()?;
+                }
+                if conn.is_handshaking() && conn.wants_read() {
+                    let limit = self.wire_limit.saturating_sub(self.received).min(BLACKCHPOK_HANDSHAKE_STEP_BYTES);
+                    if limit == 0 { return Err(E::Capacity); }
+                    let mut reader = (&mut io).take(limit as u64);
+                    match conn.read_tls(&mut reader) {
+                        Ok(0) => return Err(E::Io(std::io::ErrorKind::UnexpectedEof)),
+                        Ok(n) if n <= limit => {
+                            self.received += n;
+                            let state = conn.process_new_packets().map_err(|_| E::Rejected)?;
+                            // This review lane admits no early/coalesced
+                            // application data or peer close during handshake.
+                            if state.plaintext_bytes_to_read() != 0 || state.peer_has_closed() {
+                                return Err(E::Policy);
+                            }
+                        }
+                        Ok(_) => return Err(E::Capacity),
+                        Err(error) if matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted) => {}
+                        Err(error) => return Err(E::Io(error.kind())),
+                    }
+                    self.blackchpok_check_deadline()?;
+                }
+                if !conn.is_handshaking() && !conn.wants_write() {
+                    self.blackchpok_policy(&conn)?;
+                    self.ready = true;
+                }
+            }
+            self.channel = Some((conn, io));
+            Ok(self.ready)
+        }
+
+        fn blackchpok_take_authenticated(mut self) -> Result<(rustls::Connection, R), BlackChpokHandshakeError> {
+            use BlackChpokHandshakeError as E;
+            self.blackchpok_check_deadline()?;
+            if !self.ready { return Err(E::Policy); }
+            let (conn, io) = self.channel.take().ok_or(E::Closed)?;
+            self.blackchpok_policy(&conn)?;
+            Ok((conn, io))
+        }
+    }
+
+    // Loopback only: ephemeral port, no external interface, no live keys.
+    fn blackchpok_loopback_pair() -> (std::net::TcpStream, std::net::TcpStream) {
+        use std::net::{TcpListener, TcpStream, Ipv4Addr};
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let client = TcpStream::connect_timeout(&listener.local_addr().unwrap(),
+            std::time::Duration::from_secs(3)).unwrap();
+        let (server, remote) = listener.accept().unwrap();
+        assert!(remote.ip().is_loopback());
+        drop(listener);
+        for stream in [&client, &server] {
+            stream.set_nodelay(true).unwrap();
+            stream.set_nonblocking(true).unwrap();
+        }
+        (client, server)
+    }
+
+    #[test]
+    fn blackchpok_tls_gate_real_loopback_mutual_handshake_and_payload() {
+        let (client_key, client_pin) = blackchpok_ephemeral_identity();
+        let (server_key, server_pin) = blackchpok_ephemeral_identity();
+        let (client_io, server_io) = blackchpok_loopback_pair();
+        let mut client = BlackChpokHandshakeGate::blackchpok_new(
+            rustls::Connection::Client(blackchpok_client(Some(client_key), server_pin.clone(), false)),
+            client_io, server_pin).unwrap();
+        let mut server = BlackChpokHandshakeGate::blackchpok_new(
+            rustls::Connection::Server(blackchpok_server(server_key, client_pin.clone())),
+            server_io, client_pin).unwrap();
+        let mut complete = false;
+        for _ in 0..10_000 {
+            let a = client.blackchpok_step().unwrap();
+            let b = server.blackchpok_step().unwrap();
+            if a && b { complete = true; break; }
+            std::thread::yield_now();
+        }
+        assert!(complete);
+        for gate in [&client, &server] {
+            assert!(gate.sent > 0 && gate.sent <= BLACKCHPOK_WIRE_MAX);
+            assert!(gate.received > 0 && gate.received <= BLACKCHPOK_WIRE_MAX);
+        }
+        let (mut client, mut client_io) = client.blackchpok_take_authenticated().unwrap();
+        let (mut server, mut server_io) = server.blackchpok_take_authenticated().unwrap();
+        let payload = b"blackchpok loopback TLS payload";
+        client.writer().write_all(payload).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let mut received = Vec::new();
+        for _ in 0..10_000 {
+            assert!(std::time::Instant::now() < deadline);
+            if client.wants_write() {
+                match client.write_tls(&mut BlackChpokHandshakeWriter { writer: &mut client_io,
+                    limit: BLACKCHPOK_HANDSHAKE_STEP_BYTES }) {
+                    Ok(n) => assert!(n > 0),
+                    Err(error) if matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted) => {}
+                    Err(error) => panic!("TLS loopback write: {:?}", error.kind()),
+                }
+            }
+            let mut reader = (&mut server_io).take(BLACKCHPOK_HANDSHAKE_STEP_BYTES as u64);
+            match server.read_tls(&mut reader) {
+                Ok(n) => { assert!(n > 0); server.process_new_packets().unwrap(); }
+                Err(error) if matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted) => {}
+                Err(error) => panic!("TLS loopback read: {:?}", error.kind()),
+            }
+            let mut bytes = [0u8; 64];
+            match server.reader().read(&mut bytes) {
+                Ok(n) => received.extend_from_slice(&bytes[..n]),
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(error) => panic!("TLS plaintext read: {:?}", error.kind()),
+            }
+            if received.len() >= payload.len() { break; }
+            std::thread::yield_now();
+        }
+        assert_eq!(received.as_slice(), payload);
+    }
+
+    #[test]
+    fn blackchpok_tls_gate_fails_closed_on_deadline_capacity_and_premature_handoff() {
+        use BlackChpokHandshakeError as E;
+        let (client_key, _) = blackchpok_ephemeral_identity();
+        let (_, server_pin) = blackchpok_ephemeral_identity();
+        let blackchpok_make = || {
+            let (io, peer) = blackchpok_loopback_pair();
+            let gate = BlackChpokHandshakeGate::blackchpok_new(
+                rustls::Connection::Client(blackchpok_client(Some(client_key.clone()), server_pin.clone(), false)),
+                io, server_pin.clone()).unwrap();
+            (gate, peer)
+        };
+        let (gate, _peer) = blackchpok_make();
+        assert!(matches!(gate.blackchpok_take_authenticated(), Err(E::Policy)));
+        let (mut gate, _peer) = blackchpok_make();
+        gate.deadline = std::time::Instant::now();
+        assert_eq!(gate.blackchpok_step(), Err(E::Timeout));
+        assert_eq!(gate.blackchpok_step(), Err(E::Closed));
+        let (mut gate, _peer) = blackchpok_make();
+        gate.wire_limit = 1;
+        assert_eq!(gate.blackchpok_step(), Ok(false));
+        assert_eq!(gate.sent, 1);
+        assert_eq!(gate.blackchpok_step(), Err(E::Capacity));
+        assert!(gate.channel.is_none());
+        assert_eq!(gate.blackchpok_step(), Err(E::Closed));
+    }
+
+    #[test]
+    fn blackchpok_tls_gate_rejects_wrong_pin_over_loopback() {
+        use BlackChpokHandshakeError as E;
+        let (client_key, client_pin) = blackchpok_ephemeral_identity();
+        let (server_key, _) = blackchpok_ephemeral_identity();
+        let (_, wrong_pin) = blackchpok_ephemeral_identity();
+        let (client_io, server_io) = blackchpok_loopback_pair();
+        let mut client = BlackChpokHandshakeGate::blackchpok_new(
+            rustls::Connection::Client(blackchpok_client(Some(client_key), wrong_pin.clone(), false)),
+            client_io, wrong_pin).unwrap();
+        let mut server = BlackChpokHandshakeGate::blackchpok_new(
+            rustls::Connection::Server(blackchpok_server(server_key, client_pin.clone())),
+            server_io, client_pin).unwrap();
+        let mut rejected = false;
+        for _ in 0..10_000 {
+            match client.blackchpok_step() {
+                Err(E::Rejected) => { rejected = true; break; }
+                Ok(false) => {}
+                other => panic!("unexpected client state: {other:?}"),
+            }
+            assert!(!server.blackchpok_step().unwrap());
+            std::thread::yield_now();
+        }
+        assert!(rejected);
+        assert!(client.channel.is_none());
+        assert_eq!(client.blackchpok_step(), Err(E::Closed));
+    }
 }
