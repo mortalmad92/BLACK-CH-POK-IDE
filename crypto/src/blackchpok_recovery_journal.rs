@@ -9,7 +9,7 @@
 use std::{io, path::Path};
 use aws_lc_rs::digest::{Context, SHA384};
 use blackchpok_chain_core::blackchpok_checkpoint_store::{
-    blackchpok_read_candidate_bounded, blackchpok_store_candidate,
+    blackchpok_read_candidate_bounded, blackchpok_store_candidate, blackchpok_resync_candidate,
     BlackChpokCheckpointError, BlackChpokCheckpointSync,
 };
 use crate::blackchpok_review_block::BlackChpokReviewBlocks;
@@ -142,6 +142,31 @@ impl<'a> BlackChpokRecoveryJournal<'a> {
     pub fn blackchpok_claim(root: &Path, genesis: &'a BlackChpokReviewBlocks,
         scope: &'a BlackChpokRecoveryScope<'a>, expected: BlackChpokRecoveryJournalHead)
         -> Result<Self, BlackChpokRecoveryJournalError> {
+        Self::blackchpok_claim_inner(root, genesis, scope, expected, None)
+            .map(|(journal, _)| journal)
+    }
+
+    /// Reconcile exactly one complete suffix after an uncertain write.
+    /// Both prior and successor heads must come from the independent
+    /// authority. Recheck the entire prefix, signature and transition,
+    /// then sync the exact existing suffix bytes before exposing state.
+    /// A missing, torn or conflicting suffix is never repaired here.
+    pub fn blackchpok_claim_reconciled(root: &Path, genesis: &'a BlackChpokReviewBlocks,
+        scope: &'a BlackChpokRecoveryScope<'a>, prior: BlackChpokRecoveryJournalHead,
+        expected: BlackChpokRecoveryJournalHead)
+        -> Result<(Self, BlackChpokCheckpointSync), BlackChpokRecoveryJournalError> {
+        use BlackChpokRecoveryJournalError as E;
+        if prior.revision.checked_add(1) != Some(expected.revision) {
+            return Err(E::AnchorMismatch);
+        }
+        let (journal, sync) = Self::blackchpok_claim_inner(root, genesis, scope, expected, Some(prior))?;
+        Ok((journal, sync.ok_or(E::AnchorMismatch)?))
+    }
+
+    fn blackchpok_claim_inner(root: &Path, genesis: &'a BlackChpokReviewBlocks,
+        scope: &'a BlackChpokRecoveryScope<'a>, expected: BlackChpokRecoveryJournalHead,
+        reconcile_prior: Option<BlackChpokRecoveryJournalHead>)
+        -> Result<(Self, Option<BlackChpokCheckpointSync>), BlackChpokRecoveryJournalError> {
         use BlackChpokRecoveryJournalError as E;
         if expected.revision > BLACKCHPOK_RECOVERY_JOURNAL_MAX { return Err(E::Capacity); }
         let mut head = Self::blackchpok_initial(genesis, scope)?;
@@ -150,7 +175,11 @@ impl<'a> BlackChpokRecoveryJournal<'a> {
             .map_err(E::Directory)?;
         if count != expected.revision { return Err(E::AnchorMismatch); }
         let mut latest = None;
+        let mut sync = None;
         for revision in 1..=count {
+            if revision == count && reconcile_prior.is_some_and(|prior| prior != head) {
+                return Err(E::AnchorMismatch);
+            }
             let certificate = blackchpok_read_candidate_bounded(&lease.root, revision,
                 BLACKCHPOK_RECOVERY_CERTIFICATE_BYTES).map_err(E::Storage)?;
             let next = blackchpok_decode_recovery_confirmation(genesis, scope, &certificate)
@@ -158,16 +187,64 @@ impl<'a> BlackChpokRecoveryJournal<'a> {
             if next.revision != revision { return Err(E::Transition); }
             blackchpok_transition(genesis, latest, next)?;
             head = blackchpok_journal_link(head, &certificate);
+            if revision == count && reconcile_prior.is_some() {
+                if head != expected { return Err(E::AnchorMismatch); }
+                sync = Some(blackchpok_resync_candidate(&lease.root, revision, &certificate)
+                    .map_err(E::Storage)?);
+            }
             latest = Some(next);
         }
         if head != expected { return Err(E::AnchorMismatch); }
-        Ok(Self { lease, genesis, scope, head, latest, poisoned: false })
+        Ok((Self { lease, genesis, scope, head, latest, poisoned: false }, sync))
     }
 
     pub fn blackchpok_latest(&self) -> Result<(BlackChpokRecoveryJournalHead,
         Option<BlackChpokRecoveryConfirmation>), BlackChpokRecoveryJournalError> {
         if self.poisoned { Err(BlackChpokRecoveryJournalError::Poisoned) }
         else { Ok((self.head, self.latest)) }
+    }
+
+    /// Read one externally confirmed exact journal extension for transport
+    /// to a separately managed replica. Check both linked heads and the
+    /// canonical pinned signature; do not export wallet secrets or other
+    /// files. This supplies evidence, not an independent freshness proof.
+    pub fn blackchpok_export_extension(&self, prior: BlackChpokRecoveryJournalHead,
+        confirmed: BlackChpokRecoveryJournalHead)
+        -> Result<Vec<u8>, BlackChpokRecoveryJournalError> {
+        use BlackChpokRecoveryJournalError as E;
+        let (head, latest) = self.blackchpok_latest()?;
+        if confirmed != head || prior.revision.checked_add(1) != Some(head.revision) {
+            return Err(E::AnchorMismatch);
+        }
+        let certificate = blackchpok_read_candidate_bounded(&self.lease.root, head.revision,
+            BLACKCHPOK_RECOVERY_CERTIFICATE_BYTES).map_err(E::Storage)?;
+        let next = blackchpok_decode_recovery_confirmation(self.genesis, self.scope, &certificate)
+            .map_err(E::Certificate)?;
+        if Some(next) != latest || blackchpok_journal_link(prior, &certificate) != confirmed {
+            return Err(E::AnchorMismatch);
+        }
+        Ok(certificate)
+    }
+
+    /// Replicate exactly one confirmed extension without choosing an
+    /// authority from the packet. The independent replica must retain
+    /// its own prior head and obtain the successor head through its
+    /// trusted authority channel, not from an unauthenticated sender.
+    pub fn blackchpok_import_extension(&mut self, prior: BlackChpokRecoveryJournalHead,
+        expected: BlackChpokRecoveryJournalHead, certificate: &[u8])
+        -> Result<BlackChpokRecoveryJournalReceipt, BlackChpokRecoveryJournalError> {
+        use BlackChpokRecoveryJournalError as E;
+        let (head, _) = self.blackchpok_latest()?;
+        if prior != head || prior.revision.checked_add(1) != Some(expected.revision)
+            || expected.revision > BLACKCHPOK_RECOVERY_JOURNAL_MAX {
+            return Err(E::AnchorMismatch);
+        }
+        let next = blackchpok_decode_recovery_confirmation(self.genesis, self.scope, certificate)
+            .map_err(E::Certificate)?;
+        if next.revision != expected.revision || blackchpok_journal_link(prior, certificate) != expected {
+            return Err(E::AnchorMismatch);
+        }
+        self.blackchpok_publish(prior, next, certificate)
     }
 
     /// Append one exact independently signed confirmation after checking

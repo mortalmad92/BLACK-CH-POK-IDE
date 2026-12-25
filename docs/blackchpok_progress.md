@@ -17,3 +17,8 @@ Existing Consensus Recovery advances to maturity 50 (tested bounded review); new
 
 Exact base e616d8fea5279e46c1e10e3241611f84bc97d92f: platform CI 51689677298 completed 12/12 jobs successfully. Crypto logs Windows x64 159784756615 and ARM64 159784756735: 73/73 Debug and Release; Linux x64 159784756738, ARM64 159784756555, macOS Intel 159784756529, Apple Silicon 159784756528: 74/74 each Debug and Release. Total 884 executions, zero failed/ignored. Six IDE jobs successful. No physical acceptance.
 Signed confirmation now maturity 50, new recovery journal maturity 30 (authored tests; CI pending). Chain remains 30%, Mobile 10%, overall 18%, remaining 82% under existing weights. Workstream scores unchanged: representative recovery has already reached 50; external anti-rollback, full BFT and physical acceptance still block higher maturity.
+
+## 2026-12-25 — journal replication and resync
+
+Exact base f2b80fa8745b814b289174c226d044897aa77248: platform CI 51793857664, five Crypto jobs completed success at inspection. Windows x64 160121230360 and ARM64 160121230637 each 75 Debug/Release; Linux x64 160121230736, ARM64 160121230816 and macOS Intel 160121230738 each 76 Debug/Release; 756 executions, zero failed/ignored. Apple Silicon Crypto and macOS Intel IDE still running.
+Prior Recovery Journal has representative native runtime evidence (maturity 50); new exact replica/reconciliation slice 30, CI pending. Chain 30%, Mobile 10%, project 18%, remaining 82% under unchanged weighted rubric. External freshness, full BFT and physical acceptance still open.

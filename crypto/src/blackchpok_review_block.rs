@@ -838,4 +838,68 @@ mod blackchpok_tests {
             Err(J::Certificate(_))));
         assert_eq!(std::fs::read(&path).unwrap(), bad);
     }
+
+    #[test]
+    fn blackchpok_recovery_journal_replica_and_orphan_reconciliation() {
+        use crate::blackchpok_storage_lease::{
+            blackchpok_block_store::BlackChpokBlockStore,
+            blackchpok_round_store::BlackChpokRoundStore,
+            blackchpok_consensus_recovery::*,
+            blackchpok_recovery_journal::{BlackChpokRecoveryJournal, BlackChpokRecoveryJournalError as J},
+        };
+        use blackchpok_chain_core::blackchpok_checkpoint_store::blackchpok_store_candidate;
+        let primary = BlackChpokBlockTestRoot::blackchpok_new();
+        let replica = BlackChpokBlockTestRoot::blackchpok_new();
+        let orphan = BlackChpokBlockTestRoot::blackchpok_new();
+        let actor = blackchpok_key();
+        let keys = [blackchpok_key()];
+        let authority = blackchpok_key();
+        let public = blackchpok_public(&authority);
+        let genesis = blackchpok_chain(&actor, &keys);
+        let scope = BlackChpokRecoveryScope { journal: [5;32], validator: 0, authority: &public };
+        let initial = BlackChpokRecoveryJournal::blackchpok_initial(&genesis, &scope).unwrap();
+        let mut source = BlackChpokRecoveryJournal::blackchpok_claim(&primary.0, &genesis, &scope, initial).unwrap();
+        let mut mirror = BlackChpokRecoveryJournal::blackchpok_claim(&replica.0, &genesis, &scope, initial).unwrap();
+        let id = BlackChpokRecoveryConfirmation { revision: 1, identity: BlackChpokRecoveryIdentity {
+            block: BlackChpokBlockStore::blackchpok_initial(&genesis).unwrap(),
+            round: BlackChpokRoundStore::blackchpok_initial(&genesis).unwrap(), vote: None }};
+        let msg = blackchpok_recovery_message(&genesis, &scope, id).unwrap();
+        let cert = blackchpok_recovery_envelope(&genesis, &scope, id, &blackchpok_sign(&authority, &msg)).unwrap();
+        let receipt = source.blackchpok_publish(initial, id, &cert).unwrap();
+        let first = receipt.head;
+        // The two independent-head inputs are synthetic trusted fixtures.
+        let exported = source.blackchpok_export_extension(initial, first).unwrap();
+        assert_eq!(exported, cert);
+        let mut wrong = first;
+        wrong.digest[0] ^= 1;
+        assert_eq!(mirror.blackchpok_import_extension(initial, wrong, &exported), Err(J::AnchorMismatch));
+        assert_eq!(mirror.blackchpok_latest(), Ok((initial, None)));
+        assert_eq!(mirror.blackchpok_import_extension(initial, first, &exported).unwrap().head, first);
+        assert_eq!(mirror.blackchpok_import_extension(initial, first, &exported), Err(J::AnchorMismatch));
+        assert_eq!(mirror.blackchpok_export_extension(initial, first).unwrap(), cert);
+        drop(mirror);
+        let mirror = BlackChpokRecoveryJournal::blackchpok_claim(&replica.0, &genesis, &scope, first).unwrap();
+        assert_eq!(mirror.blackchpok_latest(), Ok((first, Some(id))));
+        // Simulate a complete record left before its local RAM update.
+        blackchpok_store_candidate(&orphan.0, 1, &cert).unwrap();
+        assert!(matches!(BlackChpokRecoveryJournal::blackchpok_claim(&orphan.0, &genesis, &scope, initial),
+            Err(J::AnchorMismatch)));
+        assert!(matches!(BlackChpokRecoveryJournal::blackchpok_claim_reconciled(&orphan.0, &genesis, &scope, initial, wrong),
+            Err(J::AnchorMismatch)));
+        let mut wrong_prior = initial;
+        wrong_prior.digest[0] ^= 1;
+        assert!(matches!(BlackChpokRecoveryJournal::blackchpok_claim_reconciled(&orphan.0, &genesis, &scope, wrong_prior, first),
+            Err(J::AnchorMismatch)));
+        let (recovered, sync) = BlackChpokRecoveryJournal::blackchpok_claim_reconciled(
+            &orphan.0, &genesis, &scope, initial, first).unwrap();
+        assert_eq!(sync, receipt.sync);
+        assert_eq!(recovered.blackchpok_latest(), Ok((first, Some(id))));
+        assert_eq!(std::fs::read(orphan.blackchpok_path(1)).unwrap(), cert);
+        drop(recovered);
+        let path = orphan.blackchpok_path(1);
+        let torn = &cert[..cert.len()-1];
+        std::fs::write(&path, torn).unwrap();
+        assert!(BlackChpokRecoveryJournal::blackchpok_claim_reconciled(&orphan.0, &genesis, &scope, initial, first).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), torn);
+    }
 }

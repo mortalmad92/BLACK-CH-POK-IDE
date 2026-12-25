@@ -148,6 +148,12 @@ pub fn blackchpok_read_candidate(
 pub fn blackchpok_read_candidate_bounded(
     root: &Path, revision: u64, maximum: usize,
 ) -> Result<Vec<u8>, BlackChpokCheckpointError> {
+    let (_, _, bytes) = blackchpok_open_candidate(root, revision, maximum, false)?;
+    Ok(bytes)
+}
+
+fn blackchpok_open_candidate(root: &Path, revision: u64, maximum: usize, for_sync: bool)
+    -> Result<(PathBuf, File, Vec<u8>), BlackChpokCheckpointError> {
     use BlackChpokCheckpointError as E;
     if maximum == 0 || maximum > BLACKCHPOK_REPLAY_MAX_BYTES { return Err(E::Capacity); }
     let root = blackchpok_root(root)?;
@@ -156,12 +162,13 @@ pub fn blackchpok_read_candidate_bounded(
     blackchpok_file(&before)?;
     if before.len() > maximum as u64 { return Err(E::Capacity); }
     let mut options = OpenOptions::new();
-    options.read(true);
+    options.read(true).write(for_sync);
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
-        // FILE_SHARE_READ, FILE_FLAG_OPEN_REPARSE_POINT.
-        options.share_mode(1).custom_flags(0x00200000);
+        // Exclusive handle for resync; read-sharing for ordinary inspection.
+        // FILE_FLAG_OPEN_REPARSE_POINT.
+        options.share_mode(if for_sync { 0 } else { 1 }).custom_flags(0x00200000);
     }
     let mut file = options.open(&path).map_err(|e| E::Io(e.kind()))?;
     let actual = file.metadata().map_err(|e| E::Io(e.kind()))?;
@@ -186,7 +193,28 @@ pub fn blackchpok_read_candidate_bounded(
     }
     let after = file.metadata().map_err(|e| E::Io(e.kind()))?;
     if after.len() != actual.len() { return Err(E::Changed); }
-    Ok(bytes)
+    Ok((root, file, bytes))
+}
+
+/// Re-sync an existing exact externally approved candidate under its
+/// cooperating exclusive lease. No create, truncate, repair or write.
+/// The same bounded checked handle is compared before synchronization.
+pub fn blackchpok_resync_candidate(root: &Path, revision: u64, expected: &[u8])
+    -> Result<BlackChpokCheckpointSync, BlackChpokCheckpointError> {
+    use BlackChpokCheckpointError as E;
+    let (root, file, bytes) = blackchpok_open_candidate(root, revision, expected.len(), true)?;
+    if bytes != expected { return Err(E::Changed); }
+    file.sync_all().map_err(|e| E::Uncertain(e.kind()))?;
+    #[cfg(unix)]
+    {
+        File::open(&root).and_then(|dir| dir.sync_all()).map_err(|e| E::Uncertain(e.kind()))?;
+        Ok(BlackChpokCheckpointSync::FileAndDirectorySynced)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = root;
+        Ok(BlackChpokCheckpointSync::FileSyncedOnly)
+    }
 }
 
 #[cfg(test)]
@@ -308,5 +336,18 @@ pub(crate) mod blackchpok_tests {
         assert_eq!(blackchpok_store_candidate(&alias, 4, b"x"), Err(E::InvalidRoot));
         fs::set_permissions(&real_child, fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(blackchpok_store_candidate(&real_child, 4, b"x"), Err(E::InvalidRoot));
+    }
+
+    #[test]
+    fn blackchpok_resync_only_exact_existing_candidate() {
+        use BlackChpokCheckpointError as E;
+        let root = BlackChpokTestRoot::blackchpok_new();
+        let sync = blackchpok_store_candidate(&root.0, 1, b"approved").unwrap();
+        assert_eq!(blackchpok_resync_candidate(&root.0, 1, b"approved"), Ok(sync));
+        assert_eq!(blackchpok_resync_candidate(&root.0, 1, b"rejected"), Err(E::Changed));
+        assert_eq!(blackchpok_resync_candidate(&root.0, 1, b"short"), Err(E::Capacity));
+        assert_eq!(blackchpok_resync_candidate(&root.0, 2, b"approved"), Err(E::Io(io::ErrorKind::NotFound)));
+        assert_eq!(blackchpok_read_candidate(&root.0, 1).unwrap(), b"approved");
+        assert_eq!(fs::read_dir(&root.0).unwrap().count(), 1);
     }
 }

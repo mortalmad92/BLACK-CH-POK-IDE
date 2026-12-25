@@ -93,3 +93,5 @@ Explicit round reconstruction verifies the independently retained ordered timeou
 [BlackChpok Mobile](docs/blackchpok_mobile.md) defines optional Android/iOS companion requirements. Signed recovery confirmation extends existing Consensus Recovery with exact independent scope and ML-DSA-65 verification before archive access; three tests authored, CI pending. No mobile implementation or production activation.
 
 [Recovery Journal](docs/blackchpok_recovery_journal.md) persists signed recovery confirmations under exclusive lease with exact external head and conservative metadata transitions. Two tests authored, CI pending. No standalone anti-rollback backend or production finality.
+
+Recovery Journal supports exact signed extension replication and explicit single orphan reconciliation with independent prior/successor heads and same-handle checked resync. No automatic repair or external freshness proof; new tests pending.
