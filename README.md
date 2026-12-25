@@ -123,3 +123,5 @@ Phase Signer Authority binds durable phase reservations and retained parent chan
 Phase Lock accepts bounded authenticated mixed precommit evidence for conservative round advance without unlocking. Three adversarial regression tests authored, CI pending; full scheduler and distributed finality remain open.
 
 Phase Scheduler owns the retained signer facade and enforces monotonic local timeouts before NIL/mixed phase transitions. Two tests authored, CI pending. Full network coordination remains open.
+
+Phase Ingress adds fixed-size vote frames, separate bounded two-phase inbox and reusable Shield quotas before cryptographic verification. Three tests authored, CI pending; authenticated transport remains open.

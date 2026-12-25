@@ -247,3 +247,149 @@ impl<'a> BlackChpokPhaseVotes<'a> {
         Ok(bytes)
     }
 }
+
+/// BLACKCHPOK_AI: BOUNDARY=BLACKCHPOK-PHASE-INGRESS; STATE=IMPLEMENTED_UNVERIFIED
+/// Fixed-width vote envelope, separate from certificates and transport.
+/// The signature covers the existing exact phase transcript. The index
+/// selects a pinned verification key; it does not establish session identity.
+use blackchpok_chain_core::blackchpok_adaptive_shield::{
+    BlackChpokAdaptiveShield, BlackChpokShieldError, BlackChpokShieldLimits,
+    BlackChpokShieldSession,
+};
+
+const BLACKCHPOK_PHASE_FRAME_DOMAIN: &[u8] = b"BLACKCHPOK:CONSENSUS:PHASE-FRAME:v1\0";
+pub const BLACKCHPOK_PHASE_FRAME_BYTES: usize = BLACKCHPOK_PHASE_FRAME_DOMAIN.len()
+    + BLACKCHPOK_PHASE_MESSAGE_BYTES + 2 + BLACKCHPOK_ML_DSA_SIGNATURE_BYTES;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlackChpokPhaseIngressError {
+    Shield(BlackChpokShieldError),
+    Phase(BlackChpokPhaseError),
+    Framing,
+    Scope,
+}
+
+/// Encode an existing vote, without signing or granting authority.
+pub fn blackchpok_phase_frame(context: &BlackChpokPhaseContext<'_>, value: BlackChpokPhaseValue,
+    vote: &BlackChpokCommitVote) -> Result<Vec<u8>, BlackChpokPhaseIngressError> {
+    use BlackChpokPhaseIngressError as E;
+    context.set.blackchpok_member(vote.index)
+        .map_err(|error| E::Phase(BlackChpokPhaseError::Quorum(error)))?;
+    let message = context.blackchpok_message(value).map_err(E::Phase)?;
+    let mut bytes = Vec::with_capacity(BLACKCHPOK_PHASE_FRAME_BYTES);
+    bytes.extend_from_slice(BLACKCHPOK_PHASE_FRAME_DOMAIN);
+    bytes.extend_from_slice(&message);
+    bytes.extend_from_slice(&vote.index.to_be_bytes());
+    bytes.extend_from_slice(&vote.signature);
+    Ok(bytes)
+}
+
+/// Exactly two bounded collectors for one independently selected round.
+/// Packets cannot allocate new round contexts or change the parent.
+pub struct BlackChpokPhaseInbox<'a> {
+    prevotes: BlackChpokPhaseVotes<'a>,
+    precommits: BlackChpokPhaseVotes<'a>,
+}
+
+impl<'a> BlackChpokPhaseInbox<'a> {
+    pub fn blackchpok_new(blocks: &'a BlackChpokReviewBlocks, round: u64)
+        -> Result<Self, BlackChpokPhaseError> {
+        Ok(Self {
+            prevotes: BlackChpokPhaseVotes::blackchpok_new(
+                BlackChpokPhaseContext::blackchpok_new(blocks, round, BlackChpokVotePhase::Prevote)?),
+            precommits: BlackChpokPhaseVotes::blackchpok_new(
+                BlackChpokPhaseContext::blackchpok_new(blocks, round, BlackChpokVotePhase::Precommit)?),
+        })
+    }
+
+    fn blackchpok_accept_frame(&mut self, bytes: &[u8])
+        -> Result<BlackChpokPhaseObservation, BlackChpokPhaseIngressError> {
+        use BlackChpokPhaseIngressError as E;
+        if bytes.len() != BLACKCHPOK_PHASE_FRAME_BYTES
+            || !bytes.starts_with(BLACKCHPOK_PHASE_FRAME_DOMAIN) { return Err(E::Framing); }
+        let offset = BLACKCHPOK_PHASE_FRAME_DOMAIN.len();
+        let end = offset + BLACKCHPOK_PHASE_MESSAGE_BYTES;
+        let message = &bytes[offset..end];
+        let block: [u8;48] = message[message.len()-48..].try_into().map_err(|_| E::Framing)?;
+        let value = match message[message.len()-49] {
+            0 if block == [0;48] => BlackChpokPhaseValue::Nil,
+            1 if block != [0;48] => BlackChpokPhaseValue::Block(block),
+            _ => return Err(E::Framing),
+        };
+        let collector = match message[message.len()-50] {
+            1 => &mut self.prevotes,
+            2 => &mut self.precommits,
+            _ => return Err(E::Framing),
+        };
+        // Reject stale/future/foreign or noncanonical scopes before crypto.
+        if collector.context.blackchpok_message(value).map_err(E::Phase)?.as_slice() != message {
+            return Err(E::Scope);
+        }
+        let index = u16::from_be_bytes(bytes[end..end+2].try_into().map_err(|_| E::Framing)?);
+        let signature = bytes[end+2..].try_into().map_err(|_| E::Framing)?;
+        collector.blackchpok_submit(value, BlackChpokCommitVote { index, signature }).map_err(E::Phase)
+    }
+
+    pub fn blackchpok_count(&self, phase: BlackChpokVotePhase, value: BlackChpokPhaseValue) -> usize {
+        match phase {
+            BlackChpokVotePhase::Prevote => self.prevotes.blackchpok_count(value),
+            BlackChpokVotePhase::Precommit => self.precommits.blackchpok_count(value),
+        }
+    }
+
+    pub fn blackchpok_certificate(&self, phase: BlackChpokVotePhase, value: BlackChpokPhaseValue)
+        -> Result<Vec<u8>, BlackChpokPhaseError> {
+        match phase {
+            BlackChpokVotePhase::Prevote => self.prevotes.blackchpok_certificate(value),
+            BlackChpokVotePhase::Precommit => self.precommits.blackchpok_certificate(value),
+        }
+    }
+
+    pub fn blackchpok_mixed_precommits(&self) -> Result<Vec<u8>, BlackChpokPhaseError> {
+        self.precommits.blackchpok_mixed_precommits()
+    }
+}
+
+/// One capacity-reserved consensus vote lane. Keep this instance across
+/// parent and round changes; replacing the inbox must not reset budgets.
+/// Trusted transport supplies authenticated session handles and monotonic
+/// time. Relay session and validator index are deliberately independent.
+/// Charge every frame, including exact replays, before parsing/verification.
+/// The transport must enforce the fixed frame length before allocation.
+pub struct BlackChpokPhaseIngress {
+    shield: BlackChpokAdaptiveShield,
+}
+
+impl BlackChpokPhaseIngress {
+    pub fn blackchpok_new(mut limits: BlackChpokShieldLimits, now_ms: u64)
+        -> Result<Self, BlackChpokPhaseIngressError> {
+        use BlackChpokPhaseIngressError as E;
+        if limits.frame_bytes < BLACKCHPOK_PHASE_FRAME_BYTES {
+            return Err(E::Shield(BlackChpokShieldError::InvalidLimits));
+        }
+        // This lane accepts only fixed-size vote frames, never certificates.
+        limits.frame_bytes = BLACKCHPOK_PHASE_FRAME_BYTES;
+        Ok(Self { shield: BlackChpokAdaptiveShield::blackchpok_new(limits, now_ms).map_err(E::Shield)? })
+    }
+
+    pub fn blackchpok_register(&mut self, session: BlackChpokShieldSession, now_ms: u64)
+        -> Result<(), BlackChpokPhaseIngressError> {
+        self.shield.blackchpok_register(session, now_ms).map_err(BlackChpokPhaseIngressError::Shield)
+    }
+
+    pub fn blackchpok_unregister(&mut self, session: BlackChpokShieldSession) -> bool {
+        self.shield.blackchpok_unregister(session)
+    }
+
+    pub fn blackchpok_session_count(&self) -> usize { self.shield.blackchpok_session_count() }
+
+    pub fn blackchpok_submit(&mut self, inbox: &mut BlackChpokPhaseInbox<'_>,
+        session: BlackChpokShieldSession, bytes: &[u8], now_ms: u64)
+        -> Result<BlackChpokPhaseObservation, BlackChpokPhaseIngressError> {
+        self.shield.blackchpok_check_frame(session, bytes.len(), now_ms)
+            .map_err(BlackChpokPhaseIngressError::Shield)?;
+        // Opaque crypto failures and stale votes are not grounds for
+        // attributing an attack to the relaying session or validator.
+        inbox.blackchpok_accept_frame(bytes)
+    }
+}

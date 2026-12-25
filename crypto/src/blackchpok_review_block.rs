@@ -2432,4 +2432,118 @@ mod blackchpok_tests {
         assert_eq!(std::fs::read(phase.blackchpok_path(1)).unwrap(), before);
         assert!(!next_phase.blackchpok_path(1).exists());
     }
+
+    fn blackchpok_vote_ingress_limits() -> blackchpok_chain_core::blackchpok_adaptive_shield::BlackChpokShieldLimits {
+        use blackchpok_chain_core::blackchpok_adaptive_shield::BlackChpokShieldLimits;
+        BlackChpokShieldLimits { sessions: 2, frame_bytes: 65536, global_burst: 8, session_burst: 4,
+            faults: 2, fault_window_ms: 1000, cooldown_ms: 2000 }
+    }
+
+    #[test]
+    fn blackchpok_phase_ingress_exact_scope_and_distinct_quorums() {
+        use crate::blackchpok_consensus_phases::*;
+        use BlackChpokVotePhase as P;
+        use BlackChpokPhaseValue as V;
+        use BlackChpokPhaseIngressError as I;
+        let actor = blackchpok_key();
+        let keys: Vec<_> = (0..4).map(|_| blackchpok_key()).collect();
+        let blocks = blackchpok_chain(&actor, &keys);
+        let proposal = blocks.blackchpok_propose(&[]).unwrap();
+        let value = V::Block(blocks.blackchpok_validate(&proposal, 0).unwrap().block);
+        let mut inbox = BlackChpokPhaseInbox::blackchpok_new(&blocks, 0).unwrap();
+        let mut ingress = BlackChpokPhaseIngress::blackchpok_new(blackchpok_vote_ingress_limits(), 0).unwrap();
+        ingress.blackchpok_register([1;32], 0).unwrap();
+        for (number, phase) in [P::Prevote, P::Precommit].into_iter().enumerate() {
+            let context = BlackChpokPhaseContext::blackchpok_new(&blocks, 0, phase).unwrap();
+            let msg = context.blackchpok_message(value).unwrap();
+            for index in [1usize,2,3] {
+                let vote = BlackChpokCommitVote { index: index as u16, signature: blackchpok_sign(&keys[index], &msg) };
+                let frame = blackchpok_phase_frame(&context, value, &vote).unwrap();
+                assert_eq!(frame.len(), BLACKCHPOK_PHASE_FRAME_BYTES);
+                assert_eq!(ingress.blackchpok_submit(&mut inbox, [1;32], &frame, number as u64 * 1000),
+                    Ok(BlackChpokPhaseObservation::Accepted));
+                if index == 1 {
+                    assert_eq!(ingress.blackchpok_submit(&mut inbox, [1;32], &frame, number as u64 * 1000),
+                        Ok(BlackChpokPhaseObservation::Duplicate));
+                }
+            }
+            assert_eq!(inbox.blackchpok_count(phase, value), 3);
+            let cert = inbox.blackchpok_certificate(phase, value).unwrap();
+            assert_eq!(context.blackchpok_verify_certificate(value, &cert), Ok(3));
+        }
+        let context = BlackChpokPhaseContext::blackchpok_new(&blocks, 1, P::Prevote).unwrap();
+        let msg = context.blackchpok_message(value).unwrap();
+        let vote = BlackChpokCommitVote { index: 0, signature: blackchpok_sign(&keys[0], &msg) };
+        let frame = blackchpok_phase_frame(&context, value, &vote).unwrap();
+        assert_eq!(ingress.blackchpok_submit(&mut inbox, [1;32], &frame, 2000), Err(I::Scope));
+        assert_eq!(inbox.blackchpok_count(P::Prevote, value), 3);
+    }
+
+    #[test]
+    fn blackchpok_phase_ingress_budgets_survive_round_and_session_changes() {
+        use crate::blackchpok_consensus_phases::*;
+        use blackchpok_chain_core::blackchpok_adaptive_shield::BlackChpokShieldError as S;
+        use BlackChpokPhaseIngressError as I;
+        let actor = blackchpok_key();
+        let keys = [blackchpok_key()];
+        let blocks = blackchpok_chain(&actor, &keys);
+        let mut inbox = BlackChpokPhaseInbox::blackchpok_new(&blocks, 0).unwrap();
+        let mut ingress = BlackChpokPhaseIngress::blackchpok_new(blackchpok_vote_ingress_limits(), 0).unwrap();
+        let context = BlackChpokPhaseContext::blackchpok_new(&blocks, 0, BlackChpokVotePhase::Prevote).unwrap();
+        let value = BlackChpokPhaseValue::Nil;
+        let msg = context.blackchpok_message(value).unwrap();
+        let frame = blackchpok_phase_frame(&context, value,
+            &BlackChpokCommitVote { index: 0, signature: blackchpok_sign(&keys[0], &msg) }).unwrap();
+        for i in 1u32..=100_000 {
+            let mut id = [0;32];
+            id[..4].copy_from_slice(&i.to_be_bytes());
+            assert_eq!(ingress.blackchpok_submit(&mut inbox, id, &frame, 0), Err(I::Shield(S::UnknownSession)));
+        }
+        assert_eq!(ingress.blackchpok_session_count(), 0);
+        for session in [[1;32],[2;32]] {
+            ingress.blackchpok_register(session, 0).unwrap();
+            for _ in 0..4 { ingress.blackchpok_submit(&mut inbox, session, &frame, 0).unwrap(); }
+            assert_eq!(ingress.blackchpok_submit(&mut inbox, session, &frame, 0), Err(I::Shield(S::SessionRate)));
+        }
+        assert!(ingress.blackchpok_unregister([2;32]));
+        ingress.blackchpok_register([3;32], 0).unwrap();
+        let mut next = BlackChpokPhaseInbox::blackchpok_new(&blocks, 1).unwrap();
+        assert_eq!(ingress.blackchpok_submit(&mut next, [3;32], &frame, 0), Err(I::Shield(S::GlobalRate)));
+        assert_eq!(ingress.blackchpok_submit(&mut next, [3;32], &frame, 125), Err(I::Scope));
+        assert_eq!(next.blackchpok_count(BlackChpokVotePhase::Prevote, value), 0);
+        assert_eq!(ingress.blackchpok_submit(&mut next, [3;32], &frame, 124), Err(I::Shield(S::ClockRegressed)));
+    }
+
+    #[test]
+    fn blackchpok_phase_ingress_rejects_bad_signature_and_framing() {
+        use crate::blackchpok_consensus_phases::*;
+        use BlackChpokPhaseIngressError as I;
+        let actor = blackchpok_key();
+        let keys = [blackchpok_key(),blackchpok_key()];
+        let blocks = blackchpok_chain(&actor, &keys);
+        let mut inbox = BlackChpokPhaseInbox::blackchpok_new(&blocks, 0).unwrap();
+        let mut ingress = BlackChpokPhaseIngress::blackchpok_new(blackchpok_vote_ingress_limits(), 0).unwrap();
+        ingress.blackchpok_register([1;32], 0).unwrap();
+        let context = BlackChpokPhaseContext::blackchpok_new(&blocks, 0, BlackChpokVotePhase::Prevote).unwrap();
+        let value = BlackChpokPhaseValue::Nil;
+        let msg = context.blackchpok_message(value).unwrap();
+        let frame = blackchpok_phase_frame(&context, value,
+            &BlackChpokCommitVote { index: 0, signature: blackchpok_sign(&keys[0], &msg) }).unwrap();
+        let mut invalid = frame.clone();
+        *invalid.last_mut().unwrap() ^= 1;
+        assert!(matches!(ingress.blackchpok_submit(&mut inbox, [1;32], &invalid, 0), Err(I::Phase(_))));
+        assert_eq!(inbox.blackchpok_count(BlackChpokVotePhase::Prevote, value), 0);
+        invalid = frame.clone();
+        invalid[0] ^= 1;
+        assert_eq!(ingress.blackchpok_submit(&mut inbox, [1;32], &invalid, 0), Err(I::Framing));
+        assert_eq!(ingress.blackchpok_submit(&mut inbox, [1;32], &frame[..frame.len()-1], 0), Err(I::Framing));
+        assert_eq!(ingress.blackchpok_submit(&mut inbox, [1;32], &frame, 0), Ok(BlackChpokPhaseObservation::Accepted));
+        assert_eq!(inbox.blackchpok_count(BlackChpokVotePhase::Prevote, value), 1);
+        let other = BlackChpokPhaseValue::Block([8;48]);
+        let msg = context.blackchpok_message(other).unwrap();
+        let conflict = blackchpok_phase_frame(&context, other,
+            &BlackChpokCommitVote { index: 0, signature: blackchpok_sign(&keys[0], &msg) }).unwrap();
+        assert_eq!(ingress.blackchpok_submit(&mut inbox, [1;32], &conflict, 1000), Ok(BlackChpokPhaseObservation::Equivocation));
+        assert_eq!(inbox.blackchpok_count(BlackChpokVotePhase::Prevote, other), 0);
+    }
 }
