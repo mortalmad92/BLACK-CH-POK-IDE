@@ -137,3 +137,5 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 - BlackChpok Phase Dispatch (`blackchpok_service_ready`, `BlackChpokTransportBatch`, `BLACKCHPOK-PHASE-DISPATCH`): bounded readiness batch for existing phase transport, implemented-unverified; not an OS poller or TLS backend.
 
 - BlackChpok TLS Probe (`blackchpok_tls_probe`, `BLACKCHPOK-TLS-PROBE`): isolated evaluation of standard Rustls transport and approved AWS-LC provider, not a novel cryptographic protocol, production backend or live service.
+
+- BlackChpok TLS Handshake Pool (`BlackChpokHandshakePool`, `BLACKCHPOK-TLS-HANDSHAKE-POOL`): bounded pre-authentication review lifecycle and start quota, implemented-unverified; not a live listener or Sybil proof.

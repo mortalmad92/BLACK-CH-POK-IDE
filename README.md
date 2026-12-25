@@ -141,3 +141,5 @@ Owner-approved conditional Rustls evaluation is isolated in `review/blackchpok_t
 TLS probe passed six native targets; [exact dependency evidence](docs/blackchpok_tls_dependencies.md) retains Cargo lock and strict RustSec audit gate. Tampered ciphertext regression authored; new CI pending.
 
 Retained TLS graph passed native tests and RustSec scan. Private bounded handshake gate prototype adds three real loopback regressions; CI pending. Production integration remains gated.
+
+TLS Handshake Gate passed six native targets and RustSec; isolated handshake pool bounds pending gates and construction attempts before TLS allocation. Three tests authored, CI pending.

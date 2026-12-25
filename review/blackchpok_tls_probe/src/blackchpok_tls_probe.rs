@@ -541,4 +541,225 @@ mod blackchpok_tests {
         assert!(client.channel.is_none());
         assert_eq!(client.blackchpok_step(), Err(E::Closed));
     }
+
+    // BLACKCHPOK_AI: BOUNDARY=BLACKCHPOK-TLS-HANDSHAKE-POOL; STATE=IMPLEMENTED_UNVERIFIED
+    // Private review-only admission owner. Enforce limits before invoking
+    // the connection factory. No packet-derived identity, per-IP state or
+    // authentication bypass. One owner for all pending handshakes in a lane.
+    const BLACKCHPOK_HANDSHAKE_POOL_MAX: usize = 16;
+    const BLACKCHPOK_HANDSHAKE_START_MAX: usize = 8;
+    const BLACKCHPOK_HANDSHAKE_START_WINDOW: std::time::Duration = std::time::Duration::from_secs(1);
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum BlackChpokHandshakePoolError {
+        Limits,
+        Capacity,
+        Rate,
+        Clock,
+        HandleExhausted,
+        Unknown,
+        NotReady,
+        Gate(BlackChpokHandshakeError),
+    }
+
+    struct BlackChpokHandshakePool<R> {
+        gates: std::collections::BTreeMap<u64, BlackChpokHandshakeGate<R>>,
+        starts: std::collections::VecDeque<std::time::Instant>,
+        limit: usize,
+        start_limit: usize,
+        last_admission: Option<std::time::Instant>,
+        next_handle: u64,
+    }
+
+    impl<R: Read + Write> BlackChpokHandshakePool<R> {
+        fn blackchpok_new(limit: usize, start_limit: usize) -> Result<Self, BlackChpokHandshakePoolError> {
+            if limit == 0 || limit > BLACKCHPOK_HANDSHAKE_POOL_MAX
+                || start_limit == 0 || start_limit > BLACKCHPOK_HANDSHAKE_START_MAX {
+                return Err(BlackChpokHandshakePoolError::Limits);
+            }
+            Ok(Self { gates: std::collections::BTreeMap::new(),
+                starts: std::collections::VecDeque::new(), limit, start_limit,
+                last_admission: None, next_handle: 1 })
+        }
+
+        fn blackchpok_admit(&mut self, factory: impl FnOnce() -> Result<BlackChpokHandshakeGate<R>, BlackChpokHandshakeError>)
+            -> Result<u64, BlackChpokHandshakePoolError> {
+            self.blackchpok_admit_at(std::time::Instant::now(), factory)
+        }
+
+        // Trusted private clock input; never decoded from the connection.
+        // Reserve a start credit before constructing TLS state. Failed
+        // factories consume it too; cancellation does not refund credits.
+        fn blackchpok_admit_at(&mut self, now: std::time::Instant,
+            factory: impl FnOnce() -> Result<BlackChpokHandshakeGate<R>, BlackChpokHandshakeError>)
+            -> Result<u64, BlackChpokHandshakePoolError> {
+            use BlackChpokHandshakePoolError as E;
+            if self.last_admission.is_some_and(|last| now < last) { return Err(E::Clock); }
+            self.last_admission = Some(now);
+            while self.starts.front().is_some_and(|start|
+                now.duration_since(*start) >= BLACKCHPOK_HANDSHAKE_START_WINDOW) {
+                self.starts.pop_front();
+            }
+            if self.gates.len() >= self.limit { return Err(E::Capacity); }
+            if self.starts.len() >= self.start_limit { return Err(E::Rate); }
+            let next = self.next_handle.checked_add(1).ok_or(E::HandleExhausted)?;
+            let deadline = now.checked_add(BLACKCHPOK_HANDSHAKE_TIMEOUT)
+                .ok_or(E::Gate(BlackChpokHandshakeError::Timeout))?;
+            self.starts.push_back(now);
+            let mut gate = factory().map_err(E::Gate)?;
+            // Construction time counts against the same absolute deadline.
+            gate.deadline = gate.deadline.min(deadline);
+            gate.blackchpok_check_deadline().map_err(E::Gate)?;
+            let handle = self.next_handle;
+            self.next_handle = next;
+            self.gates.insert(handle, gate);
+            Ok(handle)
+        }
+
+        fn blackchpok_count(&self) -> usize { self.gates.len() }
+
+        fn blackchpok_cancel(&mut self, handle: u64) -> bool {
+            self.gates.remove(&handle).is_some()
+        }
+
+        fn blackchpok_next_deadline(&self) -> Option<std::time::Instant> {
+            self.gates.values().map(|gate| gate.deadline).min()
+        }
+
+        // The event loop calls this even when no socket becomes ready.
+        // Return bounded local handles for deregistration. A completed
+        // but not yet transferred handshake still occupies its slot.
+        fn blackchpok_expire(&mut self) -> Vec<u64> {
+            self.blackchpok_expire_at(std::time::Instant::now())
+        }
+
+        fn blackchpok_expire_at(&mut self, now: std::time::Instant) -> Vec<u64> {
+            let expired: Vec<_> = self.gates.iter().filter_map(|(handle, gate)|
+                (now >= gate.deadline).then_some(*handle)).collect();
+            for handle in &expired { self.gates.remove(handle); }
+            expired
+        }
+
+        // A readiness callback services one gate exactly once. Failure
+        // drops that gate and socket, never resets the shared start quota.
+        fn blackchpok_step(&mut self, handle: u64) -> Result<bool, BlackChpokHandshakePoolError> {
+            use BlackChpokHandshakePoolError as E;
+            let result = self.gates.get_mut(&handle).ok_or(E::Unknown)?.blackchpok_step();
+            if result.is_err() { self.gates.remove(&handle); }
+            result.map_err(E::Gate)
+        }
+
+        fn blackchpok_take_authenticated(&mut self, handle: u64)
+            -> Result<(rustls::Connection, R), BlackChpokHandshakePoolError> {
+            use BlackChpokHandshakePoolError as E;
+            let gate = self.gates.get(&handle).ok_or(E::Unknown)?;
+            if let Err(error) = gate.blackchpok_check_deadline() {
+                self.gates.remove(&handle);
+                return Err(E::Gate(error));
+            }
+            if !gate.ready { return Err(E::NotReady); }
+            self.gates.remove(&handle).ok_or(E::Unknown)?
+                .blackchpok_take_authenticated().map_err(E::Gate)
+        }
+    }
+
+    #[test]
+    fn blackchpok_tls_pool_refuses_excess_starts_before_factory_and_retains_failed_attempts() {
+        use BlackChpokHandshakePoolError as E;
+        use BlackChpokHandshakeError as H;
+        let mut pool = BlackChpokHandshakePool::<std::net::TcpStream>::blackchpok_new(2, 2).unwrap();
+        let now = std::time::Instant::now();
+        let calls = std::cell::Cell::new(0);
+        let factory = || {
+            calls.set(calls.get() + 1);
+            Err(H::Rejected)
+        };
+        for _ in 0..2 {
+            assert_eq!(pool.blackchpok_admit_at(now, factory), Err(E::Gate(H::Rejected)));
+        }
+        for _ in 0..100_000 {
+            assert_eq!(pool.blackchpok_admit_at(now, factory), Err(E::Rate));
+        }
+        assert_eq!(calls.get(), 2);
+        assert_eq!(pool.blackchpok_count(), 0);
+        assert_eq!(pool.starts.len(), 2);
+        let later = now + std::time::Duration::from_millis(999);
+        assert_eq!(pool.blackchpok_admit_at(later, factory), Err(E::Rate));
+        assert_eq!(pool.blackchpok_admit_at(now, factory), Err(E::Clock));
+        assert_eq!(pool.blackchpok_admit_at(now + std::time::Duration::from_secs(1), factory),
+            Err(E::Gate(H::Rejected)));
+        assert_eq!(calls.get(), 3);
+        assert_eq!(pool.starts.len(), 1);
+    }
+
+    #[test]
+    fn blackchpok_tls_pool_capacity_expiry_and_cancel_preserve_start_quota() {
+        use BlackChpokHandshakePoolError as E;
+        let (key, _) = blackchpok_ephemeral_identity();
+        let (_, pin) = blackchpok_ephemeral_identity();
+        let mut peers = Vec::new();
+        let mut factory = || {
+            let (io, peer) = blackchpok_loopback_pair();
+            peers.push(peer);
+            BlackChpokHandshakeGate::blackchpok_new(rustls::Connection::Client(
+                blackchpok_client(Some(key.clone()), pin.clone(), false)), io, pin.clone())
+        };
+        let mut pool = BlackChpokHandshakePool::blackchpok_new(2, 3).unwrap();
+        let now = std::time::Instant::now();
+        let a = pool.blackchpok_admit_at(now, &mut factory).unwrap();
+        let b = pool.blackchpok_admit_at(now, &mut factory).unwrap();
+        assert_ne!(a, b);
+        assert_eq!(pool.blackchpok_count(), 2);
+        assert_eq!(pool.blackchpok_admit_at(now, &mut factory), Err(E::Capacity));
+        assert!(matches!(pool.blackchpok_take_authenticated(a), Err(E::NotReady)));
+        assert_eq!(pool.blackchpok_count(), 2);
+        assert!(pool.blackchpok_cancel(a));
+        let c = pool.blackchpok_admit_at(now, &mut factory).unwrap();
+        assert!(c > b);
+        assert!(pool.blackchpok_cancel(b));
+        assert_eq!(pool.blackchpok_admit_at(now, &mut factory), Err(E::Rate));
+        drop(factory);
+        assert_eq!(peers.len(), 3);
+        let deadline = pool.blackchpok_next_deadline().unwrap();
+        assert!(pool.blackchpok_expire_at(deadline - std::time::Duration::from_millis(1)).is_empty());
+        assert_eq!(pool.blackchpok_expire_at(deadline), vec![c]);
+        assert_eq!(pool.blackchpok_count(), 0);
+        assert_eq!(pool.blackchpok_step(c), Err(E::Unknown));
+        assert_eq!(pool.blackchpok_next_deadline(), None);
+        assert_eq!(pool.starts.len(), 3);
+    }
+
+    #[test]
+    fn blackchpok_tls_pool_transfers_only_completed_mutual_handshakes_once() {
+        use BlackChpokHandshakePoolError as E;
+        let (client_key, client_pin) = blackchpok_ephemeral_identity();
+        let (server_key, server_pin) = blackchpok_ephemeral_identity();
+        let (client_io, server_io) = blackchpok_loopback_pair();
+        let mut pool = BlackChpokHandshakePool::blackchpok_new(2, 2).unwrap();
+        let client = pool.blackchpok_admit(|| BlackChpokHandshakeGate::blackchpok_new(
+            rustls::Connection::Client(blackchpok_client(Some(client_key), server_pin.clone(), false)),
+            client_io, server_pin)).unwrap();
+        let server = pool.blackchpok_admit(|| BlackChpokHandshakeGate::blackchpok_new(
+            rustls::Connection::Server(blackchpok_server(server_key, client_pin.clone())),
+            server_io, client_pin)).unwrap();
+        assert!(matches!(pool.blackchpok_take_authenticated(client), Err(E::NotReady)));
+        let mut completed = false;
+        for _ in 0..10_000 {
+            let a = pool.blackchpok_step(client).unwrap();
+            let b = pool.blackchpok_step(server).unwrap();
+            if a && b { completed = true; break; }
+            std::thread::yield_now();
+        }
+        assert!(completed);
+        assert!(pool.blackchpok_expire().is_empty());
+        assert_eq!(pool.blackchpok_count(), 2);
+        let (client_conn, _client_io) = pool.blackchpok_take_authenticated(client).unwrap();
+        let (server_conn, _server_io) = pool.blackchpok_take_authenticated(server).unwrap();
+        assert!(!client_conn.is_handshaking() && !server_conn.is_handshaking());
+        assert_eq!(client_conn.alpn_protocol(), Some(BLACKCHPOK_ALPN));
+        assert_eq!(server_conn.alpn_protocol(), Some(BLACKCHPOK_ALPN));
+        assert!(matches!(pool.blackchpok_take_authenticated(client), Err(E::Unknown)));
+        assert_eq!(pool.blackchpok_count(), 0);
+        assert_eq!(pool.blackchpok_next_deadline(), None);
+    }
 }
