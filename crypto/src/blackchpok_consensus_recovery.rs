@@ -159,7 +159,7 @@ pub enum BlackChpokRecoveryCertificateError {
     Recovery(BlackChpokRecoveryError),
 }
 
-fn blackchpok_recovery_scope(genesis: &BlackChpokReviewBlocks, scope: &BlackChpokRecoveryScope<'_>)
+pub(super) fn blackchpok_recovery_scope(genesis: &BlackChpokReviewBlocks, scope: &BlackChpokRecoveryScope<'_>)
     -> Result<[u8;48], BlackChpokRecoveryCertificateError> {
     use BlackChpokRecoveryCertificateError as E;
     use aws_lc_rs::digest::{Context, SHA384};
@@ -291,4 +291,46 @@ impl BlackChpokRecoveredConsensus {
         Self::blackchpok_recover(block_root, round_root, vote_root, genesis,
             scope.validator, expected.identity).map_err(BlackChpokRecoveryCertificateError::Recovery)
     }
+}
+
+/// Decode only the existing fixed-width confirmation format, then verify
+/// the entire canonical statement and independently pinned signature.
+pub(super) fn blackchpok_decode_recovery_confirmation(
+    genesis: &BlackChpokReviewBlocks, scope: &BlackChpokRecoveryScope<'_>, certificate: &[u8],
+) -> Result<BlackChpokRecoveryConfirmation, BlackChpokRecoveryCertificateError> {
+    use BlackChpokRecoveryCertificateError as E;
+    use crate::blackchpok_review_block::BlackChpokBlockHead;
+    if certificate.len() != BLACKCHPOK_RECOVERY_CERTIFICATE_BYTES
+        || !certificate.starts_with(BLACKCHPOK_RECOVERY_CONFIRM_DOMAIN) {
+        return Err(E::Framing);
+    }
+    let mut bytes = &certificate[BLACKCHPOK_RECOVERY_CONFIRM_DOMAIN.len()+48
+        ..BLACKCHPOK_RECOVERY_MESSAGE_BYTES];
+    fn blackchpok_take<const N: usize>(bytes: &mut &[u8])
+        -> Result<[u8;N], BlackChpokRecoveryCertificateError> {
+        if bytes.len() < N { return Err(BlackChpokRecoveryCertificateError::Framing); }
+        let (part, rest) = bytes.split_at(N);
+        *bytes = rest;
+        part.try_into().map_err(|_| BlackChpokRecoveryCertificateError::Framing)
+    }
+    let revision = u64::from_be_bytes(blackchpok_take(&mut bytes)?);
+    let height = u64::from_be_bytes(blackchpok_take(&mut bytes)?);
+    let block = BlackChpokBlockIdentity { head: BlackChpokBlockHead {
+        height, block: blackchpok_take(&mut bytes)?, state: blackchpok_take(&mut bytes)? },
+        record_digest: blackchpok_take(&mut bytes)? };
+    let round = BlackChpokRoundIdentity { round: u64::from_be_bytes(blackchpok_take(&mut bytes)?),
+        digest: blackchpok_take(&mut bytes)? };
+    let [tag] = blackchpok_take::<1>(&mut bytes)?;
+    let vote_height = u64::from_be_bytes(blackchpok_take(&mut bytes)?);
+    let vote_digest = blackchpok_take::<48>(&mut bytes)?;
+    let vote = match tag {
+        0 if vote_height == 0 && vote_digest == [0;48] => None,
+        1 => Some(BlackChpokVoteIdentity { height: vote_height, digest: vote_digest }),
+        _ => return Err(E::Framing),
+    };
+    if !bytes.is_empty() { return Err(E::Framing); }
+    let confirmation = BlackChpokRecoveryConfirmation { revision,
+        identity: BlackChpokRecoveryIdentity { block, round, vote } };
+    blackchpok_verify_recovery_confirmation(genesis, scope, confirmation, certificate)?;
+    Ok(confirmation)
 }

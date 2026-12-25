@@ -1,0 +1,197 @@
+//! First-party material under BCCL-1.0; see LICENSE. Third-party rights are preserved.
+//! BLACKCHPOK_AI: MODULE=BLACKCHPOK-RECOVERY-JOURNAL; STATE=IMPLEMENTED_UNVERIFIED
+//! PURPOSE: create-only signed recovery confirmation history with exact external anchor.
+//! INVARIANT: reject stale, conflicting or skipped metadata transitions; sync before RAM.
+//! BOUNDARY: conservative review metadata, trusted independent authority and anchor;
+//! not a proof of block ancestry, physical durability, hardware counter or BFT finality.
+//! HANDOFF: docs/blackchpok_handoff.md
+
+use std::{io, path::Path};
+use aws_lc_rs::digest::{Context, SHA384};
+use blackchpok_chain_core::blackchpok_checkpoint_store::{
+    blackchpok_read_candidate_bounded, blackchpok_store_candidate,
+    BlackChpokCheckpointError, BlackChpokCheckpointSync,
+};
+use crate::blackchpok_review_block::BlackChpokReviewBlocks;
+use super::{
+    BlackChpokStorageLease, BlackChpokRevisionError, blackchpok_candidate_count,
+    blackchpok_block_store::BlackChpokBlockStore,
+    blackchpok_round_store::BlackChpokRoundStore,
+    blackchpok_consensus_recovery::{
+        BlackChpokRecoveryScope, BlackChpokRecoveryConfirmation, BlackChpokRecoveryIdentity,
+        BlackChpokRecoveryCertificateError, BLACKCHPOK_RECOVERY_CERTIFICATE_BYTES,
+        blackchpok_recovery_scope, blackchpok_decode_recovery_confirmation,
+        blackchpok_verify_recovery_confirmation,
+    },
+};
+
+const BLACKCHPOK_JOURNAL_INITIAL_DOMAIN: &[u8] = b"BLACKCHPOK:CONSENSUS:RECOVERY-JOURNAL-INITIAL:v1\0";
+const BLACKCHPOK_JOURNAL_LINK_DOMAIN: &[u8] = b"BLACKCHPOK:CONSENSUS:RECOVERY-JOURNAL-LINK:v1\0";
+pub const BLACKCHPOK_RECOVERY_JOURNAL_MAX: u64 = 16384;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlackChpokRecoveryJournalHead {
+    pub revision: u64,
+    pub digest: [u8;48],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlackChpokRecoveryJournalReceipt {
+    pub head: BlackChpokRecoveryJournalHead,
+    pub sync: BlackChpokCheckpointSync,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlackChpokRecoveryJournalError {
+    Io(io::ErrorKind),
+    Directory(BlackChpokRevisionError),
+    Storage(BlackChpokCheckpointError),
+    Certificate(BlackChpokRecoveryCertificateError),
+    Scope,
+    AnchorMismatch,
+    Transition,
+    Capacity,
+    Poisoned,
+}
+
+pub struct BlackChpokRecoveryJournal<'a> {
+    lease: BlackChpokStorageLease,
+    genesis: &'a BlackChpokReviewBlocks,
+    scope: &'a BlackChpokRecoveryScope<'a>,
+    head: BlackChpokRecoveryJournalHead,
+    latest: Option<BlackChpokRecoveryConfirmation>,
+    poisoned: bool,
+}
+
+fn blackchpok_journal_digest(domain: &[u8], first: &[u8], second: &[u8]) -> [u8;48] {
+    let mut context = Context::new(&SHA384);
+    context.update(domain);
+    context.update(first);
+    context.update(second);
+    let mut output = [0;48];
+    output.copy_from_slice(context.finish().as_ref());
+    output
+}
+
+fn blackchpok_journal_link(prior: BlackChpokRecoveryJournalHead, certificate: &[u8])
+    -> BlackChpokRecoveryJournalHead {
+    BlackChpokRecoveryJournalHead { revision: prior.revision + 1,
+        digest: blackchpok_journal_digest(BLACKCHPOK_JOURNAL_LINK_DOMAIN, &prior.digest, certificate) }
+}
+
+/// Restrict the signed review history to one semantic transition at a time.
+/// The authority must independently verify the actual archive and its
+/// predecessor, including byte-prefix continuity. Metadata cannot prove
+/// that a new block/round/vote digest extends a previous archive.
+fn blackchpok_transition(genesis: &BlackChpokReviewBlocks,
+    previous: Option<BlackChpokRecoveryConfirmation>, next: BlackChpokRecoveryConfirmation)
+    -> Result<(), BlackChpokRecoveryJournalError> {
+    use BlackChpokRecoveryJournalError as E;
+    let b = next.identity;
+    let Some(previous) = previous else {
+        let initial = BlackChpokRecoveryIdentity {
+            block: BlackChpokBlockStore::blackchpok_initial(genesis).map_err(|_| E::Scope)?,
+            round: BlackChpokRoundStore::blackchpok_initial(genesis).map_err(|_| E::Scope)?,
+            vote: None,
+        };
+        return if next.revision == 1 && b == initial { Ok(()) } else { Err(E::Transition) };
+    };
+    if previous.revision.checked_add(1) != Some(next.revision) { return Err(E::Transition); }
+    let a = previous.identity;
+    let height = a.block.head.height;
+    let pending = a.vote.is_some_and(|vote| vote.height == height + 1);
+
+    if a.block == b.block {
+        // Timeout before reserving a commit. Once reserved, no round change.
+        if !pending && a.vote == b.vote
+            && a.round.round.checked_add(1) == Some(b.round.round)
+            && a.round.digest != b.round.digest {
+            return Ok(());
+        }
+        // A single new reservation, tied to the current parent/round by the
+        // separately validated evidence. No replacing a pending reservation.
+        if !pending && a.round == b.round
+            && b.vote.is_some_and(|vote| vote.height == height + 1)
+            && a.vote != b.vote {
+            return Ok(());
+        }
+    } else if pending && a.vote == b.vote
+        && height.checked_add(1) == Some(b.block.head.height)
+        && a.block.head.block != b.block.head.block
+        && a.block.record_digest != b.block.record_digest
+        && b.round.round == 0 && a.round.digest != b.round.digest {
+        // Advance only through the previously reserved height; new parent
+        // gets a newly scoped round zero. Full replay remains mandatory.
+        return Ok(());
+    }
+    Err(E::Transition)
+}
+
+impl<'a> BlackChpokRecoveryJournal<'a> {
+    pub fn blackchpok_initial(genesis: &BlackChpokReviewBlocks, scope: &BlackChpokRecoveryScope<'_>)
+        -> Result<BlackChpokRecoveryJournalHead, BlackChpokRecoveryJournalError> {
+        let scoped = blackchpok_recovery_scope(genesis, scope)
+            .map_err(BlackChpokRecoveryJournalError::Certificate)?;
+        Ok(BlackChpokRecoveryJournalHead { revision: 0,
+            digest: blackchpok_journal_digest(BLACKCHPOK_JOURNAL_INITIAL_DOMAIN, &scoped, &[]) })
+    }
+
+    /// Require an exact independently retained journal head. Neither a
+    /// valid signed old record nor the newest filename proves freshness.
+    /// Unconfirmed suffixes, gaps and malformed records are never adopted.
+    pub fn blackchpok_claim(root: &Path, genesis: &'a BlackChpokReviewBlocks,
+        scope: &'a BlackChpokRecoveryScope<'a>, expected: BlackChpokRecoveryJournalHead)
+        -> Result<Self, BlackChpokRecoveryJournalError> {
+        use BlackChpokRecoveryJournalError as E;
+        if expected.revision > BLACKCHPOK_RECOVERY_JOURNAL_MAX { return Err(E::Capacity); }
+        let mut head = Self::blackchpok_initial(genesis, scope)?;
+        let lease = BlackChpokStorageLease::blackchpok_claim(root).map_err(|e| E::Io(e.kind()))?;
+        let count = blackchpok_candidate_count(&lease.root, BLACKCHPOK_RECOVERY_JOURNAL_MAX)
+            .map_err(E::Directory)?;
+        if count != expected.revision { return Err(E::AnchorMismatch); }
+        let mut latest = None;
+        for revision in 1..=count {
+            let certificate = blackchpok_read_candidate_bounded(&lease.root, revision,
+                BLACKCHPOK_RECOVERY_CERTIFICATE_BYTES).map_err(E::Storage)?;
+            let next = blackchpok_decode_recovery_confirmation(genesis, scope, &certificate)
+                .map_err(E::Certificate)?;
+            if next.revision != revision { return Err(E::Transition); }
+            blackchpok_transition(genesis, latest, next)?;
+            head = blackchpok_journal_link(head, &certificate);
+            latest = Some(next);
+        }
+        if head != expected { return Err(E::AnchorMismatch); }
+        Ok(Self { lease, genesis, scope, head, latest, poisoned: false })
+    }
+
+    pub fn blackchpok_latest(&self) -> Result<(BlackChpokRecoveryJournalHead,
+        Option<BlackChpokRecoveryConfirmation>), BlackChpokRecoveryJournalError> {
+        if self.poisoned { Err(BlackChpokRecoveryJournalError::Poisoned) }
+        else { Ok((self.head, self.latest)) }
+    }
+
+    /// Append one exact independently signed confirmation after checking
+    /// the previous external anchor. A receipt is not a new external
+    /// anchor until separately retained by the authority. Do not echo it
+    /// as proof of independence or use it as a signing permission.
+    pub fn blackchpok_publish(&mut self, confirmed: BlackChpokRecoveryJournalHead,
+        next: BlackChpokRecoveryConfirmation, certificate: &[u8])
+        -> Result<BlackChpokRecoveryJournalReceipt, BlackChpokRecoveryJournalError> {
+        use BlackChpokRecoveryJournalError as E;
+        let (head, previous) = self.blackchpok_latest()?;
+        if confirmed != head { return Err(E::AnchorMismatch); }
+        if head.revision >= BLACKCHPOK_RECOVERY_JOURNAL_MAX { return Err(E::Capacity); }
+        blackchpok_verify_recovery_confirmation(self.genesis, self.scope, next, certificate)
+            .map_err(E::Certificate)?;
+        if head.revision.checked_add(1) != Some(next.revision) { return Err(E::Transition); }
+        blackchpok_transition(self.genesis, previous, next)?;
+        let next_head = blackchpok_journal_link(head, certificate);
+        let sync = match blackchpok_store_candidate(&self.lease.root, next.revision, certificate) {
+            Ok(sync) => sync,
+            Err(error) => { self.poisoned = true; return Err(E::Storage(error)); }
+        };
+        self.head = next_head;
+        self.latest = Some(next);
+        Ok(BlackChpokRecoveryJournalReceipt { head: next_head, sync })
+    }
+}

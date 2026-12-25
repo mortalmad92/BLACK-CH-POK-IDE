@@ -107,3 +107,5 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 
 - BlackChpok Mobile (`blackchpok_mobile` documentation): optional Android/iOS companion, device approval, backup and scoped remote IDE/agent; proposed design.
 - BlackChpok recovery confirmation (shared `blackchpok_consensus_recovery` implementation): fixed canonical signed exact recovery bundle, implemented-unverified; not a new cryptographic primitive or user wallet key.
+
+- BlackChpok Recovery Journal (`blackchpok_recovery_journal`, `BLACKCHPOK-RECOVERY-JOURNAL`): bounded signed confirmation history and exact externally anchored review head; implemented-unverified, not novel crypto or production authority.

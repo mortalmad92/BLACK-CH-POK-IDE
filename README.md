@@ -91,3 +91,5 @@ Explicit round reconstruction verifies the independently retained ordered timeou
 [Consensus Recovery](docs/blackchpok_consensus_recovery.md) adds exact block/round/vote recovery and cross-history consistency under existing leases, two tests authored, CI pending. [Engineering progress rubric](docs/blackchpok_progress.md) records provisional weighted maturity, not release certification.
 
 [BlackChpok Mobile](docs/blackchpok_mobile.md) defines optional Android/iOS companion requirements. Signed recovery confirmation extends existing Consensus Recovery with exact independent scope and ML-DSA-65 verification before archive access; three tests authored, CI pending. No mobile implementation or production activation.
+
+[Recovery Journal](docs/blackchpok_recovery_journal.md) persists signed recovery confirmations under exclusive lease with exact external head and conservative metadata transitions. Two tests authored, CI pending. No standalone anti-rollback backend or production finality.
