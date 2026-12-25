@@ -1974,4 +1974,100 @@ mod blackchpok_tests {
             blackchpok_chain(&actor, &keys), initial), Err(E::IdentityMismatch)));
         assert_eq!(std::fs::read(root.blackchpok_path(1)).unwrap(), b"preserve");
     }
+
+    #[test]
+    fn blackchpok_phase_archive_authority_retains_and_reopens_from_floor() {
+        use crate::blackchpok_consensus_phases::{BlackChpokPhaseValue as V, BlackChpokVotePhase as P};
+        use crate::blackchpok_storage_lease::blackchpok_phase_block_store::{
+            BlackChpokPhaseArchiveAuthority as A, BlackChpokPhaseArchiveFloor, BlackChpokPhaseArchiveError as E};
+        let archive = BlackChpokBlockTestRoot::blackchpok_new();
+        let anchor = BlackChpokBlockTestRoot::blackchpok_new();
+        let actor = blackchpok_key();
+        let keys: Vec<_> = (0..4).map(|_| blackchpok_key()).collect();
+        assert!(matches!(A::blackchpok_initialize(&archive.0, &archive.0, blackchpok_chain(&actor, &keys)),
+            Err(E::RootOverlap)));
+        let mut host = A::blackchpok_initialize(&archive.0, &anchor.0, blackchpok_chain(&actor, &keys)).unwrap();
+        let floor = BlackChpokPhaseArchiveFloor::blackchpok_from_identity(host.blackchpok_identity().unwrap());
+        let blocks = host.blackchpok_blocks().unwrap();
+        let proposal = blocks.blackchpok_propose(&[&blackchpok_create(&actor)]).unwrap();
+        let value = V::Block(blocks.blackchpok_validate(&proposal, 0).unwrap().block);
+        let prevote = blackchpok_phase_test_certificate(blocks, &keys, 0, P::Prevote, value);
+        let precommit = blackchpok_phase_test_certificate(blocks, &keys, 0, P::Precommit, value);
+        assert!(host.blackchpok_publish(&proposal, 0, &prevote, &prevote).is_err());
+        assert!(!archive.blackchpok_path(1).exists());
+        assert!(!anchor.blackchpok_path(2).exists());
+        let receipt = host.blackchpok_publish(&proposal, 0, &prevote, &precommit).unwrap();
+        let retained = receipt.block.identity;
+        assert_eq!(host.blackchpok_identity(), Ok(retained));
+        assert!(archive.blackchpok_path(1).exists());
+        assert!(anchor.blackchpok_path(2).exists());
+        drop(host);
+        assert!(A::blackchpok_initialize(&archive.0, &anchor.0, blackchpok_chain(&actor, &keys)).is_err());
+        let mut wrong = BlackChpokPhaseArchiveFloor::blackchpok_from_identity(retained);
+        wrong.record_digest[0] ^= 1;
+        assert!(A::blackchpok_claim(&archive.0, &anchor.0, blackchpok_chain(&actor, &keys), wrong).is_err());
+        let restored = A::blackchpok_claim(&archive.0, &anchor.0, blackchpok_chain(&actor, &keys), floor).unwrap();
+        assert_eq!(restored.blackchpok_identity(), Ok(retained));
+        assert_eq!(restored.blackchpok_blocks().unwrap().blackchpok_head(), retained.head);
+    }
+
+    #[test]
+    fn blackchpok_phase_archive_authority_uncertain_anchor_preserves_both_records() {
+        use crate::blackchpok_consensus_phases::{BlackChpokPhaseValue as V, BlackChpokVotePhase as P};
+        use crate::blackchpok_storage_lease::blackchpok_phase_block_store::{
+            BlackChpokPhaseArchiveAuthority as A, BlackChpokPhaseArchiveFloor, BlackChpokPhaseArchiveError as E};
+        use blackchpok_chain_core::blackchpok_checkpoint_store::blackchpok_store_candidate;
+        let archive = BlackChpokBlockTestRoot::blackchpok_new();
+        let anchor = BlackChpokBlockTestRoot::blackchpok_new();
+        let actor = blackchpok_key();
+        let keys: Vec<_> = (0..4).map(|_| blackchpok_key()).collect();
+        let mut host = A::blackchpok_initialize(&archive.0, &anchor.0, blackchpok_chain(&actor, &keys)).unwrap();
+        let floor = BlackChpokPhaseArchiveFloor::blackchpok_from_identity(host.blackchpok_identity().unwrap());
+        let blocks = host.blackchpok_blocks().unwrap();
+        let proposal = blocks.blackchpok_propose(&[]).unwrap();
+        let value = V::Block(blocks.blackchpok_validate(&proposal, 0).unwrap().block);
+        let prevote = blackchpok_phase_test_certificate(blocks, &keys, 0, P::Prevote, value);
+        let precommit = blackchpok_phase_test_certificate(blocks, &keys, 0, P::Precommit, value);
+        // Synthetic noncooperating writer: retain the evidence, never replace.
+        blackchpok_store_candidate(&anchor.0, 2, b"preserve").unwrap();
+        assert_eq!(host.blackchpok_publish(&proposal, 0, &prevote, &precommit), Err(E::RetentionUncertain));
+        assert_eq!(host.blackchpok_identity(), Err(E::Poisoned));
+        assert!(matches!(host.blackchpok_blocks(), Err(E::Poisoned)));
+        assert_eq!(host.blackchpok_publish(&proposal, 0, &prevote, &precommit), Err(E::Poisoned));
+        let primary = std::fs::read(archive.blackchpok_path(1)).unwrap();
+        drop(host);
+        assert!(A::blackchpok_claim(&archive.0, &anchor.0, blackchpok_chain(&actor, &keys), floor).is_err());
+        assert_eq!(std::fs::read(archive.blackchpok_path(1)).unwrap(), primary);
+        assert_eq!(std::fs::read(anchor.blackchpok_path(2)).unwrap(), b"preserve");
+    }
+
+    #[test]
+    fn blackchpok_phase_archive_authority_refuses_unretained_primary_suffix() {
+        use crate::blackchpok_consensus_phases::{BlackChpokPhaseValue as V, BlackChpokVotePhase as P};
+        use crate::blackchpok_storage_lease::blackchpok_phase_block_store::{
+            BlackChpokPhaseArchiveAuthority as A, BlackChpokPhaseArchiveFloor, BlackChpokPhaseArchiveError as E,
+            BlackChpokPhaseBlockStore as S, BlackChpokPhaseBlockStoreError as B};
+        let archive = BlackChpokBlockTestRoot::blackchpok_new();
+        let anchor = BlackChpokBlockTestRoot::blackchpok_new();
+        let actor = blackchpok_key();
+        let keys: Vec<_> = (0..4).map(|_| blackchpok_key()).collect();
+        let host = A::blackchpok_initialize(&archive.0, &anchor.0, blackchpok_chain(&actor, &keys)).unwrap();
+        let initial = host.blackchpok_identity().unwrap();
+        let floor = BlackChpokPhaseArchiveFloor::blackchpok_from_identity(initial);
+        drop(host);
+        // Model interruption between primary sync and anchor retention.
+        let mut store = S::blackchpok_claim(&archive.0, blackchpok_chain(&actor, &keys), initial).unwrap();
+        let blocks = store.blackchpok_blocks(initial).unwrap();
+        let proposal = blocks.blackchpok_propose(&[]).unwrap();
+        let value = V::Block(blocks.blackchpok_validate(&proposal, 0).unwrap().block);
+        let prevote = blackchpok_phase_test_certificate(blocks, &keys, 0, P::Prevote, value);
+        let precommit = blackchpok_phase_test_certificate(blocks, &keys, 0, P::Precommit, value);
+        store.blackchpok_publish(initial, &proposal, 0, &prevote, &precommit).unwrap();
+        drop(store);
+        let primary = std::fs::read(archive.blackchpok_path(1)).unwrap();
+        assert!(matches!(A::blackchpok_claim(&archive.0, &anchor.0, blackchpok_chain(&actor, &keys), floor),
+            Err(E::Archive(B::IdentityMismatch))));
+        assert_eq!(std::fs::read(archive.blackchpok_path(1)).unwrap(), primary);
+        assert!(!anchor.blackchpok_path(2).exists());
+    }
 }

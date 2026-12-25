@@ -20,7 +20,10 @@ use crate::{
     blackchpok_review_block::{BlackChpokReviewBlocks, BlackChpokBlockHead,
         BlackChpokPhaseReview, BlackChpokPhaseReviewError, BLACKCHPOK_BLOCK_MAX_BYTES},
 };
-use super::{BlackChpokStorageLease, BlackChpokRevisionError, blackchpok_candidate_count};
+use super::{BlackChpokStorageLease, BlackChpokRevisionError, blackchpok_candidate_count,
+    blackchpok_checked_root,
+    blackchpok_recovery_anchor_store::{BlackChpokRecoveryAnchorStore, BlackChpokAnchorStoreError},
+    blackchpok_recovery_journal::BlackChpokRecoveryJournalHead};
 
 const BLACKCHPOK_PHASE_STORE_DOMAIN: &[u8] = b"BLACKCHPOK:CHAIN:PHASE-BLOCK-STORE:v1\0";
 const BLACKCHPOK_PHASE_STORE_SCOPE: &[u8] = b"BLACKCHPOK:CHAIN:PHASE-BLOCK-SCOPE:v1\0";
@@ -156,13 +159,23 @@ impl BlackChpokPhaseBlockStore {
     pub fn blackchpok_claim(root: &Path, blocks: BlackChpokReviewBlocks,
         expected: BlackChpokPhaseBlockIdentity) -> Result<Self, BlackChpokPhaseBlockStoreError> {
         use BlackChpokPhaseBlockStoreError as E;
-        if expected.head.height > BLACKCHPOK_PHASE_STORE_MAX_HEIGHT { return Err(E::Capacity); }
+        let store = Self::blackchpok_claim_retained(root, blocks, expected.head.height, expected.record_digest)?;
+        if store.identity != expected { return Err(E::IdentityMismatch); }
+        Ok(store)
+    }
+
+    // The independently retained height and linked record digest bind the
+    // full replay, including the resulting block and state identities.
+    fn blackchpok_claim_retained(root: &Path, blocks: BlackChpokReviewBlocks,
+        height: u64, digest: [u8;48]) -> Result<Self, BlackChpokPhaseBlockStoreError> {
+        use BlackChpokPhaseBlockStoreError as E;
+        if height > BLACKCHPOK_PHASE_STORE_MAX_HEIGHT { return Err(E::Capacity); }
         let mut identity = Self::blackchpok_initial(&blocks)?;
         let scope = identity.record_digest;
         let mut review = BlackChpokPhaseReview::blackchpok_new(blocks)?;
         let lease = BlackChpokStorageLease::blackchpok_claim(root).map_err(|e| E::Io(e.kind()))?;
         let count = blackchpok_candidate_count(&lease.root, BLACKCHPOK_PHASE_STORE_MAX_HEIGHT).map_err(E::Directory)?;
-        if count != expected.head.height { return Err(E::IdentityMismatch); }
+        if count != height { return Err(E::IdentityMismatch); }
         for height in 1..=count {
             let bytes = blackchpok_read_candidate_bounded(&lease.root, height, BLACKCHPOK_PHASE_RECORD_MAX)
                 .map_err(E::Storage)?;
@@ -171,7 +184,7 @@ impl BlackChpokPhaseBlockStore {
             if head.height != height { return Err(E::Layout); }
             identity = BlackChpokPhaseBlockIdentity { head, record_digest: record.digest };
         }
-        if identity != expected { return Err(E::IdentityMismatch); }
+        if identity.head.height != height || identity.record_digest != digest { return Err(E::IdentityMismatch); }
         Ok(Self { lease, review, scope, identity, poisoned: false })
     }
 
@@ -213,5 +226,149 @@ impl BlackChpokPhaseBlockStore {
                 Err(error)
             }
         }
+    }
+}
+
+/// BLACKCHPOK_AI: BOUNDARY=BLACKCHPOK-PHASE-ARCHIVE-AUTHORITY; STATE=IMPLEMENTED_UNVERIFIED
+/// Typed external floor for the phase archive, never a recovery-journal
+/// revision or a raw network-provided assertion.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlackChpokPhaseArchiveFloor {
+    pub height: u64,
+    pub record_digest: [u8;48],
+}
+
+impl BlackChpokPhaseArchiveFloor {
+    pub fn blackchpok_from_identity(identity: BlackChpokPhaseBlockIdentity) -> Self {
+        Self { height: identity.head.height, record_digest: identity.record_digest }
+    }
+
+    fn blackchpok_retained(self) -> BlackChpokRecoveryJournalHead {
+        BlackChpokRecoveryJournalHead { revision: self.height, digest: self.record_digest }
+    }
+}
+
+const BLACKCHPOK_PHASE_ANCHOR_SCOPE: &[u8] = b"BLACKCHPOK:CHAIN:PHASE-ARCHIVE-ANCHOR:v1\0";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlackChpokPhaseArchiveError {
+    Archive(BlackChpokPhaseBlockStoreError),
+    Anchor(BlackChpokAnchorStoreError),
+    Root(io::ErrorKind),
+    RootOverlap,
+    AnchorMismatch,
+    RetentionUncertain,
+    Capacity,
+    Poisoned,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlackChpokPhaseArchiveReceipt {
+    pub block: BlackChpokPhaseBlockReceipt,
+    pub anchor_sync: BlackChpokCheckpointSync,
+}
+
+/// Owns both exclusive leases. No direct mutable archive or anchor access
+/// escapes. The disk adapter is trusted, not hardware anti-rollback; the
+/// operator must place it in a genuinely independent failure domain.
+/// Two local directories alone do not establish physical independence.
+pub struct BlackChpokPhaseArchiveAuthority {
+    archive: BlackChpokPhaseBlockStore,
+    anchor: BlackChpokRecoveryAnchorStore,
+    scope: [u8;48],
+    poisoned: bool,
+}
+
+fn blackchpok_phase_anchor_scope(initial: BlackChpokPhaseBlockIdentity) -> [u8;48] {
+    let mut hash = Context::new(&SHA384);
+    hash.update(BLACKCHPOK_PHASE_ANCHOR_SCOPE);
+    hash.update(&initial.record_digest);
+    let mut result = [0;48];
+    result.copy_from_slice(hash.finish().as_ref());
+    result
+}
+
+fn blackchpok_phase_roots(archive: &Path, anchor: &Path)
+    -> Result<(std::path::PathBuf, std::path::PathBuf), BlackChpokPhaseArchiveError> {
+    use BlackChpokPhaseArchiveError as E;
+    let archive = blackchpok_checked_root(archive).map_err(|e| E::Root(e.kind()))?;
+    let anchor = blackchpok_checked_root(anchor).map_err(|e| E::Root(e.kind()))?;
+    if archive.starts_with(&anchor) || anchor.starts_with(&archive) { return Err(E::RootOverlap); }
+    Ok((archive, anchor))
+}
+
+impl BlackChpokPhaseArchiveAuthority {
+    /// Explicit new provisioning only. Both roots must be existing trusted
+    /// directories, the archive empty, the anchor never initialized.
+    /// Ordinary restart must use claim, not this operation.
+    pub fn blackchpok_initialize(archive_root: &Path, anchor_root: &Path,
+        blocks: BlackChpokReviewBlocks) -> Result<Self, BlackChpokPhaseArchiveError> {
+        use BlackChpokPhaseArchiveError as E;
+        let (archive_root, anchor_root) = blackchpok_phase_roots(archive_root, anchor_root)?;
+        let initial = BlackChpokPhaseBlockStore::blackchpok_initial(&blocks).map_err(E::Archive)?;
+        let scope = blackchpok_phase_anchor_scope(initial);
+        let archive = BlackChpokPhaseBlockStore::blackchpok_claim(&archive_root, blocks, initial).map_err(E::Archive)?;
+        let anchor = BlackChpokRecoveryAnchorStore::blackchpok_initialize_scoped(
+            &anchor_root, scope, BlackChpokPhaseArchiveFloor::blackchpok_from_identity(initial).blackchpok_retained())
+            .map_err(E::Anchor)?;
+        Ok(Self { archive, anchor, scope, poisoned: false })
+    }
+
+    /// Open the protected anchor first and independently replay the
+    /// primary archive to that exact retained height and digest. Never
+    /// adopt an extra primary suffix or fill a missing record implicitly.
+    pub fn blackchpok_claim(archive_root: &Path, anchor_root: &Path,
+        blocks: BlackChpokReviewBlocks, floor: BlackChpokPhaseArchiveFloor)
+        -> Result<Self, BlackChpokPhaseArchiveError> {
+        use BlackChpokPhaseArchiveError as E;
+        if floor.height > BLACKCHPOK_PHASE_STORE_MAX_HEIGHT { return Err(E::Capacity); }
+        let (archive_root, anchor_root) = blackchpok_phase_roots(archive_root, anchor_root)?;
+        let initial = BlackChpokPhaseBlockStore::blackchpok_initial(&blocks).map_err(E::Archive)?;
+        let scope = blackchpok_phase_anchor_scope(initial);
+        let anchor = BlackChpokRecoveryAnchorStore::blackchpok_claim_scoped(&anchor_root, scope,
+            BlackChpokPhaseArchiveFloor::blackchpok_from_identity(initial).blackchpok_retained(),
+            floor.blackchpok_retained()).map_err(E::Anchor)?;
+        let retained = anchor.blackchpok_head(&scope).map_err(E::Anchor)?;
+        let archive = BlackChpokPhaseBlockStore::blackchpok_claim_retained(&archive_root, blocks,
+            retained.revision, retained.digest).map_err(E::Archive)?;
+        Ok(Self { archive, anchor, scope, poisoned: false })
+    }
+
+    pub fn blackchpok_identity(&self) -> Result<BlackChpokPhaseBlockIdentity, BlackChpokPhaseArchiveError> {
+        use BlackChpokPhaseArchiveError as E;
+        if self.poisoned { return Err(E::Poisoned); }
+        let local = self.archive.blackchpok_identity().map_err(E::Archive)?;
+        if self.anchor.blackchpok_head(&self.scope).map_err(E::Anchor)?
+            != BlackChpokPhaseArchiveFloor::blackchpok_from_identity(local).blackchpok_retained() {
+            return Err(E::AnchorMismatch);
+        }
+        Ok(local)
+    }
+
+    pub fn blackchpok_blocks(&self) -> Result<&BlackChpokReviewBlocks, BlackChpokPhaseArchiveError> {
+        self.archive.blackchpok_blocks(self.blackchpok_identity()?).map_err(BlackChpokPhaseArchiveError::Archive)
+    }
+
+    /// Local archive sync, then scoped monotonic retention and readback.
+    /// No receipt or read-only executor escapes after uncertain retention.
+    /// There is no distributed atomicity: preserve the unconfirmed suffix
+    /// for explicit reconciliation. Never roll back, overwrite or retry it.
+    pub fn blackchpok_publish(&mut self, proposal: &[u8], round: u64,
+        prevote: &[u8], precommit: &[u8]) -> Result<BlackChpokPhaseArchiveReceipt, BlackChpokPhaseArchiveError> {
+        use BlackChpokPhaseArchiveError as E;
+        let prior = self.blackchpok_identity()?;
+        let block = self.archive.blackchpok_publish(prior, proposal, round, prevote, precommit).map_err(E::Archive)?;
+        let prior = BlackChpokPhaseArchiveFloor::blackchpok_from_identity(prior).blackchpok_retained();
+        let next = BlackChpokPhaseArchiveFloor::blackchpok_from_identity(block.identity).blackchpok_retained();
+        // Mark unavailable before attempting the second durable write.
+        self.poisoned = true;
+        self.anchor.blackchpok_compare_and_set(&self.scope, prior, next)
+            .map_err(|_| E::RetentionUncertain)?;
+        if self.anchor.blackchpok_head(&self.scope).map_err(|_| E::RetentionUncertain)? != next {
+            return Err(E::RetentionUncertain);
+        }
+        let anchor_sync = self.anchor.blackchpok_sync_level().map_err(|_| E::RetentionUncertain)?;
+        self.poisoned = false;
+        Ok(BlackChpokPhaseArchiveReceipt { block, anchor_sync })
     }
 }

@@ -100,8 +100,17 @@ impl BlackChpokRecoveryAnchorStore {
     /// Provisioning requires independent operator authorization.
     pub fn blackchpok_initialize(root: &Path, genesis: &BlackChpokReviewBlocks,
         scope: &BlackChpokRecoveryScope<'_>) -> Result<Self, BlackChpokAnchorStoreError> {
-        use BlackChpokAnchorStoreError as E;
         let (scope, initial) = blackchpok_anchor_scope(genesis, scope)?;
+        Self::blackchpok_initialize_scoped(root, scope, initial)
+    }
+
+    // Internal reuse for separately domain-bound archive anchors.
+    pub(super) fn blackchpok_initialize_scoped(root: &Path, scope: [u8;48],
+        initial: BlackChpokRecoveryJournalHead) -> Result<Self, BlackChpokAnchorStoreError> {
+        use BlackChpokAnchorStoreError as E;
+        if scope == [0;48] || initial.revision != 0 || initial.digest == [0;48] {
+            return Err(E::Scope);
+        }
         let lease = BlackChpokStorageLease::blackchpok_claim(root).map_err(|e| E::Io(e.kind()))?;
         let count = blackchpok_candidate_count(&lease.root, BLACKCHPOK_ANCHOR_RECORD_MAX).map_err(E::Directory)?;
         if count != 0 { return Err(E::AlreadyProvisioned); }
@@ -121,8 +130,17 @@ impl BlackChpokRecoveryAnchorStore {
     pub fn blackchpok_claim(root: &Path, genesis: &BlackChpokReviewBlocks,
         scope: &BlackChpokRecoveryScope<'_>, floor: BlackChpokRecoveryJournalHead)
         -> Result<Self, BlackChpokAnchorStoreError> {
-        use BlackChpokAnchorStoreError as E;
         let (scope, initial) = blackchpok_anchor_scope(genesis, scope)?;
+        Self::blackchpok_claim_scoped(root, scope, initial, floor)
+    }
+
+    pub(super) fn blackchpok_claim_scoped(root: &Path, scope: [u8;48],
+        initial: BlackChpokRecoveryJournalHead, floor: BlackChpokRecoveryJournalHead)
+        -> Result<Self, BlackChpokAnchorStoreError> {
+        use BlackChpokAnchorStoreError as E;
+        if scope == [0;48] || initial.revision != 0 || initial.digest == [0;48] {
+            return Err(E::Scope);
+        }
         if floor.revision > BLACKCHPOK_RECOVERY_JOURNAL_MAX || floor.digest == [0;48]
             || (floor.revision == 0 && floor != initial) { return Err(E::FloorMismatch); }
         let lease = BlackChpokStorageLease::blackchpok_claim(root).map_err(|e| E::Io(e.kind()))?;
