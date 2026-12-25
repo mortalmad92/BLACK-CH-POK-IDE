@@ -2070,4 +2070,102 @@ mod blackchpok_tests {
         assert_eq!(std::fs::read(archive.blackchpok_path(1)).unwrap(), primary);
         assert!(!anchor.blackchpok_path(2).exists());
     }
+
+    #[test]
+    fn blackchpok_signer_authority_advances_only_through_retained_blocks() {
+        use crate::blackchpok_consensus_phases::{BlackChpokPhaseValue as V, BlackChpokVotePhase as P,
+            BlackChpokPhaseContext};
+        use crate::blackchpok_storage_lease::{
+            blackchpok_phase_block_store::{BlackChpokPhaseArchiveAuthority as A, BlackChpokPhaseArchiveFloor,
+                BlackChpokPhaseSignerAuthority as S, BlackChpokPhaseSignerError as E},
+            blackchpok_phase_lock::{BlackChpokPhaseAction as L, BlackChpokPhaseLockError},
+        };
+        let archive = BlackChpokBlockTestRoot::blackchpok_new();
+        let anchor = BlackChpokBlockTestRoot::blackchpok_new();
+        let signer_anchor = BlackChpokBlockTestRoot::blackchpok_new();
+        let phase0 = BlackChpokBlockTestRoot::blackchpok_new();
+        let phase1 = BlackChpokBlockTestRoot::blackchpok_new();
+        let actor = blackchpok_key();
+        let keys: Vec<_> = (0..4).map(|_| blackchpok_key()).collect();
+        let host = A::blackchpok_initialize(&archive.0, &anchor.0, blackchpok_chain(&actor, &keys)).unwrap();
+        let calls = std::cell::Cell::new(0);
+        let mut signer = S::blackchpok_initialize(host, 0, &signer_anchor.0, &phase0.0, |msg: &[u8]| {
+            calls.set(calls.get()+1);
+            Ok(blackchpok_sign(&keys[0], msg))
+        }).unwrap();
+        let initial = signer.blackchpok_floor().unwrap();
+        assert!(matches!(signer.blackchpok_reserve(initial, &signer_anchor.0, L::PrevoteNil), Err(E::RootOverlap)));
+        let reserved = signer.blackchpok_reserve(initial, &phase0.0, L::PrevoteNil).unwrap().floor;
+        assert!(matches!(signer.blackchpok_sign_reserved(initial, &phase0.0), Err(E::FloorMismatch)));
+        let vote = signer.blackchpok_sign_reserved(reserved, &phase0.0).unwrap();
+        let blocks = signer.blackchpok_blocks().unwrap();
+        let message = BlackChpokPhaseContext::blackchpok_new(blocks, 0, P::Prevote).unwrap()
+            .blackchpok_message(V::Nil).unwrap();
+        assert_eq!(vote.index, 0);
+        assert!(crate::blackchpok_verify_mldsa65(&blocks.blackchpok_set().blackchpok_member(0).unwrap().public,
+            &message, &vote.signature).is_ok());
+        let proposal = blocks.blackchpok_propose(&[]).unwrap();
+        let value = V::Block(blocks.blackchpok_validate(&proposal, 0).unwrap().block);
+        let prevote = blackchpok_phase_test_certificate(blocks, &keys, 0, P::Prevote, value);
+        let precommit = blackchpok_phase_test_certificate(blocks, &keys, 0, P::Precommit, value);
+        let next = signer.blackchpok_advance(reserved, &phase0.0, &proposal, 0, &prevote, &precommit).unwrap().floor;
+        assert_eq!(next.archive.head.height, 1);
+        assert_eq!(next.phase.revision, 0);
+        assert_eq!(next.revision, reserved.revision + 1);
+        assert!(matches!(signer.blackchpok_sign_reserved(reserved, &phase0.0), Err(E::FloorMismatch)));
+        assert!(matches!(signer.blackchpok_reserve(next, &phase0.0, L::PrevoteNil),
+            Err(E::Lock(BlackChpokPhaseLockError::AnchorMismatch))));
+        let next_vote = signer.blackchpok_reserve(next, &phase1.0, L::PrevoteNil).unwrap().floor;
+        let vote = signer.blackchpok_sign_reserved(next_vote, &phase1.0).unwrap();
+        let blocks = signer.blackchpok_blocks().unwrap();
+        let new_message = BlackChpokPhaseContext::blackchpok_new(blocks, 0, P::Prevote).unwrap()
+            .blackchpok_message(V::Nil).unwrap();
+        assert_ne!(message, new_message);
+        assert!(crate::blackchpok_verify_mldsa65(&blocks.blackchpok_set().blackchpok_member(0).unwrap().public,
+            &message, &vote.signature).is_err());
+        assert_eq!(calls.get(), 2);
+        drop(signer);
+        let archive_floor = BlackChpokPhaseArchiveFloor::blackchpok_from_identity(next_vote.archive);
+        let host = A::blackchpok_claim(&archive.0, &anchor.0, blackchpok_chain(&actor, &keys), archive_floor).unwrap();
+        assert!(matches!(S::blackchpok_claim(host, 0, &signer_anchor.0, &phase1.0, next,
+            |msg: &[u8]| Ok(blackchpok_sign(&keys[0], msg))), Err(E::FloorMismatch)));
+        let host = A::blackchpok_claim(&archive.0, &anchor.0, blackchpok_chain(&actor, &keys), archive_floor).unwrap();
+        let restored = S::blackchpok_claim(host, 0, &signer_anchor.0, &phase1.0, next_vote,
+            |msg: &[u8]| Ok(blackchpok_sign(&keys[0], msg))).unwrap();
+        assert_eq!(restored.blackchpok_floor(), Ok(next_vote));
+    }
+
+    #[test]
+    fn blackchpok_signer_authority_refuses_unretained_reservation() {
+        use crate::blackchpok_storage_lease::{
+            blackchpok_phase_block_store::{BlackChpokPhaseArchiveAuthority as A, BlackChpokPhaseArchiveFloor,
+                BlackChpokPhaseSignerAuthority as S, BlackChpokPhaseSignerError as E},
+            blackchpok_phase_lock::BlackChpokPhaseAction as L,
+        };
+        use blackchpok_chain_core::blackchpok_checkpoint_store::blackchpok_store_candidate;
+        let archive = BlackChpokBlockTestRoot::blackchpok_new();
+        let anchor = BlackChpokBlockTestRoot::blackchpok_new();
+        let signer_anchor = BlackChpokBlockTestRoot::blackchpok_new();
+        let phase = BlackChpokBlockTestRoot::blackchpok_new();
+        let actor = blackchpok_key();
+        let keys: Vec<_> = (0..4).map(|_| blackchpok_key()).collect();
+        let host = A::blackchpok_initialize(&archive.0, &anchor.0, blackchpok_chain(&actor, &keys)).unwrap();
+        let mut signer = S::blackchpok_initialize(host, 0, &signer_anchor.0, &phase.0,
+            |_: &[u8]| -> Result<[u8;crate::BLACKCHPOK_ML_DSA_SIGNATURE_BYTES], ()> {
+                panic!("unretained reservation reached signer")
+            }).unwrap();
+        let floor = signer.blackchpok_floor().unwrap();
+        blackchpok_store_candidate(&signer_anchor.0, 2, b"preserve").unwrap();
+        assert_eq!(signer.blackchpok_reserve(floor, &phase.0, L::PrevoteNil), Err(E::RetentionUncertain));
+        assert_eq!(signer.blackchpok_floor(), Err(E::Poisoned));
+        assert!(matches!(signer.blackchpok_sign_reserved(floor, &phase.0), Err(E::Poisoned)));
+        let preserved = std::fs::read(phase.blackchpok_path(1)).unwrap();
+        drop(signer);
+        let host = A::blackchpok_claim(&archive.0, &anchor.0, blackchpok_chain(&actor, &keys),
+            BlackChpokPhaseArchiveFloor::blackchpok_from_identity(floor.archive)).unwrap();
+        assert!(S::blackchpok_claim(host, 0, &signer_anchor.0, &phase.0, floor,
+            |msg: &[u8]| Ok(blackchpok_sign(&keys[0], msg))).is_err());
+        assert_eq!(std::fs::read(phase.blackchpok_path(1)).unwrap(), preserved);
+        assert_eq!(std::fs::read(signer_anchor.blackchpok_path(2)).unwrap(), b"preserve");
+    }
 }

@@ -123,3 +123,5 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 - BlackChpok Phase Block Store (`blackchpok_phase_block_store`, `BLACKCHPOK-PHASE-BLOCK-STORE`): bounded durable dual-phase review archive, implemented-unverified; not a new cryptographic primitive or production finality.
 
 - BlackChpok Phase Archive Authority (`BlackChpokPhaseArchiveAuthority`, `BLACKCHPOK-PHASE-ARCHIVE-AUTHORITY`): protected dual-phase archive plus scoped persistent anchor, implemented-unverified; not independent hardware or production finality.
+
+- BlackChpok Phase Signer Authority (`BlackChpokPhaseSignerAuthority`, `BLACKCHPOK-PHASE-SIGNER-AUTHORITY`): monotonic cross-parent review signing coordinator, implemented-unverified; not hardware custody or full BFT.

@@ -117,3 +117,5 @@ BlackChpok Phase Review accepts isolated review blocks only after exact same-rou
 [Phase Block Store](docs/blackchpok_phase_block_store.md) adds bounded create-only dual-phase archive with exact replay and sync before logical acceptance. Three tests authored, CI pending; independent retention and cross-parent signer coordination remain open.
 
 Phase Archive Authority gates dual-phase archive receipts and read-only state on protected scoped anchor retention; three tests authored, CI pending. Separate-device deployment and full BFT remain open.
+
+Phase Signer Authority binds durable phase reservations and retained parent changes to a single monotonic signer anchor. Two tests authored, CI pending. Trusted local review only.

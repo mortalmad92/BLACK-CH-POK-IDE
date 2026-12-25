@@ -372,3 +372,255 @@ impl BlackChpokPhaseArchiveAuthority {
         Ok(BlackChpokPhaseArchiveReceipt { block, anchor_sync })
     }
 }
+
+/// BLACKCHPOK_AI: BOUNDARY=BLACKCHPOK-PHASE-SIGNER-AUTHORITY; STATE=IMPLEMENTED_UNVERIFIED
+/// An exact externally retained cross-parent reservation floor. The
+/// anchor commits the entire tuple, not merely a height or round.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlackChpokPhaseSignerFloor {
+    pub revision: u64,
+    pub archive: BlackChpokPhaseBlockIdentity,
+    pub phase: BlackChpokPhaseLockHead,
+}
+
+use super::blackchpok_phase_lock::{BlackChpokPhaseLock, BlackChpokPhaseAction,
+    BlackChpokPhaseLockError, BlackChpokPhaseLockHead};
+use super::blackchpok_recovery_journal::BLACKCHPOK_RECOVERY_JOURNAL_MAX;
+use crate::{BLACKCHPOK_ML_DSA_SIGNATURE_BYTES, blackchpok_consensus_quorum::BlackChpokCommitVote};
+
+const BLACKCHPOK_PHASE_SIGNER_SCOPE: &[u8] = b"BLACKCHPOK:CHAIN:PHASE-SIGNER-SCOPE:v1\0";
+const BLACKCHPOK_PHASE_SIGNER_HEAD: &[u8] = b"BLACKCHPOK:CHAIN:PHASE-SIGNER-HEAD:v1\0";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlackChpokPhaseSignerError {
+    Archive(BlackChpokPhaseArchiveError),
+    Lock(BlackChpokPhaseLockError),
+    Anchor(BlackChpokAnchorStoreError),
+    Root(io::ErrorKind),
+    RootOverlap,
+    FloorMismatch,
+    RetentionUncertain,
+    Capacity,
+    Poisoned,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlackChpokPhaseSignerReceipt {
+    pub floor: BlackChpokPhaseSignerFloor,
+    pub local_sync: BlackChpokCheckpointSync,
+    pub anchor_sync: BlackChpokCheckpointSync,
+}
+
+/// Exclusive trusted host facade; owns the archive, signer and a distinct
+/// monotonic signer anchor. No mutable lower-level capability escapes.
+/// The host must protect roots, provision one signer per validator and
+/// independently retain each returned floor before continuing. No remote
+/// raw signing API, hardware rollback guarantee or distributed atomicity.
+pub struct BlackChpokPhaseSignerAuthority<S> {
+    archive: BlackChpokPhaseArchiveAuthority,
+    anchor: BlackChpokRecoveryAnchorStore,
+    index: u16,
+    scope: [u8;48],
+    floor: BlackChpokPhaseSignerFloor,
+    signer: S,
+    poisoned: bool,
+}
+
+fn blackchpok_signer_scope(archive: &BlackChpokPhaseArchiveAuthority, index: u16)
+    -> Result<[u8;48], BlackChpokPhaseSignerError> {
+    use BlackChpokPhaseSignerError as E;
+    let blocks = archive.blackchpok_blocks().map_err(E::Archive)?;
+    let member = blocks.blackchpok_set().blackchpok_member(index)
+        .map_err(|_| E::Lock(BlackChpokPhaseLockError::Scope))?;
+    let mut hash = Context::new(&SHA384);
+    hash.update(BLACKCHPOK_PHASE_SIGNER_SCOPE);
+    hash.update(&archive.archive.scope);
+    hash.update(&index.to_be_bytes());
+    hash.update(&member.id);
+    hash.update(&member.public);
+    let mut result = [0;48];
+    result.copy_from_slice(hash.finish().as_ref());
+    Ok(result)
+}
+
+fn blackchpok_signer_anchor_head(scope: [u8;48], floor: BlackChpokPhaseSignerFloor)
+    -> BlackChpokRecoveryJournalHead {
+    // The unique genesis floor is checked separately at provisioning and claim.
+    if floor.revision == 0 { return BlackChpokRecoveryJournalHead { revision: 0, digest: scope }; }
+    let mut hash = Context::new(&SHA384);
+    hash.update(BLACKCHPOK_PHASE_SIGNER_HEAD);
+    hash.update(&scope);
+    hash.update(&floor.revision.to_be_bytes());
+    hash.update(&floor.archive.head.height.to_be_bytes());
+    hash.update(&floor.archive.head.block);
+    hash.update(&floor.archive.head.state);
+    hash.update(&floor.archive.record_digest);
+    hash.update(&floor.phase.revision.to_be_bytes());
+    hash.update(&floor.phase.digest);
+    let mut result = [0;48];
+    result.copy_from_slice(hash.finish().as_ref());
+    BlackChpokRecoveryJournalHead { revision: floor.revision, digest: result }
+}
+
+fn blackchpok_signer_root(archive: &BlackChpokPhaseArchiveAuthority, root: &Path,
+    signer_root: Option<&Path>) -> Result<std::path::PathBuf, BlackChpokPhaseSignerError> {
+    use BlackChpokPhaseSignerError as E;
+    let root = blackchpok_checked_root(root).map_err(|e| E::Root(e.kind()))?;
+    let overlaps = |other: &Path| root.starts_with(other) || other.starts_with(&root);
+    if overlaps(&archive.archive.lease.root) || overlaps(archive.anchor.blackchpok_root())
+        || signer_root.is_some_and(overlaps) { return Err(E::RootOverlap); }
+    Ok(root)
+}
+
+impl<S> BlackChpokPhaseSignerAuthority<S>
+where S: FnMut(&[u8]) -> Result<[u8;BLACKCHPOK_ML_DSA_SIGNATURE_BYTES], ()>,
+{
+    /// Explicit provisioning only at genesis with an empty exact phase log.
+    pub fn blackchpok_initialize(archive: BlackChpokPhaseArchiveAuthority, index: u16,
+        anchor_root: &Path, phase_root: &Path, signer: S) -> Result<Self, BlackChpokPhaseSignerError> {
+        use BlackChpokPhaseSignerError as E;
+        let identity = archive.blackchpok_identity().map_err(E::Archive)?;
+        if identity.head.height != 0 { return Err(E::FloorMismatch); }
+        let scope = blackchpok_signer_scope(&archive, index)?;
+        let root = blackchpok_signer_root(&archive, anchor_root, None)?;
+        let phase_root = blackchpok_signer_root(&archive, phase_root, Some(&root))?;
+        let blocks = archive.blackchpok_blocks().map_err(E::Archive)?;
+        let phase = BlackChpokPhaseLock::blackchpok_initial(blocks, index).map_err(E::Lock)?;
+        let lock = BlackChpokPhaseLock::blackchpok_claim(&phase_root, blocks, index, phase).map_err(E::Lock)?;
+        let floor = BlackChpokPhaseSignerFloor { revision: 0, archive: identity, phase };
+        let anchor = BlackChpokRecoveryAnchorStore::blackchpok_initialize_scoped(&root, scope,
+            blackchpok_signer_anchor_head(scope, floor)).map_err(E::Anchor)?;
+        drop(lock);
+        Ok(Self { archive, anchor, index, scope, floor, signer, poisoned: false })
+    }
+
+    /// Reopen only at an exact independently retained tuple. An advanced
+    /// anchor with a lost tuple or unmatched local records requires
+    /// explicit offline reconciliation; never guess or re-sign.
+    pub fn blackchpok_claim(archive: BlackChpokPhaseArchiveAuthority, index: u16,
+        anchor_root: &Path, phase_root: &Path, floor: BlackChpokPhaseSignerFloor, signer: S)
+        -> Result<Self, BlackChpokPhaseSignerError> {
+        use BlackChpokPhaseSignerError as E;
+        if floor.revision > BLACKCHPOK_RECOVERY_JOURNAL_MAX { return Err(E::Capacity); }
+        if archive.blackchpok_identity().map_err(E::Archive)? != floor.archive { return Err(E::FloorMismatch); }
+        let scope = blackchpok_signer_scope(&archive, index)?;
+        let root = blackchpok_signer_root(&archive, anchor_root, None)?;
+        let phase_root = blackchpok_signer_root(&archive, phase_root, Some(&root))?;
+        let blocks = archive.blackchpok_blocks().map_err(E::Archive)?;
+        if floor.revision == 0 && (floor.archive.head.height != 0
+            || floor.phase != BlackChpokPhaseLock::blackchpok_initial(blocks, index).map_err(E::Lock)?) {
+            return Err(E::FloorMismatch);
+        }
+        let expected = blackchpok_signer_anchor_head(scope, floor);
+        let anchor = BlackChpokRecoveryAnchorStore::blackchpok_claim_scoped(&root, scope,
+            BlackChpokRecoveryJournalHead { revision: 0, digest: scope }, expected).map_err(E::Anchor)?;
+        if anchor.blackchpok_head(&scope).map_err(E::Anchor)? != expected { return Err(E::FloorMismatch); }
+        let lock = BlackChpokPhaseLock::blackchpok_claim(&phase_root, blocks, index, floor.phase).map_err(E::Lock)?;
+        drop(lock);
+        Ok(Self { archive, anchor, index, scope, floor, signer, poisoned: false })
+    }
+
+    pub fn blackchpok_floor(&self) -> Result<BlackChpokPhaseSignerFloor, BlackChpokPhaseSignerError> {
+        use BlackChpokPhaseSignerError as E;
+        if self.poisoned { return Err(E::Poisoned); }
+        if self.archive.blackchpok_identity().map_err(E::Archive)? != self.floor.archive
+            || self.anchor.blackchpok_head(&self.scope).map_err(E::Anchor)?
+                != blackchpok_signer_anchor_head(self.scope, self.floor) {
+            return Err(E::FloorMismatch);
+        }
+        Ok(self.floor)
+    }
+
+    pub fn blackchpok_blocks(&self) -> Result<&BlackChpokReviewBlocks, BlackChpokPhaseSignerError> {
+        self.blackchpok_floor()?;
+        self.archive.blackchpok_blocks().map_err(BlackChpokPhaseSignerError::Archive)
+    }
+
+    fn blackchpok_next_revision(&self, confirmed: BlackChpokPhaseSignerFloor)
+        -> Result<u64, BlackChpokPhaseSignerError> {
+        use BlackChpokPhaseSignerError as E;
+        if self.blackchpok_floor()? != confirmed { return Err(E::FloorMismatch); }
+        if confirmed.revision >= BLACKCHPOK_RECOVERY_JOURNAL_MAX { return Err(E::Capacity); }
+        Ok(confirmed.revision + 1)
+    }
+
+    // Both reservation and parent changes share exactly one monotonic
+    // anchor sequence. Poison before attempting the second durable write.
+    fn blackchpok_retain(anchor: &mut BlackChpokRecoveryAnchorStore, scope: [u8;48],
+        floor: &mut BlackChpokPhaseSignerFloor, poisoned: &mut bool, next: BlackChpokPhaseSignerFloor)
+        -> Result<BlackChpokCheckpointSync, BlackChpokPhaseSignerError> {
+        use BlackChpokPhaseSignerError as E;
+        *poisoned = true;
+        let prior = blackchpok_signer_anchor_head(scope, *floor);
+        let expected = blackchpok_signer_anchor_head(scope, next);
+        anchor.blackchpok_compare_and_set(&scope, prior, expected).map_err(|_| E::RetentionUncertain)?;
+        if anchor.blackchpok_head(&scope).map_err(|_| E::RetentionUncertain)? != expected {
+            return Err(E::RetentionUncertain);
+        }
+        let sync = anchor.blackchpok_sync_level().map_err(|_| E::RetentionUncertain)?;
+        *floor = next;
+        *poisoned = false;
+        Ok(sync)
+    }
+
+    /// Reserve first, return the retained tuple, then sign separately.
+    /// No signer invocation or receipt if the independent retention fails.
+    /// This conservative adapter replays the parent log each operation.
+    pub fn blackchpok_reserve(&mut self, confirmed: BlackChpokPhaseSignerFloor,
+        phase_root: &Path, action: BlackChpokPhaseAction<'_>)
+        -> Result<BlackChpokPhaseSignerReceipt, BlackChpokPhaseSignerError> {
+        use BlackChpokPhaseSignerError as E;
+        let revision = self.blackchpok_next_revision(confirmed)?;
+        let root = blackchpok_signer_root(&self.archive, phase_root, Some(self.anchor.blackchpok_root()))?;
+        let blocks = self.archive.blackchpok_blocks().map_err(E::Archive)?;
+        let mut lock = BlackChpokPhaseLock::blackchpok_claim(&root, blocks, self.index, confirmed.phase).map_err(E::Lock)?;
+        let reserved = match lock.blackchpok_reserve(confirmed.phase, action) {
+            Ok(receipt) => receipt,
+            Err(error) => {
+                if matches!(error, BlackChpokPhaseLockError::Storage(_)) { self.poisoned = true; }
+                return Err(E::Lock(error));
+            }
+        };
+        let next = BlackChpokPhaseSignerFloor { revision, archive: confirmed.archive, phase: reserved.head };
+        // Keep the per-parent lease through independent retention.
+        let anchor_sync = Self::blackchpok_retain(&mut self.anchor, self.scope,
+            &mut self.floor, &mut self.poisoned, next)?;
+        drop(lock);
+        Ok(BlackChpokPhaseSignerReceipt { floor: next, local_sync: reserved.sync, anchor_sync })
+    }
+
+    /// Host-provisioned signer only; no caller-selected signing callback.
+    pub fn blackchpok_sign_reserved(&mut self, confirmed: BlackChpokPhaseSignerFloor,
+        phase_root: &Path) -> Result<BlackChpokCommitVote, BlackChpokPhaseSignerError> {
+        use BlackChpokPhaseSignerError as E;
+        if self.blackchpok_floor()? != confirmed { return Err(E::FloorMismatch); }
+        let root = blackchpok_signer_root(&self.archive, phase_root, Some(self.anchor.blackchpok_root()))?;
+        let blocks = self.archive.blackchpok_blocks().map_err(E::Archive)?;
+        let lock = BlackChpokPhaseLock::blackchpok_claim(&root, blocks, self.index, confirmed.phase).map_err(E::Lock)?;
+        lock.blackchpok_sign_reserved(confirmed.phase, &mut self.signer).map_err(E::Lock)
+    }
+
+    /// A new parent requires actual dual-quorum execution and retained
+    /// archive publication, never a supplied height or a timeout alone.
+    /// On uncertain local or anchor write no further votes are released.
+    pub fn blackchpok_advance(&mut self, confirmed: BlackChpokPhaseSignerFloor, phase_root: &Path,
+        proposal: &[u8], round: u64, prevote: &[u8], precommit: &[u8])
+        -> Result<BlackChpokPhaseSignerReceipt, BlackChpokPhaseSignerError> {
+        use BlackChpokPhaseSignerError as E;
+        let revision = self.blackchpok_next_revision(confirmed)?;
+        let root = blackchpok_signer_root(&self.archive, phase_root, Some(self.anchor.blackchpok_root()))?;
+        let blocks = self.archive.blackchpok_blocks().map_err(E::Archive)?;
+        let lock = BlackChpokPhaseLock::blackchpok_claim(&root, blocks, self.index, confirmed.phase).map_err(E::Lock)?;
+        drop(lock);
+        // Conservatively stop this instance on any advance error. The
+        // trusted host can reopen an unchanged exact tuple after diagnosis.
+        self.poisoned = true;
+        let receipt = self.archive.blackchpok_publish(proposal, round, prevote, precommit).map_err(E::Archive)?;
+        let phase = BlackChpokPhaseLock::blackchpok_initial(
+            self.archive.blackchpok_blocks().map_err(E::Archive)?, self.index).map_err(E::Lock)?;
+        let next = BlackChpokPhaseSignerFloor { revision, archive: receipt.block.identity, phase };
+        let anchor_sync = Self::blackchpok_retain(&mut self.anchor, self.scope,
+            &mut self.floor, &mut self.poisoned, next)?;
+        Ok(BlackChpokPhaseSignerReceipt { floor: next, local_sync: receipt.block.sync, anchor_sync })
+    }
+}

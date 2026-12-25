@@ -63,3 +63,6 @@ Phase Review maturity 50 (representative native verification); Phase Block Store
 
 Exact base 1a997cc38342b7972a5bedff8ff073cc90a63428 CI 51819073453: actual Windows x64 160201524418 and ARM64 160201524635 each 99/99 Debug/Release; Linux x64 160201524731 and ARM64 160201524611 each 100/100 Debug/Release. 796 successful Crypto executions, zero failed/ignored. Four IDE jobs successful; four macOS jobs queued at inspection. No physical acceptance.
 Phase Block Store maturity 50 (representative native CI), phase archive retention authority 30 (authored tests, CI pending). Chain 30%, Mobile 10%, project 18%, remaining 82%; no production acceptance increase.
+
+Exact base bcf84120f1a8889e55c84b31dbf852e84a712413 CI 51820034735: Windows x64 160204602832 and ARM64 160204602383 each 102/102 Debug/Release; Linux x64 160204602704, ARM64 160204602589, macOS Intel 160204602654 and Apple Silicon 160204602604 each 103/103 Debug/Release. 1232 Crypto executions, zero failed/ignored. Five IDE jobs successful; Apple Silicon IDE queued at inspection. No physical acceptance.
+Phase Archive Authority maturity 50; cross-parent signer authority maturity 30 pending CI. Chain 30%, Mobile 10%, project 18%, remaining 82%. No production acceptance increase.

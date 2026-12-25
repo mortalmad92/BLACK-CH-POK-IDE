@@ -164,6 +164,8 @@ impl BlackChpokRecoveryAnchorStore {
         Ok(Self { lease, scope, head, sync, poisoned: false })
     }
 
+    pub(super) fn blackchpok_root(&self) -> &Path { &self.lease.root }
+
     /// Report actual requested OS synchronization, not physical durability.
     pub fn blackchpok_sync_level(&self) -> Result<BlackChpokCheckpointSync, BlackChpokAnchorStoreError> {
         if self.poisoned { Err(BlackChpokAnchorStoreError::Poisoned) } else { Ok(self.sync) }
