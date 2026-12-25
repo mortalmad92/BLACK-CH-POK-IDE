@@ -81,3 +81,6 @@ Phase Ingress maturity 50 (representative CI); incremental phase stream ingress 
 
 Exact base fd97ffdce38b91fae9bc103f18824763eaf3a9fa CI 51827765228: actual Crypto logs Windows x64 160229242351 and ARM64 160229242261 each 115/115 Debug and Release; Linux x64 160229242476, ARM64 160229242189, macOS Intel 160229242459 and Apple Silicon 160229242379 each 116/116 Debug and Release. 1388 executions, zero failed/ignored. Five IDE jobs successful, Apple Silicon IDE running at inspection. No physical acceptance.
 Phase Stream Ingress maturity 50; bounded nonblocking receive adapter maturity 30 pending CI. Chain 30%, Mobile 10%, project 18%, remaining 82%. No production acceptance increase.
+
+Exact base fed09f7c1435f84fd653e89711050f4655efb42b CI 51829719792 completed 12/12 jobs successfully. Actual Crypto logs Windows x64 160235481138 and ARM64 160235481284 each 119/119 Debug/Release; Linux x64 160235480821, ARM64 160235481254, macOS Intel 160235481408 and Apple Silicon 160235481232 each 120/120 Debug/Release. 1436 executions, zero failed/ignored. No physical acceptance.
+Receive adapter maturity 50 (native CI); outbound path maturity 30 pending CI. Chain 30%, Mobile 10%, project 18%, remaining 82%; no production acceptance increase.

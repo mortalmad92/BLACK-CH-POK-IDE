@@ -1,23 +1,27 @@
 //! First-party material under BCCL-1.0; see LICENSE. Third-party rights are preserved.
 //! BLACKCHPOK_AI: MODULE=BLACKCHPOK-PHASE-TRANSPORT; STATE=IMPLEMENTED_UNVERIFIED
-//! PURPOSE: bounded nonblocking receive adapter for authenticated vote streams.
+//! PURPOSE: bounded nonblocking bidirectional adapter for authenticated vote streams.
 //! INVARIANT: unique host handles, one bounded read per readiness event,
 //! fixed-size frame admission before body reads, absolute partial-frame deadlines.
 //! BOUNDARY: trusted nonblocking authenticated plaintext reader; no TLS,
-//! handshake, listening, dialing, outbound sending or production networking.
+//! handshake, listening, dialing or production networking.
 //! HANDOFF: docs/blackchpok_handoff.md
 
-use std::{collections::BTreeMap, io::{self, Read}, time::Instant};
+use std::{collections::BTreeMap, io::{self, Read, Write}, time::Instant};
 use blackchpok_chain_core::blackchpok_adaptive_shield::{
     BlackChpokShieldLimits, BlackChpokShieldSession,
 };
 use crate::blackchpok_consensus_phases::{
+    blackchpok_phase_frame, BlackChpokPhaseContext, BlackChpokPhaseValue, BlackChpokPhaseIngressError,
     BlackChpokPhaseInbox, BlackChpokPhaseObservation, BlackChpokPhaseStreamIngress,
     BlackChpokPhaseStreamError, BlackChpokPhaseStreamProgress,
     BLACKCHPOK_PHASE_FRAME_BYTES, BLACKCHPOK_PHASE_STREAM_MAX_PENDING,
 };
 
+use crate::blackchpok_consensus_quorum::BlackChpokCommitVote;
+
 const BLACKCHPOK_TRANSPORT_READ_BYTES: usize = 1024;
+const BLACKCHPOK_TRANSPORT_WRITE_BYTES: usize = 1024;
 pub const BLACKCHPOK_TRANSPORT_MAX_SESSIONS: usize = BLACKCHPOK_PHASE_STREAM_MAX_PENDING;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,6 +35,10 @@ pub enum BlackChpokTransportError {
     Io(io::ErrorKind),
     ReaderContract,
     Truncated,
+    SendBusy,
+    SendFrame(BlackChpokPhaseIngressError),
+    DeadlineOverflow,
+    WriterContract,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,6 +52,22 @@ pub enum BlackChpokTransportProgress {
 struct BlackChpokTransportSession<R> {
     reader: R,
     remaining: usize,
+    outbound: Option<BlackChpokOutboundFrame>,
+}
+
+struct BlackChpokOutboundFrame {
+    bytes: Vec<u8>,
+    offset: usize,
+    deadline_ms: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlackChpokTransportSendProgress {
+    Idle,
+    Pending { remaining: usize },
+    // Local writer accepted and flushed the frame, not remote receipt.
+    Flushed,
+    Closed,
 }
 
 /// Owns only already established, independently authenticated, nonblocking
@@ -60,6 +84,7 @@ pub struct BlackChpokPhaseTransport<R> {
     limit: usize,
     next_id: u64,
     origin: Instant,
+    timeout_ms: u64,
 }
 
 impl<R: Read> BlackChpokPhaseTransport<R> {
@@ -70,7 +95,7 @@ impl<R: Read> BlackChpokPhaseTransport<R> {
         if limit == 0 || limit > BLACKCHPOK_TRANSPORT_MAX_SESSIONS { return Err(E::InvalidLimits); }
         let lane = BlackChpokPhaseStreamIngress::blackchpok_new(limits, limit, timeout_ms, 0)
             .map_err(E::Ingress)?;
-        Ok(Self { lane, sessions: BTreeMap::new(), limit, next_id: 1, origin: Instant::now() })
+        Ok(Self { lane, sessions: BTreeMap::new(), limit, next_id: 1, origin: Instant::now(), timeout_ms })
     }
 
     fn blackchpok_now(&self) -> Result<u64, BlackChpokTransportError> {
@@ -91,7 +116,7 @@ impl<R: Read> BlackChpokPhaseTransport<R> {
         let now = self.blackchpok_now()?;
         self.lane.blackchpok_register(session, now).map_err(E::Ingress)?;
         self.next_id = next;
-        self.sessions.insert(session, BlackChpokTransportSession { reader, remaining: 0 });
+        self.sessions.insert(session, BlackChpokTransportSession { reader, remaining: 0, outbound: None });
         Ok(session)
     }
 
@@ -103,7 +128,9 @@ impl<R: Read> BlackChpokPhaseTransport<R> {
     pub fn blackchpok_session_count(&self) -> usize { self.sessions.len() }
 
     pub fn blackchpok_next_deadline(&self) -> Option<u64> {
-        self.lane.blackchpok_next_deadline()
+        self.lane.blackchpok_next_deadline().into_iter()
+            .chain(self.sessions.values().filter_map(|state| state.outbound.as_ref().map(|frame| frame.deadline_ms)))
+            .min()
     }
 
     /// Milliseconds until the next partial-frame expiry, relative to this
@@ -121,15 +148,24 @@ impl<R: Read> BlackChpokPhaseTransport<R> {
 
     fn blackchpok_expire_at(&mut self, now: u64)
         -> Result<Vec<BlackChpokShieldSession>, BlackChpokTransportError> {
-        let expired = self.lane.blackchpok_expire(now).map_err(BlackChpokTransportError::Ingress)?;
+        let mut expired = self.lane.blackchpok_expire(now).map_err(BlackChpokTransportError::Ingress)?;
         for session in &expired { self.sessions.remove(session); }
+        let outbound: Vec<_> = self.sessions.iter().filter_map(|(session, state)|
+            state.outbound.as_ref().filter(|frame| now >= frame.deadline_ms).map(|_| *session)).collect();
+        for session in outbound {
+            self.blackchpok_close(session);
+            expired.push(session);
+        }
+        expired.sort_unstable();
         Ok(expired)
     }
 
     // Readiness callbacks close only the selected channel. Explicit expiry
     // returns every other expired handle to the event-loop owner.
     fn blackchpok_close_expired(&mut self, session: BlackChpokShieldSession, now: u64) -> bool {
-        if self.lane.blackchpok_session_deadline(session).is_some_and(|deadline| now >= deadline) {
+        let send_expired = self.sessions.get(&session).and_then(|state| state.outbound.as_ref())
+            .is_some_and(|frame| now >= frame.deadline_ms);
+        if send_expired || self.lane.blackchpok_session_deadline(session).is_some_and(|deadline| now >= deadline) {
             self.blackchpok_close(session);
             true
         } else { false }
@@ -198,5 +234,75 @@ impl<R: Read> BlackChpokPhaseTransport<R> {
             }
             Err(error) => { self.blackchpok_close(session); Err(E::Ingress(error)) }
         }
+    }
+}
+
+
+// The trusted writer must be nonblocking, including flush, and bound any
+// internal ciphertext/plaintext buffering. No raw Internet socket, signing
+// authority, or network acknowledgement is supplied by this interface.
+impl<R: Read + Write> BlackChpokPhaseTransport<R> {
+    /// One queued fixed-size vote per session. Backpressure never overwrites
+    /// a partially written frame. Only the trusted host queues signed votes.
+    /// Queue age, not time of first successful write, defines the deadline.
+    pub fn blackchpok_queue_vote(&mut self, session: BlackChpokShieldSession,
+        context: &BlackChpokPhaseContext<'_>, value: BlackChpokPhaseValue, vote: &BlackChpokCommitVote)
+        -> Result<(), BlackChpokTransportError> {
+        use BlackChpokTransportError as E;
+        let now = self.blackchpok_now()?;
+        if self.blackchpok_close_expired(session, now) { return Err(E::UnknownSession); }
+        let state = self.sessions.get_mut(&session).ok_or(E::UnknownSession)?;
+        if state.outbound.is_some() { return Err(E::SendBusy); }
+        let deadline_ms = now.checked_add(self.timeout_ms).ok_or(E::DeadlineOverflow)?;
+        let bytes = blackchpok_phase_frame(context, value, vote).map_err(E::SendFrame)?;
+        state.outbound = Some(BlackChpokOutboundFrame { bytes, offset: 0, deadline_ms });
+        Ok(())
+    }
+
+    pub fn blackchpok_wants_write(&self, session: BlackChpokShieldSession) -> bool {
+        self.sessions.get(&session).is_some_and(|state| state.outbound.is_some())
+    }
+
+    /// One bounded write OR flush per readiness callback. No unbounded
+    /// retry loop. Once all plaintext is accepted, flush separately; a
+    /// successful flush does not prove remote reception or acceptance.
+    pub fn blackchpok_write_ready(&mut self, session: BlackChpokShieldSession)
+        -> Result<BlackChpokTransportSendProgress, BlackChpokTransportError> {
+        use BlackChpokTransportError as E;
+        use BlackChpokTransportSendProgress as P;
+        let now = self.blackchpok_now()?;
+        if self.blackchpok_close_expired(session, now) { return Ok(P::Closed); }
+        let (limit, result) = {
+            let state = self.sessions.get_mut(&session).ok_or(E::UnknownSession)?;
+            let Some(frame) = state.outbound.as_mut() else { return Ok(P::Idle); };
+            let remaining = frame.bytes.len() - frame.offset;
+            let limit = remaining.min(BLACKCHPOK_TRANSPORT_WRITE_BYTES);
+            let result = if limit == 0 { state.reader.flush().map(|()| 0) }
+                else { state.reader.write(&frame.bytes[frame.offset..frame.offset+limit]) };
+            (limit, result)
+        };
+        let now = match self.blackchpok_now() {
+            Ok(now) => now,
+            Err(error) => { self.blackchpok_close(session); return Err(error); }
+        };
+        // Late success is uncertain: close the whole stream and never retry
+        // a partial frame on this connection.
+        if self.blackchpok_close_expired(session, now) { return Ok(P::Closed); }
+        let count = match result {
+            Ok(count) if count <= limit && (limit == 0 || count != 0) => count,
+            Ok(0) => { self.blackchpok_close(session); return Err(E::Io(io::ErrorKind::WriteZero)); }
+            Ok(_) => { self.blackchpok_close(session); return Err(E::WriterContract); }
+            Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) =>
+                return Ok(P::Idle),
+            Err(error) => { self.blackchpok_close(session); return Err(E::Io(error.kind())); }
+        };
+        let state = self.sessions.get_mut(&session).ok_or(E::UnknownSession)?;
+        if limit == 0 {
+            state.outbound = None;
+            return Ok(P::Flushed);
+        }
+        let frame = state.outbound.as_mut().ok_or(E::UnknownSession)?;
+        frame.offset += count;
+        Ok(P::Pending { remaining: frame.bytes.len() - frame.offset })
     }
 }

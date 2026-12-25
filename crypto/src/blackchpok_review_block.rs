@@ -2815,4 +2815,126 @@ mod blackchpok_tests {
         assert!(transport.blackchpok_close(b));
         assert_eq!(dropped.get(), 2);
     }
+
+    struct BlackChpokTransportTestWriter {
+        bytes: std::rc::Rc<std::cell::RefCell<Vec<u8>>>,
+        calls: usize,
+        flushes: usize,
+        fail: bool,
+    }
+
+    impl std::io::Read for BlackChpokTransportTestWriter {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::ErrorKind::WouldBlock.into())
+        }
+    }
+
+    impl std::io::Write for BlackChpokTransportTestWriter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.calls += 1;
+            if self.fail { return Ok(0); }
+            if self.calls == 1 { return Err(std::io::ErrorKind::WouldBlock.into()); }
+            if self.calls == 2 { return Err(std::io::ErrorKind::Interrupted.into()); }
+            assert!(bytes.len() <= 1024);
+            let count = bytes.len().min(511);
+            self.bytes.borrow_mut().extend_from_slice(&bytes[..count]);
+            Ok(count)
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.flushes += 1;
+            if self.flushes == 1 { Err(std::io::ErrorKind::WouldBlock.into()) } else { Ok(()) }
+        }
+    }
+
+    #[test]
+    fn blackchpok_transport_outbound_preserves_exact_bytes_and_backpressure() {
+        use crate::blackchpok_consensus_phases::*;
+        use crate::blackchpok_phase_transport::*;
+        use BlackChpokTransportSendProgress as P;
+        let actor = blackchpok_key();
+        let keys = [blackchpok_key()];
+        let blocks = blackchpok_chain(&actor, &keys);
+        let context = BlackChpokPhaseContext::blackchpok_new(&blocks, 0, BlackChpokVotePhase::Prevote).unwrap();
+        let value = BlackChpokPhaseValue::Nil;
+        let message = context.blackchpok_message(value).unwrap();
+        let vote = BlackChpokCommitVote { index: 0, signature: blackchpok_sign(&keys[0], &message) };
+        let expected = blackchpok_phase_frame(&context, value, &vote).unwrap();
+        let bytes = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let mut transport = BlackChpokPhaseTransport::blackchpok_new(blackchpok_vote_ingress_limits(), 30_000).unwrap();
+        let session = transport.blackchpok_attach_authenticated(BlackChpokTransportTestWriter {
+            bytes: bytes.clone(), calls: 0, flushes: 0, fail: false }).unwrap();
+        assert_eq!(transport.blackchpok_write_ready(session), Ok(P::Idle));
+        transport.blackchpok_queue_vote(session, &context, value, &vote).unwrap();
+        let deadline = transport.blackchpok_next_deadline();
+        assert!(transport.blackchpok_wants_write(session));
+        assert_eq!(transport.blackchpok_queue_vote(session, &context, value, &vote), Err(BlackChpokTransportError::SendBusy));
+        for _ in 0..2 { assert_eq!(transport.blackchpok_write_ready(session), Ok(P::Idle)); }
+        assert!(bytes.borrow().is_empty());
+        let mut flushed = false;
+        for _ in 0..20 {
+            let result = transport.blackchpok_write_ready(session).unwrap();
+            if result == P::Flushed { flushed = true; break; }
+            assert_eq!(transport.blackchpok_next_deadline(), deadline);
+            assert!(transport.blackchpok_wants_write(session));
+        }
+        assert!(flushed);
+        assert_eq!(bytes.borrow().as_slice(), expected.as_slice());
+        assert!(!transport.blackchpok_wants_write(session));
+        assert_eq!(transport.blackchpok_next_deadline(), None);
+        assert_eq!(transport.blackchpok_write_ready(session), Ok(P::Idle));
+    }
+
+    #[test]
+    fn blackchpok_transport_outbound_expiry_closes_partial_stream_and_preserves_other_session() {
+        use crate::blackchpok_consensus_phases::*;
+        use crate::blackchpok_phase_transport::*;
+        let actor = blackchpok_key();
+        let keys = [blackchpok_key()];
+        let blocks = blackchpok_chain(&actor, &keys);
+        let context = BlackChpokPhaseContext::blackchpok_new(&blocks, 0, BlackChpokVotePhase::Prevote).unwrap();
+        let value = BlackChpokPhaseValue::Nil;
+        let message = context.blackchpok_message(value).unwrap();
+        let vote = BlackChpokCommitVote { index: 0, signature: blackchpok_sign(&keys[0], &message) };
+        let bytes = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let mut transport = BlackChpokPhaseTransport::blackchpok_new(blackchpok_vote_ingress_limits(), 30_000).unwrap();
+        let a = transport.blackchpok_attach_authenticated(BlackChpokTransportTestWriter {
+            bytes: bytes.clone(), calls: 2, flushes: 0, fail: false }).unwrap();
+        let b = transport.blackchpok_attach_authenticated(BlackChpokTransportTestWriter {
+            bytes: bytes.clone(), calls: 0, flushes: 0, fail: true }).unwrap();
+        transport.blackchpok_queue_vote(a, &context, value, &vote).unwrap();
+        assert!(matches!(transport.blackchpok_write_ready(a), Ok(BlackChpokTransportSendProgress::Pending { .. })));
+        let deadline = transport.blackchpok_next_deadline().unwrap();
+        assert_eq!(bytes.borrow().len(), 511);
+        assert!(transport.blackchpok_test_expire_at(deadline-1).unwrap().is_empty());
+        assert_eq!(transport.blackchpok_test_expire_at(deadline).unwrap(), vec![a]);
+        assert_eq!(transport.blackchpok_session_count(), 1);
+        assert!(!transport.blackchpok_wants_write(a));
+        assert_eq!(transport.blackchpok_next_deadline(), None);
+        assert_eq!(transport.blackchpok_write_ready(a), Err(BlackChpokTransportError::UnknownSession));
+        assert!(transport.blackchpok_close(b));
+        assert_eq!(bytes.borrow().len(), 511);
+    }
+
+    #[test]
+    fn blackchpok_transport_write_zero_closes_channel_without_requeue() {
+        use crate::blackchpok_consensus_phases::*;
+        use crate::blackchpok_phase_transport::*;
+        let actor = blackchpok_key();
+        let keys = [blackchpok_key()];
+        let blocks = blackchpok_chain(&actor, &keys);
+        let context = BlackChpokPhaseContext::blackchpok_new(&blocks, 0, BlackChpokVotePhase::Prevote).unwrap();
+        let value = BlackChpokPhaseValue::Nil;
+        let message = context.blackchpok_message(value).unwrap();
+        let vote = BlackChpokCommitVote { index: 0, signature: blackchpok_sign(&keys[0], &message) };
+        let bytes = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let mut transport = BlackChpokPhaseTransport::blackchpok_new(blackchpok_vote_ingress_limits(), 30_000).unwrap();
+        let session = transport.blackchpok_attach_authenticated(BlackChpokTransportTestWriter {
+            bytes: bytes.clone(), calls: 0, flushes: 0, fail: true }).unwrap();
+        transport.blackchpok_queue_vote(session, &context, value, &vote).unwrap();
+        assert_eq!(transport.blackchpok_write_ready(session), Err(BlackChpokTransportError::Io(std::io::ErrorKind::WriteZero)));
+        assert_eq!(transport.blackchpok_session_count(), 0);
+        assert!(bytes.borrow().is_empty());
+        assert_eq!(transport.blackchpok_next_deadline(), None);
+    }
 }
