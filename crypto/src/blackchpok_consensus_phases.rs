@@ -6,14 +6,17 @@
 //! HANDOFF: docs/blackchpok_handoff.md
 
 use crate::{
-    blackchpok_verify_mldsa65,
-    blackchpok_consensus_quorum::{BlackChpokValidatorSet, BlackChpokCommitVote,
+    blackchpok_verify_mldsa65, BLACKCHPOK_ML_DSA_SIGNATURE_BYTES,
+    blackchpok_consensus_quorum::{BlackChpokValidatorSet, BlackChpokCommitVote, BLACKCHPOK_MAX_VALIDATORS,
         BlackChpokQuorumError},
     blackchpok_consensus_rounds::BLACKCHPOK_MAX_REVIEW_ROUND,
     blackchpok_review_block::{BlackChpokReviewBlocks, BlackChpokBlockHead},
 };
 
 const BLACKCHPOK_PHASE_DOMAIN: &[u8] = b"BLACKCHPOK:CONSENSUS:REVIEW-PHASE:v1\0";
+const BLACKCHPOK_PHASE_MESSAGE_BYTES: usize = BLACKCHPOK_PHASE_DOMAIN.len() + 32 + 48 * 6 + 8 * 2 + 2;
+pub const BLACKCHPOK_PHASE_CERTIFICATE_MAX_BYTES: usize = BLACKCHPOK_PHASE_MESSAGE_BYTES + 2
+    + BLACKCHPOK_MAX_VALIDATORS * (2 + BLACKCHPOK_ML_DSA_SIGNATURE_BYTES);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BlackChpokVotePhase { Prevote, Precommit }
@@ -70,7 +73,7 @@ impl<'a> BlackChpokPhaseContext<'a> {
                 if block != [0;48] && block != self.parent.block => (1, block),
             _ => return Err(BlackChpokPhaseError::InvalidValue),
         };
-        let mut bytes = Vec::with_capacity(BLACKCHPOK_PHASE_DOMAIN.len() + 32 + 48 * 5 + 8 * 2 + 2 + 48);
+        let mut bytes = Vec::with_capacity(BLACKCHPOK_PHASE_MESSAGE_BYTES);
         bytes.extend_from_slice(BLACKCHPOK_PHASE_DOMAIN);
         bytes.extend_from_slice(&self.set.blackchpok_network());
         bytes.extend_from_slice(&self.set.blackchpok_commitment());

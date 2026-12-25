@@ -66,6 +66,9 @@ pub mod blackchpok_recovery_anchor_store;
 #[path = "blackchpok_phase_lock.rs"]
 pub mod blackchpok_phase_lock;
 
+#[path = "blackchpok_phase_block_store.rs"]
+pub mod blackchpok_phase_block_store;
+
 
 fn blackchpok_invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "invalid private storage object")
