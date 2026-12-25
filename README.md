@@ -143,3 +143,5 @@ TLS probe passed six native targets; [exact dependency evidence](docs/blackchpok
 Retained TLS graph passed native tests and RustSec scan. Private bounded handshake gate prototype adds three real loopback regressions; CI pending. Production integration remains gated.
 
 TLS Handshake Gate passed six native targets and RustSec; isolated handshake pool bounds pending gates and construction attempts before TLS allocation. Three tests authored, CI pending.
+
+TLS Handshake Pool passed six native targets and RustSec; isolated TLS application channel adds bounded bidirectional plaintext/record I/O after verified handoff. Three tests authored, CI pending; Phase Transport integration remains open.

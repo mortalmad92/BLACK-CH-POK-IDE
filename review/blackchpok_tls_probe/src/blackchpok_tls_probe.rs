@@ -762,4 +762,254 @@ mod blackchpok_tests {
         assert_eq!(pool.blackchpok_count(), 0);
         assert_eq!(pool.blackchpok_next_deadline(), None);
     }
+
+    // BLACKCHPOK_AI: BOUNDARY=BLACKCHPOK-TLS-CHANNEL; STATE=IMPLEMENTED_UNVERIFIED
+    // Private TCP loopback prototype of the adapter required by Phase
+    // Transport. Read/Write/flush only access TLS buffers, not the socket.
+    // A separate trusted event loop must service wire readiness and enforce
+    // application deadlines. No new wire format or cryptographic primitive.
+    const BLACKCHPOK_TLS_CHANNEL_STEP: usize = 1024;
+    const BLACKCHPOK_TLS_CHANNEL_BUFFER: usize = 16_384;
+
+    struct BlackChpokTlsChannel {
+        channel: Option<(rustls::Connection, std::net::TcpStream)>,
+    }
+
+    impl BlackChpokHandshakePool<std::net::TcpStream> {
+        // The only constructor path uses the completed, policy-checked
+        // handshake. Set a smaller outgoing buffer before application I/O.
+        fn blackchpok_take_channel(&mut self, handle: u64)
+            -> Result<BlackChpokTlsChannel, BlackChpokHandshakePoolError> {
+            let (mut conn, io) = self.blackchpok_take_authenticated(handle)?;
+            conn.set_buffer_limit(Some(BLACKCHPOK_TLS_CHANNEL_BUFFER));
+            Ok(BlackChpokTlsChannel { channel: Some((conn, io)) })
+        }
+    }
+
+    impl BlackChpokTlsChannel {
+        fn blackchpok_wants_wire_read(&self) -> bool {
+            self.channel.as_ref().is_some_and(|(conn, _)|
+                conn.wants_read() && !conn.wants_write())
+        }
+
+        fn blackchpok_wants_wire_write(&self) -> bool {
+            self.channel.as_ref().is_some_and(|(conn, _)| conn.wants_write())
+        }
+
+        fn blackchpok_is_closed(&self) -> bool { self.channel.is_none() }
+
+        // Exactly one bounded encrypted write and one bounded encrypted
+        // read per call. No spin, no automatic retry, no complete_io.
+        // Honor wants_read to avoid accumulating received plaintext;
+        // drain pending ciphertext first to bound response generation.
+        // This conservative scheduling needs external frame/idle deadlines.
+        fn blackchpok_service_wire(&mut self, readable: bool, writable: bool)
+            -> std::io::Result<()> {
+            use std::io::ErrorKind as K;
+            let (mut conn, mut io) = self.channel.take().ok_or(K::BrokenPipe)?;
+            if writable && conn.wants_write() {
+                let mut writer = BlackChpokHandshakeWriter {
+                    writer: &mut io, limit: BLACKCHPOK_TLS_CHANNEL_STEP,
+                };
+                match conn.write_tls(&mut writer) {
+                    Ok(0) => return Err(K::WriteZero.into()),
+                    Ok(n) if n <= BLACKCHPOK_TLS_CHANNEL_STEP => {}
+                    Ok(_) => return Err(K::InvalidData.into()),
+                    Err(error) if matches!(error.kind(), K::WouldBlock | K::Interrupted) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            if readable && conn.wants_read() && !conn.wants_write() {
+                let mut reader = (&mut io).take(BLACKCHPOK_TLS_CHANNEL_STEP as u64);
+                match conn.read_tls(&mut reader) {
+                    Ok(0) => return Err(K::UnexpectedEof.into()),
+                    Ok(n) if n <= BLACKCHPOK_TLS_CHANNEL_STEP => {
+                        let state = conn.process_new_packets().map_err(|_| K::InvalidData)?;
+                        // Conservative review policy: close on peer shutdown,
+                        // even if the last record coalesces with plaintext.
+                        if state.peer_has_closed() { return Err(K::ConnectionAborted.into()); }
+                    }
+                    Ok(_) => return Err(K::InvalidData.into()),
+                    Err(error) if matches!(error.kind(), K::WouldBlock | K::Interrupted) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            if conn.is_handshaking() { return Err(K::InvalidData.into()); }
+            self.channel = Some((conn, io));
+            Ok(())
+        }
+    }
+
+    impl Read for BlackChpokTlsChannel {
+        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+            use std::io::ErrorKind as K;
+            let (conn, _) = self.channel.as_mut().ok_or(K::BrokenPipe)?;
+            if out.is_empty() { return Ok(0); }
+            let limit = out.len().min(BLACKCHPOK_TLS_CHANNEL_STEP);
+            match conn.reader().read(&mut out[..limit]) {
+                Ok(0) => { self.channel = None; Ok(0) }
+                Ok(n) => Ok(n),
+                Err(error) if matches!(error.kind(), K::WouldBlock | K::Interrupted) => Err(error),
+                Err(error) => { self.channel = None; Err(error) }
+            }
+        }
+    }
+
+    impl Write for BlackChpokTlsChannel {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            use std::io::ErrorKind as K;
+            let (conn, _) = self.channel.as_mut().ok_or(K::BrokenPipe)?;
+            if bytes.is_empty() { return Ok(0); }
+            // Never enqueue another plaintext chunk until the preceding
+            // TLS output is accepted by the local TCP writer.
+            if conn.wants_write() { return Err(K::WouldBlock.into()); }
+            let limit = bytes.len().min(BLACKCHPOK_TLS_CHANNEL_STEP);
+            match conn.writer().write(&bytes[..limit]) {
+                Ok(0) => Err(K::WouldBlock.into()),
+                Ok(n) if n <= limit => Ok(n),
+                Ok(_) => { self.channel = None; Err(K::InvalidData.into()) }
+                Err(error) if matches!(error.kind(), K::WouldBlock | K::Interrupted) => Err(error),
+                Err(error) => { self.channel = None; Err(error) }
+            }
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            use std::io::ErrorKind as K;
+            let (conn, _) = self.channel.as_ref().ok_or(K::BrokenPipe)?;
+            // TCP has no application-level acknowledgment here. Success
+            // means Rustls has no pending ciphertext, not peer receipt.
+            if conn.wants_write() { Err(K::WouldBlock.into()) } else { Ok(()) }
+        }
+    }
+
+    fn blackchpok_channel_pair() -> (BlackChpokTlsChannel, BlackChpokTlsChannel) {
+        let (client_key, client_pin) = blackchpok_ephemeral_identity();
+        let (server_key, server_pin) = blackchpok_ephemeral_identity();
+        let (client_io, server_io) = blackchpok_loopback_pair();
+        let mut pool = BlackChpokHandshakePool::blackchpok_new(2, 2).unwrap();
+        let client = pool.blackchpok_admit(|| BlackChpokHandshakeGate::blackchpok_new(
+            rustls::Connection::Client(blackchpok_client(Some(client_key), server_pin.clone(), false)),
+            client_io, server_pin)).unwrap();
+        let server = pool.blackchpok_admit(|| BlackChpokHandshakeGate::blackchpok_new(
+            rustls::Connection::Server(blackchpok_server(server_key, client_pin.clone())),
+            server_io, client_pin)).unwrap();
+        assert!(matches!(pool.blackchpok_take_channel(client), Err(BlackChpokHandshakePoolError::NotReady)));
+        for _ in 0..10_000 {
+            let a = pool.blackchpok_step(client).unwrap();
+            let b = pool.blackchpok_step(server).unwrap();
+            if a && b {
+                return (pool.blackchpok_take_channel(client).unwrap(),
+                    pool.blackchpok_take_channel(server).unwrap());
+            }
+            std::thread::yield_now();
+        }
+        panic!("Loopback handshake did not complete");
+    }
+
+    #[test]
+    fn blackchpok_tls_channel_plaintext_api_does_not_drive_wire() {
+        use std::io::ErrorKind as K;
+        let (mut client, mut server) = blackchpok_channel_pair();
+        let input = [0x5a; 4096];
+        let mut out = [0u8; 4096];
+        assert_eq!(server.read(&mut out).unwrap_err().kind(), K::WouldBlock);
+        assert_eq!(client.write(&input).unwrap(), BLACKCHPOK_TLS_CHANNEL_STEP);
+        assert!(client.blackchpok_wants_wire_write());
+        assert_eq!(client.write(&input).unwrap_err().kind(), K::WouldBlock);
+        assert_eq!(client.flush().unwrap_err().kind(), K::WouldBlock);
+        assert_eq!(server.read(&mut out).unwrap_err().kind(), K::WouldBlock);
+        client.blackchpok_service_wire(false, false).unwrap();
+        assert!(client.blackchpok_wants_wire_write());
+        let mut received = 0;
+        for _ in 0..10_000 {
+            client.blackchpok_service_wire(false, true).unwrap();
+            server.blackchpok_service_wire(true, false).unwrap();
+            match server.read(&mut out[received..]) {
+                Ok(n) => received += n,
+                Err(error) if error.kind() == K::WouldBlock => {}
+                Err(error) => panic!("Unexpected channel error: {:?}", error.kind()),
+            }
+            if received == BLACKCHPOK_TLS_CHANNEL_STEP { break; }
+            std::thread::yield_now();
+        }
+        assert_eq!(received, BLACKCHPOK_TLS_CHANNEL_STEP);
+        assert_eq!(&out[..received], &input[..received]);
+        assert!(!client.blackchpok_wants_wire_write());
+        client.flush().unwrap();
+        assert!(!server.blackchpok_is_closed());
+    }
+
+    #[test]
+    fn blackchpok_tls_channel_bidirectional_short_io_preserves_exact_bytes() {
+        use std::io::ErrorKind as K;
+        let (mut client, mut server) = blackchpok_channel_pair();
+        let a: Vec<u8> = (0..8193).map(|i| (i % 251) as u8).collect();
+        let b: Vec<u8> = (0..7199).map(|i| (i % 239) as u8).collect();
+        let (mut sent_a, mut sent_b) = (0, 0);
+        let (mut got_a, mut got_b) = (Vec::new(), Vec::new());
+        let mut scratch = [0u8; 257];
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        for _ in 0..10_000 {
+            assert!(std::time::Instant::now() < deadline);
+            for (channel, bytes, sent) in [
+                (&mut client, a.as_slice(), &mut sent_a),
+                (&mut server, b.as_slice(), &mut sent_b),
+            ] {
+                if *sent < bytes.len() {
+                    match channel.write(&bytes[*sent..]) {
+                        Ok(n) => { assert!(n > 0 && n <= BLACKCHPOK_TLS_CHANNEL_STEP); *sent += n; }
+                        Err(error) if error.kind() == K::WouldBlock => {}
+                        Err(error) => panic!("Unexpected plaintext write error: {:?}", error.kind()),
+                    }
+                }
+                let readable = channel.blackchpok_wants_wire_read();
+                let writable = channel.blackchpok_wants_wire_write();
+                channel.blackchpok_service_wire(readable, writable).unwrap();
+            }
+            for (channel, received, expected) in [
+                (&mut client, &mut got_b, b.len()),
+                (&mut server, &mut got_a, a.len()),
+            ] {
+                match channel.read(&mut scratch) {
+                    Ok(n) => { assert!(n > 0); received.extend_from_slice(&scratch[..n]); }
+                    Err(error) if error.kind() == K::WouldBlock => {}
+                    Err(error) => panic!("Unexpected plaintext read error: {:?}", error.kind()),
+                }
+                assert!(received.len() <= expected);
+            }
+            if got_a.len() == a.len() && got_b.len() == b.len()
+                && client.flush().is_ok() && server.flush().is_ok() { break; }
+            std::thread::yield_now();
+        }
+        assert_eq!(sent_a, a.len());
+        assert_eq!(sent_b, b.len());
+        assert_eq!(got_a, a);
+        assert_eq!(got_b, b);
+    }
+
+    #[test]
+    fn blackchpok_tls_channel_drops_on_peer_eof_and_refuses_later_io() {
+        use std::io::ErrorKind as K;
+        let (mut client, server) = blackchpok_channel_pair();
+        drop(server);
+        let mut closed = false;
+        for _ in 0..10_000 {
+            match client.blackchpok_service_wire(true, true) {
+                Ok(()) => {}
+                Err(error) => {
+                    assert!(matches!(error.kind(), K::UnexpectedEof | K::ConnectionReset | K::ConnectionAborted));
+                    closed = true;
+                    break;
+                }
+            }
+            std::thread::yield_now();
+        }
+        assert!(closed);
+        assert!(client.blackchpok_is_closed());
+        assert!(!client.blackchpok_wants_wire_read());
+        assert!(!client.blackchpok_wants_wire_write());
+        assert_eq!(client.read(&mut [0u8;1]).unwrap_err().kind(), K::BrokenPipe);
+        assert_eq!(client.write(&[1]).unwrap_err().kind(), K::BrokenPipe);
+        assert_eq!(client.flush().unwrap_err().kind(), K::BrokenPipe);
+    }
 }
