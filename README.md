@@ -133,3 +133,5 @@ Phase Stream Ingress charges vote quotas before fixed-frame assembly, bounds con
 Phase Transport now also queues one outbound signed vote per session, bounded writes and flush, absolute deadlines and explicit backpressure. Three tests authored; CI pending. TLS backend not approved or integrated.
 
 Phase Transport now supports bounded coalesced readiness batches and isolates failed channels; three tests authored, CI pending. TLS dependency approval remains open.
+
+A bounded test-only three-node phase exchange exercises mixed round recovery, durable lock replay and matching dual-quorum state through Phase Transport. One integration test authored, CI pending; no TLS or live consensus claim.

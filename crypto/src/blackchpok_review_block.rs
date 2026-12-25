@@ -3078,4 +3078,211 @@ mod blackchpok_tests {
         assert_eq!(transport.blackchpok_session_count(), 0);
         assert_eq!(transport.blackchpok_next_deadline(), None);
     }
+
+    // Test-only bounded duplex channels. No sockets, TLS, or simulated
+    // authentication claims: endpoints are wired by this trusted fixture.
+    type BlackChpokTestPipe = std::rc::Rc<std::cell::RefCell<std::collections::VecDeque<u8>>>;
+    const BLACKCHPOK_TEST_PIPE_CAPACITY: usize = 257;
+
+    struct BlackChpokMeshTestChannel {
+        input: BlackChpokTestPipe,
+        output: BlackChpokTestPipe,
+    }
+
+    impl std::io::Read for BlackChpokMeshTestChannel {
+        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+            let mut input = self.input.borrow_mut();
+            let count = out.len().min(input.len());
+            if count == 0 { return Err(std::io::ErrorKind::WouldBlock.into()); }
+            for byte in &mut out[..count] { *byte = input.pop_front().unwrap(); }
+            Ok(count)
+        }
+    }
+
+    impl std::io::Write for BlackChpokMeshTestChannel {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            let mut output = self.output.borrow_mut();
+            let count = bytes.len().min(BLACKCHPOK_TEST_PIPE_CAPACITY - output.len());
+            if count == 0 { return Err(std::io::ErrorKind::WouldBlock.into()); }
+            output.extend(bytes[..count].iter().copied());
+            Ok(count)
+        }
+        fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+    }
+
+    #[test]
+    fn blackchpok_mesh_dispatch_recovers_mixed_round_and_accepts_same_block() {
+        use crate::blackchpok_consensus_phases::{
+            BlackChpokPhaseInbox, BlackChpokPhaseContext, BlackChpokPhaseValue as V,
+            BlackChpokVotePhase as P, BlackChpokPhaseObservation,
+        };
+        use crate::blackchpok_phase_transport::{
+            BlackChpokPhaseTransport, BlackChpokTransportReady, BlackChpokTransportProgress,
+        };
+        use crate::blackchpok_storage_lease::blackchpok_phase_lock::{
+            BlackChpokPhaseLock, BlackChpokPhaseAction as A, blackchpok_phase_proposal_message,
+        };
+        const BLACKCHPOK_ACTIVE: usize = 3;
+        let actor = blackchpok_key();
+        let keys: Vec<_> = (0..4).map(|_| blackchpok_key()).collect();
+        let mut reviews: Vec<_> = (0..BLACKCHPOK_ACTIVE).map(|_|
+            BlackChpokPhaseReview::blackchpok_new(blackchpok_chain(&actor, &keys)).unwrap()).collect();
+        let roots: Vec<_> = (0..BLACKCHPOK_ACTIVE).map(|_| BlackChpokBlockTestRoot::blackchpok_new()).collect();
+        let blocks: Vec<_> = reviews.iter().map(|review| review.blackchpok_blocks()).collect();
+        let proposal = blocks[0].blackchpok_propose(&[&blackchpok_create(&actor)]).unwrap();
+        let (proposer, value, message) = blackchpok_phase_proposal_message(blocks[0], 0, &proposal, None).unwrap();
+        assert_eq!(proposer, 0);
+        // Validator zero supplies the initial proposal, then goes silent.
+        // Its key is never used to generate a prevote or precommit here.
+        let signature = blackchpok_sign(&keys[0], &message);
+        let mut locks: Vec<_> = blocks.iter().enumerate().map(|(i, blocks)| {
+            let index = (i+1) as u16;
+            let head = BlackChpokPhaseLock::blackchpok_initial(blocks, index).unwrap();
+            BlackChpokPhaseLock::blackchpok_claim(&roots[i].0, blocks, index, head).unwrap()
+        }).collect();
+
+        let pipes: Vec<Vec<BlackChpokTestPipe>> = (0..BLACKCHPOK_ACTIVE).map(|_|
+            (0..BLACKCHPOK_ACTIVE).map(|_| Default::default()).collect()).collect();
+        let mut limits = blackchpok_vote_ingress_limits();
+        limits.sessions = BLACKCHPOK_ACTIVE as u32;
+        limits.global_burst = 32;
+        limits.session_burst = 16;
+        let mut transports: Vec<_> = (0..BLACKCHPOK_ACTIVE).map(|_|
+            BlackChpokPhaseTransport::blackchpok_new(limits, 30_000).unwrap()).collect();
+        let mut handles = Vec::new();
+        for i in 0..BLACKCHPOK_ACTIVE {
+            let mut sessions = Vec::new();
+            for j in 0..BLACKCHPOK_ACTIVE {
+                // Self loopback uses the same bounded path as peer votes.
+                sessions.push(transports[i].blackchpok_attach_authenticated(BlackChpokMeshTestChannel {
+                    input: pipes[j][i].clone(), output: pipes[i][j].clone(),
+                }).unwrap());
+            }
+            handles.push(sessions);
+        }
+
+        let mut blackchpok_exchange = |round: u64, phase: P, votes: &[(V, BlackChpokCommitVote)]| {
+            let mut inboxes: Vec<_> = blocks.iter().map(|blocks|
+                BlackChpokPhaseInbox::blackchpok_new(*blocks, round).unwrap()).collect();
+            for i in 0..BLACKCHPOK_ACTIVE {
+                let context = BlackChpokPhaseContext::blackchpok_new(blocks[i], round, phase).unwrap();
+                for session in &handles[i] {
+                    transports[i].blackchpok_queue_vote(*session, &context, votes[i].0, &votes[i].1).unwrap();
+                }
+            }
+            let mut accepted = 0;
+            for _ in 0..64 {
+                for i in 0..BLACKCHPOK_ACTIVE {
+                    let ready: Vec<_> = handles[i].iter().map(|session| BlackChpokTransportReady {
+                        session: *session, readable: true, writable: true,
+                    }).collect();
+                    let batch = transports[i].blackchpok_service_ready(&mut inboxes[i], &ready).unwrap();
+                    assert!(batch.expired.is_empty());
+                    assert_eq!(batch.events.len(), BLACKCHPOK_ACTIVE);
+                    for event in batch.events {
+                        assert!(!event.closed);
+                        let read = event.read.unwrap().unwrap();
+                        event.write.unwrap().unwrap();
+                        if matches!(read, BlackChpokTransportProgress::Complete(BlackChpokPhaseObservation::Accepted)) {
+                            accepted += 1;
+                        }
+                    }
+                }
+                if accepted == BLACKCHPOK_ACTIVE * BLACKCHPOK_ACTIVE &&
+                    (0..BLACKCHPOK_ACTIVE).all(|i| handles[i].iter().all(|session|
+                        !transports[i].blackchpok_wants_write(*session))) {
+                    break;
+                }
+            }
+            assert_eq!(accepted, BLACKCHPOK_ACTIVE * BLACKCHPOK_ACTIVE);
+            assert!(pipes.iter().flatten().all(|pipe| pipe.borrow().is_empty()));
+            assert!((0..BLACKCHPOK_ACTIVE).all(|i| handles[i].iter().all(|session|
+                !transports[i].blackchpok_wants_write(*session))));
+            // Return owned evidence, not references into the executors.
+            inboxes.into_iter().map(|inbox| (
+                inbox.blackchpok_count(phase, value),
+                inbox.blackchpok_count(phase, V::Nil),
+                inbox.blackchpok_certificate(phase, value),
+                inbox.blackchpok_certificate(phase, V::Nil),
+                inbox.blackchpok_mixed_precommits(),
+            )).collect::<Vec<_>>()
+        };
+
+        let mut votes = Vec::new();
+        for (i, lock) in locks.iter_mut().enumerate() {
+            let head = lock.blackchpok_latest().unwrap().0;
+            let head = lock.blackchpok_reserve(head, A::PrevoteBlock {
+                proposal: &proposal, valid_round: None, proof: &[], proposer_signature: &signature,
+            }).unwrap().head;
+            votes.push((value, lock.blackchpok_sign_reserved(head, |msg| Ok(blackchpok_sign(&keys[i+1], msg))).unwrap()));
+        }
+        let first = blackchpok_exchange(0, P::Prevote, &votes);
+        let certificates: Vec<_> = first.into_iter().map(|entry| entry.2.unwrap()).collect();
+        assert!(certificates.iter().all(|cert| cert == &certificates[0]));
+        votes.clear();
+        for (i, lock) in locks.iter_mut().enumerate() {
+            let head = lock.blackchpok_latest().unwrap().0;
+            // Simulate withholding the quorum from two validators until
+            // their timeout: only one precommits the block.
+            let (action, voted) = if i == 0 {
+                (A::PrecommitBlock { proof: &certificates[0] }, value)
+            } else { (A::PrecommitNil, V::Nil) };
+            let head = lock.blackchpok_reserve(head, action).unwrap().head;
+            votes.push((voted, lock.blackchpok_sign_reserved(head, |msg| Ok(blackchpok_sign(&keys[i+1], msg))).unwrap()));
+        }
+        let mixed = blackchpok_exchange(0, P::Precommit, &votes);
+        let mut retained = Vec::new();
+        for (i, lock) in locks.iter_mut().enumerate() {
+            assert_eq!(mixed[i].0, 1);
+            assert_eq!(mixed[i].1, 2);
+            assert!(mixed[i].2.is_err());
+            assert!(mixed[i].3.is_err());
+            let proof = mixed[i].4.as_ref().unwrap();
+            let head = lock.blackchpok_latest().unwrap().0;
+            let next = lock.blackchpok_reserve(head, A::AdvanceMixed { proof }).unwrap().head;
+            assert_eq!(lock.blackchpok_latest().unwrap().1.round, 1);
+            retained.push(next);
+        }
+        drop(mixed);
+        // Reopen all durable per-parent locks, preserving the first lock.
+        drop(locks);
+        let mut locks: Vec<_> = blocks.iter().enumerate().map(|(i, blocks)|
+            BlackChpokPhaseLock::blackchpok_claim(&roots[i].0, blocks, (i+1) as u16, retained[i]).unwrap()).collect();
+        assert!(locks[0].blackchpok_latest().unwrap().1.locked.is_some());
+        let (proposer, next_value, message) = blackchpok_phase_proposal_message(blocks[0], 1, &proposal, Some(0)).unwrap();
+        assert_eq!(proposer, 1);
+        assert_eq!(next_value, value);
+        let signature = blackchpok_sign(&keys[1], &message);
+        votes.clear();
+        for (i, lock) in locks.iter_mut().enumerate() {
+            let head = lock.blackchpok_reserve(retained[i], A::PrevoteBlock {
+                proposal: &proposal, valid_round: Some(0), proof: &certificates[i], proposer_signature: &signature,
+            }).unwrap().head;
+            votes.push((value, lock.blackchpok_sign_reserved(head, |msg| Ok(blackchpok_sign(&keys[i+1], msg))).unwrap()));
+        }
+        let prevotes: Vec<_> = blackchpok_exchange(1, P::Prevote, &votes).into_iter()
+            .map(|entry| entry.2.unwrap()).collect();
+        votes.clear();
+        for (i, lock) in locks.iter_mut().enumerate() {
+            let head = lock.blackchpok_latest().unwrap().0;
+            let head = lock.blackchpok_reserve(head, A::PrecommitBlock { proof: &prevotes[i] }).unwrap().head;
+            votes.push((value, lock.blackchpok_sign_reserved(head, |msg| Ok(blackchpok_sign(&keys[i+1], msg))).unwrap()));
+        }
+        let commits: Vec<_> = blackchpok_exchange(1, P::Precommit, &votes).into_iter()
+            .map(|entry| entry.2.unwrap()).collect();
+        drop(locks);
+        drop(blackchpok_exchange);
+        drop(blocks);
+        for (i, review) in reviews.iter_mut().enumerate() {
+            assert!(review.blackchpok_accept(&proposal, 0, &prevotes[i], &commits[i]).is_err());
+            assert_eq!(review.blackchpok_blocks().blackchpok_head().height, 0);
+            assert_eq!(review.blackchpok_accept(&proposal, 1, &prevotes[i], &commits[i]).unwrap().height, 1);
+        }
+        assert!(reviews.iter().all(|review| review.blackchpok_blocks().blackchpok_head()
+            == reviews[0].blackchpok_blocks().blackchpok_head()));
+        assert!(reviews.iter().all(|review| review.blackchpok_blocks().blackchpok_ledger()
+            == reviews[0].blackchpok_blocks().blackchpok_ledger()));
+        assert_eq!(reviews[0].blackchpok_blocks().blackchpok_ledger()
+            .blackchpok_balance(BLACKCHPOK_ASSET, BLACKCHPOK_ACTOR), 100);
+    }
 }
