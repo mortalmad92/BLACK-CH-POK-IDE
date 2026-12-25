@@ -22,3 +22,8 @@ Signed confirmation now maturity 50, new recovery journal maturity 30 (authored 
 
 Exact base f2b80fa8745b814b289174c226d044897aa77248: platform CI 51793857664, five Crypto jobs completed success at inspection. Windows x64 160121230360 and ARM64 160121230637 each 75 Debug/Release; Linux x64 160121230736, ARM64 160121230816 and macOS Intel 160121230738 each 76 Debug/Release; 756 executions, zero failed/ignored. Apple Silicon Crypto and macOS Intel IDE still running.
 Prior Recovery Journal has representative native runtime evidence (maturity 50); new exact replica/reconciliation slice 30, CI pending. Chain 30%, Mobile 10%, project 18%, remaining 82% under unchanged weighted rubric. External freshness, full BFT and physical acceptance still open.
+
+## 2026-12-25 — recovery challenge and native verification
+
+Exact base 953d8aba068f72c4e9164a12e7d744f8456169dd: Chain CI 51794850131 6/6 jobs, 52/52 Windows and 53/53 Unix each Debug/Release (632 executions). Platform CI 51794850134 12/12 jobs, Crypto 76/76 Windows and 77/77 Unix each Debug/Release (920 executions), six IDE jobs successful. Actual logs confirm zero failures/ignored. Portability CI 51794850163: 15/16 source targets; aarch64-unknown-freebsd lacks Rust 1.88.0 prebuilt artifacts, not a demonstrated code failure. No physical acceptance.
+Replica/resync maturity 50; new freshness slice 30. Chain remains 30%, Mobile 10%, project 18%, remaining 82%. Independent durable external authority and full BFT/physical acceptance still required under existing rubric.

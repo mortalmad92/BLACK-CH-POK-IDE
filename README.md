@@ -95,3 +95,5 @@ Explicit round reconstruction verifies the independently retained ordered timeou
 [Recovery Journal](docs/blackchpok_recovery_journal.md) persists signed recovery confirmations under exclusive lease with exact external head and conservative metadata transitions. Two tests authored, CI pending. No standalone anti-rollback backend or production finality.
 
 Recovery Journal supports exact signed extension replication and explicit single orphan reconciliation with independent prior/successor heads and same-handle checked resync. No automatic repair or external freshness proof; new tests pending.
+
+[Recovery Freshness](docs/blackchpok_recovery_freshness.md) adds single-use scoped head challenge and signed local-floor comparison. Three tests authored, CI pending. Independent durable authority remains necessary.

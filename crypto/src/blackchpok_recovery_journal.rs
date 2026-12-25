@@ -204,6 +204,19 @@ impl<'a> BlackChpokRecoveryJournal<'a> {
         else { Ok((self.head, self.latest)) }
     }
 
+    /// Produce a scoped response message for an independently controlled
+    /// authority signer. The exact confirmed head must be independently
+    /// retained by that authority, never supplied by the remote requester.
+    /// No signature, key access or authorization to spend or vote.
+    pub fn blackchpok_freshness_message(&self, confirmed: BlackChpokRecoveryJournalHead,
+        request: &[u8]) -> Result<Vec<u8>, super::blackchpok_recovery_freshness::BlackChpokFreshnessError> {
+        use super::blackchpok_recovery_freshness::{BlackChpokFreshnessError as E, blackchpok_response_message};
+        let (head, _) = self.blackchpok_latest().map_err(E::Journal)?;
+        if head != confirmed { return Err(E::AnchorMismatch); }
+        let scope = blackchpok_recovery_scope(self.genesis, self.scope).map_err(E::Certificate)?;
+        blackchpok_response_message(scope, head, request)
+    }
+
     /// Read one externally confirmed exact journal extension for transport
     /// to a separately managed replica. Check both linked heads and the
     /// canonical pinned signature; do not export wallet secrets or other

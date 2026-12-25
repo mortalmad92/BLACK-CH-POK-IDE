@@ -109,3 +109,5 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 - BlackChpok recovery confirmation (shared `blackchpok_consensus_recovery` implementation): fixed canonical signed exact recovery bundle, implemented-unverified; not a new cryptographic primitive or user wallet key.
 
 - BlackChpok Recovery Journal (`blackchpok_recovery_journal`, `BLACKCHPOK-RECOVERY-JOURNAL`): bounded signed confirmation history and exact externally anchored review head; implemented-unverified, not novel crypto or production authority.
+
+- BlackChpok Recovery Freshness (`blackchpok_recovery_freshness`, `BLACKCHPOK-RECOVERY-FRESHNESS`): one-shot scoped signed head observation; implemented-unverified, standard challenge/response, not a new cryptographic primitive or freshness guarantee against a compromised authority.

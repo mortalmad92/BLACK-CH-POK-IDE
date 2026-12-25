@@ -902,4 +902,57 @@ mod blackchpok_tests {
         assert!(BlackChpokRecoveryJournal::blackchpok_claim_reconciled(&orphan.0, &genesis, &scope, initial, first).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), torn);
     }
+
+    #[test]
+    fn blackchpok_recovery_freshness_live_challenge_and_pinned_journal() {
+        use crate::blackchpok_storage_lease::{
+            blackchpok_block_store::BlackChpokBlockStore,
+            blackchpok_round_store::BlackChpokRoundStore,
+            blackchpok_consensus_recovery::*,
+            blackchpok_recovery_journal::BlackChpokRecoveryJournal,
+            blackchpok_recovery_freshness::{BlackChpokFreshnessChallenge, BlackChpokFreshnessObservation as O,
+                BlackChpokFreshnessError as E},
+        };
+        let root = BlackChpokBlockTestRoot::blackchpok_new();
+        let actor = blackchpok_key();
+        let keys = [blackchpok_key()];
+        let authority = blackchpok_key();
+        let public = blackchpok_public(&authority);
+        let genesis = blackchpok_chain(&actor, &keys);
+        let scope = BlackChpokRecoveryScope { journal: [5;32], validator: 0, authority: &public };
+        let initial = BlackChpokRecoveryJournal::blackchpok_initial(&genesis, &scope).unwrap();
+        let mut journal = BlackChpokRecoveryJournal::blackchpok_claim(&root.0, &genesis, &scope, initial).unwrap();
+        let id = BlackChpokRecoveryConfirmation { revision: 1, identity: BlackChpokRecoveryIdentity {
+            block: BlackChpokBlockStore::blackchpok_initial(&genesis).unwrap(),
+            round: BlackChpokRoundStore::blackchpok_initial(&genesis).unwrap(), vote: None }};
+        let msg = blackchpok_recovery_message(&genesis, &scope, id).unwrap();
+        let cert = blackchpok_recovery_envelope(&genesis, &scope, id, &blackchpok_sign(&authority, &msg)).unwrap();
+        let head = journal.blackchpok_publish(initial, id, &cert).unwrap().head;
+        let first = BlackChpokFreshnessChallenge::blackchpok_new(&genesis, &scope, initial).unwrap();
+        let second = BlackChpokFreshnessChallenge::blackchpok_new(&genesis, &scope, initial).unwrap();
+        assert_ne!(first.blackchpok_request(), second.blackchpok_request());
+        let request = first.blackchpok_request();
+        assert_eq!(journal.blackchpok_freshness_message(initial, &request), Err(E::AnchorMismatch));
+        let mut wrong_scope = request.clone();
+        let offset = wrong_scope.len()-32-48;
+        wrong_scope[offset] ^= 1;
+        assert_eq!(journal.blackchpok_freshness_message(head, &wrong_scope), Err(E::ScopeMismatch));
+        let mut response = journal.blackchpok_freshness_message(head, &request).unwrap();
+        let signature = blackchpok_sign(&authority, &response);
+        response.extend_from_slice(&signature);
+        assert_eq!(second.blackchpok_verify(&response), Err(E::ChallengeMismatch));
+        assert_eq!(first.blackchpok_verify(&response), Ok(O::Ahead(head)));
+        let same = BlackChpokFreshnessChallenge::blackchpok_new(&genesis, &scope, head).unwrap();
+        let mut response = journal.blackchpok_freshness_message(head, &same.blackchpok_request()).unwrap();
+        let signature = blackchpok_sign(&actor, &response);
+        response.extend_from_slice(&signature);
+        assert_eq!(same.blackchpok_verify(&response), Err(E::SignatureRejected));
+        let same = BlackChpokFreshnessChallenge::blackchpok_new(&genesis, &scope, head).unwrap();
+        let mut response = journal.blackchpok_freshness_message(head, &same.blackchpok_request()).unwrap();
+        let signature = blackchpok_sign(&authority, &response);
+        response.extend_from_slice(&signature);
+        assert_eq!(same.blackchpok_verify(&response), Ok(O::Matches(head)));
+        assert_eq!(journal.blackchpok_latest(), Ok((head, Some(id))));
+        assert_eq!(std::fs::read(root.blackchpok_path(1)).unwrap(), cert);
+    }
 }
