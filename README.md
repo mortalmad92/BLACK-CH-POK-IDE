@@ -99,3 +99,5 @@ Recovery Journal supports exact signed extension replication and explicit single
 [Recovery Freshness](docs/blackchpok_recovery_freshness.md) adds single-use scoped head challenge and signed local-floor comparison. Three tests authored, CI pending. Independent durable authority remains necessary.
 
 Recovery Journal offers an authority-side review-next gate comparing actual verified archive prefixes and requiring pending proposal bytes before producing an exact signing message. Two tests authored, CI pending; existing trusted direct APIs and independent external anchor boundary remain.
+
+Recovery Journal now offers a reviewed authority signing/publication path that retains archive leases through signature verification and local sync. Two new tests authored, CI pending. Independent retention and protected signer host remain mandatory.

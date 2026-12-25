@@ -12,9 +12,9 @@ use blackchpok_chain_core::blackchpok_checkpoint_store::{
     blackchpok_read_candidate_bounded, blackchpok_store_candidate, blackchpok_resync_candidate,
     BlackChpokCheckpointError, BlackChpokCheckpointSync,
 };
-use crate::blackchpok_review_block::BlackChpokReviewBlocks;
+use crate::{BLACKCHPOK_ML_DSA_SIGNATURE_BYTES, blackchpok_review_block::BlackChpokReviewBlocks};
 use super::{
-    BlackChpokStorageLease, BlackChpokRevisionError, blackchpok_candidate_count,
+    BlackChpokStorageLease, BlackChpokRevisionError, blackchpok_candidate_count, blackchpok_checked_root,
     blackchpok_block_store::BlackChpokBlockStore,
     blackchpok_round_store::BlackChpokRoundStore,
     blackchpok_consensus_recovery::{
@@ -52,6 +52,8 @@ pub enum BlackChpokRecoveryJournalError {
     AnchorMismatch,
     Transition,
     Recovery(BlackChpokRecoveryError),
+    SignerUnavailable,
+    RootOverlap,
     Capacity,
     Poisoned,
 }
@@ -71,6 +73,14 @@ impl BlackChpokReviewedRecovery<'_> {
     pub fn blackchpok_identity(&self) -> BlackChpokRecoveryIdentity {
         self.recovered.blackchpok_identity()
     }
+}
+
+/// Returned only after the reviewed confirmation has been verified and
+/// synchronized locally. It is not an independently retained anchor.
+#[derive(Debug, PartialEq, Eq)]
+pub struct BlackChpokSignedRecoveryReceipt {
+    pub receipt: BlackChpokRecoveryJournalReceipt,
+    pub certificate: Vec<u8>,
 }
 
 pub struct BlackChpokRecoveryJournal<'a> {
@@ -234,6 +244,15 @@ impl<'a> BlackChpokRecoveryJournal<'a> {
         next: BlackChpokRecoveryConfirmation, block_root: &Path, round_root: &Path,
         vote_root: &Path, genesis: BlackChpokReviewBlocks, pending_proposal: Option<&[u8]>)
         -> Result<BlackChpokReviewedRecovery<'s>, BlackChpokRecoveryJournalError> {
+        let (recovered, message) = self.blackchpok_prepare_review(confirmed, next,
+            block_root, round_root, vote_root, genesis, pending_proposal)?;
+        Ok(BlackChpokReviewedRecovery { recovered, message, _journal: &self.head })
+    }
+
+    fn blackchpok_prepare_review(&self, confirmed: BlackChpokRecoveryJournalHead,
+        next: BlackChpokRecoveryConfirmation, block_root: &Path, round_root: &Path,
+        vote_root: &Path, genesis: BlackChpokReviewBlocks, pending_proposal: Option<&[u8]>)
+        -> Result<(BlackChpokRecoveredConsensus, Vec<u8>), BlackChpokRecoveryJournalError> {
         use BlackChpokRecoveryJournalError as E;
         let (head, previous) = self.blackchpok_latest()?;
         if head != confirmed { return Err(E::AnchorMismatch); }
@@ -245,11 +264,45 @@ impl<'a> BlackChpokRecoveryJournal<'a> {
             return Err(E::Scope);
         }
         let message = blackchpok_recovery_message(self.genesis, self.scope, next).map_err(E::Certificate)?;
+        // An archive must not live inside the authority journal (or vice
+        // versa). Check canonical roots before acquiring archive leases.
+        for root in [block_root, round_root, vote_root] {
+            let root = blackchpok_checked_root(root).map_err(|error| E::Io(error.kind()))?;
+            if root.starts_with(&self.lease.root) || self.lease.root.starts_with(&root) {
+                return Err(E::RootOverlap);
+            }
+        }
         let recovered = BlackChpokRecoveredConsensus::blackchpok_recover_extending(
             block_root, round_root, vote_root, genesis, self.scope.validator,
             next.identity, previous.map(|prior| prior.identity)).map_err(E::Recovery)?;
         recovered.blackchpok_check_pending(pending_proposal).map_err(E::Recovery)?;
-        Ok(BlackChpokReviewedRecovery { recovered, message, _journal: &self.head })
+        Ok((recovered, message))
+    }
+
+    /// Preferred trusted authority path: validate the exact archive and
+    /// prior prefix, invoke a separately controlled signer only while all
+    /// archive leases and the exclusive journal borrow remain held, check
+    /// its pinned signature, and sync the confirmation before release.
+    /// The signer must not export a signature or cause an external effect
+    /// independently of this call. A trusted local caller retains the
+    /// returned head independently before authorizing further work.
+    /// A storage error poisons the journal through the existing publish
+    /// path; no certificate is returned, no automatic retry or repair.
+    pub fn blackchpok_sign_reviewed_next(&mut self, confirmed: BlackChpokRecoveryJournalHead,
+        next: BlackChpokRecoveryConfirmation, block_root: &Path, round_root: &Path,
+        vote_root: &Path, genesis: BlackChpokReviewBlocks, pending_proposal: Option<&[u8]>,
+        signer: impl FnOnce(&[u8]) -> Result<[u8;BLACKCHPOK_ML_DSA_SIGNATURE_BYTES], ()>)
+        -> Result<BlackChpokSignedRecoveryReceipt, BlackChpokRecoveryJournalError> {
+        use BlackChpokRecoveryJournalError as E;
+        let (recovered, mut certificate) = self.blackchpok_prepare_review(confirmed, next,
+            block_root, round_root, vote_root, genesis, pending_proposal)?;
+        let signature = signer(&certificate).map_err(|_| E::SignerUnavailable)?;
+        certificate.extend_from_slice(&signature);
+        // Shared publish verifies the canonical pinned signature again
+        // and updates RAM only after create-only checkpoint sync.
+        let receipt = self.blackchpok_publish(confirmed, next, &certificate)?;
+        drop(recovered);
+        Ok(BlackChpokSignedRecoveryReceipt { receipt, certificate })
     }
 
     /// Produce a scoped response message for an independently controlled

@@ -32,3 +32,8 @@ Replica/resync maturity 50; new freshness slice 30. Chain remains 30%, Mobile 10
 
 Exact base b8946ca3ad6d1c4696e5e3362b7079baab820d5d platform CI 51796400566: actual Crypto logs Windows x64 160129308485 and ARM64 160129308908 each 79/79 Debug/Release; Linux x64 160129308945, ARM64 160129308791, macOS Intel 160129308907, Apple Silicon 160129308803 each 80/80 Debug/Release. 956 executions, zero failures/ignored. Five IDE jobs successful, Apple Silicon IDE queued at inspection. No physical acceptance.
 Recovery Freshness maturity 50; new authority-side extension verification 30 (CI pending). Chain 30%, Mobile 10%, project 18%, remaining 82%. Unchanged rubric; physical external authority, complete BFT, networking and production acceptance still open.
+
+## 2026-12-25 — reviewed signer integration
+
+Exact base 4d82bdc015c96909d3b4b6c87b954345fdb9817a platform CI 51798404535: actual Crypto logs Windows x64 160135670436 and ARM64 160135670345 each 81/81 Debug/Release; Linux x64 160135670391 and ARM64 160135670462, macOS Intel 160135670411 each 82/82 Debug/Release. 816 executions, zero failed/ignored. Apple Silicon Crypto and two macOS IDE jobs queued at inspection; four IDE jobs successful. No physical acceptance.
+Authority-side extension review maturity 50 (representative native CI); integrated reviewed signing/publication slice 30 (authored tests, CI pending). Existing weighted Chain 30%, Mobile 10%, project 18%, remaining 82%. Independent hardware/authority retention, full BFT, networking and physical acceptance still open.

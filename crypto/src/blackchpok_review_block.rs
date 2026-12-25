@@ -1096,4 +1096,104 @@ mod blackchpok_tests {
             Err(J::Recovery(BlackChpokRecoveryError::Round(BlackChpokRoundStoreError::IdentityMismatch)))));
         assert_eq!(journal.blackchpok_latest(), Ok((second, Some(id))));
     }
+
+    #[test]
+    fn blackchpok_reviewed_signing_keeps_leases_and_persists_before_release() {
+        use crate::blackchpok_storage_lease::{
+            BlackChpokStorageLease, blackchpok_block_store::BlackChpokBlockStore,
+            blackchpok_round_store::BlackChpokRoundStore,
+            blackchpok_consensus_recovery::*,
+            blackchpok_recovery_journal::{BlackChpokRecoveryJournal, BlackChpokRecoveryJournalError as J},
+        };
+        let journal_root = BlackChpokBlockTestRoot::blackchpok_new();
+        let block_root = BlackChpokBlockTestRoot::blackchpok_new();
+        let round_root = BlackChpokBlockTestRoot::blackchpok_new();
+        let vote_root = BlackChpokBlockTestRoot::blackchpok_new();
+        let actor = blackchpok_key();
+        let keys = [blackchpok_key()];
+        let authority = blackchpok_key();
+        let public = blackchpok_public(&authority);
+        let genesis = blackchpok_chain(&actor, &keys);
+        let scope = BlackChpokRecoveryScope { journal: [5;32], validator: 0, authority: &public };
+        let initial = BlackChpokRecoveryJournal::blackchpok_initial(&genesis, &scope).unwrap();
+        let mut journal = BlackChpokRecoveryJournal::blackchpok_claim(&journal_root.0, &genesis, &scope, initial).unwrap();
+        let id = BlackChpokRecoveryConfirmation { revision: 1, identity: BlackChpokRecoveryIdentity {
+            block: BlackChpokBlockStore::blackchpok_initial(&genesis).unwrap(),
+            round: BlackChpokRoundStore::blackchpok_initial(&genesis).unwrap(), vote: None }};
+        assert!(matches!(journal.blackchpok_sign_reviewed_next(initial, id, &journal_root.0, &round_root.0,
+            &vote_root.0, blackchpok_chain(&actor, &keys), None,
+            |_| panic!("overlapping root reached signer")), Err(J::RootOverlap)));
+        assert!(matches!(journal.blackchpok_sign_reviewed_next(initial, id, &block_root.0, &round_root.0,
+            &vote_root.0, blackchpok_chain(&actor, &keys), Some(b"unexpected"),
+            |_| panic!("invalid proposal reached signer")),
+            Err(J::Recovery(BlackChpokRecoveryError::PendingProposalMismatch))));
+        assert!(matches!(journal.blackchpok_sign_reviewed_next(initial, id, &block_root.0, &round_root.0,
+            &vote_root.0, blackchpok_chain(&actor, &keys), None, |_| Err(())), Err(J::SignerUnavailable)));
+        assert!(matches!(journal.blackchpok_sign_reviewed_next(initial, id, &block_root.0, &round_root.0,
+            &vote_root.0, blackchpok_chain(&actor, &keys), None,
+            |msg| Ok(blackchpok_sign(&actor, msg))),
+            Err(J::Certificate(BlackChpokRecoveryCertificateError::SignatureRejected))));
+        assert_eq!(journal.blackchpok_latest(), Ok((initial, None)));
+        assert!(!journal_root.blackchpok_path(1).exists());
+        let signed = journal.blackchpok_sign_reviewed_next(initial, id, &block_root.0, &round_root.0,
+            &vote_root.0, blackchpok_chain(&actor, &keys), None, |msg| {
+                assert_eq!(msg, blackchpok_recovery_message(&genesis, &scope, id).unwrap());
+                for root in [&block_root.0, &round_root.0, &vote_root.0, &journal_root.0] {
+                    assert!(BlackChpokStorageLease::blackchpok_claim(root).is_err());
+                }
+                assert!(!journal_root.blackchpok_path(1).exists());
+                Ok(blackchpok_sign(&authority, msg))
+            }).unwrap();
+        assert_eq!(std::fs::read(journal_root.blackchpok_path(1)).unwrap(), signed.certificate);
+        assert_eq!(blackchpok_verify_recovery_confirmation(&genesis, &scope, id, &signed.certificate), Ok(()));
+        assert_eq!(journal.blackchpok_latest(), Ok((signed.receipt.head, Some(id))));
+        assert!(matches!(journal.blackchpok_sign_reviewed_next(initial, id, &block_root.0, &round_root.0,
+            &vote_root.0, blackchpok_chain(&actor, &keys), None,
+            |_| panic!("stale head reached signer")), Err(J::AnchorMismatch)));
+        drop(journal);
+        let restored = BlackChpokRecoveryJournal::blackchpok_claim(
+            &journal_root.0, &genesis, &scope, signed.receipt.head).unwrap();
+        assert_eq!(restored.blackchpok_latest(), Ok((signed.receipt.head, Some(id))));
+    }
+
+    #[test]
+    fn blackchpok_reviewed_signing_conflicting_write_poisoned_without_receipt() {
+        use crate::blackchpok_storage_lease::{
+            blackchpok_block_store::BlackChpokBlockStore,
+            blackchpok_round_store::BlackChpokRoundStore,
+            blackchpok_consensus_recovery::*,
+            blackchpok_recovery_journal::{BlackChpokRecoveryJournal, BlackChpokRecoveryJournalError as J},
+        };
+        use blackchpok_chain_core::blackchpok_checkpoint_store::{blackchpok_store_candidate, BlackChpokCheckpointError};
+        let journal_root = BlackChpokBlockTestRoot::blackchpok_new();
+        let block_root = BlackChpokBlockTestRoot::blackchpok_new();
+        let round_root = BlackChpokBlockTestRoot::blackchpok_new();
+        let vote_root = BlackChpokBlockTestRoot::blackchpok_new();
+        let actor = blackchpok_key();
+        let keys = [blackchpok_key()];
+        let authority = blackchpok_key();
+        let public = blackchpok_public(&authority);
+        let genesis = blackchpok_chain(&actor, &keys);
+        let scope = BlackChpokRecoveryScope { journal: [5;32], validator: 0, authority: &public };
+        let initial = BlackChpokRecoveryJournal::blackchpok_initial(&genesis, &scope).unwrap();
+        let mut journal = BlackChpokRecoveryJournal::blackchpok_claim(&journal_root.0, &genesis, &scope, initial).unwrap();
+        let id = BlackChpokRecoveryConfirmation { revision: 1, identity: BlackChpokRecoveryIdentity {
+            block: BlackChpokBlockStore::blackchpok_initial(&genesis).unwrap(),
+            round: BlackChpokRoundStore::blackchpok_initial(&genesis).unwrap(), vote: None }};
+        // Simulate a competing, noncooperating writer in a test-only root.
+        blackchpok_store_candidate(&journal_root.0, 1, b"preserve").unwrap();
+        let mut called = false;
+        let outcome = journal.blackchpok_sign_reviewed_next(initial, id, &block_root.0, &round_root.0,
+            &vote_root.0, blackchpok_chain(&actor, &keys), None, |msg| {
+                called = true;
+                Ok(blackchpok_sign(&authority, msg))
+            });
+        assert!(called);
+        assert!(matches!(outcome, Err(J::Storage(BlackChpokCheckpointError::AlreadyExists))));
+        assert_eq!(journal.blackchpok_latest(), Err(J::Poisoned));
+        assert!(matches!(journal.blackchpok_sign_reviewed_next(initial, id, &block_root.0, &round_root.0,
+            &vote_root.0, blackchpok_chain(&actor, &keys), None,
+            |_| panic!("poisoned journal reached signer")), Err(J::Poisoned)));
+        assert_eq!(std::fs::read(journal_root.blackchpok_path(1)).unwrap(), b"preserve");
+    }
 }
