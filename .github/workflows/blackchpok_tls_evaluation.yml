@@ -1,0 +1,67 @@
+name: BlackChpok isolated TLS dependency evaluation
+on:
+  push:
+    branches: [RUST]
+    paths:
+      - 'review/blackchpok_tls_probe/**'
+      - '.github/workflows/blackchpok_tls_evaluation.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: blackchpok-tls-${{ github.ref }}-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  blackchpok_tls_probe:
+    if: github.ref == 'refs/heads/RUST' && github.event.repository.private == false
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, target: x86_64-unknown-linux-gnu, arch: X64 }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, arch: ARM64 }
+          - { os: windows-2025, target: x86_64-pc-windows-msvc, arch: X64 }
+          - { os: windows-11-arm, target: aarch64-pc-windows-msvc, arch: ARM64 }
+          - { os: macos-15, target: aarch64-apple-darwin, arch: ARM64 }
+          - { os: macos-15-intel, target: x86_64-apple-darwin, arch: X64 }
+    env:
+      CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS: fallback
+    steps:
+      - name: Fetch exact public source
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch --no-tags --depth=1 origin "${GITHUB_SHA}"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "${GITHUB_SHA}"
+      - name: Verify native compiler
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "${RUNNER_ARCH}" = "${{ matrix.arch }}"
+          rustup toolchain install "1.88.0-${{ matrix.target }}" --profile minimal
+          test "$(rustc +1.88.0-${{ matrix.target }} -vV | tr -d '\r' | sed -n 's/^host: //p')" = "${{ matrix.target }}"
+          test -z "${CARGO_BUILD_TARGET:-}"
+      - name: Resolve isolated evaluation graph and record evidence
+        shell: bash
+        working-directory: review/blackchpok_tls_probe
+        run: |
+          set -euo pipefail
+          # First resolution is evidence gathering only; never refresh a retained lock.
+          if test ! -f Cargo.lock; then cargo +1.88.0-${{ matrix.target }} generate-lockfile; fi
+          cat Cargo.lock
+          cargo +1.88.0-${{ matrix.target }} tree --locked -e features
+          cargo +1.88.0-${{ matrix.target }} metadata --locked --format-version 1
+      - name: Verify isolated native TLS handshakes
+        shell: bash
+        working-directory: review/blackchpok_tls_probe
+        run: |
+          set -euo pipefail
+          cargo +1.88.0-${{ matrix.target }} test --locked
+          cargo +1.88.0-${{ matrix.target }} test --locked --offline --release
