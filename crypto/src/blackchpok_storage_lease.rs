@@ -60,6 +60,9 @@ pub mod blackchpok_recovery_journal;
 #[path = "blackchpok_recovery_freshness.rs"]
 pub mod blackchpok_recovery_freshness;
 
+#[path = "blackchpok_recovery_anchor_store.rs"]
+pub mod blackchpok_recovery_anchor_store;
+
 
 fn blackchpok_invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "invalid private storage object")

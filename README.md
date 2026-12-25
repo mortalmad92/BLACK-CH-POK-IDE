@@ -105,3 +105,5 @@ Recovery Journal now offers a reviewed authority signing/publication path that r
 Recovery Journal adds a host-owned authority facade with exact independent-head checks, compare-and-set retention and readback before certificate release. External anchor backend remains unimplemented; two tests authored, CI pending.
 
 Recovery Authority can retrieve an already independently retained exact confirmation after a lost response, without signing again or adopting an unconfirmed suffix. Platform CI isolates exact revisions; three new tests versus the prior RUST HEAD, pending CI.
+
+[Recovery Anchor Store](docs/blackchpok_recovery_anchor_store.md): concrete protected disk-backed retention, exclusive CAS and exact floor recovery. Three tests authored; CI pending. No remote backend or physical anti-rollback guarantee.

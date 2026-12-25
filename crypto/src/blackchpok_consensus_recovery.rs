@@ -219,7 +219,7 @@ pub enum BlackChpokRecoveryCertificateError {
     Recovery(BlackChpokRecoveryError),
 }
 
-pub(super) fn blackchpok_recovery_scope(genesis: &BlackChpokReviewBlocks, scope: &BlackChpokRecoveryScope<'_>)
+pub(crate) fn blackchpok_recovery_scope(genesis: &BlackChpokReviewBlocks, scope: &BlackChpokRecoveryScope<'_>)
     -> Result<[u8;48], BlackChpokRecoveryCertificateError> {
     use BlackChpokRecoveryCertificateError as E;
     use aws_lc_rs::digest::{Context, SHA384};

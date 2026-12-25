@@ -1406,4 +1406,121 @@ mod blackchpok_tests {
         assert_eq!(host.blackchpok_confirmed_extension(initial, retained), Err(J::AnchorMismatch));
         assert_eq!(host.blackchpok_confirmed_extension(initial, retained), Err(J::Poisoned));
     }
+
+    #[test]
+    fn blackchpok_disk_anchor_reopens_exact_floor_and_rejects_conflicts() {
+        use crate::blackchpok_storage_lease::{
+            blackchpok_consensus_recovery::*,
+            blackchpok_recovery_journal::{BlackChpokRecoveryJournal, BlackChpokRecoveryJournalHead},
+            blackchpok_recovery_anchor_store::{BlackChpokRecoveryAnchorStore, BlackChpokAnchorStoreError as E},
+        };
+        let root = BlackChpokBlockTestRoot::blackchpok_new();
+        let actor = blackchpok_key();
+        let keys = [blackchpok_key()];
+        let authority = blackchpok_key();
+        let public = blackchpok_public(&authority);
+        let genesis = blackchpok_chain(&actor, &keys);
+        let scope = BlackChpokRecoveryScope { journal: [5;32], validator: 0, authority: &public };
+        let hash = blackchpok_recovery_scope(&genesis, &scope).unwrap();
+        let initial = BlackChpokRecoveryJournal::blackchpok_initial(&genesis, &scope).unwrap();
+        assert!(matches!(BlackChpokRecoveryAnchorStore::blackchpok_claim(&root.0, &genesis, &scope, initial),
+            Err(E::Unprovisioned)));
+        let mut store = BlackChpokRecoveryAnchorStore::blackchpok_initialize(&root.0, &genesis, &scope).unwrap();
+        assert!(BlackChpokRecoveryAnchorStore::blackchpok_initialize(&root.0, &genesis, &scope).is_err());
+        let first = BlackChpokRecoveryJournalHead { revision: 1, digest: [6;48] };
+        let second = BlackChpokRecoveryJournalHead { revision: 2, digest: [7;48] };
+        assert_eq!(store.blackchpok_compare_and_set(&hash, initial, second), Err(E::Transition));
+        assert_eq!(store.blackchpok_compare_and_set(&[0;48], initial, first), Err(E::Scope));
+        assert_eq!(store.blackchpok_compare_and_set(&hash, initial, first), Ok(()));
+        assert_eq!(store.blackchpok_compare_and_set(&hash, initial, first), Err(E::FloorMismatch));
+        assert_eq!(store.blackchpok_compare_and_set(&hash, first, second), Ok(()));
+        let sync = store.blackchpok_sync_level().unwrap();
+        drop(store);
+        assert!(matches!(BlackChpokRecoveryAnchorStore::blackchpok_initialize(&root.0, &genesis, &scope),
+            Err(E::AlreadyProvisioned)));
+        let mut wrong = first;
+        wrong.digest[0] ^= 1;
+        assert!(matches!(BlackChpokRecoveryAnchorStore::blackchpok_claim(&root.0, &genesis, &scope, wrong),
+            Err(E::FloorMismatch)));
+        let store = BlackChpokRecoveryAnchorStore::blackchpok_claim(&root.0, &genesis, &scope, first).unwrap();
+        assert_eq!(store.blackchpok_head(&hash), Ok(second));
+        assert_eq!(store.blackchpok_sync_level(), Ok(sync));
+        drop(store);
+        let other = BlackChpokRecoveryScope { journal: [9;32], ..scope };
+        let other_initial = BlackChpokRecoveryJournal::blackchpok_initial(&genesis, &other).unwrap();
+        assert!(matches!(BlackChpokRecoveryAnchorStore::blackchpok_claim(&root.0, &genesis, &other, other_initial),
+            Err(E::Layout)));
+        assert_eq!(std::fs::read_dir(&root.0).unwrap().count(), 4);
+    }
+
+    #[test]
+    fn blackchpok_disk_anchor_preserves_torn_or_conflicting_records() {
+        use crate::blackchpok_storage_lease::{
+            blackchpok_consensus_recovery::*,
+            blackchpok_recovery_journal::{BlackChpokRecoveryJournal, BlackChpokRecoveryJournalHead},
+            blackchpok_recovery_anchor_store::{BlackChpokRecoveryAnchorStore, BlackChpokAnchorStoreError as E},
+        };
+        use blackchpok_chain_core::blackchpok_checkpoint_store::{blackchpok_store_candidate, BlackChpokCheckpointError};
+        let root = BlackChpokBlockTestRoot::blackchpok_new();
+        let actor = blackchpok_key();
+        let keys = [blackchpok_key()];
+        let authority = blackchpok_key();
+        let public = blackchpok_public(&authority);
+        let genesis = blackchpok_chain(&actor, &keys);
+        let scope = BlackChpokRecoveryScope { journal: [5;32], validator: 0, authority: &public };
+        let hash = blackchpok_recovery_scope(&genesis, &scope).unwrap();
+        let initial = BlackChpokRecoveryJournal::blackchpok_initial(&genesis, &scope).unwrap();
+        let mut store = BlackChpokRecoveryAnchorStore::blackchpok_initialize(&root.0, &genesis, &scope).unwrap();
+        let next = BlackChpokRecoveryJournalHead { revision: 1, digest: [6;48] };
+        blackchpok_store_candidate(&root.0, 2, b"torn").unwrap();
+        assert_eq!(store.blackchpok_compare_and_set(&hash, initial, next),
+            Err(E::Storage(BlackChpokCheckpointError::AlreadyExists)));
+        assert_eq!(store.blackchpok_head(&hash), Err(E::Poisoned));
+        drop(store);
+        assert!(matches!(BlackChpokRecoveryAnchorStore::blackchpok_claim(&root.0, &genesis, &scope, initial),
+            Err(E::Layout)));
+        assert_eq!(std::fs::read(root.blackchpok_path(2)).unwrap(), b"torn");
+        assert_eq!(std::fs::read_dir(&root.0).unwrap().count(), 3);
+    }
+
+    #[test]
+    fn blackchpok_authority_with_disk_anchor_survives_reopen() {
+        use crate::blackchpok_storage_lease::{
+            blackchpok_block_store::BlackChpokBlockStore,
+            blackchpok_round_store::BlackChpokRoundStore,
+            blackchpok_consensus_recovery::*,
+            blackchpok_recovery_journal::{BlackChpokRecoveryJournal, BlackChpokRecoveryAuthority},
+            blackchpok_recovery_anchor_store::BlackChpokRecoveryAnchorStore,
+        };
+        let anchor_root = BlackChpokBlockTestRoot::blackchpok_new();
+        let journal_root = BlackChpokBlockTestRoot::blackchpok_new();
+        let block_root = BlackChpokBlockTestRoot::blackchpok_new();
+        let round_root = BlackChpokBlockTestRoot::blackchpok_new();
+        let vote_root = BlackChpokBlockTestRoot::blackchpok_new();
+        let actor = blackchpok_key();
+        let keys = [blackchpok_key()];
+        let authority = blackchpok_key();
+        let public = blackchpok_public(&authority);
+        let genesis = blackchpok_chain(&actor, &keys);
+        let scope = BlackChpokRecoveryScope { journal: [5;32], validator: 0, authority: &public };
+        let initial = BlackChpokRecoveryJournal::blackchpok_initial(&genesis, &scope).unwrap();
+        let anchor = BlackChpokRecoveryAnchorStore::blackchpok_initialize(&anchor_root.0, &genesis, &scope).unwrap();
+        let id = BlackChpokRecoveryConfirmation { revision: 1, identity: BlackChpokRecoveryIdentity {
+            block: BlackChpokBlockStore::blackchpok_initial(&genesis).unwrap(),
+            round: BlackChpokRoundStore::blackchpok_initial(&genesis).unwrap(), vote: None }};
+        let mut host = BlackChpokRecoveryAuthority::blackchpok_claim(&journal_root.0, &genesis, &scope,
+            anchor, |msg: &[u8]| Ok(blackchpok_sign(&authority, msg))).unwrap();
+        let signed = host.blackchpok_confirm_next(id, &block_root.0, &round_root.0, &vote_root.0,
+            blackchpok_chain(&actor, &keys), None).unwrap();
+        drop(host);
+        let anchor = BlackChpokRecoveryAnchorStore::blackchpok_claim(&anchor_root.0, &genesis, &scope, initial).unwrap();
+        let mut host = BlackChpokRecoveryAuthority::blackchpok_claim(&journal_root.0, &genesis, &scope,
+            anchor, |_: &[u8]| -> Result<[u8;crate::BLACKCHPOK_ML_DSA_SIGNATURE_BYTES], ()> {
+                panic!("retained disk anchor receipt reached signer")
+            }).unwrap();
+        assert_eq!(host.blackchpok_latest(), Ok((signed.receipt.head, Some(id))));
+        assert_eq!(host.blackchpok_confirmed_extension(initial, signed.receipt.head), Ok(signed.certificate));
+        assert_eq!(std::fs::read_dir(&anchor_root.0).unwrap().count(), 3);
+        assert_eq!(std::fs::read_dir(&journal_root.0).unwrap().count(), 2);
+    }
 }

@@ -111,3 +111,5 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 - BlackChpok Recovery Journal (`blackchpok_recovery_journal`, `BLACKCHPOK-RECOVERY-JOURNAL`): bounded signed confirmation history and exact externally anchored review head; implemented-unverified, not novel crypto or production authority.
 
 - BlackChpok Recovery Freshness (`blackchpok_recovery_freshness`, `BLACKCHPOK-RECOVERY-FRESHNESS`): one-shot scoped signed head observation; implemented-unverified, standard challenge/response, not a new cryptographic primitive or freshness guarantee against a compromised authority.
+
+- BlackChpok Recovery Anchor Store (`blackchpok_recovery_anchor_store`, `BLACKCHPOK-RECOVERY-ANCHOR-STORE`): concrete protected disk-backed anchor adapter, implemented-unverified; not new cryptography, hardware monotonic storage or production finality.
