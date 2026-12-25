@@ -101,3 +101,7 @@ Recovery Journal supports exact signed extension replication and explicit single
 Recovery Journal offers an authority-side review-next gate comparing actual verified archive prefixes and requiring pending proposal bytes before producing an exact signing message. Two tests authored, CI pending; existing trusted direct APIs and independent external anchor boundary remain.
 
 Recovery Journal now offers a reviewed authority signing/publication path that retains archive leases through signature verification and local sync. Two new tests authored, CI pending. Independent retention and protected signer host remain mandatory.
+
+Recovery Journal adds a host-owned authority facade with exact independent-head checks, compare-and-set retention and readback before certificate release. External anchor backend remains unimplemented; two tests authored, CI pending.
+
+Recovery Authority can retrieve an already independently retained exact confirmation after a lost response, without signing again or adopting an unconfirmed suffix. Platform CI isolates exact revisions; three new tests versus the prior RUST HEAD, pending CI.

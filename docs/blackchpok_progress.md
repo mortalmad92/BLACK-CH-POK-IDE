@@ -37,3 +37,11 @@ Recovery Freshness maturity 50; new authority-side extension verification 30 (CI
 
 Exact base 4d82bdc015c96909d3b4b6c87b954345fdb9817a platform CI 51798404535: actual Crypto logs Windows x64 160135670436 and ARM64 160135670345 each 81/81 Debug/Release; Linux x64 160135670391 and ARM64 160135670462, macOS Intel 160135670411 each 82/82 Debug/Release. 816 executions, zero failed/ignored. Apple Silicon Crypto and two macOS IDE jobs queued at inspection; four IDE jobs successful. No physical acceptance.
 Authority-side extension review maturity 50 (representative native CI); integrated reviewed signing/publication slice 30 (authored tests, CI pending). Existing weighted Chain 30%, Mobile 10%, project 18%, remaining 82%. Independent hardware/authority retention, full BFT, networking and physical acceptance still open.
+
+## 2026-12-25 — independent retention authority facade
+
+Base 78fabaa0daa63724168fae4f79d23559fcaf80fc platform CI 51799157487 still running at initial inspection, no completed jobs. Earlier 4d82bdc015c96909d3b4b6c87b954345fdb9817a run 51798404535 confirmed 816 Crypto executions on five native targets; Apple Silicon Crypto and IDE cancelled by newer run. No additional runtime acceptance assumed.
+New authority gate maturity 30 (tests authored, CI pending). Chain 30%, Mobile 10%, project 18%, remaining 82%; unchanged rubric. Actual independent retention backend, complete BFT, networking and physical acceptance remain gates.
+
+Exact base 78fabaa0daa63724168fae4f79d23559fcaf80fc CI 51799157487: Windows ARM64 160141566913 and x64 160141566990 each 83/83 Debug/Release; Linux ARM64 160141566551, x64 160141566943 and macOS Intel 160141566964 each 84/84 Debug/Release. 836 successful Crypto executions, zero failed/ignored; six IDE jobs successful. Apple Silicon Crypto 160141566952 queued at inspection. No physical acceptance. Previous prepared candidate 1cca36de7d74b1814ec7d9f3162bfc447b967040 integrated as a combined successor of the same exact base, not via an extra branch or rewrite.
+Reviewed signer integration has representative test evidence (maturity 50); prepared authority and retained receipt retrieval maturity 30 pending CI. Chain 30%, Mobile 10%, project 18%, remaining 82%. Actual external durable anchor and production BFT remain open.

@@ -1196,4 +1196,214 @@ mod blackchpok_tests {
             |_| panic!("poisoned journal reached signer")), Err(J::Poisoned)));
         assert_eq!(std::fs::read(journal_root.blackchpok_path(1)).unwrap(), b"preserve");
     }
+
+    // Synthetic in-memory authority fixture. It deliberately does not
+    // establish independent persistence or hardware-backed freshness.
+    #[derive(Clone)]
+    struct BlackChpokTestAnchor {
+        head: std::rc::Rc<std::cell::Cell<crate::blackchpok_storage_lease::blackchpok_recovery_journal::BlackChpokRecoveryJournalHead>>,
+        scope: std::rc::Rc<std::cell::Cell<Option<[u8;48]>>>,
+        mode: std::rc::Rc<std::cell::Cell<u8>>,
+    }
+
+    impl crate::blackchpok_storage_lease::blackchpok_recovery_journal::BlackChpokRecoveryAnchor for BlackChpokTestAnchor {
+        fn blackchpok_read_head(&mut self, scope: &[u8;48])
+            -> Result<crate::blackchpok_storage_lease::blackchpok_recovery_journal::BlackChpokRecoveryJournalHead, ()> {
+            match self.scope.get() {
+                Some(pinned) if pinned != *scope => return Err(()),
+                None => self.scope.set(Some(*scope)),
+                _ => {}
+            }
+            if self.mode.get() == 3 { return Err(()); }
+            Ok(self.head.get())
+        }
+
+        fn blackchpok_retain_head(&mut self, scope: &[u8;48],
+            prior: crate::blackchpok_storage_lease::blackchpok_recovery_journal::BlackChpokRecoveryJournalHead,
+            next: crate::blackchpok_storage_lease::blackchpok_recovery_journal::BlackChpokRecoveryJournalHead)
+            -> Result<(), ()> {
+            if self.scope.get() != Some(*scope) || self.head.get() != prior
+                || prior.revision.checked_add(1) != Some(next.revision) { return Err(()); }
+            match self.mode.get() {
+                1 => Err(()), // failed retention
+                2 => Ok(()), // false success; readback must catch it
+                4 => { self.head.set(next); Err(()) } // retained, response lost
+                _ => { self.head.set(next); Ok(()) }
+            }
+        }
+    }
+
+    fn blackchpok_test_anchor(head: crate::blackchpok_storage_lease::blackchpok_recovery_journal::BlackChpokRecoveryJournalHead)
+        -> BlackChpokTestAnchor {
+        use std::{cell::Cell, rc::Rc};
+        BlackChpokTestAnchor { head: Rc::new(Cell::new(head)),
+            scope: Rc::new(Cell::new(None)), mode: Rc::new(Cell::new(0)) }
+    }
+
+    #[test]
+    fn blackchpok_authority_requires_independent_retention_before_release() {
+        use crate::blackchpok_storage_lease::{
+            blackchpok_block_store::BlackChpokBlockStore,
+            blackchpok_round_store::BlackChpokRoundStore,
+            blackchpok_consensus_recovery::*,
+            blackchpok_recovery_journal::{BlackChpokRecoveryJournal, BlackChpokRecoveryAuthority,
+                BlackChpokRecoveryJournalError as J},
+        };
+        let journal_root = BlackChpokBlockTestRoot::blackchpok_new();
+        let block_root = BlackChpokBlockTestRoot::blackchpok_new();
+        let round_root = BlackChpokBlockTestRoot::blackchpok_new();
+        let vote_root = BlackChpokBlockTestRoot::blackchpok_new();
+        let actor = blackchpok_key();
+        let keys = [blackchpok_key()];
+        let authority = blackchpok_key();
+        let public = blackchpok_public(&authority);
+        let genesis = blackchpok_chain(&actor, &keys);
+        let scope = BlackChpokRecoveryScope { journal: [5;32], validator: 0, authority: &public };
+        let initial = BlackChpokRecoveryJournal::blackchpok_initial(&genesis, &scope).unwrap();
+        let anchor = blackchpok_test_anchor(initial);
+        let id = BlackChpokRecoveryConfirmation { revision: 1, identity: BlackChpokRecoveryIdentity {
+            block: BlackChpokBlockStore::blackchpok_initial(&genesis).unwrap(),
+            round: BlackChpokRoundStore::blackchpok_initial(&genesis).unwrap(), vote: None }};
+        let calls = std::cell::Cell::new(0);
+        let mut host = BlackChpokRecoveryAuthority::blackchpok_claim(&journal_root.0, &genesis,
+            &scope, anchor.clone(), |msg: &[u8]| {
+                calls.set(calls.get()+1);
+                assert_eq!(anchor.head.get(), initial);
+                Ok(blackchpok_sign(&authority, msg))
+            }).unwrap();
+        let signed = host.blackchpok_confirm_next(id, &block_root.0, &round_root.0, &vote_root.0,
+            blackchpok_chain(&actor, &keys), None).unwrap();
+        assert_eq!(anchor.head.get(), signed.receipt.head);
+        assert_eq!(host.blackchpok_latest(), Ok((signed.receipt.head, Some(id))));
+        assert_eq!(std::fs::read(journal_root.blackchpok_path(1)).unwrap(), signed.certificate);
+        assert_eq!(calls.get(), 1);
+        anchor.head.set(initial);
+        assert!(matches!(host.blackchpok_confirm_next(id, &block_root.0, &round_root.0, &vote_root.0,
+            blackchpok_chain(&actor, &keys), None), Err(J::AnchorMismatch)));
+        assert_eq!(calls.get(), 1);
+        assert_eq!(host.blackchpok_latest(), Err(J::Poisoned));
+        drop(host);
+        assert!(matches!(BlackChpokRecoveryAuthority::blackchpok_claim(&journal_root.0, &genesis,
+            &scope, anchor.clone(), |_: &[u8]| -> Result<[u8;crate::BLACKCHPOK_ML_DSA_SIGNATURE_BYTES], ()> {
+                panic!("stale startup reached signer")
+            }), Err(J::AnchorMismatch)));
+        anchor.head.set(signed.receipt.head);
+        let mut restored = BlackChpokRecoveryAuthority::blackchpok_claim(&journal_root.0, &genesis,
+            &scope, anchor.clone(), |msg: &[u8]| Ok(blackchpok_sign(&authority, msg))).unwrap();
+        assert_eq!(restored.blackchpok_latest(), Ok((signed.receipt.head, Some(id))));
+        anchor.mode.set(3);
+        assert_eq!(restored.blackchpok_latest(), Err(J::AnchorUnavailable));
+        assert_eq!(restored.blackchpok_latest(), Err(J::Poisoned));
+    }
+
+    #[test]
+    fn blackchpok_authority_uncertain_retention_never_releases_certificate() {
+        use crate::blackchpok_storage_lease::{
+            blackchpok_block_store::BlackChpokBlockStore,
+            blackchpok_round_store::BlackChpokRoundStore,
+            blackchpok_consensus_recovery::*,
+            blackchpok_recovery_journal::{BlackChpokRecoveryJournal, BlackChpokRecoveryAuthority,
+                BlackChpokRecoveryJournalError as J},
+        };
+        let actor = blackchpok_key();
+        let keys = [blackchpok_key()];
+        let authority = blackchpok_key();
+        let public = blackchpok_public(&authority);
+        let genesis = blackchpok_chain(&actor, &keys);
+        let scope = BlackChpokRecoveryScope { journal: [5;32], validator: 0, authority: &public };
+        let initial = BlackChpokRecoveryJournal::blackchpok_initial(&genesis, &scope).unwrap();
+        let id = BlackChpokRecoveryConfirmation { revision: 1, identity: BlackChpokRecoveryIdentity {
+            block: BlackChpokBlockStore::blackchpok_initial(&genesis).unwrap(),
+            round: BlackChpokRoundStore::blackchpok_initial(&genesis).unwrap(), vote: None }};
+        for mode in [1,2] {
+            let journal_root = BlackChpokBlockTestRoot::blackchpok_new();
+            let block_root = BlackChpokBlockTestRoot::blackchpok_new();
+            let round_root = BlackChpokBlockTestRoot::blackchpok_new();
+            let vote_root = BlackChpokBlockTestRoot::blackchpok_new();
+            let anchor = blackchpok_test_anchor(initial);
+            anchor.mode.set(mode);
+            let calls = std::cell::Cell::new(0);
+            let mut host = BlackChpokRecoveryAuthority::blackchpok_claim(&journal_root.0, &genesis,
+                &scope, anchor.clone(), |msg: &[u8]| {
+                    calls.set(calls.get()+1);
+                    Ok(blackchpok_sign(&authority, msg))
+                }).unwrap();
+            assert!(matches!(host.blackchpok_confirm_next(id, &block_root.0, &round_root.0, &vote_root.0,
+                blackchpok_chain(&actor, &keys), None), Err(J::AnchorRetentionUncertain)));
+            assert_eq!(anchor.head.get(), initial);
+            assert_eq!(calls.get(), 1);
+            assert_eq!(host.blackchpok_latest(), Err(J::Poisoned));
+            assert!(matches!(host.blackchpok_confirm_next(id, &block_root.0, &round_root.0, &vote_root.0,
+                blackchpok_chain(&actor, &keys), None), Err(J::Poisoned)));
+            assert_eq!(calls.get(), 1);
+            let preserved = std::fs::read(journal_root.blackchpok_path(1)).unwrap();
+            assert_eq!(blackchpok_verify_recovery_confirmation(&genesis, &scope, id, &preserved), Ok(()));
+            drop(host);
+            assert!(matches!(BlackChpokRecoveryAuthority::blackchpok_claim(&journal_root.0, &genesis,
+                &scope, anchor.clone(), |msg: &[u8]| Ok(blackchpok_sign(&authority, msg))), Err(J::AnchorMismatch)));
+            assert_eq!(std::fs::read(journal_root.blackchpok_path(1)).unwrap(), preserved);
+        }
+    }
+
+    #[test]
+    fn blackchpok_authority_recovers_retained_receipt_without_signing_again() {
+        use crate::blackchpok_storage_lease::{
+            blackchpok_block_store::BlackChpokBlockStore,
+            blackchpok_round_store::BlackChpokRoundStore,
+            blackchpok_consensus_recovery::*,
+            blackchpok_recovery_journal::{BlackChpokRecoveryJournal, BlackChpokRecoveryAuthority,
+                BlackChpokRecoveryJournalError as J},
+        };
+        let journal_root = BlackChpokBlockTestRoot::blackchpok_new();
+        let block_root = BlackChpokBlockTestRoot::blackchpok_new();
+        let round_root = BlackChpokBlockTestRoot::blackchpok_new();
+        let vote_root = BlackChpokBlockTestRoot::blackchpok_new();
+        let actor = blackchpok_key();
+        let keys = [blackchpok_key()];
+        let authority = blackchpok_key();
+        let public = blackchpok_public(&authority);
+        let genesis = blackchpok_chain(&actor, &keys);
+        let scope = BlackChpokRecoveryScope { journal: [5;32], validator: 0, authority: &public };
+        let initial = BlackChpokRecoveryJournal::blackchpok_initial(&genesis, &scope).unwrap();
+        let anchor = blackchpok_test_anchor(initial);
+        anchor.mode.set(4);
+        let id = BlackChpokRecoveryConfirmation { revision: 1, identity: BlackChpokRecoveryIdentity {
+            block: BlackChpokBlockStore::blackchpok_initial(&genesis).unwrap(),
+            round: BlackChpokRoundStore::blackchpok_initial(&genesis).unwrap(), vote: None }};
+        let calls = std::cell::Cell::new(0);
+        let mut host = BlackChpokRecoveryAuthority::blackchpok_claim(&journal_root.0, &genesis,
+            &scope, anchor.clone(), |msg: &[u8]| {
+                calls.set(calls.get()+1);
+                Ok(blackchpok_sign(&authority, msg))
+            }).unwrap();
+        assert!(matches!(host.blackchpok_confirm_next(id, &block_root.0, &round_root.0,
+            &vote_root.0, blackchpok_chain(&actor, &keys), None), Err(J::AnchorRetentionUncertain)));
+        let retained = anchor.head.get();
+        assert_eq!(retained.revision, 1);
+        assert_eq!(calls.get(), 1);
+        assert_eq!(host.blackchpok_confirmed_extension(initial, retained), Err(J::Poisoned));
+        let path = journal_root.blackchpok_path(1);
+        let preserved = std::fs::read(&path).unwrap();
+        drop(host);
+
+        anchor.mode.set(0);
+        let mut host = BlackChpokRecoveryAuthority::blackchpok_claim(&journal_root.0, &genesis,
+            &scope, anchor.clone(), |_: &[u8]| -> Result<[u8;crate::BLACKCHPOK_ML_DSA_SIGNATURE_BYTES], ()> {
+                panic!("confirmed receipt retrieval reached signer")
+            }).unwrap();
+        let mut wrong = initial;
+        wrong.digest[0] ^= 1;
+        assert_eq!(host.blackchpok_confirmed_extension(wrong, retained), Err(J::AnchorMismatch));
+        assert_eq!(host.blackchpok_confirmed_extension(initial, initial), Err(J::AnchorMismatch));
+        assert_eq!(host.blackchpok_confirmed_extension(initial, retained), Ok(preserved.clone()));
+        assert_eq!(host.blackchpok_confirmed_extension(initial, retained), Ok(preserved.clone()));
+        assert_eq!(host.blackchpok_latest(), Ok((retained, Some(id))));
+        assert_eq!(blackchpok_verify_recovery_confirmation(&genesis, &scope, id, &preserved), Ok(()));
+        assert_eq!(std::fs::read(&path).unwrap(), preserved);
+        assert_eq!(std::fs::read_dir(&journal_root.0).unwrap().count(), 2);
+        assert_eq!(calls.get(), 1);
+        anchor.head.set(initial);
+        assert_eq!(host.blackchpok_confirmed_extension(initial, retained), Err(J::AnchorMismatch));
+        assert_eq!(host.blackchpok_confirmed_extension(initial, retained), Err(J::Poisoned));
+    }
 }

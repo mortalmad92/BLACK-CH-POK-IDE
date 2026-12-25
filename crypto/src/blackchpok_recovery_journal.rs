@@ -53,6 +53,8 @@ pub enum BlackChpokRecoveryJournalError {
     Transition,
     Recovery(BlackChpokRecoveryError),
     SignerUnavailable,
+    AnchorUnavailable,
+    AnchorRetentionUncertain,
     RootOverlap,
     Capacity,
     Poisoned,
@@ -293,6 +295,16 @@ impl<'a> BlackChpokRecoveryJournal<'a> {
         vote_root: &Path, genesis: BlackChpokReviewBlocks, pending_proposal: Option<&[u8]>,
         signer: impl FnOnce(&[u8]) -> Result<[u8;BLACKCHPOK_ML_DSA_SIGNATURE_BYTES], ()>)
         -> Result<BlackChpokSignedRecoveryReceipt, BlackChpokRecoveryJournalError> {
+        self.blackchpok_sign_reviewed_retaining(confirmed, next, block_root, round_root,
+            vote_root, genesis, pending_proposal, signer, |_| Ok(()))
+    }
+
+    fn blackchpok_sign_reviewed_retaining(&mut self, confirmed: BlackChpokRecoveryJournalHead,
+        next: BlackChpokRecoveryConfirmation, block_root: &Path, round_root: &Path,
+        vote_root: &Path, genesis: BlackChpokReviewBlocks, pending_proposal: Option<&[u8]>,
+        signer: impl FnOnce(&[u8]) -> Result<[u8;BLACKCHPOK_ML_DSA_SIGNATURE_BYTES], ()>,
+        retain: impl FnOnce(BlackChpokRecoveryJournalReceipt) -> Result<(), BlackChpokRecoveryJournalError>)
+        -> Result<BlackChpokSignedRecoveryReceipt, BlackChpokRecoveryJournalError> {
         use BlackChpokRecoveryJournalError as E;
         let (recovered, mut certificate) = self.blackchpok_prepare_review(confirmed, next,
             block_root, round_root, vote_root, genesis, pending_proposal)?;
@@ -301,6 +313,10 @@ impl<'a> BlackChpokRecoveryJournal<'a> {
         // Shared publish verifies the canonical pinned signature again
         // and updates RAM only after create-only checkpoint sync.
         let receipt = self.blackchpok_publish(confirmed, next, &certificate)?;
+        if let Err(error) = retain(receipt) {
+            self.poisoned = true;
+            return Err(error);
+        }
         drop(recovered);
         Ok(BlackChpokSignedRecoveryReceipt { receipt, certificate })
     }
@@ -384,5 +400,123 @@ impl<'a> BlackChpokRecoveryJournal<'a> {
         self.head = next_head;
         self.latest = Some(next);
         Ok(BlackChpokRecoveryJournalReceipt { head: next_head, sync })
+    }
+}
+
+/// Trusted host adapter for a separately protected, durable, scope-bound
+/// anchor. Implementations must authenticate the independent storage,
+/// compare-and-set atomically, never roll back, and reject competing
+/// successors. Returning success without independent durable retention
+/// violates this contract. There is deliberately no default backend.
+/// A local file on the same failure domain is not sufficient.
+pub trait BlackChpokRecoveryAnchor {
+    fn blackchpok_read_head(&mut self, scope: &[u8;48])
+        -> Result<BlackChpokRecoveryJournalHead, ()>;
+
+    fn blackchpok_retain_head(&mut self, scope: &[u8;48],
+        prior: BlackChpokRecoveryJournalHead, next: BlackChpokRecoveryJournalHead)
+        -> Result<(), ()>;
+}
+
+/// Host-owned authority facade. Neither the raw journal, anchor nor signer
+/// escapes. Requests cannot provide an alternative signer or supply their
+/// own trusted head. Existing low-level review APIs are not a remote API.
+/// This is a conservative review coordinator, not a hardware anchor or
+/// distributed atomic commit protocol.
+pub struct BlackChpokRecoveryAuthority<'a, A, S> {
+    journal: BlackChpokRecoveryJournal<'a>,
+    anchor: A,
+    signer: S,
+    scope: [u8;48],
+}
+
+impl<'a, A, S> BlackChpokRecoveryAuthority<'a, A, S>
+where
+    A: BlackChpokRecoveryAnchor,
+    S: FnMut(&[u8]) -> Result<[u8;BLACKCHPOK_ML_DSA_SIGNATURE_BYTES], ()>,
+{
+    /// Use only the independently authenticated head at startup.
+    /// Unconfirmed local suffixes and missing history require explicit
+    /// offline reconciliation; never adopt them in this constructor.
+    pub fn blackchpok_claim(root: &Path, genesis: &'a BlackChpokReviewBlocks,
+        scope: &'a BlackChpokRecoveryScope<'a>, mut anchor: A, signer: S)
+        -> Result<Self, BlackChpokRecoveryJournalError> {
+        use BlackChpokRecoveryJournalError as E;
+        let scoped = blackchpok_recovery_scope(genesis, scope).map_err(E::Certificate)?;
+        let expected = anchor.blackchpok_read_head(&scoped).map_err(|_| E::AnchorUnavailable)?;
+        let journal = BlackChpokRecoveryJournal::blackchpok_claim(root, genesis, scope, expected)?;
+        if anchor.blackchpok_read_head(&scoped).map_err(|_| E::AnchorUnavailable)? != expected {
+            return Err(E::AnchorMismatch);
+        }
+        Ok(Self { journal, anchor, signer, scope: scoped })
+    }
+
+    /// Confirm local state against independent retention on every new
+    /// operation. A mismatch or unavailable anchor fails closed for this
+    /// session; no automatic repair, retry or fallback.
+    pub fn blackchpok_latest(&mut self) -> Result<(BlackChpokRecoveryJournalHead,
+        Option<BlackChpokRecoveryConfirmation>), BlackChpokRecoveryJournalError> {
+        use BlackChpokRecoveryJournalError as E;
+        let latest = self.journal.blackchpok_latest()?;
+        match self.anchor.blackchpok_read_head(&self.scope) {
+            Ok(head) if head == latest.0 => Ok(latest),
+            result => {
+                self.journal.poisoned = true;
+                Err(if result.is_err() { E::AnchorUnavailable } else { E::AnchorMismatch })
+            }
+        }
+    }
+
+    /// Retrieve only an already independently retained exact current
+    /// extension. Useful after the retention succeeded but its response
+    /// was lost. Never invoke the signer or retry the compare-and-set.
+    /// A poisoned session must be reopened against the independent head;
+    /// an unconfirmed local suffix cannot be recovered through this API.
+    pub fn blackchpok_confirmed_extension(&mut self,
+        prior: BlackChpokRecoveryJournalHead, expected: BlackChpokRecoveryJournalHead)
+        -> Result<Vec<u8>, BlackChpokRecoveryJournalError> {
+        use BlackChpokRecoveryJournalError as E;
+        let (head, _) = self.blackchpok_latest()?;
+        if head != expected { return Err(E::AnchorMismatch); }
+        let certificate = match self.journal.blackchpok_export_extension(prior, head) {
+            Ok(certificate) => certificate,
+            Err(error) => {
+                if matches!(error, E::Storage(_) | E::Certificate(_)) {
+                    self.journal.poisoned = true;
+                }
+                return Err(error);
+            }
+        };
+        // Recheck the independently retained head after reading the file.
+        self.blackchpok_latest()?;
+        Ok(certificate)
+    }
+
+    /// Full review, pinned signing, local sync, independent compare-and-set
+    /// retention, and exact readback precede certificate release. Archive
+    /// leases remain held through retention. Failure after local sync
+    /// poisons the instance and returns no certificate; restart uses only
+    /// the independent head, so an unconfirmed suffix cannot be adopted.
+    /// A trusted signer must not release signatures separately; the
+    /// independent anchor must not be controlled by a request or the AI.
+    pub fn blackchpok_confirm_next(&mut self, next: BlackChpokRecoveryConfirmation,
+        block_root: &Path, round_root: &Path, vote_root: &Path,
+        genesis: BlackChpokReviewBlocks, pending_proposal: Option<&[u8]>)
+        -> Result<BlackChpokSignedRecoveryReceipt, BlackChpokRecoveryJournalError> {
+        use BlackChpokRecoveryJournalError as E;
+        let (prior, _) = self.blackchpok_latest()?;
+        let anchor = &mut self.anchor;
+        let signer = &mut self.signer;
+        let scope = self.scope;
+        self.journal.blackchpok_sign_reviewed_retaining(prior, next, block_root,
+            round_root, vote_root, genesis, pending_proposal, signer, |receipt| {
+                anchor.blackchpok_retain_head(&scope, prior, receipt.head)
+                    .map_err(|_| E::AnchorRetentionUncertain)?;
+                if anchor.blackchpok_read_head(&scope).map_err(|_| E::AnchorRetentionUncertain)?
+                    != receipt.head {
+                    return Err(E::AnchorRetentionUncertain);
+                }
+                Ok(())
+            })
     }
 }

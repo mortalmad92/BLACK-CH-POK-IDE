@@ -16,7 +16,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: blackchpok-platform-${{ github.ref }}
+  # Keep different exact revisions isolated so a queued native job is not
+  # displaced by a later push to RUST. Same-revision runs remain grouped.
+  group: blackchpok-platform-${{ github.ref }}-${{ github.sha }}
   cancel-in-progress: false
 
 jobs:
