@@ -125,3 +125,5 @@ Phase Lock accepts bounded authenticated mixed precommit evidence for conservati
 Phase Scheduler owns the retained signer facade and enforces monotonic local timeouts before NIL/mixed phase transitions. Two tests authored, CI pending. Full network coordination remains open.
 
 Phase Ingress adds fixed-size vote frames, separate bounded two-phase inbox and reusable Shield quotas before cryptographic verification. Three tests authored, CI pending; authenticated transport remains open.
+
+Phase Stream Ingress charges vote quotas before fixed-frame assembly, bounds concurrent partial frames and enforces absolute monotonic deadlines. Three tests authored, CI pending. Actual authenticated transport remains open.

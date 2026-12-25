@@ -129,3 +129,5 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 - BlackChpok Phase Scheduler (`BlackChpokPhaseScheduler`, `BLACKCHPOK-PHASE-SCHEDULER`): local monotonic review timeout coordinator, implemented-unverified, not full BFT network scheduling.
 
 - BlackChpok Phase Ingress (`BlackChpokPhaseIngress`, `BlackChpokPhaseInbox`, `BLACKCHPOK-PHASE-INGRESS`): bounded vote framing and quota gate using existing phase verification and Adaptive Shield; implemented-unverified, not a transport or new cryptography.
+
+- BlackChpok Phase Stream Ingress (`BlackChpokPhaseStreamIngress`, `BLACKCHPOK-PHASE-STREAM-INGRESS`): bounded incremental fixed-frame assembly and absolute deadline gate for authenticated transport; implemented-unverified, not a transport or cryptographic primitive.

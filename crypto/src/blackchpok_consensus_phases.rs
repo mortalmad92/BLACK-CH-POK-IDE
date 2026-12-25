@@ -393,3 +393,153 @@ impl BlackChpokPhaseIngress {
         inbox.blackchpok_accept_frame(bytes)
     }
 }
+
+/// BLACKCHPOK_AI: BOUNDARY=BLACKCHPOK-PHASE-STREAM-INGRESS; STATE=IMPLEMENTED_UNVERIFIED
+/// Incremental fixed-frame reception for an already authenticated transport.
+/// No socket, handshake, encryption, untrusted session allocation or signing.
+/// All deadlines are absolute trusted monotonic milliseconds, not packet data.
+pub const BLACKCHPOK_PHASE_STREAM_MAX_PENDING: usize = 128;
+pub const BLACKCHPOK_PHASE_STREAM_MAX_TIMEOUT_MS: u64 = 30_000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlackChpokPhaseStreamError {
+    Ingress(BlackChpokPhaseIngressError),
+    InvalidLimits,
+    ClockRegressed,
+    DeadlineOverflow,
+    Capacity,
+    Busy,
+    NoPendingFrame,
+    Expired,
+    InvalidChunk,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlackChpokPhaseStreamProgress {
+    Pending { remaining: usize },
+    Complete(BlackChpokPhaseObservation),
+}
+
+struct BlackChpokPendingPhaseFrame {
+    bytes: Vec<u8>,
+    deadline_ms: u64,
+}
+
+/// Own one shared vote lane across rounds and connections. Charge a frame
+/// before allocating its fixed-size buffer; at most one frame per session
+/// and at most the configured number across all sessions. The trusted host
+/// must call expire at the next deadline and close returned connections.
+/// On framing/timeout failure, close the stream; never scan for a new magic
+/// value in attacker-controlled bytes. No background worker or disk writes.
+/// The host must use unique session handles and bounded transport reads;
+/// this layer cannot constrain buffers allocated by an upstream transport.
+pub struct BlackChpokPhaseStreamIngress {
+    ingress: BlackChpokPhaseIngress,
+    pending: std::collections::BTreeMap<BlackChpokShieldSession, BlackChpokPendingPhaseFrame>,
+    pending_limit: usize,
+    timeout_ms: u64,
+    last_ms: u64,
+}
+
+impl BlackChpokPhaseStreamIngress {
+    pub fn blackchpok_new(limits: BlackChpokShieldLimits, pending_limit: usize,
+        timeout_ms: u64, now_ms: u64) -> Result<Self, BlackChpokPhaseStreamError> {
+        use BlackChpokPhaseStreamError as E;
+        if pending_limit == 0 || pending_limit > BLACKCHPOK_PHASE_STREAM_MAX_PENDING
+            || pending_limit > limits.sessions as usize || timeout_ms == 0
+            || timeout_ms > BLACKCHPOK_PHASE_STREAM_MAX_TIMEOUT_MS {
+            return Err(E::InvalidLimits);
+        }
+        Ok(Self { ingress: BlackChpokPhaseIngress::blackchpok_new(limits, now_ms).map_err(E::Ingress)?,
+            pending: std::collections::BTreeMap::new(), pending_limit, timeout_ms, last_ms: now_ms })
+    }
+
+    fn blackchpok_clock(&mut self, now_ms: u64) -> Result<(), BlackChpokPhaseStreamError> {
+        if now_ms < self.last_ms { return Err(BlackChpokPhaseStreamError::ClockRegressed); }
+        self.last_ms = now_ms;
+        Ok(())
+    }
+
+    /// Only after transport authentication; never from a claimed signer ID.
+    pub fn blackchpok_register(&mut self, session: BlackChpokShieldSession, now_ms: u64)
+        -> Result<(), BlackChpokPhaseStreamError> {
+        self.blackchpok_clock(now_ms)?;
+        self.ingress.blackchpok_register(session, now_ms).map_err(BlackChpokPhaseStreamError::Ingress)
+    }
+
+    /// Close/cancel the connection, retaining the shared global work budget.
+    pub fn blackchpok_unregister(&mut self, session: BlackChpokShieldSession) -> bool {
+        self.pending.remove(&session);
+        self.ingress.blackchpok_unregister(session)
+    }
+
+    pub fn blackchpok_pending_count(&self) -> usize { self.pending.len() }
+
+    pub fn blackchpok_next_deadline(&self) -> Option<u64> {
+        self.pending.values().map(|frame| frame.deadline_ms).min()
+    }
+
+    /// Called by the host's event loop even when no new bytes arrive.
+    /// Expiry is inclusive and never extended by a fragment. Return bounded
+    /// session handles for transport closure; also unregister them here.
+    pub fn blackchpok_expire(&mut self, now_ms: u64)
+        -> Result<Vec<BlackChpokShieldSession>, BlackChpokPhaseStreamError> {
+        self.blackchpok_clock(now_ms)?;
+        let expired: Vec<_> = self.pending.iter()
+            .filter(|(_, frame)| now_ms >= frame.deadline_ms).map(|(session, _)| *session).collect();
+        for session in &expired { self.blackchpok_unregister(*session); }
+        Ok(expired)
+    }
+
+    /// Preflight an entire declared vote frame before the host reads its
+    /// body. No allocation for unknown sessions, bad lengths, or denied
+    /// quotas. A capacity refusal consumes the attempted frame's quota but
+    /// creates no pending buffer. The host must close a refused stream or
+    /// safely discard its already framed body at the transport boundary.
+    pub fn blackchpok_begin(&mut self, session: BlackChpokShieldSession, declared: usize,
+        now_ms: u64) -> Result<(), BlackChpokPhaseStreamError> {
+        use BlackChpokPhaseStreamError as E;
+        self.blackchpok_clock(now_ms)?;
+        if self.pending.contains_key(&session) { return Err(E::Busy); }
+        let deadline_ms = now_ms.checked_add(self.timeout_ms).ok_or(E::DeadlineOverflow)?;
+        self.ingress.shield.blackchpok_check_frame(session, declared, now_ms)
+            .map_err(|error| E::Ingress(BlackChpokPhaseIngressError::Shield(error)))?;
+        if declared != BLACKCHPOK_PHASE_FRAME_BYTES {
+            return Err(E::Ingress(BlackChpokPhaseIngressError::Framing));
+        }
+        if self.pending.len() >= self.pending_limit { return Err(E::Capacity); }
+        self.pending.insert(session, BlackChpokPendingPhaseFrame {
+            bytes: Vec::with_capacity(BLACKCHPOK_PHASE_FRAME_BYTES), deadline_ms });
+        Ok(())
+    }
+
+    /// Supply a nonempty fragment containing only bytes of this frame.
+    /// Return remaining byte count, or dispatch exactly once after completion.
+    /// Overrun/empty fragments and deadline violations close the local
+    /// session; a complete but invalid vote is rejected by the normal
+    /// inbox checks without blaming the claimed validator or relay.
+    pub fn blackchpok_push(&mut self, inbox: &mut BlackChpokPhaseInbox<'_>,
+        session: BlackChpokShieldSession, chunk: &[u8], now_ms: u64)
+        -> Result<BlackChpokPhaseStreamProgress, BlackChpokPhaseStreamError> {
+        use BlackChpokPhaseStreamError as E;
+        self.blackchpok_clock(now_ms)?;
+        let frame = self.pending.get_mut(&session).ok_or(E::NoPendingFrame)?;
+        if now_ms >= frame.deadline_ms {
+            self.blackchpok_unregister(session);
+            return Err(E::Expired);
+        }
+        let remaining = BLACKCHPOK_PHASE_FRAME_BYTES - frame.bytes.len();
+        if chunk.is_empty() || chunk.len() > remaining {
+            self.blackchpok_unregister(session);
+            return Err(E::InvalidChunk);
+        }
+        frame.bytes.extend_from_slice(chunk);
+        let remaining = remaining - chunk.len();
+        if remaining != 0 { return Ok(BlackChpokPhaseStreamProgress::Pending { remaining }); }
+        let frame = self.pending.remove(&session).ok_or(E::NoPendingFrame)?;
+        // Already quota-charged at begin. Do not charge twice and do not
+        // bypass the current inbox's independent parent/round/signature checks.
+        let observation = inbox.blackchpok_accept_frame(&frame.bytes).map_err(E::Ingress)?;
+        Ok(BlackChpokPhaseStreamProgress::Complete(observation))
+    }
+}
