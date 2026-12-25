@@ -1012,4 +1012,213 @@ mod blackchpok_tests {
         assert_eq!(client.write(&[1]).unwrap_err().kind(), K::BrokenPipe);
         assert_eq!(client.flush().unwrap_err().kind(), K::BrokenPipe);
     }
+
+    // Test-only wiring: the transport owns the application adapter;
+    // the fixture's separate wire handle cannot keep a dropped session alive.
+    use std::{cell::RefCell, rc::Rc};
+    use blackchpok_chain_core::{BlackChpokLedgerLimits,
+        blackchpok_adaptive_shield::{BlackChpokShieldLimits, BlackChpokShieldSession}};
+    use blackchpok_crypto::{
+        blackchpok_consensus_quorum::{BlackChpokCommitVote, BlackChpokValidator, BlackChpokValidatorSet},
+        blackchpok_consensus_phases::{BlackChpokPhaseContext, BlackChpokPhaseInbox,
+            BlackChpokPhaseObservation, BlackChpokPhaseValue, BlackChpokVotePhase},
+        blackchpok_review_block::{BlackChpokPhaseReview, BlackChpokReviewBlocks},
+        blackchpok_phase_transport::{BlackChpokPhaseTransport, BlackChpokTransportReady,
+            BlackChpokTransportProgress, BlackChpokTransportBatch},
+    };
+
+    type BlackChpokTestWire = Rc<RefCell<BlackChpokTlsChannel>>;
+    struct BlackChpokTestTlsAdapter(BlackChpokTestWire);
+
+    impl Drop for BlackChpokTestTlsAdapter {
+        fn drop(&mut self) { self.0.borrow_mut().channel = None; }
+    }
+    impl Read for BlackChpokTestTlsAdapter {
+        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+            self.0.borrow_mut().read(out)
+        }
+    }
+    impl Write for BlackChpokTestTlsAdapter {
+        fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+            self.0.borrow_mut().write(data)
+        }
+        fn flush(&mut self) -> std::io::Result<()> { self.0.borrow_mut().flush() }
+    }
+
+    struct BlackChpokTestEndpoint {
+        wire: BlackChpokTestWire,
+        transport: BlackChpokPhaseTransport<BlackChpokTestTlsAdapter>,
+        session: BlackChpokShieldSession,
+    }
+
+    impl BlackChpokTestEndpoint {
+        fn blackchpok_new(channel: BlackChpokTlsChannel) -> Self {
+            let wire = Rc::new(RefCell::new(channel));
+            let limits = BlackChpokShieldLimits { sessions: 1, frame_bytes: 65_536,
+                global_burst: 32, session_burst: 16, faults: 2,
+                fault_window_ms: 1000, cooldown_ms: 2000 };
+            let mut transport = BlackChpokPhaseTransport::blackchpok_new(limits, 5000).unwrap();
+            let session = transport.blackchpok_attach_authenticated(BlackChpokTestTlsAdapter(wire.clone())).unwrap();
+            Self { wire, transport, session }
+        }
+
+        fn blackchpok_step(&mut self, inbox: &mut BlackChpokPhaseInbox<'_>) -> BlackChpokTransportBatch {
+            // Nonblocking loopback fixture; a real event loop must use
+            // OS readiness plus buffered plaintext and deadline notifications.
+            {
+                let mut channel = self.wire.borrow_mut();
+                if !channel.blackchpok_is_closed() {
+                    let readable = channel.blackchpok_wants_wire_read();
+                    let writable = channel.blackchpok_wants_wire_write();
+                    // On wire failure the channel drops its socket; release the
+                    // borrow before deregistering and dropping the adapter.
+                    let _ = channel.blackchpok_service_wire(readable, writable);
+                }
+            }
+            if self.wire.borrow().blackchpok_is_closed() {
+                self.transport.blackchpok_close(self.session);
+            }
+            let ready = BlackChpokTransportReady { session: self.session,
+                readable: true, writable: self.transport.blackchpok_wants_write(self.session) };
+            self.transport.blackchpok_service_ready(inbox, &[ready]).unwrap()
+        }
+    }
+
+    fn blackchpok_test_review(actor: &PqdsaKeyPair, keys: &[PqdsaKeyPair]) -> BlackChpokPhaseReview {
+        use aws_lc_rs::signature::KeyPair;
+        let network = [9;32];
+        let members: Vec<_> = keys.iter().enumerate().map(|(index, key)| BlackChpokValidator {
+            id: [(index+1) as u8;32], public: key.public_key().as_ref().try_into().unwrap(),
+        }).collect();
+        let set = BlackChpokValidatorSet::blackchpok_new(network, 1, &members).unwrap();
+        let limits = BlackChpokLedgerLimits { assets: 4, balances: 8, actors: 4 };
+        BlackChpokPhaseReview::blackchpok_new(BlackChpokReviewBlocks::blackchpok_new(
+            network, 8, limits, &[([1;32], actor.public_key().as_ref().try_into().unwrap())],
+            set, [7;48]).unwrap()).unwrap()
+    }
+
+    fn blackchpok_test_vote(context: &BlackChpokPhaseContext<'_>, value: BlackChpokPhaseValue,
+        index: u16, key: &PqdsaKeyPair) -> BlackChpokCommitVote {
+        let mut signature = [0; blackchpok_crypto::BLACKCHPOK_ML_DSA_SIGNATURE_BYTES];
+        let message = context.blackchpok_message(value).unwrap();
+        assert_eq!(key.sign(&message, &mut signature).unwrap(), signature.len());
+        BlackChpokCommitVote { index, signature }
+    }
+
+    fn blackchpok_exchange_vote(a: &mut BlackChpokTestEndpoint, b: &mut BlackChpokTestEndpoint,
+        inbox_a: &mut BlackChpokPhaseInbox<'_>, inbox_b: &mut BlackChpokPhaseInbox<'_>,
+        context: &BlackChpokPhaseContext<'_>, value: BlackChpokPhaseValue, vote: &BlackChpokCommitVote,
+        expected: BlackChpokPhaseObservation) {
+        a.transport.blackchpok_queue_vote(a.session, context, value, vote).unwrap();
+        b.transport.blackchpok_queue_vote(b.session, context, value, vote).unwrap();
+        let mut received = [0;2];
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        for _ in 0..10_000 {
+            assert!(std::time::Instant::now() < deadline);
+            for (index, batch) in [a.blackchpok_step(inbox_a), b.blackchpok_step(inbox_b)].into_iter().enumerate() {
+                assert!(batch.expired.is_empty());
+                assert_eq!(batch.events.len(), 1);
+                let event = &batch.events[0];
+                assert!(!event.closed);
+                if let Some(Ok(BlackChpokTransportProgress::Complete(observation))) = event.read {
+                    assert_eq!(observation, expected);
+                    received[index] += 1;
+                } else if let Some(Err(error)) = event.read {
+                    panic!("Unexpected receive error: {error:?}");
+                }
+                if let Some(Err(error)) = event.write { panic!("Unexpected send error: {error:?}"); }
+            }
+            if received == [1,1] && !a.transport.blackchpok_wants_write(a.session)
+                && !b.transport.blackchpok_wants_write(b.session) { break; }
+            std::thread::yield_now();
+        }
+        assert_eq!(received, [1,1]);
+        assert!(!a.transport.blackchpok_wants_write(a.session));
+        assert!(!b.transport.blackchpok_wants_write(b.session));
+    }
+
+    #[test]
+    fn blackchpok_tls_phase_transport_dual_quorums_over_tcp() {
+        use BlackChpokVotePhase as P;
+        use BlackChpokPhaseObservation as O;
+        let actor = PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap();
+        let keys: Vec<_> = (0..4).map(|_| PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap()).collect();
+        let mut left = blackchpok_test_review(&actor, &keys);
+        let mut right = blackchpok_test_review(&actor, &keys);
+        let (client, server) = blackchpok_channel_pair();
+        let (mut a, mut b) = (BlackChpokTestEndpoint::blackchpok_new(client),
+            BlackChpokTestEndpoint::blackchpok_new(server));
+        let proposal = left.blackchpok_blocks().blackchpok_propose(&[]).unwrap();
+        let value = BlackChpokPhaseValue::Block(left.blackchpok_blocks().blackchpok_validate(&proposal, 0).unwrap().block);
+        let mut inbox_a = BlackChpokPhaseInbox::blackchpok_new(left.blackchpok_blocks(), 0).unwrap();
+        let mut inbox_b = BlackChpokPhaseInbox::blackchpok_new(right.blackchpok_blocks(), 0).unwrap();
+        // TLS identities are independent from the validator keys. The
+        // channels relay real signed votes, not trust in the TLS peer alone.
+        for phase in [P::Prevote, P::Precommit] {
+            let context = BlackChpokPhaseContext::blackchpok_new(left.blackchpok_blocks(), 0, phase).unwrap();
+            for index in 0..3 {
+                let vote = blackchpok_test_vote(&context, value, index, &keys[index as usize]);
+                blackchpok_exchange_vote(&mut a, &mut b, &mut inbox_a, &mut inbox_b, &context, value, &vote, O::Accepted);
+                if index == 0 {
+                    blackchpok_exchange_vote(&mut a, &mut b, &mut inbox_a, &mut inbox_b, &context, value, &vote, O::Duplicate);
+                    assert_eq!(inbox_a.blackchpok_count(phase, value), 1);
+                    assert_eq!(inbox_b.blackchpok_count(phase, value), 1);
+                }
+            }
+            assert_eq!(inbox_a.blackchpok_count(phase, value), 3);
+            assert_eq!(inbox_b.blackchpok_count(phase, value), 3);
+        }
+        let prevote_a = inbox_a.blackchpok_certificate(P::Prevote, value).unwrap();
+        let precommit_a = inbox_a.blackchpok_certificate(P::Precommit, value).unwrap();
+        let prevote_b = inbox_b.blackchpok_certificate(P::Prevote, value).unwrap();
+        let precommit_b = inbox_b.blackchpok_certificate(P::Precommit, value).unwrap();
+        drop(inbox_a);
+        drop(inbox_b);
+        let head = left.blackchpok_accept(&proposal, 0, &prevote_a, &precommit_a).unwrap();
+        assert_eq!(right.blackchpok_accept(&proposal, 0, &prevote_b, &precommit_b), Ok(head));
+        assert_eq!(head.height, 1);
+        assert_eq!(left.blackchpok_blocks().blackchpok_ledger(), right.blackchpok_blocks().blackchpok_ledger());
+        assert!(a.transport.blackchpok_close(a.session));
+        assert!(a.wire.borrow().blackchpok_is_closed());
+    }
+
+    #[test]
+    fn blackchpok_tls_phase_transport_rejects_invalid_signature_despite_authenticated_peer() {
+        use BlackChpokVotePhase as P;
+        let actor = PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap();
+        let keys = [PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap()];
+        let left = blackchpok_test_review(&actor, &keys);
+        let right = blackchpok_test_review(&actor, &keys);
+        let (client, server) = blackchpok_channel_pair();
+        let (mut a, mut b) = (BlackChpokTestEndpoint::blackchpok_new(client),
+            BlackChpokTestEndpoint::blackchpok_new(server));
+        let mut inbox_a = BlackChpokPhaseInbox::blackchpok_new(left.blackchpok_blocks(), 0).unwrap();
+        let mut inbox_b = BlackChpokPhaseInbox::blackchpok_new(right.blackchpok_blocks(), 0).unwrap();
+        let context = BlackChpokPhaseContext::blackchpok_new(left.blackchpok_blocks(), 0, P::Prevote).unwrap();
+        let value = BlackChpokPhaseValue::Nil;
+        let mut vote = blackchpok_test_vote(&context, value, 0, &keys[0]);
+        vote.signature[0] ^= 1;
+        a.transport.blackchpok_queue_vote(a.session, &context, value, &vote).unwrap();
+        let mut rejected = false;
+        for _ in 0..10_000 {
+            a.blackchpok_step(&mut inbox_a);
+            let batch = b.blackchpok_step(&mut inbox_b);
+            if let Some(event) = batch.events.first() {
+                use blackchpok_crypto::blackchpok_phase_transport::BlackChpokTransportError as T;
+                use blackchpok_crypto::blackchpok_consensus_phases::{BlackChpokPhaseStreamError as S,
+                    BlackChpokPhaseIngressError as I, BlackChpokPhaseError as E};
+                use blackchpok_crypto::blackchpok_consensus_quorum::BlackChpokQuorumError as Q;
+                if event.read == Some(Err(T::Ingress(S::Ingress(I::Phase(E::Quorum(Q::SignatureRejected { index: 0 })))))) {
+                    assert!(event.closed);
+                    rejected = true;
+                    break;
+                }
+            }
+            std::thread::yield_now();
+        }
+        assert!(rejected);
+        assert_eq!(inbox_b.blackchpok_count(P::Prevote, value), 0);
+        assert_eq!(b.transport.blackchpok_session_count(), 0);
+        assert!(b.wire.borrow().blackchpok_is_closed());
+    }
 }

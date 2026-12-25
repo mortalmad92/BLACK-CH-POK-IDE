@@ -12,3 +12,5 @@ path = "src/blackchpok_tls_probe.rs"
 [dev-dependencies]
 rustls = { version = "=0.23.49", default-features = false, features = ["std", "aws_lc_rs"] }
 aws-lc-rs = { version = "=1.20.0", default-features = false, features = ["non-fips", "alloc"] }
+blackchpok-crypto = { path = "../../crypto", features = ["chain-admission"] }
+blackchpok-chain-core = { path = "../../chain" }
