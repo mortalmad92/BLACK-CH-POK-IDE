@@ -128,84 +128,9 @@ jobs:
           if-no-files-found: error
           retention-days: 14
           include-hidden-files: true
-      - name: Audit retained lock against RustSec
-        id: blackchpok_audit
-        shell: bash
-        run: |
-          set -euo pipefail
-          lock="${GITHUB_WORKSPACE}/review/blackchpok_tls_probe/Cargo.lock"
-          test -f "$lock"
-          rustup toolchain install 1.88.0 --profile minimal
-          (cd "${GITHUB_WORKSPACE}/review/blackchpok_tls_probe" && bash blackchpok_probe_lock_transition.sh +1.88.0)
-          cd "${RUNNER_TEMP}"
-          rustup toolchain install 1.100.1 --profile minimal
-          rustc +1.100.1 -V
-          verifier="${GITHUB_WORKSPACE}/review/blackchpok_tls_probe/blackchpok_audit_lock.py"
-          python3 "$verifier" --self-test
-          # Exact published tool source, checked against the official registry index.
-          curl --fail --silent --show-error --location --proto '=https' --max-time 90 \
-            https://static.crates.io/crates/cargo-audit/cargo-audit-0.23.0.crate \
-            --output blackchpok_cargo_audit.crate
-          echo '956f85aedfb64db887ec38466f982fc2b1ae55de726d4a12f2fddd5b812c6446  blackchpok_cargo_audit.crate' | sha256sum --check --strict
-          tar -xzf blackchpok_cargo_audit.crate
-          cd cargo-audit-0.23.0
-          cp Cargo.lock "${RUNNER_TEMP}/blackchpok_audit_original.lock"
-          cargo +1.100.1 update -p serde --precise 1.0.230
-          cargo +1.100.1 update -p serde_derive --precise 1.0.230
-          cargo +1.100.1 update -p pin-project-lite --precise 0.2.19
-          cargo +1.100.1 update -p quinn-proto --precise 0.11.19
-          cargo +1.100.1 update -p quinn-udp --precise 0.5.16
-          cargo +1.100.1 update -p serde_json --precise 1.0.157
-          cargo +1.100.1 update -p form_urlencoded --precise 1.2.3
-          cargo +1.100.1 update -p url --precise 2.5.9
-          cargo +1.100.1 update -p rustix --precise 1.1.6
-          python3 "$verifier" --before "${RUNNER_TEMP}/blackchpok_audit_original.lock" --after Cargo.lock
-          cp Cargo.lock "${RUNNER_TEMP}/blackchpok_audit_reviewed.lock"
-          cargo +1.100.1 install --path . --locked --no-default-features --root "${RUNNER_TEMP}/blackchpok_audit_tool" 2>&1 | tee "${RUNNER_TEMP}/blackchpok_audit_install.log"
-          if grep -Ei 'warning:.*(yanked|withdrawn)' "${RUNNER_TEMP}/blackchpok_audit_install.log"; then
-            echo "Audit tool installation contains a withdrawn dependency"; exit 1
-          fi
-          cmp Cargo.lock "${RUNNER_TEMP}/blackchpok_audit_reviewed.lock"
-          "${RUNNER_TEMP}/blackchpok_audit_tool/bin/cargo-audit" audit --version
-          evidence="${RUNNER_TEMP}/blackchpok_audit_evidence"
-          mkdir "$evidence"
-          cp Cargo.lock "$evidence/Cargo.lock"
-          cp "${RUNNER_TEMP}/blackchpok_audit_original.lock" "$evidence/blackchpok_audit_original.lock"
-          cp "${RUNNER_TEMP}/blackchpok_audit_install.log" "$evidence/"
-          cargo +1.100.1 tree --locked --offline --no-default-features --target x86_64-unknown-linux-gnu -e normal,build > "$evidence/blackchpok_audit_active_tree.txt"
-          cargo +1.100.1 tree --locked --offline --no-default-features --target x86_64-unknown-linux-gnu -e normal,build --prefix none --format '{p}' > "$evidence/blackchpok_audit_active_packages.txt"
-          cat "$evidence/blackchpok_audit_active_packages.txt"
-          echo 'evidence=true' >> "$GITHUB_OUTPUT"
-          # Keep the full-lock audit strict. Retain its actual failure evidence
-          # for remediation; never proceed to product audit after failure.
-          "${RUNNER_TEMP}/blackchpok_audit_tool/bin/cargo-audit" audit --file Cargo.lock --deny warnings 2>&1 | tee "$evidence/blackchpok_audit_self_report.txt"
-          "${RUNNER_TEMP}/blackchpok_audit_tool/bin/cargo-audit" audit --file "$lock" --deny warnings 2>&1 | tee "$evidence/blackchpok_product_audit_report.txt"
-      - name: Preserve audit-tool evidence (including failed self-audit)
-        if: always() && steps.blackchpok_audit.outputs.evidence == 'true'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # GitHub v4.6.2
-        with:
-          name: blackchpok-audit-lock-${{ github.sha }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/blackchpok_audit_evidence/
-          if-no-files-found: error
-          retention-days: 14
-
-  blackchpok_tls_audit_candidate:
-    # Parallel evaluation only. The existing strict cargo-audit job remains
-    # mandatory; this candidate cannot turn its failure into acceptance.
-    if: github.ref == 'refs/heads/RUST' && github.event.repository.private == false
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - name: Fetch exact public source
-        shell: bash
-        run: |
-          set -euo pipefail
-          git init .
-          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
-          git fetch --no-tags --depth=1 origin "${GITHUB_SHA}"
-          git checkout --detach FETCH_HEAD
-          test "$(git rev-parse HEAD)" = "${GITHUB_SHA}"
-      - name: Evaluate offline RustSec matching and exact registry checks
+      # Mandatory full-lock gate using the retained, parity-tested RustSec
+      # library adapter. No execution of the superseded cargo-audit stack.
+      - name: Audit retained locks against RustSec
         id: blackchpok_candidate
         shell: bash
         run: |
@@ -222,12 +147,20 @@ jobs:
           # Exact Cargo-generated lock from successful candidate CI.
           echo '21949fdaf4cbec6188d65cb588f353e0bf0f06da135decb7f8f7cd37e5a98ee9  Cargo.lock' | sha256sum --check --strict
           cp Cargo.lock "$evidence/Cargo.lock"
+          cp "$product_lock" "$evidence/blackchpok_product.lock"
+          printf '%s\n' "$GITHUB_SHA" > "$evidence/blackchpok_source_revision.txt"
+          sha256sum "$evidence/Cargo.lock" "$evidence/blackchpok_product.lock" > "$evidence/blackchpok_lock_digests.txt"
+          cat "$evidence/blackchpok_lock_digests.txt"
           echo 'evidence=true' >> "$GITHUB_OUTPUT"
           if grep -E '^name = "(heapless|gix|faster-hex|quinn|quinn-proto|quinn-udp|reqwest|tame-index)"$' Cargo.lock; then
             echo "Unwanted network-stack dependency in candidate lock"; exit 1
           fi
           python3 "$source_dir/blackchpok_registry_check.py" --lock Cargo.lock --local blackchpok-audit-candidate
-          python3 "$source_dir/blackchpok_registry_check.py" --lock "$product_lock" --local blackchpok-chain-core --local blackchpok-crypto --local blackchpok-tls-probe
+          python3 "$source_dir/blackchpok_registry_check.py" --lock "$evidence/blackchpok_product.lock" --local blackchpok-chain-core --local blackchpok-crypto --local blackchpok-tls-probe
+          # Preserve the original product lock transition gate, without any
+          # dependency resolution fallback or modification of the checkout.
+          (cd "${GITHUB_WORKSPACE}/review/blackchpok_tls_probe" && bash blackchpok_probe_lock_transition.sh +1.88.0)
+          cmp "$product_lock" "$evidence/blackchpok_product.lock"
           cargo +1.100.1 fetch --locked
           cargo +1.100.1 tree --locked --offline --target x86_64-unknown-linux-gnu -e normal,build > "$evidence/blackchpok_candidate_tree.txt"
           cat "$evidence/blackchpok_candidate_tree.txt"
@@ -244,6 +177,7 @@ jobs:
           printf '%s\n' "$db_commit" "$db_time" > "$evidence/blackchpok_advisory_db_revision.txt"
           cargo +1.100.1 build --locked --offline --release
           scanner="$work/target/release/blackchpok_audit_candidate"
+          sha256sum "$scanner" > "$evidence/blackchpok_scanner_digest.txt"
           # Real advisory regression: exact historical affected versions.
           cat > "$work/blackchpok_positive.lock" <<'LOCK'
           version = 4
@@ -303,16 +237,18 @@ jobs:
           status=0
           "$scanner" "$work/nonexistent-db" Cargo.lock || status=$?
           test "$status" -eq 2
-          # Never proceed to candidate product report if its own lock fails.
+          # Never proceed to product report if the auditor's own lock fails.
           "$scanner" "$db" Cargo.lock | tee "$evidence/blackchpok_candidate_self_report.txt"
-          "$scanner" "$db" "$product_lock" | tee "$evidence/blackchpok_candidate_product_report.txt"
+          "$scanner" "$db" "$evidence/blackchpok_product.lock" | tee "$evidence/blackchpok_candidate_product_report.txt"
           cmp Cargo.lock "$evidence/Cargo.lock"
-          git -C "${GITHUB_WORKSPACE}" diff --exit-code -- review/blackchpok_tls_probe/Cargo.lock
-      - name: Preserve candidate evaluation evidence
+          cmp "$product_lock" "$evidence/blackchpok_product.lock"
+          cmp "$source_dir/Cargo.lock" "$evidence/Cargo.lock"
+          git -C "${GITHUB_WORKSPACE}" diff --exit-code -- review/blackchpok_tls_probe/Cargo.lock review/blackchpok_tls_probe/blackchpok_audit_candidate/Cargo.lock
+      - name: Preserve strict RustSec audit evidence
         if: always() && steps.blackchpok_candidate.outputs.evidence == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # GitHub v4.6.2
         with:
-          name: blackchpok-audit-candidate-${{ github.sha }}-${{ github.run_attempt }}
+          name: blackchpok-rustsec-audit-${{ github.sha }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/blackchpok_candidate_evidence/
           if-no-files-found: error
           retention-days: 14

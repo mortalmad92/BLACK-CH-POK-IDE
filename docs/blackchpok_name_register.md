@@ -143,3 +143,5 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 - BlackChpok TLS Channel (`BlackChpokTlsChannel`, `BLACKCHPOK-TLS-CHANNEL`): bounded authenticated plaintext adapter and explicit encrypted wire service; isolated implemented-unverified, not live networking.
 
 - BlackChpok Native Readiness (`blackchpok_native_readiness`, `BLACKCHPOK-NATIVE-READINESS`): isolated first-party wrapper of standard native poll/WSAPoll socket APIs; no novel algorithm, production event loop or registration claim.
+
+- BlackChpok Audit Candidate (`blackchpok_audit_candidate`, `BLACKCHPOK-AUDIT-CANDIDATE`): first-party CI-only integration of the official RustSec 0.34.1 library, runner Git and exact sparse registry checks. Two candidate runs passed; mandatory gate transition implemented, pending combined CI. Not a novel vulnerability matching algorithm, a product runtime dependency, or independent security certification.
