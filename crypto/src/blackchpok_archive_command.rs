@@ -7,6 +7,9 @@
 //! HANDOFF: docs/blackchpok_handoff.md
 
 use std::{ffi::OsString, fs::File, io::{self, Read, Write}, path::Path};
+#[path = "blackchpok_role_protocol.rs"]
+mod blackchpok_role_protocol;
+use blackchpok_role_protocol::*;
 use super::blackchpok_review_bootstrap::{blackchpok_genesis, blackchpok_role_genesis, BlackChpokProcessError, BLACKCHPOK_BOOTSTRAP_MAX};
 use blackchpok_chain_core::{BlackChpokAccountId, BlackChpokAssetId};
 use blackchpok_crypto::{
@@ -188,27 +191,93 @@ fn blackchpok_run(args: &[OsString], role: BlackChpokArchiveRole) -> Result<Vec<
         }
         BlackChpokProcessAction::Balance(floor, asset, account) => {
             let observer = BlackChpokPublicObserver::blackchpok_claim(archive, anchor, genesis, floor)?;
-            let mut response = blackchpok_head_line(observer.blackchpok_identity()?);
-            match observer.blackchpok_balance(asset, account)? {
-                Some(view) => response.push_str(&format!("BLACKCHPOK_REVIEW_BALANCE_V1 {} {} {} {} {} {} {}\n",
-                    view.amount, view.metadata.symbol, view.metadata.decimals,
-                    view.metadata.maximum_issuance, view.metadata.lifetime_issued, view.metadata.burned,
-                    u8::from(view.metadata.mintable))),
-                None => response.push_str("BLACKCHPOK_REVIEW_BALANCE_V1 unknown\n"),
-            }
-            Ok(response.into_bytes())
+            blackchpok_balance_response(&observer, asset, account)
         }
     }
 }
 
+
+fn blackchpok_balance_response(observer: &BlackChpokPublicObserver, asset: BlackChpokAssetId,
+    account: BlackChpokAccountId) -> Result<Vec<u8>, BlackChpokProcessError> {
+    let mut response = blackchpok_head_line(observer.blackchpok_identity()?);
+    match observer.blackchpok_balance(asset, account)? {
+        Some(view) => response.push_str(&format!("BLACKCHPOK_REVIEW_BALANCE_V1 {} {} {} {} {} {} {}\n",
+            view.amount, view.metadata.symbol, view.metadata.decimals,
+            view.metadata.maximum_issuance, view.metadata.lifetime_issued, view.metadata.burned,
+            u8::from(view.metadata.mintable))),
+        None => response.push_str("BLACKCHPOK_REVIEW_BALANCE_V1 unknown\n"),
+    }
+    Ok(response.into_bytes())
+}
+
+/// Explicit local review lifecycle. The host lease is held by the native
+/// entrypoint for the entire session, and the observer holds its own storage
+/// leases. No network, signer, path supplied by a request, or implicit retry.
+/// The trusted supervisor owns the wall-clock deadline and pipe closure.
+fn blackchpok_session(args: &[OsString], role: BlackChpokArchiveRole,
+    input: &mut impl Read, output: &mut impl Write) -> Result<(), BlackChpokProcessError> {
+    use BlackChpokProcessError as E;
+    if role == BlackChpokArchiveRole::Review || args.len() != 7 { return Err(E::Arguments); }
+    let config = Path::new(&args[1]);
+    let archive = Path::new(&args[3]);
+    let anchor = Path::new(&args[4]);
+    if [config, archive, anchor].iter().any(|path| !path.is_absolute()) { return Err(E::Arguments); }
+    let hash = blackchpok_hex(blackchpok_text(&args[2])?)?;
+    let floor = BlackChpokPhaseArchiveFloor {
+        height: blackchpok_number(blackchpok_text(&args[5])?)?,
+        record_digest: blackchpok_hex(blackchpok_text(&args[6])?)?,
+    };
+    let bytes = blackchpok_read_file(config, BLACKCHPOK_BOOTSTRAP_MAX)?;
+    let genesis = blackchpok_role_genesis(&bytes, hash)?;
+    let mut observer = BlackChpokPublicObserver::blackchpok_claim(archive, anchor, genesis, floor)?;
+    let identity = observer.blackchpok_identity()?;
+    blackchpok_write_role_frame(output, blackchpok_head_line(identity).as_bytes()).map_err(|_| E::Output)?;
+    for _ in 0..BLACKCHPOK_ROLE_COMMAND_LIMIT {
+        let Some(frame) = blackchpok_read_role_frame(input).map_err(|_| E::Input)? else { return Ok(()); };
+        let header = 1 + BLACKCHPOK_ROLE_RECEIPT_BYTES;
+        if frame.len() < header { return Err(E::Input); }
+        let identity = observer.blackchpok_identity()?;
+        if frame[1..header] != blackchpok_role_receipt(identity) { return Err(E::Archive); }
+        let payload = &frame[header..];
+        let response = match frame[0] {
+            BLACKCHPOK_ROLE_HEAD if payload.is_empty() => blackchpok_head_line(identity).into_bytes(),
+            BLACKCHPOK_ROLE_EXPORT if role == BlackChpokArchiveRole::Chain && payload.is_empty() =>
+                observer.blackchpok_export_latest()?,
+            BLACKCHPOK_ROLE_INGEST => {
+                // Commit only independently verified finality. The next
+                // request must acknowledge the exact newly retained receipt.
+                BlackChpokPublicBundle::blackchpok_decode(payload)?;
+                blackchpok_head_line(observer.blackchpok_ingest(payload)?).into_bytes()
+            }
+            BLACKCHPOK_ROLE_BALANCE if role == BlackChpokArchiveRole::LightNode && payload.len() <= 160 => {
+                let text = std::str::from_utf8(payload).map_err(|_| E::Arguments)?;
+                let (asset, account) = text.split_once(' ').ok_or(E::Arguments)?;
+                let account = blackchpok_hex(account)?;
+                if account == [0; 32] { return Err(E::Arguments); }
+                blackchpok_balance_response(&observer, blackchpok_asset(asset)?, account)?
+            }
+            BLACKCHPOK_ROLE_STOP if payload.is_empty() => {
+                blackchpok_write_role_frame(output, BLACKCHPOK_ROLE_STOPPED).map_err(|_| E::Output)?;
+                return Ok(());
+            }
+            _ => return Err(E::Arguments),
+        };
+        blackchpok_write_role_frame(output, &response).map_err(|_| E::Output)?;
+    }
+    // Finite session; no implicit restart or retry.
+    Ok(())
+}
+
 pub(crate) fn blackchpok_main(args: &[OsString], role: BlackChpokArchiveRole) -> std::process::ExitCode {
-    let result = blackchpok_run(args, role).and_then(|response| {
+    let result = if args.first().is_some_and(|arg| arg == "session") {
+        blackchpok_session(args, role, &mut io::stdin().lock(), &mut io::stdout().lock())
+    } else { blackchpok_run(args, role).and_then(|response| {
         // A failed response is not an undo of a completed archive operation.
         // Caller must reconcile the independently retained floor, not retry.
         let mut stdout = io::stdout().lock();
         stdout.write_all(&response).and_then(|_| stdout.flush())
             .map_err(|_| BlackChpokProcessError::Output)
-    });
+    }) };
     match result {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {

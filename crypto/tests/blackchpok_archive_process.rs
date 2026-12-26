@@ -396,6 +396,7 @@ fn blackchpok_native_roles_export_and_independently_verify_two_blocks() {
         blackchpok_frame(&actor, 1, BlackChpokOperation::Transfer { asset, recipient: [2;32], amount: 30 }),
     ];
     let mut current = first;
+    let mut proofs = Vec::new();
     for frame in frames {
         let blocks = review.blackchpok_blocks();
         let proposal = blocks.blackchpok_propose(&[frame.as_slice()]).unwrap();
@@ -418,6 +419,7 @@ fn blackchpok_native_roles_export_and_independently_verify_two_blocks() {
         blackchpok_failure(call_light("ingest-stdin", Some(prior), &[], Some(&invalid)), 4);
         blackchpok_success(call_light("ingest-stdin", Some(prior), &[], Some(&export.stdout)), &blackchpok_head(current));
         blackchpok_failure(call_light("ingest-stdin", Some(next), &[], Some(&export.stdout)), 4);
+        proofs.push((bundle, current));
     }
     let floor = BlackChpokPhaseArchiveFloor::blackchpok_from_identity(current);
     for (account, amount) in [([1;32], 70u128), ([2;32], 30u128)] {
@@ -429,6 +431,7 @@ fn blackchpok_native_roles_export_and_independently_verify_two_blocks() {
         blackchpok_failure(call_chain("balance", Some(floor), &args, None), 2);
     }
     assert_eq!(current.head.height, 2);
+    blackchpok_review_sessions(chain, light, &config, &config_hash, first, &proofs);
     // A damaged retained record must never be exported as accepted evidence.
     let record = chain_archive.0.join("blackchpok_review_0000000000000002.bin");
     let mut corrupt = std::fs::read(&record).unwrap();
@@ -436,4 +439,122 @@ fn blackchpok_native_roles_export_and_independently_verify_two_blocks() {
     std::fs::write(&record, corrupt).unwrap();
     blackchpok_failure(call_chain("export", Some(floor), &[], None), 4);
     blackchpok_success(call_light("head", Some(floor), &[], None), &blackchpok_head(current));
+}
+
+
+#[path = "../src/blackchpok_role_protocol.rs"]
+mod blackchpok_role_protocol;
+
+struct BlackChpokRoleChild {
+    child: std::process::Child,
+    requests: Option<std::sync::mpsc::SyncSender<Vec<u8>>>,
+    responses: std::sync::mpsc::Receiver<std::io::Result<Option<Vec<u8>>>>,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+
+impl BlackChpokRoleChild {
+    fn blackchpok_spawn(exe: &Path, config: &Path, hash: &str, archive: &Path, anchor: &Path,
+        floor: BlackChpokPhaseArchiveFloor) -> Self {
+        use std::process::{Command, Stdio};
+        use blackchpok_role_protocol::*;
+        let mut child = Command::new(exe).args(["review", "session"])
+            .arg(config).arg(hash).arg(archive).arg(anchor).arg(floor.height.to_string())
+            .arg(blackchpok_hex(&floor.record_digest))
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn().unwrap();
+        let mut input = child.stdin.take().unwrap();
+        let mut output = child.stdout.take().unwrap();
+        let (requests, receive) = std::sync::mpsc::sync_channel::<Vec<u8>>(1);
+        let (reply, responses) = std::sync::mpsc::sync_channel(1);
+        let worker = std::thread::spawn(move || {
+            if reply.send(blackchpok_read_role_frame(&mut output)).is_err() { return; }
+            while let Ok(request) = receive.recv() {
+                let result = blackchpok_write_role_frame(&mut input, &request)
+                    .and_then(|_| blackchpok_read_role_frame(&mut output));
+                let terminal = !matches!(&result, Ok(Some(_)));
+                if reply.send(result).is_err() || terminal { break; }
+            }
+        });
+        Self { child, requests: Some(requests), responses, worker: Some(worker) }
+    }
+    fn blackchpok_receive(&self) -> Option<Vec<u8>> {
+        self.responses.recv_timeout(std::time::Duration::from_secs(30))
+            .expect("Role session response deadline").expect("Role pipe")
+    }
+    fn blackchpok_request(&self, command: u8,
+        identity: blackchpok_crypto::blackchpok_storage_lease::blackchpok_phase_block_store::BlackChpokPhaseBlockIdentity,
+        payload: &[u8]) -> Option<Vec<u8>> {
+        let mut request = vec![command];
+        request.extend_from_slice(&blackchpok_role_protocol::blackchpok_role_receipt(identity));
+        request.extend_from_slice(payload);
+        self.requests.as_ref().unwrap().send(request).unwrap();
+        self.blackchpok_receive()
+    }
+    fn blackchpok_exit(&mut self, code: i32) {
+        self.requests.take(); // EOF if the child is still awaiting a command.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                assert_eq!(status.code(), Some(code));
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "Role session exit deadline");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        self.worker.take().unwrap().join().unwrap();
+    }
+}
+impl Drop for BlackChpokRoleChild {
+    fn drop(&mut self) {
+        self.requests.take();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        // Do not join a worker blocked sending to a receiver during unwind.
+        self.worker.take();
+    }
+}
+
+fn blackchpok_review_sessions(chain: &Path, light: &Path, config: &Path, hash: &str,
+    first: blackchpok_crypto::blackchpok_storage_lease::blackchpok_phase_block_store::BlackChpokPhaseBlockIdentity,
+    proofs: &[(Vec<u8>, blackchpok_crypto::blackchpok_storage_lease::blackchpok_phase_block_store::BlackChpokPhaseBlockIdentity)]) {
+    use blackchpok_role_protocol::*;
+    use blackchpok_archive_child::blackchpok_child_with_prefix;
+    let roots: Vec<_> = (0..4).map(|_| BlackChpokProcessDir::blackchpok_new()).collect();
+    let floor = BlackChpokPhaseArchiveFloor::blackchpok_from_identity(first);
+    let call = |exe: &Path, index: usize, mode: &str, floor| blackchpok_child_with_prefix(
+        exe, &["review"], mode, config, hash, &roots[index].0, &roots[index+1].0, floor, &[], None);
+    blackchpok_success(call(chain, 0, "initialize", None), &blackchpok_head(first));
+    blackchpok_success(call(light, 2, "initialize", None), &blackchpok_head(first));
+    let mut source = BlackChpokRoleChild::blackchpok_spawn(chain, config, hash, &roots[0].0, &roots[1].0, floor);
+    let mut consumer = BlackChpokRoleChild::blackchpok_spawn(light, config, hash, &roots[2].0, &roots[3].0, floor);
+    assert_eq!(source.blackchpok_receive().unwrap(), blackchpok_head(first).into_bytes());
+    assert_eq!(consumer.blackchpok_receive().unwrap(), blackchpok_head(first).into_bytes());
+    blackchpok_failure(call(chain, 0, "head", Some(floor)), 6);
+    blackchpok_failure(call(light, 2, "head", Some(floor)), 6);
+    let mut current = first;
+    for (bundle, accepted) in proofs {
+        assert_eq!(source.blackchpok_request(BLACKCHPOK_ROLE_INGEST, current, bundle).unwrap(),
+            blackchpok_head(*accepted).into_bytes());
+        let proof = source.blackchpok_request(BLACKCHPOK_ROLE_EXPORT, *accepted, &[]).unwrap();
+        assert_eq!(&proof, bundle);
+        assert_eq!(consumer.blackchpok_request(BLACKCHPOK_ROLE_INGEST, current, &proof).unwrap(),
+            blackchpok_head(*accepted).into_bytes());
+        current = *accepted;
+    }
+    let selector = format!("{}:0 {}", blackchpok_hex(&[1;32]), blackchpok_hex(&[2;32]));
+    let expected = blackchpok_head(current) + "BLACKCHPOK_REVIEW_BALANCE_V1 30 TEST 2 100 100 0 0\n";
+    assert_eq!(consumer.blackchpok_request(BLACKCHPOK_ROLE_BALANCE, current, selector.as_bytes()).unwrap(),
+        expected.into_bytes());
+    // Refuse stale receipt without replaying or undoing an accepted block.
+    assert_eq!(consumer.blackchpok_request(BLACKCHPOK_ROLE_HEAD, first, &[]), None);
+    consumer.blackchpok_exit(4);
+    let retained = BlackChpokPhaseArchiveFloor::blackchpok_from_identity(current);
+    blackchpok_success(call(light, 2, "head", Some(retained)), &blackchpok_head(current));
+    // Explicit stop, then reopen the exact archive through the existing CLI.
+    assert_eq!(source.blackchpok_request(BLACKCHPOK_ROLE_STOP, current, &[]).unwrap(), BLACKCHPOK_ROLE_STOPPED);
+    source.blackchpok_exit(0);
+    blackchpok_success(call(chain, 0, "head", Some(retained)), &blackchpok_head(current));
+    // A new read-only session can close cleanly on supervisor EOF.
+    let mut reopened = BlackChpokRoleChild::blackchpok_spawn(light, config, hash, &roots[2].0, &roots[3].0, retained);
+    assert_eq!(reopened.blackchpok_receive().unwrap(), blackchpok_head(current).into_bytes());
+    reopened.blackchpok_exit(0);
 }

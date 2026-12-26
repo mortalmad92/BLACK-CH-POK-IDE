@@ -163,3 +163,5 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 - BlackChpok Readonly Client (`blackchpok_readonly_client`, `BLACKCHPOK-READONLY-CLIENT`): std-only exact-receipt read-only local Light Node query boundary shared by BlackChpok IDE and isolated native integration tests. Implemented-unverified; no wallet authority, independent proof system or live secure API.
 
 - BlackChpok Review Cabinet (`blackchpok_review_cabinet`, `BLACKCHPOK-REVIEW-CABINET`): localized explicit snapshot window with one cancellable read-only query and exact integer display. Implemented-unverified.
+
+- BlackChpok Role Session (`blackchpok_role_protocol`, `BLACKCHPOK-ROLE-SESSION`): bounded trusted local review pipe, exact full receipt per operation, finite persistent native role lifecycle. Implemented-unverified; not a remote protocol or freshness authority.
