@@ -1804,6 +1804,10 @@ mod blackchpok_tests {
     #[test]
     #[ignore = "isolated child entry; spawned only by the TLS process scenario"]
     fn blackchpok_tls_validator_child_entry() {
+        if std::env::var_os("BLACKCHPOK_HISTORY_CHILD_ROOT").is_some() {
+            blackchpok_history_child_entry();
+            return;
+        }
         use std::net::{Ipv4Addr, SocketAddr, TcpStream};
         use std::time::Duration;
         let root = std::path::PathBuf::from(std::env::var_os("BLACKCHPOK_TLS_CHILD_ROOT").expect("fixture root"));
@@ -2323,6 +2327,195 @@ mod blackchpok_tests {
 
     // The actual native source and consumer retain separate stores. Only
     // public proof frames cross the authenticated loopback transport.
+    // Isolated process acceptance only. Private transport keys are generated
+    // inside each child and never written to disk or sent to the supervisor.
+    fn blackchpok_history_child_entry() {
+        use super::blackchpok_history_exchange::BlackChpokHistoryRequest;
+        use super::blackchpok_archive_child::{blackchpok_child_with_prefix, blackchpok_hex};
+        use blackchpok_crypto::blackchpok_storage_lease::blackchpok_phase_block_store::BlackChpokPhaseArchiveFloor;
+        use std::{ffi::OsString, net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream}, path::PathBuf,
+            time::{Duration, Instant}};
+        let path = |name: &str| {
+            let value = PathBuf::from(std::env::var_os(name).expect("Provisioned fixture path"));
+            assert!(value.is_absolute());
+            value
+        };
+        let root = path("BLACKCHPOK_HISTORY_CHILD_ROOT");
+        let executable = path("BLACKCHPOK_HISTORY_CHILD_EXE");
+        let config = path("BLACKCHPOK_HISTORY_CHILD_CONFIG");
+        let archive = path("BLACKCHPOK_HISTORY_CHILD_ARCHIVE");
+        let anchor = path("BLACKCHPOK_HISTORY_CHILD_ANCHOR");
+        let source = match std::env::var("BLACKCHPOK_HISTORY_CHILD_ROLE").unwrap().as_str() {
+            "source" => true, "consumer" => false, _ => panic!("Invalid history role"),
+        };
+        let hash = std::env::var("BLACKCHPOK_HISTORY_CHILD_HASH").unwrap();
+        let decode = |text: &str| -> [u8;48] {
+            assert_eq!(text.len(), 96);
+            assert!(text.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)));
+            let mut bytes = [0;48];
+            for (index, byte) in bytes.iter_mut().enumerate() {
+                *byte = u8::from_str_radix(&text[index*2..index*2+2], 16).unwrap();
+            }
+            bytes
+        };
+        let floor = |height: &str, digest: &str| BlackChpokPhaseArchiveFloor {
+            height: std::env::var(height).unwrap().parse().unwrap(),
+            record_digest: decode(&std::env::var(digest).unwrap()),
+        };
+        let prior = floor("BLACKCHPOK_HISTORY_CHILD_PRIOR_HEIGHT", "BLACKCHPOK_HISTORY_CHILD_PRIOR_DIGEST");
+        let target = floor("BLACKCHPOK_HISTORY_CHILD_TARGET_HEIGHT", "BLACKCHPOK_HISTORY_CHILD_TARGET_DIGEST");
+        let request = BlackChpokHistoryRequest::blackchpok_new(decode(&hash), prior, target).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(90);
+        let (key, pin) = blackchpok_ephemeral_identity();
+        let listener = if source {
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            listener.set_nonblocking(true).unwrap();
+            std::fs::write(root.join("blackchpok_history_port"), listener.local_addr().unwrap().port().to_be_bytes()).unwrap();
+            Some(listener)
+        } else { None };
+        // The supervisor independently provisions the peer's public pin.
+        // The listener port is published before the atomic ready marker.
+        let pending = root.join("blackchpok_history_pin_pending");
+        std::fs::write(&pending, &pin).unwrap();
+        std::fs::rename(pending, root.join("blackchpok_history_pin")).unwrap();
+        let peer_path = root.join("blackchpok_history_peer_pin");
+        while !peer_path.is_file() {
+            assert!(Instant::now() < deadline, "History peer provisioning deadline");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let peer = blackchpok_review_pin(&peer_path);
+        assert_ne!(peer, pin);
+        let (conn, stream) = if let Some(listener) = listener {
+            let stream = loop {
+                assert!(Instant::now() < deadline, "History accept deadline");
+                match listener.accept() {
+                    Ok((stream, address)) => { assert!(address.ip().is_loopback()); break stream; }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock =>
+                        std::thread::sleep(Duration::from_millis(5)),
+                    Err(error) => panic!("History accept: {error}"),
+                }
+            };
+            (rustls::Connection::Server(blackchpok_server(key, peer.clone())), stream)
+        } else {
+            let port = u16::from_be_bytes(std::fs::read(root.join("blackchpok_history_port")).unwrap().try_into().unwrap());
+            assert_ne!(port, 0);
+            let remaining = deadline.checked_duration_since(Instant::now()).unwrap();
+            let stream = TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
+                remaining.min(Duration::from_secs(5))).unwrap();
+            (rustls::Connection::Client(blackchpok_client(Some(key), peer.clone(), false)), stream)
+        };
+        stream.set_nodelay(true).unwrap();
+        stream.set_nonblocking(true).unwrap();
+        let gate = BlackChpokHandshakeGate::blackchpok_new(conn, stream, peer).unwrap();
+        let mut channel = BlackChpokReviewTlsIo::blackchpok_new(gate);
+        channel.deadline = deadline;
+        if source {
+            let range = [OsString::from(prior.height.to_string()), blackchpok_hex(&prior.record_digest).into(),
+                target.height.to_string().into()];
+            request.blackchpok_serve(&mut channel, || {
+                let result = blackchpok_child_with_prefix(&executable, &["review"], "export-range",
+                    &config, &hash, &archive, &anchor, Some(target), &range, None);
+                if !result.status.success() || !result.stderr.is_empty() {
+                    return Err(std::io::ErrorKind::InvalidData.into());
+                }
+                Ok(result.stdout)
+            }).unwrap();
+        } else {
+            let received = request.blackchpok_fetch(&mut channel).unwrap();
+            drop(channel);
+            let args = [OsString::from(target.height.to_string()), blackchpok_hex(&target.record_digest).into()];
+            let result = blackchpok_child_with_prefix(&executable, &["review"], "catch-up-stdin",
+                &config, &hash, &archive, &anchor, Some(prior), &args, Some(&received));
+            assert!(result.status.success() && result.stderr.is_empty());
+        }
+    }
+
+    struct BlackChpokHistoryChild(std::process::Child);
+    impl Drop for BlackChpokHistoryChild {
+        fn drop(&mut self) {
+            if !matches!(self.0.try_wait(), Ok(Some(_))) { let _ = self.0.kill(); }
+            let _ = self.0.wait();
+        }
+    }
+
+    fn blackchpok_mesh_history_processes(roles: &BlackChpokMeshRolePair,
+        initial: blackchpok_crypto::blackchpok_storage_lease::blackchpok_phase_block_store::BlackChpokPhaseBlockIdentity,
+        accepted: blackchpok_crypto::blackchpok_storage_lease::blackchpok_phase_block_store::BlackChpokPhaseBlockIdentity) {
+        use super::blackchpok_archive_child::{blackchpok_child_with_prefix, blackchpok_head, blackchpok_hex, blackchpok_success};
+        use blackchpok_crypto::blackchpok_storage_lease::blackchpok_phase_block_store::BlackChpokPhaseArchiveFloor;
+        use std::{ffi::OsString, path::Path, process::{Command, Stdio}, time::{Duration, Instant}};
+        let prior = BlackChpokPhaseArchiveFloor::blackchpok_from_identity(initial);
+        let target = BlackChpokPhaseArchiveFloor::blackchpok_from_identity(accepted);
+        let source_control = BlackChpokPinTestDir::blackchpok_new();
+        let consumer_control = BlackChpokPinTestDir::blackchpok_new();
+        let root = BlackChpokPinTestDir::blackchpok_new();
+        let anchor = BlackChpokPinTestDir::blackchpok_new();
+        let call = |mode: &str, floor, extra: &[OsString]|
+            blackchpok_child_with_prefix(&roles.light, &["review"], mode, &roles.config,
+                &roles.hash, &root.0, &anchor.0, floor, extra, None);
+        blackchpok_success(call("initialize", None, &[]), &blackchpok_head(initial));
+        let spawn = |role: &str, control: &Path, executable: &Path, archive: &Path, anchor: &Path| {
+            BlackChpokHistoryChild(Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "blackchpok_tests::blackchpok_tls_validator_child_entry", "--ignored", "--nocapture"])
+                .env("BLACKCHPOK_HISTORY_CHILD_ROOT", control)
+                .env("BLACKCHPOK_HISTORY_CHILD_ROLE", role)
+                .env("BLACKCHPOK_HISTORY_CHILD_EXE", executable)
+                .env("BLACKCHPOK_HISTORY_CHILD_CONFIG", &roles.config)
+                .env("BLACKCHPOK_HISTORY_CHILD_ARCHIVE", archive)
+                .env("BLACKCHPOK_HISTORY_CHILD_ANCHOR", anchor)
+                .env("BLACKCHPOK_HISTORY_CHILD_HASH", &roles.hash)
+                .env("BLACKCHPOK_HISTORY_CHILD_PRIOR_HEIGHT", prior.height.to_string())
+                .env("BLACKCHPOK_HISTORY_CHILD_PRIOR_DIGEST", blackchpok_hex(&prior.record_digest))
+                .env("BLACKCHPOK_HISTORY_CHILD_TARGET_HEIGHT", target.height.to_string())
+                .env("BLACKCHPOK_HISTORY_CHILD_TARGET_DIGEST", blackchpok_hex(&target.record_digest))
+                .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::inherit()).spawn().unwrap())
+        };
+        let mut source = spawn("source", &source_control.0, &roles.chain, &roles.chain_root.0, &roles.chain_anchor.0);
+        let mut consumer = spawn("consumer", &consumer_control.0, &roles.light, &root.0, &anchor.0);
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let source_pin = source_control.0.join("blackchpok_history_pin");
+        let consumer_pin = consumer_control.0.join("blackchpok_history_pin");
+        while !source_pin.is_file() || !consumer_pin.is_file() {
+            assert!(source.0.try_wait().unwrap().is_none() && consumer.0.try_wait().unwrap().is_none());
+            assert!(Instant::now() < deadline, "History process provisioning deadline");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let source_pin = blackchpok_review_pin(&source_pin);
+        let consumer_pin = blackchpok_review_pin(&consumer_pin);
+        assert_ne!(source_pin, consumer_pin);
+        let port = std::fs::read(source_control.0.join("blackchpok_history_port")).unwrap();
+        assert_eq!(port.len(), 2);
+        std::fs::write(consumer_control.0.join("blackchpok_history_port"), port).unwrap();
+        // Only public provisioning is relayed. Neither proof frames nor
+        // transport private keys ever pass through this supervisor.
+        for (control, pin) in [(&source_control.0, consumer_pin), (&consumer_control.0, source_pin)] {
+            let pending = control.join("blackchpok_history_peer_pending");
+            std::fs::write(&pending, pin).unwrap();
+            std::fs::rename(pending, control.join("blackchpok_history_peer_pin")).unwrap();
+        }
+        // Allow the children's own bounded native CLI calls to finish before
+        // the outer supervisor deadline. No automatic restart or replay.
+        let deadline = Instant::now() + Duration::from_secs(130);
+        loop {
+            let a = source.0.try_wait().unwrap();
+            let b = consumer.0.try_wait().unwrap();
+            if let (Some(a), Some(b)) = (a, b) {
+                assert!(a.success() && b.success(), "Independent history process failure");
+                break;
+            }
+            assert!(Instant::now() < deadline, "Independent history process deadline");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        blackchpok_success(call("head", Some(target), &[]), &blackchpok_head(accepted));
+        for (account, amount) in [([1;32], 70u128), ([2;32], 30u128)] {
+            let args = [OsString::from(format!("{}:0", blackchpok_hex(&[1;32]))),
+                blackchpok_hex(&account).into()];
+            let expected = blackchpok_head(accepted)
+                + &format!("BLACKCHPOK_REVIEW_BALANCE_V1 {amount} TEST 2 100 100 0 0\n");
+            blackchpok_success(call("balance", Some(target), &args), &expected);
+        }
+    }
+
     fn blackchpok_mesh_history_catchup(roles: &BlackChpokMeshRolePair, hash: [u8;48],
         initial: blackchpok_crypto::blackchpok_storage_lease::blackchpok_phase_block_store::BlackChpokPhaseBlockIdentity,
         accepted: blackchpok_crypto::blackchpok_storage_lease::blackchpok_phase_block_store::BlackChpokPhaseBlockIdentity) {
@@ -2586,6 +2779,7 @@ mod blackchpok_tests {
             assert!(nodes.iter_mut().all(|node| node.child.try_wait().unwrap().is_some()));
             let (bytes, previous, accepted) = deferred.expect("Deferred final proof");
             blackchpok_mesh_history_catchup(&roles, hash, initial_identity, accepted);
+            blackchpok_mesh_history_processes(&roles, initial_identity, accepted);
             let prior = BlackChpokPhaseArchiveFloor::blackchpok_from_identity(previous);
             let current = BlackChpokPhaseArchiveFloor::blackchpok_from_identity(accepted);
             // Reopen Chain without any running validators, and check that
