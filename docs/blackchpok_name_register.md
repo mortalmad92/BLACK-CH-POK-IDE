@@ -189,3 +189,5 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 - BlackChpok Owner Policy Store (`BlackChpokOwnerPolicyStore`, `BLACKCHPOK-OWNER-POLICY-STORE`): immutable local signed-policy records under existing cooperating lease; no self-issued floor or automatic fallback. Implemented-unverified.
 
 - BlackChpok Protocol Governance (`BLACKCHPOK-PROTOCOL-GOVERNANCE`, design name): owner-initiated independently approved protocol upgrade proposals, current-consensus authorization and reviewed version handover. DESIGN ONLY; not implemented, no new cryptography or owner-only activation.
+
+- BlackChpok Treasury & Tokenomics (`BLACKCHPOK-TREASURY-TOKENOMICS`, design name): unified cabinet controls for genesis allocation, protected treasury grants, capped native issuance proposals and governed economic parameters. DESIGN ONLY; no actual issuance, unilateral mint authority or cap change.
