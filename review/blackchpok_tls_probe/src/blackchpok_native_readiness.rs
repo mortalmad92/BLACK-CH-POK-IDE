@@ -271,7 +271,9 @@ fn blackchpok_native_readiness_rejects_invalid_snapshots() {
 // The shared lock covers both setting and consuming the bit, preventing
 // a notification from being lost between reading and clearing it.
 struct BlackChpokWakeState {
-    writer: TcpStream,
+    // The sole receiver owns the lifetime of the notification channel.
+    // Sender clones cannot keep its writer open after the receiver drops.
+    writer: Option<TcpStream>,
     pending: bool,
     stop_requested: bool,
 }
@@ -298,12 +300,15 @@ impl BlackChpokWakeSender {
     // terminal readiness. The owner checks the latch before dispatch.
     pub(super) fn blackchpok_request_stop(&self) -> io::Result<bool> {
         let mut state = self.0.lock().map_err(|_| io::ErrorKind::Other)?;
+        if state.writer.is_none() { return Err(io::ErrorKind::BrokenPipe.into()); }
         if state.stop_requested { return Ok(false); }
         state.stop_requested = true;
         match Self::blackchpok_signal(&mut state) {
             Ok(_) => Ok(true),
             Err(error) => {
-                let _ = state.writer.shutdown(std::net::Shutdown::Both);
+                if let Some(writer) = state.writer.as_ref() {
+                    let _ = writer.shutdown(std::net::Shutdown::Both);
+                }
                 Err(error)
             }
         }
@@ -311,9 +316,10 @@ impl BlackChpokWakeSender {
 
     fn blackchpok_signal(state: &mut BlackChpokWakeState) -> io::Result<bool> {
         use std::io::Write;
+        let writer = state.writer.as_mut().ok_or(io::ErrorKind::BrokenPipe)?;
         if state.pending { return Ok(false); }
         // Exactly one nonblocking byte; a failed write is not a wake.
-        match state.writer.write(&[1])? {
+        match writer.write(&[1])? {
             1 => { state.pending = true; Ok(true) }
             0 => Err(io::ErrorKind::WriteZero.into()),
             _ => Err(io::ErrorKind::InvalidData.into()),
@@ -347,6 +353,17 @@ impl BlackChpokWakeReceiver {
     }
 }
 
+impl Drop for BlackChpokWakeReceiver {
+    fn drop(&mut self) {
+        // No further notification can succeed after the receiver closes,
+        // even with an unconsumed token or surviving sender clones.
+        // Recover a poisoned guard only to release resources.
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        state.writer.take();
+        state.pending = false;
+    }
+}
+
 pub(super) fn blackchpok_wake_pair() -> io::Result<(BlackChpokWakeSender, BlackChpokWakeReceiver)> {
     use std::net::{Ipv4Addr, TcpListener};
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
@@ -363,7 +380,7 @@ pub(super) fn blackchpok_wake_pair() -> io::Result<(BlackChpokWakeSender, BlackC
         stream.set_nodelay(true)?;
     }
     let state = std::sync::Arc::new(std::sync::Mutex::new(BlackChpokWakeState {
-        writer, pending: false, stop_requested: false,
+        writer: Some(writer), pending: false, stop_requested: false,
     }));
     Ok((BlackChpokWakeSender(state.clone()), BlackChpokWakeReceiver { reader, state }))
 }
@@ -398,8 +415,40 @@ fn blackchpok_native_stop_is_sticky_and_reuses_pending_notification() {
     assert!(sender.blackchpok_request_stop().unwrap());
     assert!(!sender.blackchpok_request_stop().unwrap());
     assert!(receiver.blackchpok_stop_requested().unwrap());
-    assert!(receiver.blackchpok_consume().unwrap());
+    // TCP write completion does not imply immediate peer readability.
+    // Wait for actual native readiness with one absolute deadline.
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        assert!(Instant::now() < deadline, "Stop notification deadline");
+        let interest = BlackChpokSocketInterest { stream: receiver.blackchpok_stream(),
+            readable: true, writable: false };
+        match blackchpok_wait(&[interest], deadline) {
+            Ok(ready) => {
+                assert!(!ready.iter().any(|event| event.terminal));
+                if ready.iter().any(|event| event.readable) && receiver.blackchpok_consume().unwrap() {
+                    break;
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => panic!("Unexpected stop notification wait error: {error:?}"),
+        }
+    }
     assert!(!receiver.blackchpok_consume().unwrap());
     assert!(receiver.blackchpok_stop_requested().unwrap());
     assert_eq!(sender.blackchpok_notify().unwrap_err().kind(), io::ErrorKind::BrokenPipe);
+}
+
+#[test]
+fn blackchpok_native_wake_receiver_drop_revokes_all_senders() {
+    for with_pending in [false, true] {
+        let (sender, receiver) = blackchpok_wake_pair().unwrap();
+        let clone = sender.clone();
+        if with_pending { assert!(sender.blackchpok_notify().unwrap()); }
+        drop(receiver);
+        assert_eq!(sender.blackchpok_notify().unwrap_err().kind(), io::ErrorKind::BrokenPipe);
+        assert_eq!(clone.blackchpok_request_stop().unwrap_err().kind(), io::ErrorKind::BrokenPipe);
+        let state = clone.0.lock().unwrap();
+        assert!(state.writer.is_none());
+        assert!(!state.pending);
+    }
 }
