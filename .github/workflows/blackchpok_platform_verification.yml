@@ -77,12 +77,37 @@ jobs:
           test -f crypto/Cargo.lock
           cat crypto/Cargo.lock
           cargo +1.88.0-${{ matrix.target }} tree --manifest-path crypto/Cargo.toml --locked --features chain-admission
+      - name: Provision protected role lease markers on isolated Unix CI host
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$RUNNER_OS" in
+            Linux) root=/run/blackchpok ;;
+            macOS) root=/private/var/run/blackchpok ;;
+            *) exit 1 ;;
+          esac
+          # Fresh hosted runner only; refuse existing paths, never replace.
+          sudo -n mkdir -m 0755 "$root"
+          for role in chain light_node; do
+            sudo -n touch "$root/blackchpok_${role}.lock"
+            sudo -n chmod 0444 "$root/blackchpok_${role}.lock"
+          done
       - name: Build and test approved local crypto candidate
         shell: bash
         run: |
+          set -euo pipefail
           cargo +1.88.0-${{ matrix.target }} check --target "${{ matrix.target }}" --manifest-path crypto/Cargo.toml --locked --all-targets
           cargo +1.88.0-${{ matrix.target }} test --target "${{ matrix.target }}" --manifest-path crypto/Cargo.toml --locked --features chain-admission
           cargo +1.88.0-${{ matrix.target }} test --target "${{ matrix.target }}" --manifest-path crypto/Cargo.toml --locked --release --features chain-admission
+          for profile in debug release; do
+            flags=()
+            if [[ "$profile" == release ]]; then flags+=(--release); fi
+            log="${RUNNER_TEMP}/blackchpok_native_roles_$profile.log"
+            cargo +1.88.0-${{ matrix.target }} test --target "${{ matrix.target }}" --manifest-path crypto/Cargo.toml --locked "${flags[@]}" --features chain-admission --test blackchpok_archive_process blackchpok_native_roles_export_and_independently_verify_two_blocks -- --exact --ignored --nocapture | tee "$log"
+            grep -F 'test blackchpok_native_roles_export_and_independently_verify_two_blocks ... ok' "$log"
+            grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$log"
+          done
   blackchpok_ide:
     if: github.ref == 'refs/heads/RUST' && github.event.repository.private == false
     runs-on: ${{ matrix.os }}

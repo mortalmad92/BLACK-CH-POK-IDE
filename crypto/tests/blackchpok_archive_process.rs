@@ -4,7 +4,7 @@
 //! BOUNDARY: ephemeral synthetic roots and keys; no live network or issuance.
 //! HANDOFF: docs/blackchpok_handoff.md
 #![cfg(feature = "chain-admission")]
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 #[path = "support/blackchpok_archive_child.rs"]
 mod blackchpok_archive_child;
@@ -317,4 +317,123 @@ fn blackchpok_independent_validator_processes_finalize_two_blocks_without_key_ex
     let archive = BlackChpokProcessDir::blackchpok_new();
     let anchor = BlackChpokProcessDir::blackchpok_new();
     blackchpok_validator_scenario::blackchpok_run_scenario(&mut nodes, &archive.0, &anchor.0);
+}
+
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+#[path = "../../src/blackchpok_host_lease.rs"]
+mod blackchpok_host_lease;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "../../src/blackchpok_unix_host_lease.rs"]
+mod blackchpok_host_lease;
+
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[test]
+#[ignore = "requires isolated host-wide role lease provisioning; mandatory native CI runs explicitly"]
+fn blackchpok_native_roles_export_and_independently_verify_two_blocks() {
+    use blackchpok_host_lease::{BlackChpokHostLease, BlackChpokHostRole};
+    use blackchpok_archive_child::blackchpok_child_with_prefix;
+    let chain = Path::new(env!("CARGO_BIN_EXE_blackchpok_chain"));
+    let light = Path::new(env!("CARGO_BIN_EXE_blackchpok_light_node"));
+    let root = BlackChpokProcessDir::blackchpok_new();
+    let chain_archive = BlackChpokProcessDir::blackchpok_new();
+    let chain_anchor = BlackChpokProcessDir::blackchpok_new();
+    let light_archive = BlackChpokProcessDir::blackchpok_new();
+    let light_anchor = BlackChpokProcessDir::blackchpok_new();
+    let actor = blackchpok_key();
+    let keys: Vec<_> = (0..4).map(|_| blackchpok_key()).collect();
+    let config = root.0.join("public_genesis.bin");
+    let bytes = blackchpok_config(&actor, &keys);
+    let config_hash = blackchpok_hex(digest(&SHA384, &bytes).as_ref());
+    std::fs::write(&config, &bytes).unwrap();
+    let mut review = BlackChpokPhaseReview::blackchpok_new(blackchpok_genesis(&actor, &keys)).unwrap();
+    let reference_root = BlackChpokProcessDir::blackchpok_new();
+    let reference_anchor = BlackChpokProcessDir::blackchpok_new();
+    let mut reference = BlackChpokPublicObserver::blackchpok_initialize(&reference_root.0,
+        &reference_anchor.0, blackchpok_genesis(&actor, &keys)).unwrap();
+    let call_chain = |mode: &str, floor, extra: &[OsString], input: Option<&[u8]>|
+        blackchpok_child_with_prefix(chain, &["review"], mode, &config, &config_hash,
+            &chain_archive.0, &chain_anchor.0, floor, extra, input);
+    let call_light = |mode: &str, floor, extra: &[OsString], input: Option<&[u8]>|
+        blackchpok_child_with_prefix(light, &["review"], mode, &config, &config_hash,
+            &light_archive.0, &light_anchor.0, floor, extra, input);
+    let first = reference.blackchpok_identity().unwrap();
+    // A second process using another directory cannot claim the same role.
+    let lease = BlackChpokHostLease::blackchpok_claim(BlackChpokHostRole::Chain).unwrap();
+    blackchpok_failure(call_chain("initialize", None, &[], None), 6);
+    assert!(std::fs::read_dir(&chain_archive.0).unwrap().next().is_none());
+    // Different role can run independently while Chain's host lease is held.
+    blackchpok_success(call_light("initialize", None, &[], None), &blackchpok_head(first));
+    drop(lease);
+    blackchpok_success(call_chain("initialize", None, &[], None), &blackchpok_head(first));
+    let light_lease = BlackChpokHostLease::blackchpok_claim(BlackChpokHostRole::LightNode).unwrap();
+    let initial_floor = BlackChpokPhaseArchiveFloor::blackchpok_from_identity(first);
+    blackchpok_failure(call_light("head", Some(initial_floor), &[], None), 6);
+    blackchpok_success(call_chain("head", Some(initial_floor), &[], None), &blackchpok_head(first));
+    drop(light_lease);
+    blackchpok_failure(call_chain("export", Some(initial_floor), &[], None), 4);
+    blackchpok_failure(call_light("export", Some(initial_floor), &[], None), 2);
+    // No implicit activation and no production-scope bootstrap.
+    let output = std::process::Command::new(chain).output().unwrap();
+    blackchpok_failure(output, 2);
+    let wrong_config = root.0.join("other_network.bin");
+    let mut wrong = bytes.clone();
+    let offset = b"BLACKCHPOK:ARCHIVE-REVIEW:GENESIS:v1\0".len();
+    wrong[offset] ^= 1;
+    std::fs::write(&wrong_config, &wrong).unwrap();
+    let wrong_root = BlackChpokProcessDir::blackchpok_new();
+    let wrong_anchor = BlackChpokProcessDir::blackchpok_new();
+    blackchpok_failure(blackchpok_child_with_prefix(chain, &["review"], "initialize", &wrong_config,
+        &blackchpok_hex(digest(&SHA384, &wrong).as_ref()), &wrong_root.0, &wrong_anchor.0,
+        None, &[], None), 3);
+    assert!(std::fs::read_dir(&wrong_root.0).unwrap().next().is_none());
+
+    let asset = BlackChpokAssetId::Issued { creator: [1;32], nonce: 0 };
+    let frames = [
+        blackchpok_frame(&actor, 0, BlackChpokOperation::CreateAsset { symbol: "TEST".into(),
+            decimals: 2, initial: 100, policy: BlackChpokSupplyPolicy::Fixed }),
+        blackchpok_frame(&actor, 1, BlackChpokOperation::Transfer { asset, recipient: [2;32], amount: 30 }),
+    ];
+    let mut current = first;
+    for frame in frames {
+        let blocks = review.blackchpok_blocks();
+        let proposal = blocks.blackchpok_propose(&[frame.as_slice()]).unwrap();
+        let value = BlackChpokPhaseValue::Block(blocks.blackchpok_validate(&proposal, 0).unwrap().block);
+        let prevote = blackchpok_certificate(blocks, &keys, BlackChpokVotePhase::Prevote, value);
+        let precommit = blackchpok_certificate(blocks, &keys, BlackChpokVotePhase::Precommit, value);
+        let bundle = BlackChpokPublicBundle { round: 0, proposal: &proposal, prevote: &prevote,
+            precommit: &precommit }.blackchpok_encode().unwrap();
+        let prior = BlackChpokPhaseArchiveFloor::blackchpok_from_identity(current);
+        current = reference.blackchpok_ingest(&bundle).unwrap();
+        assert_eq!(review.blackchpok_accept(&proposal, 0, &prevote, &precommit).unwrap(), current.head);
+        blackchpok_success(call_chain("ingest-stdin", Some(prior), &[], Some(&bundle)), &blackchpok_head(current));
+        let next = BlackChpokPhaseArchiveFloor::blackchpok_from_identity(current);
+        blackchpok_failure(call_chain("export", Some(prior), &[], None), 4);
+        let export = call_chain("export", Some(next), &[], None);
+        assert!(export.status.success() && export.stderr.is_empty());
+        assert_eq!(export.stdout, bundle);
+        let mut invalid = export.stdout.clone();
+        *invalid.last_mut().unwrap() ^= 1;
+        blackchpok_failure(call_light("ingest-stdin", Some(prior), &[], Some(&invalid)), 4);
+        blackchpok_success(call_light("ingest-stdin", Some(prior), &[], Some(&export.stdout)), &blackchpok_head(current));
+        blackchpok_failure(call_light("ingest-stdin", Some(next), &[], Some(&export.stdout)), 4);
+    }
+    let floor = BlackChpokPhaseArchiveFloor::blackchpok_from_identity(current);
+    for (account, amount) in [([1;32], 70u128), ([2;32], 30u128)] {
+        let args = [OsString::from(format!("{}:0", blackchpok_hex(&[1;32]))),
+            OsString::from(blackchpok_hex(&account))];
+        let expected = blackchpok_head(current)
+            + &format!("BLACKCHPOK_REVIEW_BALANCE_V1 {amount} TEST 2 100 100 0 0\n");
+        blackchpok_success(call_light("balance", Some(floor), &args, None), &expected);
+        blackchpok_failure(call_chain("balance", Some(floor), &args, None), 2);
+    }
+    assert_eq!(current.head.height, 2);
+    // A damaged retained record must never be exported as accepted evidence.
+    let record = chain_archive.0.join("blackchpok_review_0000000000000002.bin");
+    let mut corrupt = std::fs::read(&record).unwrap();
+    *corrupt.last_mut().unwrap() ^= 1;
+    std::fs::write(&record, corrupt).unwrap();
+    blackchpok_failure(call_chain("export", Some(floor), &[], None), 4);
+    blackchpok_success(call_light("head", Some(floor), &[], None), &blackchpok_head(current));
 }

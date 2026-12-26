@@ -66,6 +66,7 @@ pub struct BlackChpokPhaseBlockStore {
     review: BlackChpokPhaseReview,
     scope: [u8;48],
     identity: BlackChpokPhaseBlockIdentity,
+    prior: Option<BlackChpokPhaseBlockIdentity>,
     poisoned: bool,
 }
 
@@ -176,16 +177,18 @@ impl BlackChpokPhaseBlockStore {
         let lease = BlackChpokStorageLease::blackchpok_claim(root).map_err(|e| E::Io(e.kind()))?;
         let count = blackchpok_candidate_count(&lease.root, BLACKCHPOK_PHASE_STORE_MAX_HEIGHT).map_err(E::Directory)?;
         if count != height { return Err(E::IdentityMismatch); }
+        let mut prior = None;
         for height in 1..=count {
             let bytes = blackchpok_read_candidate_bounded(&lease.root, height, BLACKCHPOK_PHASE_RECORD_MAX)
                 .map_err(E::Storage)?;
             let record = blackchpok_phase_decode_record(scope, identity, &bytes)?;
             let head = review.blackchpok_accept(record.proposal, record.round, record.prevote, record.precommit)?;
             if head.height != height { return Err(E::Layout); }
+            prior = Some(identity);
             identity = BlackChpokPhaseBlockIdentity { head, record_digest: record.digest };
         }
         if identity.head.height != height || identity.record_digest != digest { return Err(E::IdentityMismatch); }
-        Ok(Self { lease, review, scope, identity, poisoned: false })
+        Ok(Self { lease, review, scope, identity, prior, poisoned: false })
     }
 
     pub fn blackchpok_identity(&self) -> Result<BlackChpokPhaseBlockIdentity, BlackChpokPhaseBlockStoreError> {
@@ -197,6 +200,26 @@ impl BlackChpokPhaseBlockStore {
         -> Result<&BlackChpokReviewBlocks, BlackChpokPhaseBlockStoreError> {
         if self.blackchpok_identity()? != confirmed { return Err(BlackChpokPhaseBlockStoreError::IdentityMismatch); }
         Ok(self.review.blackchpok_blocks())
+    }
+
+    /// Export only the exact last retained record, never an unconfirmed suffix.
+    /// Re-read under the existing lease and bind its digest to the verified head.
+    fn blackchpok_export_latest(&self, confirmed: BlackChpokPhaseBlockIdentity)
+        -> Result<Vec<u8>, BlackChpokPhaseBlockStoreError> {
+        use BlackChpokPhaseBlockStoreError as E;
+        if self.blackchpok_identity()? != confirmed { return Err(E::IdentityMismatch); }
+        let prior = self.prior.ok_or(E::Layout)?;
+        if prior.head.height.checked_add(1) != Some(confirmed.head.height) {
+            return Err(E::IdentityMismatch);
+        }
+        let bytes = blackchpok_read_candidate_bounded(&self.lease.root, confirmed.head.height,
+            BLACKCHPOK_PHASE_RECORD_MAX).map_err(E::Storage)?;
+        let record = blackchpok_phase_decode_record(self.scope, prior, &bytes)?;
+        if record.digest != confirmed.record_digest { return Err(E::IdentityMismatch); }
+        crate::blackchpok_public_archive::BlackChpokPublicBundle {
+            round: record.round, proposal: record.proposal, prevote: record.prevote,
+            precommit: record.precommit,
+        }.blackchpok_encode().map_err(|_| E::Layout)
     }
 
     /// Preserve evidence on any storage failure; no automatic repair.
@@ -218,6 +241,7 @@ impl BlackChpokPhaseBlockStore {
         match result {
             Ok(head) => {
                 let Some(sync) = sync else { self.poisoned = true; return Err(E::Layout); };
+                self.prior = Some(prior);
                 self.identity = BlackChpokPhaseBlockIdentity { head, record_digest };
                 Ok(BlackChpokPhaseBlockReceipt { identity: self.identity, sync })
             }
@@ -347,6 +371,11 @@ impl BlackChpokPhaseArchiveAuthority {
 
     pub fn blackchpok_blocks(&self) -> Result<&BlackChpokReviewBlocks, BlackChpokPhaseArchiveError> {
         self.archive.blackchpok_blocks(self.blackchpok_identity()?).map_err(BlackChpokPhaseArchiveError::Archive)
+    }
+
+    pub fn blackchpok_export_latest(&self) -> Result<Vec<u8>, BlackChpokPhaseArchiveError> {
+        let identity = self.blackchpok_identity()?;
+        self.archive.blackchpok_export_latest(identity).map_err(BlackChpokPhaseArchiveError::Archive)
     }
 
     /// Local archive sync, then scoped monotonic retention and readback.

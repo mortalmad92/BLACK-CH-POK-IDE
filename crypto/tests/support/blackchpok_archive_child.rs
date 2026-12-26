@@ -43,8 +43,14 @@ pub(crate) fn blackchpok_config_public(actor: &[u8; blackchpok_crypto::BLACKCHPO
 pub(crate) fn blackchpok_child(executable: &Path, mode: &str, config: &Path, config_hash: &str,
     archive: &Path, anchor: &Path, floor: Option<BlackChpokPhaseArchiveFloor>,
     extra: &[OsString], input: Option<&[u8]>) -> Output {
+    blackchpok_child_with_prefix(executable, &[], mode, config, config_hash, archive, anchor, floor, extra, input)
+}
+
+pub(crate) fn blackchpok_child_with_prefix(executable: &Path, prefix: &[&str], mode: &str,
+    config: &Path, config_hash: &str, archive: &Path, anchor: &Path,
+    floor: Option<BlackChpokPhaseArchiveFloor>, extra: &[OsString], input: Option<&[u8]>) -> Output {
     let mut command = Command::new(executable);
-    command.arg(mode).arg(config).arg(config_hash).arg(archive).arg(anchor);
+    command.args(prefix).arg(mode).arg(config).arg(config_hash).arg(archive).arg(anchor);
     if let Some(floor) = floor {
         command.arg(floor.height.to_string()).arg(blackchpok_hex(&floor.record_digest));
     }
@@ -58,6 +64,20 @@ pub(crate) fn blackchpok_child(executable: &Path, mode: &str, config: &Path, con
         let mut pipe = child.stdin.take().unwrap();
         std::thread::spawn(move || pipe.write_all(&bytes))
     });
+    // Drain the bounded binary response concurrently; waiting for process
+    // exit before draining a proof larger than a pipe buffer would deadlock.
+    use std::io::Read;
+    let stdout = child.stdout.take().unwrap();
+    let stderr = child.stderr.take().unwrap();
+    let limit = if mode == "export" { blackchpok_crypto::blackchpok_public_archive::BLACKCHPOK_PUBLIC_MAX_BYTES } else { 1024 };
+    let out_reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        stdout.take(limit as u64 + 1).read_to_end(&mut bytes).map(|_| bytes)
+    });
+    let err_reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        stderr.take(1025).read_to_end(&mut bytes).map(|_| bytes)
+    });
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         if child.try_wait().unwrap().is_some() { break; }
@@ -65,16 +85,20 @@ pub(crate) fn blackchpok_child(executable: &Path, mode: &str, config: &Path, con
             let _ = child.kill();
             let _ = child.wait();
             if let Some(writer) = writer { let _ = writer.join(); }
+            let _ = out_reader.join();
+            let _ = err_reader.join();
             panic!("Independent archive process timed out");
         }
         std::thread::sleep(Duration::from_millis(5));
     }
-    let output = child.wait_with_output().unwrap();
+    let status = child.wait().unwrap();
+    let output = Output { status, stdout: out_reader.join().unwrap().unwrap(),
+        stderr: err_reader.join().unwrap().unwrap() };
     if let Some(writer) = writer {
         let result = writer.join().unwrap();
         if output.status.success() { result.unwrap(); }
     }
-    assert!(output.stdout.len() <= 1024 && output.stderr.len() <= 1024);
+    assert!(output.stdout.len() <= limit && output.stderr.len() <= 1024);
     output
 }
 

@@ -157,3 +157,5 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 - BlackChpok Archive Review Process (`blackchpok_archive_review`, `BLACKCHPOK-ARCHIVE-REVIEW-PROCESS`): feature-gated offline review executable reusing the approved local cryptographic provider and verified public archive; independent child-process testing, not an additional installed product role or production service. Implemented-unverified.
 
 - BlackChpok Validator Review Process (`blackchpok_validator_review`, `BLACKCHPOK-VALIDATOR-REVIEW-PROCESS`): synthetic native process-local ephemeral validator key and durable phase scheduler with exact local supervisor floor acknowledgments. Implemented-unverified; not a production signer, installed role, or independent freshness service.
+
+- BlackChpok Native Role Entry (`blackchpok_role_entry`, `BLACKCHPOK-NATIVE-ROLE-ENTRY`): explicitly gated offline product-named native role bootstrap and shared archive commands, with fixed native host lease and no signing or live authority. Implemented-unverified. Existing BlackChpok Host Lease name also covers the shared Unix adapter; reused existing flock ABI, not a new invention.

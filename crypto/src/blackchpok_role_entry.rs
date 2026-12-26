@@ -1,0 +1,55 @@
+//! First-party material under BCCL-1.0; see LICENSE. Third-party rights are preserved.
+//! BLACKCHPOK_AI: MODULE=BLACKCHPOK-NATIVE-ROLE-ENTRY; STATE=IMPLEMENTED_UNVERIFIED
+//! PURPOSE: separate product-named, explicitly gated offline review entrypoints.
+//! INVARIANT: native host lease before touching stores, no production activation.
+//! HANDOFF: docs/blackchpok_handoff.md
+#[path = "blackchpok_review_bootstrap.rs"]
+mod blackchpok_review_bootstrap;
+#[path = "blackchpok_archive_command.rs"]
+mod blackchpok_archive_command;
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+#[path = "../../src/blackchpok_host_lease.rs"]
+mod blackchpok_host_lease;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "../../src/blackchpok_unix_host_lease.rs"]
+mod blackchpok_host_lease;
+
+pub(crate) use blackchpok_archive_command::BlackChpokArchiveRole;
+
+pub(crate) fn blackchpok_entry(role: BlackChpokArchiveRole) -> std::process::ExitCode {
+    use std::{ffi::OsStr, process::ExitCode};
+    let args: Vec<_> = std::env::args_os().skip(1).take(11).collect();
+    // No implicit initialization, unlocking, network or production mode.
+    if args.first().map(|arg| arg.as_os_str()) != Some(OsStr::new("review")) {
+        eprintln!("BLACKCHPOK_REVIEW_ERROR_V1 2");
+        return ExitCode::from(2);
+    }
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    {
+        use blackchpok_host_lease::{BlackChpokHostLease, BlackChpokHostRole};
+        let host = match role {
+            BlackChpokArchiveRole::Chain => BlackChpokHostRole::Chain,
+            BlackChpokArchiveRole::LightNode => BlackChpokHostRole::LightNode,
+            BlackChpokArchiveRole::Review => return ExitCode::from(2),
+        };
+        let _lease = match BlackChpokHostLease::blackchpok_claim(host) {
+            Ok(lease) => lease,
+            Err(error) => {
+                // Contention is not permission failure or an unsupported host.
+                let code = if matches!(error.kind(), std::io::ErrorKind::AlreadyExists
+                    | std::io::ErrorKind::WouldBlock) { 6 } else { 7 };
+                eprintln!("BLACKCHPOK_REVIEW_ERROR_V1 {code}");
+                return ExitCode::from(code);
+            }
+        };
+        blackchpok_archive_command::blackchpok_main(&args[1..], role)
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    {
+        let _ = role;
+        eprintln!("BLACKCHPOK_REVIEW_ERROR_V1 7");
+        ExitCode::from(7)
+    }
+}

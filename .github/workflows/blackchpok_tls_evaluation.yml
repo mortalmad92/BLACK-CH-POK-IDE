@@ -6,6 +6,7 @@ on:
       - 'review/blackchpok_tls_probe/**'
       - 'crypto/**'
       - 'chain/**'
+      - 'src/blackchpok_unix_lock.rs'
       - '.github/workflows/blackchpok_tls_evaluation.yml'
   workflow_dispatch:
 

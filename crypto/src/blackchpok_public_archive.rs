@@ -151,6 +151,11 @@ impl BlackChpokPublicObserver {
         self.archive.blackchpok_identity().map_err(BlackChpokPublicError::Archive)
     }
 
+    /// Canonical proof bytes from the last independently retained archive head.
+    pub fn blackchpok_export_latest(&self) -> Result<Vec<u8>, BlackChpokPublicError> {
+        self.archive.blackchpok_export_latest().map_err(BlackChpokPublicError::Archive)
+    }
+
     pub fn blackchpok_balance(&self, asset: BlackChpokAssetId, account: BlackChpokAccountId)
         -> Result<Option<BlackChpokPublicBalance>, BlackChpokPublicError> {
         let identity = self.blackchpok_identity()?;

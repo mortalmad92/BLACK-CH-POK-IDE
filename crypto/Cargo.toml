@@ -28,3 +28,14 @@ required-features = ["chain-admission"]
 name = "blackchpok_validator_review"
 path = "src/blackchpok_validator_review.rs"
 required-features = ["chain-admission"]
+
+# Product-named native entrypoints, isolated review operations only.
+[[bin]]
+name = "blackchpok_chain"
+path = "src/blackchpok_chain.rs"
+required-features = ["chain-admission"]
+
+[[bin]]
+name = "blackchpok_light_node"
+path = "src/blackchpok_light_node.rs"
+required-features = ["chain-admission"]

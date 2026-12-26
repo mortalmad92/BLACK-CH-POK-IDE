@@ -13,3 +13,5 @@ Reference-first: pinned STABLE 40d155931fb66121775cc0b65c0cdcb255c8cdd8 rust/bla
 Base ba4d08a56f1b652cac0464f27d16645fc200bc56: inventory CI 51659441679 pending, no jobs at inspection. Previous 51658183921 Crypto 24/24 Debug/Release on five native platforms (240 executions), Apple Silicon queued. No newer result claimed.
 
 [Revision continuity](blackchpok_revision_continuity.md) adds lease-bound successor save and exact-certificate restore without removing the existing trusted review interfaces. Independent accepted-identity storage remains external.
+
+2026-12-26: The same existing Linux/macOS flock implementation is now shared in src/blackchpok_unix_lock.rs with the separate native host-role adapter. No change to private archive marker creation, ownership, access or retention rules. Host-role markers have a separate fixed root-owned read-only provisioning contract; see deployment. New native CI pending.

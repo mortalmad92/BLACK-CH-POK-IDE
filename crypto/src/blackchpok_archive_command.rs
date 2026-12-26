@@ -1,0 +1,225 @@
+//! First-party material under BCCL-1.0; see LICENSE. Third-party rights are preserved.
+//! BLACKCHPOK_AI: MODULE=BLACKCHPOK-ARCHIVE-REVIEW-PROCESS; STATE=IMPLEMENTED_UNVERIFIED
+//! PURPOSE: independent native offline proof verifier and exact archive query.
+//! INVARIANT: independently pinned public genesis and retained floor, no signer.
+//! BOUNDARY: review executable only; trusted local paths and external freshness,
+//! no network listener, production genesis, release, or automatic startup.
+//! HANDOFF: docs/blackchpok_handoff.md
+
+use std::{ffi::OsString, fs::File, io::{self, Read, Write}, path::Path};
+use super::blackchpok_review_bootstrap::{blackchpok_genesis, blackchpok_role_genesis, BlackChpokProcessError, BLACKCHPOK_BOOTSTRAP_MAX};
+use blackchpok_chain_core::{BlackChpokAccountId, BlackChpokAssetId};
+use blackchpok_crypto::{
+    blackchpok_public_archive::{BlackChpokPublicBundle, BlackChpokPublicObserver,
+        BLACKCHPOK_PUBLIC_MAX_BYTES, BLACKCHPOK_PUBLIC_HEADER_BYTES,
+        blackchpok_public_frame_len},
+    blackchpok_storage_lease::blackchpok_phase_block_store::{
+        BlackChpokPhaseArchiveFloor, BlackChpokPhaseBlockIdentity,
+    },
+};
+
+fn blackchpok_read_file(path: &Path, max: usize) -> Result<Vec<u8>, BlackChpokProcessError> {
+    use BlackChpokProcessError as E;
+    // Host-provisioned local paths only; no peer-selected file paths.
+    let file = File::open(path).map_err(|_| E::Input)?;
+    let meta = file.metadata().map_err(|_| E::Input)?;
+    if !meta.is_file() || meta.len() > max as u64 { return Err(E::Input); }
+    let mut bytes = Vec::new();
+    file.take(max as u64 + 1).read_to_end(&mut bytes).map_err(|_| E::Input)?;
+    if bytes.len() > max || bytes.len() as u64 != meta.len() { return Err(E::Input); }
+    Ok(bytes)
+}
+
+// Read a single exact frame from an owned, supervised local pipe. EOF
+// terminates the message; any extra byte is rejected before opening stores.
+// The supervising process owns the wall-clock timeout and closes stdin.
+fn blackchpok_read_bundle(mut input: impl Read) -> Result<Vec<u8>, BlackChpokProcessError> {
+    use BlackChpokProcessError as E;
+    let mut header = [0; BLACKCHPOK_PUBLIC_HEADER_BYTES];
+    input.read_exact(&mut header).map_err(|_| E::Input)?;
+    let length = blackchpok_public_frame_len(&header)?;
+    let mut bytes = vec![0; length];
+    bytes[..header.len()].copy_from_slice(&header);
+    input.read_exact(&mut bytes[header.len()..]).map_err(|_| E::Input)?;
+    let mut trailing = [0; 1];
+    loop {
+        match input.read(&mut trailing) {
+            Ok(0) => break,
+            Ok(_) => return Err(E::Input),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return Err(E::Input),
+        }
+    }
+    Ok(bytes)
+}
+
+fn blackchpok_hex<const N: usize>(value: &str) -> Result<[u8; N], BlackChpokProcessError> {
+    use BlackChpokProcessError as E;
+    fn blackchpok_nibble(byte: u8) -> Result<u8, BlackChpokProcessError> {
+        match byte {
+            b'0'..=b'9' => Ok(byte - b'0'),
+            b'a'..=b'f' => Ok(byte - b'a' + 10),
+            _ => Err(BlackChpokProcessError::Arguments),
+        }
+    }
+    if value.len() != 2 * N { return Err(E::Arguments); }
+    let mut out = [0; N];
+    for (slot, pair) in out.iter_mut().zip(value.as_bytes().chunks_exact(2)) {
+        *slot = blackchpok_nibble(pair[0])? * 16 + blackchpok_nibble(pair[1])?;
+    }
+    Ok(out)
+}
+
+fn blackchpok_hex_string(bytes: &[u8]) -> String {
+    const BLACKCHPOK_HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &byte in bytes {
+        out.push(BLACKCHPOK_HEX[(byte >> 4) as usize] as char);
+        out.push(BLACKCHPOK_HEX[(byte & 15) as usize] as char);
+    }
+    out
+}
+
+fn blackchpok_text(value: &OsString) -> Result<&str, BlackChpokProcessError> {
+    value.to_str().ok_or(BlackChpokProcessError::Arguments)
+}
+
+fn blackchpok_number(value: &str) -> Result<u64, BlackChpokProcessError> {
+    if value.is_empty() || value.len() > 20 || !value.bytes().all(|b| b.is_ascii_digit())
+        || (value.len() > 1 && value.starts_with('0')) {
+        return Err(BlackChpokProcessError::Arguments);
+    }
+    value.parse().map_err(|_| BlackChpokProcessError::Arguments)
+}
+
+fn blackchpok_asset(value: &str) -> Result<BlackChpokAssetId, BlackChpokProcessError> {
+    if value == "native" { return Ok(BlackChpokAssetId::Native); }
+    let (creator, nonce) = value.split_once(':').ok_or(BlackChpokProcessError::Arguments)?;
+    let creator = blackchpok_hex(creator)?;
+    if creator == [0; 32] { return Err(BlackChpokProcessError::Arguments); }
+    Ok(BlackChpokAssetId::Issued { creator, nonce: blackchpok_number(nonce)? })
+}
+
+fn blackchpok_head_line(identity: BlackChpokPhaseBlockIdentity) -> String {
+    format!("BLACKCHPOK_REVIEW_HEAD_V1 {} {} {} {}\n", identity.head.height,
+        blackchpok_hex_string(&identity.head.block), blackchpok_hex_string(&identity.head.state),
+        blackchpok_hex_string(&identity.record_digest))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BlackChpokArchiveRole { Review, Chain, LightNode }
+
+enum BlackChpokProcessAction {
+    Initialize,
+    Head(BlackChpokPhaseArchiveFloor),
+    Export(BlackChpokPhaseArchiveFloor),
+    Ingest(BlackChpokPhaseArchiveFloor, Vec<u8>),
+    Balance(BlackChpokPhaseArchiveFloor, BlackChpokAssetId, BlackChpokAccountId),
+}
+
+fn blackchpok_run(args: &[OsString], role: BlackChpokArchiveRole) -> Result<Vec<u8>, BlackChpokProcessError> {
+    use BlackChpokProcessError as E;
+    // initialize CONFIG CONFIG_SHA384 ARCHIVE ANCHOR
+    // ingest CONFIG CONFIG_SHA384 ARCHIVE ANCHOR HEIGHT RECORD_SHA384 BUNDLE
+    // ingest-stdin CONFIG CONFIG_SHA384 ARCHIVE ANCHOR HEIGHT RECORD_SHA384
+    // balance CONFIG CONFIG_SHA384 ARCHIVE ANCHOR HEIGHT RECORD_SHA384 ASSET ACCOUNT
+    let mode = args.first().ok_or(E::Arguments).and_then(blackchpok_text)?;
+    let expected_len = match mode { "initialize" => 5, "ingest" => 8,
+        "ingest-stdin" | "head" => 7,
+        "export" if role == BlackChpokArchiveRole::Chain => 7,
+        "balance" if role != BlackChpokArchiveRole::Chain => 9,
+        _ => return Err(E::Arguments) };
+    if args.len() != expected_len { return Err(E::Arguments); }
+    let config_digest = blackchpok_hex(blackchpok_text(&args[2])?)?;
+    let floor = || -> Result<BlackChpokPhaseArchiveFloor, E> {
+        Ok(BlackChpokPhaseArchiveFloor {
+            height: blackchpok_number(blackchpok_text(&args[5])?)?,
+            record_digest: blackchpok_hex(blackchpok_text(&args[6])?)?,
+        })
+    };
+    let action = match mode {
+        "initialize" => BlackChpokProcessAction::Initialize,
+        "head" => BlackChpokProcessAction::Head(floor()?),
+        "export" => BlackChpokProcessAction::Export(floor()?),
+        "ingest" => {
+            let floor = floor()?;
+            let bytes = blackchpok_read_file(Path::new(&args[7]), BLACKCHPOK_PUBLIC_MAX_BYTES)?;
+            BlackChpokPublicBundle::blackchpok_decode(&bytes)?;
+            BlackChpokProcessAction::Ingest(floor, bytes)
+        }
+        "ingest-stdin" => {
+            let floor = floor()?;
+            let bytes = blackchpok_read_bundle(io::stdin().lock())?;
+            BlackChpokPublicBundle::blackchpok_decode(&bytes)?;
+            BlackChpokProcessAction::Ingest(floor, bytes)
+        }
+        "balance" => {
+            let account = blackchpok_hex(blackchpok_text(&args[8])?)?;
+            if account == [0; 32] { return Err(E::Arguments); }
+            BlackChpokProcessAction::Balance(floor()?, blackchpok_asset(blackchpok_text(&args[7])?)?, account)
+        }
+        _ => return Err(E::Arguments),
+    };
+    // Parse all supplied arguments and bounded input before opening stores.
+    let bytes = blackchpok_read_file(Path::new(&args[1]), BLACKCHPOK_BOOTSTRAP_MAX)?;
+    let genesis = if role == BlackChpokArchiveRole::Review {
+        blackchpok_genesis(&bytes, config_digest, None)?
+    } else {
+        blackchpok_role_genesis(&bytes, config_digest)?
+    };
+    let archive = Path::new(&args[3]);
+    let anchor = Path::new(&args[4]);
+    match action {
+        BlackChpokProcessAction::Initialize => {
+            let observer = BlackChpokPublicObserver::blackchpok_initialize(archive, anchor, genesis)?;
+            Ok(blackchpok_head_line(observer.blackchpok_identity()?).into_bytes())
+        }
+        BlackChpokProcessAction::Head(floor) => {
+            let observer = BlackChpokPublicObserver::blackchpok_claim(archive, anchor, genesis, floor)?;
+            Ok(blackchpok_head_line(observer.blackchpok_identity()?).into_bytes())
+        }
+        BlackChpokProcessAction::Export(floor) => {
+            let observer = BlackChpokPublicObserver::blackchpok_claim(archive, anchor, genesis, floor)?;
+            Ok(observer.blackchpok_export_latest()?)
+        }
+        BlackChpokProcessAction::Ingest(floor, bytes) => {
+            let mut observer = BlackChpokPublicObserver::blackchpok_claim(archive, anchor, genesis, floor)?;
+            Ok(blackchpok_head_line(observer.blackchpok_ingest(&bytes)?).into_bytes())
+        }
+        BlackChpokProcessAction::Balance(floor, asset, account) => {
+            let observer = BlackChpokPublicObserver::blackchpok_claim(archive, anchor, genesis, floor)?;
+            let mut response = blackchpok_head_line(observer.blackchpok_identity()?);
+            match observer.blackchpok_balance(asset, account)? {
+                Some(view) => response.push_str(&format!("BLACKCHPOK_REVIEW_BALANCE_V1 {} {} {} {} {} {} {}\n",
+                    view.amount, view.metadata.symbol, view.metadata.decimals,
+                    view.metadata.maximum_issuance, view.metadata.lifetime_issued, view.metadata.burned,
+                    u8::from(view.metadata.mintable))),
+                None => response.push_str("BLACKCHPOK_REVIEW_BALANCE_V1 unknown\n"),
+            }
+            Ok(response.into_bytes())
+        }
+    }
+}
+
+pub(crate) fn blackchpok_main(args: &[OsString], role: BlackChpokArchiveRole) -> std::process::ExitCode {
+    let result = blackchpok_run(args, role).and_then(|response| {
+        // A failed response is not an undo of a completed archive operation.
+        // Caller must reconcile the independently retained floor, not retry.
+        let mut stdout = io::stdout().lock();
+        stdout.write_all(&response).and_then(|_| stdout.flush())
+            .map_err(|_| BlackChpokProcessError::Output)
+    });
+    match result {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(error) => {
+            let code = match error {
+                BlackChpokProcessError::Arguments => 2,
+                BlackChpokProcessError::Input | BlackChpokProcessError::Genesis => 3,
+                BlackChpokProcessError::Archive => 4,
+                BlackChpokProcessError::Output => 5,
+            };
+            let _ = writeln!(io::stderr().lock(), "BLACKCHPOK_REVIEW_ERROR_V1 {code}");
+            std::process::ExitCode::from(code)
+        }
+    }
+}

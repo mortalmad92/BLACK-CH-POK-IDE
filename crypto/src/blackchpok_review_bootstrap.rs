@@ -37,6 +37,18 @@ fn blackchpok_take<const N: usize>(rest: &mut &[u8]) -> Result<[u8; N], BlackChp
 pub(crate) fn blackchpok_genesis(bytes: &[u8], expected: [u8; 48],
     validator: Option<(u16, &[u8; BLACKCHPOK_ML_DSA_PUBLIC_BYTES])>)
     -> Result<BlackChpokReviewBlocks, BlackChpokProcessError> {
+    blackchpok_genesis_checked(bytes, expected, validator, false)
+}
+
+/// Product-named development entrypoints may only use the synthetic review scope.
+pub(crate) fn blackchpok_role_genesis(bytes: &[u8], expected: [u8; 48])
+    -> Result<BlackChpokReviewBlocks, BlackChpokProcessError> {
+    blackchpok_genesis_checked(bytes, expected, None, true)
+}
+
+fn blackchpok_genesis_checked(bytes: &[u8], expected: [u8; 48],
+    validator: Option<(u16, &[u8; BLACKCHPOK_ML_DSA_PUBLIC_BYTES])>, synthetic: bool)
+    -> Result<BlackChpokReviewBlocks, BlackChpokProcessError> {
     use BlackChpokProcessError as E;
     if bytes.len() > BLACKCHPOK_BOOTSTRAP_MAX || digest(&SHA384, bytes).as_ref() != expected.as_slice() {
         return Err(E::Genesis);
@@ -75,10 +87,12 @@ pub(crate) fn blackchpok_genesis(bytes: &[u8], expected: [u8; 48],
         pins.push((id, blackchpok_take::<BLACKCHPOK_ML_DSA_PUBLIC_BYTES>(&mut rest)?));
     }
     if !rest.is_empty() { return Err(E::Genesis); }
+    if (synthetic || validator.is_some()) && (network != [9; 32] || members.len() != 4 || epoch != 1) {
+        return Err(E::Genesis);
+    }
     if let Some((index, public)) = validator {
         // Review-only synthetic network. No production key loading.
-        if network != [9; 32] || members.len() != 4 || epoch != 1
-            || members.get(index as usize).is_none_or(|member| &member.public != public) {
+        if members.get(index as usize).is_none_or(|member| &member.public != public) {
             return Err(E::Genesis);
         }
     }
