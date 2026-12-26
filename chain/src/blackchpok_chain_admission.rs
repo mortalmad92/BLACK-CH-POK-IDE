@@ -25,6 +25,20 @@ pub enum BlackChpokGuardedAdmissionError {
 pub const BLACKCHPOK_SIGNED_REVIEW_DOMAIN: &[u8] = b"BLACKCHPOK:CHAIN:ML-DSA-65:SIGNED-REVIEW:v1\0";
 pub const BLACKCHPOK_ML_DSA_PUBLIC_BYTES: usize = 1952;
 pub const BLACKCHPOK_ML_DSA_SIGNATURE_BYTES: usize = 3309;
+pub const BLACKCHPOK_PROTECTED_REVIEW_DOMAIN: &[u8] = b"BLACKCHPOK:CHAIN:DUAL-ML-DSA-65:REVIEW:v1\0";
+pub const BLACKCHPOK_PROTECTED_REVIEW_MAX_BYTES: usize =
+    BLACKCHPOK_PROTECTED_REVIEW_DOMAIN.len() + 8 + 2 + BLACKCHPOK_REVIEW_MAX_BYTES
+    + 2 * BLACKCHPOK_ML_DSA_SIGNATURE_BYTES;
+
+/// Fixed synthetic genesis policy; no enrollment or rotation from transactions.
+#[derive(Clone, Copy)]
+pub struct BlackChpokApprovalPin {
+    pub actor: BlackChpokAccountId,
+    pub epoch: u64,
+    pub primary: [u8; BLACKCHPOK_ML_DSA_PUBLIC_BYTES],
+    pub approval: [u8; BLACKCHPOK_ML_DSA_PUBLIC_BYTES],
+}
+
 pub const BLACKCHPOK_SIGNED_REVIEW_MAX_BYTES: usize =
     BLACKCHPOK_SIGNED_REVIEW_DOMAIN.len() + 2 + BLACKCHPOK_REVIEW_MAX_BYTES
     + BLACKCHPOK_ML_DSA_SIGNATURE_BYTES;
@@ -44,6 +58,7 @@ pub enum BlackChpokAdmissionError {
     InvalidEnvelope,
     Codec(BlackChpokCodecError),
     UnknownActor,
+    InvalidPolicyEpoch,
     Verification(BlackChpokVerificationError),
     Ledger(BlackChpokLedgerError),
 }
@@ -82,6 +97,33 @@ pub fn blackchpok_review_envelope(
 ) -> Result<Vec<u8>, BlackChpokAdmissionError> {
     let mut bytes = blackchpok_review_message(request)?;
     bytes.extend_from_slice(signature);
+    Ok(bytes)
+}
+
+/// Exact operation, network, actor, nonce and policy epoch are signed by both
+/// independent credentials. No fee or expiration fields exist in this review codec.
+pub fn blackchpok_protected_message(
+    request: &BlackChpokExecutionRequest, epoch: u64,
+) -> Result<Vec<u8>, BlackChpokAdmissionError> {
+    use BlackChpokAdmissionError as E;
+    if epoch == 0 { return Err(E::InvalidPolicyEpoch); }
+    let body = blackchpok_encode_review(request).map_err(E::Codec)?;
+    let length = u16::try_from(body.len()).map_err(|_| E::TooLarge)?;
+    let mut message = BLACKCHPOK_PROTECTED_REVIEW_DOMAIN.to_vec();
+    message.extend_from_slice(&epoch.to_be_bytes());
+    message.extend_from_slice(&length.to_be_bytes());
+    message.extend_from_slice(&body);
+    Ok(message)
+}
+
+pub fn blackchpok_protected_envelope(
+    request: &BlackChpokExecutionRequest, epoch: u64,
+    primary: &[u8; BLACKCHPOK_ML_DSA_SIGNATURE_BYTES],
+    approval: &[u8; BLACKCHPOK_ML_DSA_SIGNATURE_BYTES],
+) -> Result<Vec<u8>, BlackChpokAdmissionError> {
+    let mut bytes = blackchpok_protected_message(request, epoch)?;
+    bytes.extend_from_slice(primary);
+    bytes.extend_from_slice(approval);
     Ok(bytes)
 }
 
@@ -124,6 +166,8 @@ pub struct BlackChpokReviewAdmission<V: BlackChpokReviewVerifier> {
     network: BlackChpokNetworkId,
     pins: BTreeMap<BlackChpokAccountId, [u8; BLACKCHPOK_ML_DSA_PUBLIC_BYTES]>,
     verifier: V,
+    // None is exclusively the historical single-signature synthetic review mode.
+    approvals: Option<BTreeMap<BlackChpokAccountId, (u64, [u8; BLACKCHPOK_ML_DSA_PUBLIC_BYTES])>>,
 }
 
 impl<V: BlackChpokReviewVerifier> BlackChpokReviewAdmission<V> {
@@ -149,7 +193,39 @@ impl<V: BlackChpokReviewVerifier> BlackChpokReviewAdmission<V> {
                 return Err(E::InvalidPins);
             }
         }
-        Ok(Self { ledger, network, pins: by_actor, verifier })
+        Ok(Self { ledger, network, pins: by_actor, verifier, approvals: None })
+    }
+
+    /// BLACKCHPOK_AI: BOUNDARY=BLACKCHPOK-PROTECTED-ADMISSION; STATE=IMPLEMENTED_UNVERIFIED
+    /// Independently provisioned immutable synthetic genesis; all actors use
+    /// two distinct credentials, with no downgrade or packet-driven enrollment.
+    pub fn blackchpok_new_protected(
+        network: BlackChpokNetworkId, decimals: u8, limits: BlackChpokLedgerLimits,
+        policies: &[BlackChpokApprovalPin], verifier: V,
+    ) -> Result<Self, BlackChpokAdmissionError> {
+        use BlackChpokAdmissionError as E;
+        if policies.is_empty() || policies.len() > limits.actors as usize {
+            return Err(E::InvalidPins);
+        }
+        let mut keys = BTreeSet::new();
+        let mut approvals = BTreeMap::new();
+        let mut pins = Vec::with_capacity(policies.len());
+        for policy in policies {
+            if policy.epoch == 0 || policy.approval.iter().all(|&b| b == 0)
+                || !keys.insert(&policy.primary) || !keys.insert(&policy.approval)
+                || approvals.insert(policy.actor, (policy.epoch, policy.approval)).is_some() {
+                return Err(E::InvalidPins);
+            }
+            pins.push((policy.actor, policy.primary));
+        }
+        let mut admission = Self::blackchpok_new(network, decimals, limits, &pins, verifier)?;
+        admission.approvals = Some(approvals);
+        Ok(admission)
+    }
+
+    pub fn blackchpok_max_frame(&self) -> usize {
+        if self.approvals.is_some() { BLACKCHPOK_PROTECTED_REVIEW_MAX_BYTES }
+        else { BLACKCHPOK_SIGNED_REVIEW_MAX_BYTES }
     }
 
     pub fn blackchpok_ledger(&self) -> &BlackChpokLedger {
@@ -167,6 +243,7 @@ impl<V: BlackChpokReviewVerifier> BlackChpokReviewAdmission<V> {
                 nonces: self.ledger.nonces.clone(),
             },
             network: self.network, pins: self.pins.clone(), verifier: self.verifier.clone(),
+            approvals: self.approvals.clone(),
         }
     }
 
@@ -180,7 +257,11 @@ impl<V: BlackChpokReviewVerifier> BlackChpokReviewAdmission<V> {
         -> Result<(), BlackChpokLedgerError> {
         self.ledger.blackchpok_audit()?;
         let ledger = &self.ledger;
-        visit(b"BLACKCHPOK:CHAIN:REVIEW-STATE:v1\0");
+        if self.approvals.is_some() {
+            visit(b"BLACKCHPOK:CHAIN:PROTECTED-REVIEW-STATE:v1\0");
+        } else {
+            visit(b"BLACKCHPOK:CHAIN:REVIEW-STATE:v1\0");
+        }
         visit(&self.network);
         visit(&ledger.limits.assets.to_be_bytes());
         visit(&ledger.limits.balances.to_be_bytes());
@@ -189,6 +270,11 @@ impl<V: BlackChpokReviewVerifier> BlackChpokReviewAdmission<V> {
         for (actor, key) in &self.pins {
             visit(actor);
             visit(key);
+            if let Some(approvals) = &self.approvals {
+                let (epoch, approval) = approvals.get(actor).ok_or(BlackChpokLedgerError::Invariant)?;
+                visit(&epoch.to_be_bytes());
+                visit(approval);
+            }
         }
         visit(&(ledger.assets.len() as u32).to_be_bytes());
         for (asset, record) in &ledger.assets {
@@ -242,6 +328,34 @@ impl<V: BlackChpokReviewVerifier> BlackChpokReviewAdmission<V> {
     fn blackchpok_verified_request(&self, bytes: &[u8])
         -> Result<BlackChpokExecutionRequest, BlackChpokAdmissionError> {
         use BlackChpokAdmissionError as E;
+        if let Some(approvals) = &self.approvals {
+            if bytes.len() > BLACKCHPOK_PROTECTED_REVIEW_MAX_BYTES { return Err(E::TooLarge); }
+            let rest = bytes.strip_prefix(BLACKCHPOK_PROTECTED_REVIEW_DOMAIN).ok_or(E::InvalidEnvelope)?;
+            let epoch = u64::from_be_bytes(rest.get(..8).ok_or(E::InvalidEnvelope)?
+                .try_into().map_err(|_| E::InvalidEnvelope)?);
+            let length = u16::from_be_bytes(rest.get(8..10).ok_or(E::InvalidEnvelope)?
+                .try_into().map_err(|_| E::InvalidEnvelope)?) as usize;
+            if length == 0 || length > BLACKCHPOK_REVIEW_MAX_BYTES { return Err(E::InvalidEnvelope); }
+            let message_end = BLACKCHPOK_PROTECTED_REVIEW_DOMAIN.len() + 10 + length;
+            if bytes.len() != message_end + 2 * BLACKCHPOK_ML_DSA_SIGNATURE_BYTES {
+                return Err(E::InvalidEnvelope);
+            }
+            let request = blackchpok_decode_review(&rest[10..10 + length]).map_err(E::Codec)?;
+            if request.network != self.network { return Err(E::Ledger(BlackChpokLedgerError::InvalidNetwork)); }
+            let primary = self.pins.get(&request.actor).ok_or(E::UnknownActor)?;
+            let (expected_epoch, approval) = approvals.get(&request.actor).ok_or(E::UnknownActor)?;
+            if epoch != *expected_epoch { return Err(E::InvalidPolicyEpoch); }
+            if request.nonce != self.ledger.blackchpok_next_nonce(request.actor) {
+                return Err(E::Ledger(BlackChpokLedgerError::InvalidNonce));
+            }
+            let (message, signatures) = bytes.split_at(message_end);
+            let (first, second) = signatures.split_at(BLACKCHPOK_ML_DSA_SIGNATURE_BYTES);
+            self.verifier.blackchpok_verify(primary, message, first.try_into().map_err(|_| E::InvalidEnvelope)?)
+                .map_err(E::Verification)?;
+            self.verifier.blackchpok_verify(approval, message, second.try_into().map_err(|_| E::InvalidEnvelope)?)
+                .map_err(E::Verification)?;
+            return Ok(request);
+        }
         let parsed = blackchpok_parse_review(bytes)?;
         let request = &parsed.request;
         if request.network != self.network {

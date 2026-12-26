@@ -191,3 +191,5 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 - BlackChpok Protocol Governance (`BLACKCHPOK-PROTOCOL-GOVERNANCE`, design name): owner-initiated independently approved protocol upgrade proposals, current-consensus authorization and reviewed version handover. DESIGN ONLY; not implemented, no new cryptography or owner-only activation.
 
 - BlackChpok Treasury & Tokenomics (`BLACKCHPOK-TREASURY-TOKENOMICS`, design name): unified cabinet controls for genesis allocation, protected treasury grants, capped native issuance proposals and governed economic parameters. DESIGN ONLY; no actual issuance, unilateral mint authority or cap change.
+
+- BlackChpok Protected Admission (`BlackChpokApprovalPin`, `BLACKCHPOK-PROTECTED-ADMISSION`): immutable synthetic genesis dual ML-DSA-65 operation approval and policy-bound review state; implemented-unverified, not a new primitive or live wallet authority.
