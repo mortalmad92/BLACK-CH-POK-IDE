@@ -273,6 +273,7 @@ fn blackchpok_native_readiness_rejects_invalid_snapshots() {
 struct BlackChpokWakeState {
     writer: TcpStream,
     pending: bool,
+    stop_requested: bool,
 }
 
 #[derive(Clone)]
@@ -287,8 +288,29 @@ pub(super) struct BlackChpokWakeReceiver {
 
 impl BlackChpokWakeSender {
     pub(super) fn blackchpok_notify(&self) -> io::Result<bool> {
-        use std::io::Write;
         let mut state = self.0.lock().map_err(|_| io::ErrorKind::Other)?;
+        if state.stop_requested { return Err(io::ErrorKind::BrokenPipe.into()); }
+        Self::blackchpok_signal(&mut state)
+    }
+
+    // A stop request is sticky, even if writing its notification fails.
+    // Shutdown the writer on failure to interrupt the native wait through
+    // terminal readiness. The owner checks the latch before dispatch.
+    pub(super) fn blackchpok_request_stop(&self) -> io::Result<bool> {
+        let mut state = self.0.lock().map_err(|_| io::ErrorKind::Other)?;
+        if state.stop_requested { return Ok(false); }
+        state.stop_requested = true;
+        match Self::blackchpok_signal(&mut state) {
+            Ok(_) => Ok(true),
+            Err(error) => {
+                let _ = state.writer.shutdown(std::net::Shutdown::Both);
+                Err(error)
+            }
+        }
+    }
+
+    fn blackchpok_signal(state: &mut BlackChpokWakeState) -> io::Result<bool> {
+        use std::io::Write;
         if state.pending { return Ok(false); }
         // Exactly one nonblocking byte; a failed write is not a wake.
         match state.writer.write(&[1])? {
@@ -301,6 +323,10 @@ impl BlackChpokWakeSender {
 
 impl BlackChpokWakeReceiver {
     pub(super) fn blackchpok_stream(&self) -> &TcpStream { &self.reader }
+
+    pub(super) fn blackchpok_stop_requested(&self) -> io::Result<bool> {
+        Ok(self.state.lock().map_err(|_| io::ErrorKind::Other)?.stop_requested)
+    }
 
     pub(super) fn blackchpok_consume(&mut self) -> io::Result<bool> {
         use std::io::Read;
@@ -337,7 +363,7 @@ pub(super) fn blackchpok_wake_pair() -> io::Result<(BlackChpokWakeSender, BlackC
         stream.set_nodelay(true)?;
     }
     let state = std::sync::Arc::new(std::sync::Mutex::new(BlackChpokWakeState {
-        writer, pending: false,
+        writer, pending: false, stop_requested: false,
     }));
     Ok((BlackChpokWakeSender(state.clone()), BlackChpokWakeReceiver { reader, state }))
 }
@@ -363,4 +389,17 @@ fn blackchpok_native_wake_coalesces_and_rearms() {
         assert!(!receiver.blackchpok_consume().unwrap());
         if turn == 0 { assert!(sender.blackchpok_notify().unwrap()); }
     }
+}
+
+#[test]
+fn blackchpok_native_stop_is_sticky_and_reuses_pending_notification() {
+    let (sender, mut receiver) = blackchpok_wake_pair().unwrap();
+    assert!(sender.blackchpok_notify().unwrap());
+    assert!(sender.blackchpok_request_stop().unwrap());
+    assert!(!sender.blackchpok_request_stop().unwrap());
+    assert!(receiver.blackchpok_stop_requested().unwrap());
+    assert!(receiver.blackchpok_consume().unwrap());
+    assert!(!receiver.blackchpok_consume().unwrap());
+    assert!(receiver.blackchpok_stop_requested().unwrap());
+    assert_eq!(sender.blackchpok_notify().unwrap_err().kind(), io::ErrorKind::BrokenPipe);
 }
