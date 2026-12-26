@@ -1646,6 +1646,54 @@ mod blackchpok_tests {
         certificates
     }
 
+    // One bounded proof frame on a dedicated authenticated channel, not
+    // multiplexed into the fixed-size vote lane. Read the exact header
+    // before allocating the body; no out-of-band expected receive length.
+    fn blackchpok_testnet_public_transfer(sender: &mut BlackChpokTlsChannel,
+        receiver: &mut BlackChpokTlsChannel, bytes: &[u8]) -> Vec<u8> {
+        use blackchpok_crypto::blackchpok_public_archive::{
+            blackchpok_public_frame_len, BLACKCHPOK_PUBLIC_HEADER_BYTES,
+        };
+        use std::{io::ErrorKind as K, time::{Duration, Instant}};
+        let mut sent = 0;
+        let mut received = Vec::with_capacity(BLACKCHPOK_PUBLIC_HEADER_BYTES);
+        let mut expected = BLACKCHPOK_PUBLIC_HEADER_BYTES;
+        let mut header_checked = false;
+        let mut scratch = [0; 1024];
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            assert!(Instant::now() < deadline, "Public proof delivery deadline");
+            if sent < bytes.len() {
+                match sender.write(&bytes[sent..]) {
+                    Ok(n) => { assert!(n > 0); sent += n; }
+                    Err(error) if matches!(error.kind(), K::WouldBlock | K::Interrupted) => {}
+                    Err(error) => panic!("Public proof write: {error}"),
+                }
+            }
+            sender.blackchpok_service_wire(true, true).unwrap();
+            receiver.blackchpok_service_wire(true, true).unwrap();
+            if received.len() < expected {
+                let limit = scratch.len().min(expected - received.len());
+                match receiver.read(&mut scratch[..limit]) {
+                    Ok(n) => { assert!(n > 0); received.extend_from_slice(&scratch[..n]); }
+                    Err(error) if matches!(error.kind(), K::WouldBlock | K::Interrupted) => {}
+                    Err(error) => panic!("Public proof read: {error}"),
+                }
+            }
+            if !header_checked && received.len() == BLACKCHPOK_PUBLIC_HEADER_BYTES {
+                expected = blackchpok_public_frame_len(&received).unwrap();
+                received.reserve_exact(expected - received.len());
+                header_checked = true;
+            }
+            if header_checked && received.len() == expected && sent == bytes.len()
+                && !sender.blackchpok_wants_wire_write() {
+                sender.flush().unwrap();
+                return received;
+            }
+            std::thread::yield_now();
+        }
+    }
+
     #[test]
     fn blackchpok_tls_integrated_testnet_two_blocks_durable_signers_and_readonly_replay() {
         use blackchpok_chain_core::{BlackChpokAssetId, BlackChpokOperation, BlackChpokSupplyPolicy};
@@ -1676,8 +1724,13 @@ mod blackchpok_tests {
         }
         let observer_root = BlackChpokPinTestDir::blackchpok_new();
         let observer_anchor = BlackChpokPinTestDir::blackchpok_new();
-        let mut observer = A::blackchpok_initialize(&observer_root.0, &observer_anchor.0,
+        use blackchpok_crypto::blackchpok_public_archive::{BlackChpokPublicBundle, BlackChpokPublicObserver};
+        let mut observer = BlackChpokPublicObserver::blackchpok_initialize(&observer_root.0, &observer_anchor.0,
             blackchpok_test_genesis(&actor, &keys)).unwrap();
+        let (mut exporter, mut consumer) = blackchpok_channel_pair();
+        // Keep the original full-ledger equality regression independently
+        // of the public consumer's deliberately narrow query facade.
+        let mut reference = blackchpok_test_review(&actor, &keys);
         let (mut hosts, sessions) = {
             let blocks: Vec<_> = schedulers.iter().map(|scheduler| scheduler.blackchpok_blocks().unwrap()).collect();
             blackchpok_testnet_connect(&blocks)
@@ -1725,31 +1778,57 @@ mod blackchpok_tests {
                 let blocks: Vec<_> = schedulers.iter().map(|scheduler| scheduler.blackchpok_blocks().unwrap()).collect();
                 blackchpok_testnet_exchange(&blocks, &mut hosts, &sessions, &mut local, origin, P::Precommit, value, &votes)
             };
-            // The observer receives no validator key or signing interface.
-            // Test fixture delivers the proposal/certificates directly;
-            // the observer must independently verify both quorums and execute.
-            let before = observer.blackchpok_identity().unwrap();
-            assert_eq!(before.head.height, height as u64);
-            let mut invalid = precommits[0].clone();
-            *invalid.last_mut().unwrap() ^= 1;
-            assert!(observer.blackchpok_publish(&proposal, 0, &prevotes[0], &invalid).is_err());
-            assert_eq!(observer.blackchpok_identity().unwrap(), before);
-            let accepted = observer.blackchpok_publish(&proposal, 0, &prevotes[0], &precommits[0]).unwrap().block.identity;
+            let expected_head = reference.blackchpok_accept(&proposal, 0,
+                &prevotes[0], &precommits[0]).unwrap();
+            let mut retained = Vec::new();
             for (i, scheduler) in schedulers.iter_mut().enumerate() {
                 let floor = scheduler.blackchpok_floor().unwrap();
                 let receipt = scheduler.blackchpok_advance(floor, &roots[i][height + 4].0,
                     &proposal, 0, &prevotes[i], &precommits[i]).unwrap();
-                assert_eq!(receipt.floor.archive, accepted);
+                assert_eq!(receipt.floor.archive.head, expected_head);
                 assert_eq!(scheduler.blackchpok_blocks().unwrap().blackchpok_ledger(),
-                    observer.blackchpok_blocks().unwrap().blackchpok_ledger());
+                    reference.blackchpok_blocks().blackchpok_ledger());
+                retained.push(receipt.floor.archive);
+            }
+            assert!(retained.iter().all(|identity| identity == &retained[0]));
+            // Dedicated real mutual TLS proof stream after durable review
+            // archive acceptance. Authentication is not finality: an
+            // authenticated exporter may still relay bad bytes.
+            let before = observer.blackchpok_identity().unwrap();
+            assert_eq!(before.head.height, height as u64);
+            let bundle = BlackChpokPublicBundle { round: 0, proposal: &proposal,
+                prevote: &prevotes[0], precommit: &precommits[0] };
+            let encoded = bundle.blackchpok_encode().unwrap();
+            let mut invalid = encoded.clone();
+            *invalid.last_mut().unwrap() ^= 1;
+            let received = blackchpok_testnet_public_transfer(&mut exporter, &mut consumer, &invalid);
+            assert!(observer.blackchpok_ingest(&received).is_err());
+            assert_eq!(observer.blackchpok_identity().unwrap(), before);
+            let received = blackchpok_testnet_public_transfer(&mut exporter, &mut consumer, &encoded);
+            assert_eq!(received, encoded);
+            let accepted = observer.blackchpok_ingest(&received).unwrap();
+            // An exact old frame must not mutate the new head.
+            assert!(observer.blackchpok_ingest(&received).is_err());
+            assert_eq!(observer.blackchpok_identity().unwrap(), accepted);
+            assert!(retained.iter().all(|identity| *identity == accepted));
+            for scheduler in &schedulers {
+                let ledger = scheduler.blackchpok_blocks().unwrap().blackchpok_ledger();
+                for account in [[1; 32], [2; 32]] {
+                    let view = observer.blackchpok_balance(asset, account).unwrap().unwrap();
+                    assert_eq!(view.identity, accepted);
+                    assert_eq!(view.amount, ledger.blackchpok_balance(asset, account));
+                    assert_eq!(&view.metadata, ledger.blackchpok_asset(asset).unwrap());
+                }
             }
         }
         let final_identity = observer.blackchpok_identity().unwrap();
         assert_eq!(final_identity.head.height, 2);
-        let ledger = observer.blackchpok_blocks().unwrap().blackchpok_ledger();
-        assert_eq!(ledger.blackchpok_balance(asset, [1; 32]), 70);
-        assert_eq!(ledger.blackchpok_balance(asset, [2; 32]), 30);
-        assert_eq!(ledger.blackchpok_next_nonce([1; 32]), 2);
+        assert_eq!(observer.blackchpok_balance(asset, [1; 32]).unwrap().unwrap().amount, 70);
+        assert_eq!(observer.blackchpok_balance(asset, [2; 32]).unwrap().unwrap().amount, 30);
+        assert!(observer.blackchpok_balance(BlackChpokAssetId::Issued { creator: [8; 32], nonce: 99 },
+            [1; 32]).unwrap().is_none());
+        drop(exporter);
+        drop(consumer);
         let floors: Vec<_> = schedulers.iter().map(|scheduler| scheduler.blackchpok_floor().unwrap()).collect();
         for host in &mut hosts {
             let turn = host.blackchpok_stop();
@@ -1761,7 +1840,7 @@ mod blackchpok_tests {
         // Floors are independently retained by the test harness, not
         // inferred from local latest filenames. No real authority backend.
         let archive_floor = BlackChpokPhaseArchiveFloor::blackchpok_from_identity(final_identity);
-        let observer = A::blackchpok_claim(&observer_root.0, &observer_anchor.0,
+        let observer = BlackChpokPublicObserver::blackchpok_claim(&observer_root.0, &observer_anchor.0,
             blackchpok_test_genesis(&actor, &keys), archive_floor).unwrap();
         for i in 0..3 {
             let archive = A::blackchpok_claim(&roots[i][0].0, &roots[i][1].0,
@@ -1771,8 +1850,15 @@ mod blackchpok_tests {
                 floors[i], move |message: &[u8]| Ok(blackchpok_testnet_sign(key, message))).unwrap();
             let scheduler = T::blackchpok_new(signer, &roots[i][5].0).unwrap();
             assert_eq!(scheduler.blackchpok_floor().unwrap(), floors[i]);
-            assert_eq!(scheduler.blackchpok_blocks().unwrap().blackchpok_ledger(),
-                observer.blackchpok_blocks().unwrap().blackchpok_ledger());
+            let ledger = scheduler.blackchpok_blocks().unwrap().blackchpok_ledger();
+            assert_eq!(ledger, reference.blackchpok_blocks().blackchpok_ledger());
+            assert_eq!(ledger.blackchpok_next_nonce([1; 32]), 2);
+            for account in [[1; 32], [2; 32]] {
+                let view = observer.blackchpok_balance(asset, account).unwrap().unwrap();
+                assert_eq!(view.identity, final_identity);
+                assert_eq!(view.amount, ledger.blackchpok_balance(asset, account));
+                assert_eq!(&view.metadata, ledger.blackchpok_asset(asset).unwrap());
+            }
         }
         assert_eq!(observer.blackchpok_identity().unwrap(), final_identity);
     }

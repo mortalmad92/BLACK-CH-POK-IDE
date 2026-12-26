@@ -149,3 +149,5 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 - BlackChpok Build Evidence (`blackchpok_build_evidence`, `BLACKCHPOK-BUILD-EVIDENCE`): CI-only collection of Cargo machine-readable build metadata and standard LLVM object/archive inspection for isolated test executables; implementation pending native verification, not an independent legal or binary reproducibility certification.
 
 - BlackChpok Peer Pins (`BlackChpokPeerPins`, `BLACKCHPOK-PEER-PINS`): isolated bounded local trust snapshot and revision fence for exact TLS peer pins; implemented-unverified, not a trust distribution protocol, cryptographic primitive or persistent revocation mechanism.
+
+- BlackChpok Public Archive (`blackchpok_public_archive`, `BLACKCHPOK-PUBLIC-ARCHIVE`): bounded canonical dual-phase proof bundle and non-signing verified archive query facade, reusing existing execution and storage. Implemented-unverified; not a new cryptographic proof, live service or claim of freshness.
