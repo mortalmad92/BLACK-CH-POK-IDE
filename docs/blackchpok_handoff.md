@@ -441,3 +441,11 @@ Review only. Two authenticated channels share one Phase Transport and Shield bud
 No local Rust toolchain or owner checkout. No production or dependency changes. Next collect exact redistribution notices and verify timer-driven scheduling. OS readiness, timer scheduling, peer enrollment, real congestion, audit tooling review and production integration remain open.
 
 Verified 640efa762cb79667a11256568ea8a2e29c6db25d in [TLS run 51943371688](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/51943371688), 7/7 successful. Windows, Linux and macOS on x64 and ARM64 each passed all 18 tests in Debug and Release (216 executions, zero failed or ignored). Both host regressions passed in all 12 suites. RustSec job 160598787393 scanned 36 packages against 1691 advisories. Evidence covers isolated loopback only. No production acceptance change.
+
+## 2026-12-26 — authenticated review host timers
+
+Base 3bf10656abb1e611bb653737c36e915dbef1f9b0. The isolated host reports the earliest connection lifetime or transport frame deadline. Its timer callback releases the TLS socket and session without socket readiness, and the ordinary service turn reports these expirations alongside the Phase Transport batch. Connection lifetime remains 30 seconds in the review fixture. The new TLS regression uses a 100 ms frame timeout and queues a signed vote without servicing the socket. It checks the wake-up delay, expired handle, socket cleanup and empty schedule. The capacity regression also checks which handles expired.
+
+Reference: STABLE 40d155931fb66121775cc0b65c0cdcb255c8cdd8, light_node/blackchpok_light/transport.py, uses a monotonic remaining-time calculation and a shared absolute deadline. The prototype reuses the current Phase Transport frame clock and keeps the connection lifetime independent of incoming traffic.
+
+Native CI pending. The review fixture requires a caller to deliver readiness and timer callbacks. Production event loop, real network congestion, exact redistribution notices and production integration remain open.
