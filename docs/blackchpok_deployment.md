@@ -159,3 +159,7 @@ The isolated test `blackchpok_tls_direct_validator_mesh_without_vote_relay` star
 ### Direct mesh connection ordering and quorum-loss review
 
 The isolated peer mesh now uses a distinct loopback listener for each incoming edge rather than inferring peer identity from accept order. The regression forces reversed arrival order, retains exact public pins and tests a controlled participant stop after block 1. With only two of four configured validators the review must stop without a second committed block, then recover all exact prior archive receipts. No change to quorum or production listener design. Pending native CI.
+
+### Reconnect and independent consumer convergence
+
+The review test `blackchpok_tls_direct_mesh_reconnects_and_exports_to_independent_archive` closes the entire peer data plane after the first committed block, performs new full mutually pinned handshakes against unchanged provisioned endpoints, preserves exact signer floors and completes a second block. Mandatory TLS CI supplies the independent archive executable; it ingests mesh-produced proof bundles and checks the independently verified head and balances, rejecting corruption and replay. The supervisor deliberately coordinates the barrier and retains the external floor in memory. This does not implement autonomous reconnection during consensus, actual BlackChpok Light Node/BlackChpok Chain installation, public discovery or a production freshness authority. Native CI pending.

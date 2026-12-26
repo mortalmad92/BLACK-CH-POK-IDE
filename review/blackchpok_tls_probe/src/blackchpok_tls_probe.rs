@@ -1972,7 +1972,7 @@ mod blackchpok_tests {
         assert_eq!(blackchpok_mesh_read(io), bytes, "External floor acknowledgment required");
     }
 
-    fn blackchpok_mesh_channels(index: usize, listeners: Vec<Option<std::net::TcpListener>>,
+    fn blackchpok_mesh_channels(index: usize, listeners: &[Option<std::net::TcpListener>],
         key: Arc<CertifiedKey>, pin: &[u8], directory: &[u8])
         -> Vec<Option<BlackChpokReviewTlsIo>> {
         use std::{net::{Ipv4Addr, SocketAddr, TcpStream}, time::{Duration, Instant}};
@@ -2161,7 +2161,7 @@ mod blackchpok_tests {
         let blocks = super::blackchpok_review_bootstrap::blackchpok_genesis(&config[48..], hash,
             Some((index as u16, &public))).unwrap();
         let directory = blackchpok_mesh_read(control);
-        let mut peers = blackchpok_mesh_channels(index, listeners, transport_key, &transport_pin, &directory);
+        let mut peers = blackchpok_mesh_channels(index, &listeners, transport_key.clone(), &transport_pin, &directory);
         let archive = A::blackchpok_initialize(&roots[0], &roots[1], blocks).unwrap();
         let vote_key = Rc::clone(&key);
         let signer = S::blackchpok_initialize(archive, index as u16, &roots[2], &roots[3],
@@ -2171,7 +2171,20 @@ mod blackchpok_tests {
         for height in 0..2 {
             // Supervisor supplies only a signed transaction to its designated
             // proposer; other nodes receive a one-byte round start signal.
-            let input = blackchpok_mesh_read(control);
+            let mut input = blackchpok_mesh_read(control);
+            if height == 1 && input == [8] {
+                // Close every old peer channel at a finalized boundary.
+                // Keep provisioned endpoints, pins, signer and archive.
+                let before = scheduler.blackchpok_floor().unwrap();
+                peers.clear();
+                blackchpok_mesh_write(control, &[8]);
+                assert_eq!(blackchpok_mesh_read(control), [9]);
+                peers = blackchpok_mesh_channels(index, &listeners, transport_key.clone(),
+                    &transport_pin, &directory);
+                assert_eq!(scheduler.blackchpok_floor().unwrap(), before);
+                blackchpok_mesh_write(control, &[9]);
+                input = blackchpok_mesh_read(control);
+            }
             if height == 1 && input == [7] {
                 // Explicitly stop one member between committed blocks.
                 blackchpok_mesh_write(control, &[7]);
@@ -2227,19 +2240,28 @@ mod blackchpok_tests {
 
     #[test]
     fn blackchpok_tls_direct_validator_mesh_without_vote_relay() {
-        blackchpok_test_peer_mesh(false);
+        blackchpok_test_peer_mesh(false, false);
     }
 
     #[test]
     fn blackchpok_tls_direct_mesh_preserves_finality_after_peer_loss() {
-        blackchpok_test_peer_mesh(true);
+        blackchpok_test_peer_mesh(true, false);
     }
 
-    fn blackchpok_test_peer_mesh(lose_peer: bool) {
+    #[test]
+    fn blackchpok_tls_direct_mesh_reconnects_and_exports_to_independent_archive() {
+        blackchpok_test_peer_mesh(false, true);
+    }
+
+    fn blackchpok_test_peer_mesh(lose_peer: bool, reconnect: bool) {
+        assert!(!(lose_peer && reconnect));
         use aws_lc_rs::{digest::{digest, SHA384}, signature::KeyPair};
         use blackchpok_chain_core::{BlackChpokAssetId, BlackChpokOperation, BlackChpokSupplyPolicy};
         use blackchpok_crypto::{BLACKCHPOK_ML_DSA_PUBLIC_BYTES, blackchpok_public_archive::BlackChpokPublicObserver};
         use super::blackchpok_validator_scenario::BlackChpokValidatorHarness;
+        use super::blackchpok_archive_child::{blackchpok_child, blackchpok_failure,
+            blackchpok_head, blackchpok_hex, blackchpok_success};
+        use blackchpok_crypto::blackchpok_storage_lease::blackchpok_phase_block_store::BlackChpokPhaseArchiveFloor;
         let mut nodes: Vec<_> = (0..3).map(|index| BlackChpokTlsValidatorChild::blackchpok_spawn_mode(index, true)).collect();
         let actor = PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap();
         let mut directory = Vec::new();
@@ -2270,6 +2292,28 @@ mod blackchpok_tests {
         let anchor = BlackChpokPinTestDir::blackchpok_new();
         let mut observer = BlackChpokPublicObserver::blackchpok_initialize(&archive.0, &anchor.0,
             super::blackchpok_review_bootstrap::blackchpok_genesis(&config, hash, None).unwrap()).unwrap();
+        // Exercise the existing independently built public archive process
+        // with evidence produced by the real direct mesh, not synthesized
+        // certificates. It receives no signer keys or mutable node paths.
+        let executable = std::env::var_os("BLACKCHPOK_ARCHIVE_REVIEW_EXE").map(std::path::PathBuf::from);
+        if reconnect && std::env::var_os("GITHUB_ACTIONS").is_some() {
+            assert!(executable.is_some(), "CI must supply the native archive child");
+        }
+        let consumer = if reconnect {
+            executable.as_ref().map(|exe| {
+                assert!(exe.is_absolute() && exe.is_file());
+                let root = BlackChpokPinTestDir::blackchpok_new();
+                let anchor = BlackChpokPinTestDir::blackchpok_new();
+                let provision = BlackChpokPinTestDir::blackchpok_new();
+                let config_path = provision.0.join("blackchpok_public_genesis.bin");
+                std::fs::write(&config_path, &config).unwrap();
+                let digest = blackchpok_hex(&hash);
+                blackchpok_success(blackchpok_child(exe, "initialize", &config_path, &digest,
+                    &root.0, &anchor.0, None, &[], None),
+                    &blackchpok_head(observer.blackchpok_identity().unwrap()));
+                (root, anchor, provision, config_path, digest)
+            })
+        } else { None };
         let acknowledge = |nodes: &mut [BlackChpokTlsValidatorChild]| {
             for node in nodes {
                 let floor = node.blackchpok_receive();
@@ -2286,6 +2330,17 @@ mod blackchpok_tests {
                 asset, recipient: [2; 32], amount: 30 }),
         ];
         for (height, frame) in frames.iter().enumerate() {
+            if reconnect && height == 1 {
+                // Barrier prevents any new handshake before every old
+                // data-plane connection is gone. The control plane retains
+                // its original absolute deadline and no keys are rotated.
+                let floors: Vec<_> = nodes.iter().map(|node| node.floor.clone()).collect();
+                for node in &mut nodes { blackchpok_mesh_write(node.channel.as_mut().unwrap(), &[8]); }
+                for node in &mut nodes { assert_eq!(node.blackchpok_receive(), [8]); }
+                for node in &mut nodes { blackchpok_mesh_write(node.channel.as_mut().unwrap(), &[9]); }
+                for node in &mut nodes { assert_eq!(node.blackchpok_receive(), [9]); }
+                assert!(nodes.iter().zip(&floors).all(|(node, floor)| &node.floor == floor));
+            }
             if lose_peer && height == 1 {
                 blackchpok_mesh_write(nodes[2].channel.as_mut().unwrap(), &[7]);
                 assert_eq!(nodes[2].blackchpok_receive(), [7]);
@@ -2303,7 +2358,6 @@ mod blackchpok_tests {
                 }
                 let retained = observer.blackchpok_identity().unwrap();
                 assert_eq!(retained.head.height, 1);
-                use blackchpok_crypto::blackchpok_storage_lease::blackchpok_phase_block_store::BlackChpokPhaseArchiveFloor;
                 for node in &nodes {
                     let recovered = BlackChpokPublicObserver::blackchpok_claim(
                         &node.root.0.join("blackchpok_store_0"), &node.root.0.join("blackchpok_store_1"),
@@ -2323,7 +2377,20 @@ mod blackchpok_tests {
             for _ in 0..3 { acknowledge(&mut nodes); }
             let bundles: Vec<_> = nodes.iter_mut().map(|node| node.blackchpok_receive()).collect();
             assert!(bundles.iter().all(|bundle| bundle == &bundles[0]));
+            let previous = observer.blackchpok_identity().unwrap();
             let accepted = observer.blackchpok_ingest(&bundles[0]).unwrap();
+            if let (Some(exe), Some((root, anchor, _, config_path, digest))) = (&executable, &consumer) {
+                let prior = BlackChpokPhaseArchiveFloor::blackchpok_from_identity(previous);
+                let current = BlackChpokPhaseArchiveFloor::blackchpok_from_identity(accepted);
+                let mut invalid = bundles[0].clone();
+                *invalid.last_mut().unwrap() ^= 1;
+                blackchpok_failure(blackchpok_child(exe, "ingest-stdin", config_path, digest,
+                    &root.0, &anchor.0, Some(prior), &[], Some(&invalid)), 4);
+                blackchpok_success(blackchpok_child(exe, "ingest-stdin", config_path, digest,
+                    &root.0, &anchor.0, Some(prior), &[], Some(&bundles[0])), &blackchpok_head(accepted));
+                blackchpok_failure(blackchpok_child(exe, "ingest-stdin", config_path, digest,
+                    &root.0, &anchor.0, Some(current), &[], Some(&bundles[1])), 4);
+            }
             assert_eq!(accepted.head.height, height as u64 + 1);
             let mut identity = accepted.head.height.to_be_bytes().to_vec();
             identity.extend_from_slice(&accepted.head.block);
@@ -2333,6 +2400,18 @@ mod blackchpok_tests {
         }
         assert_eq!(observer.blackchpok_balance(asset, [1; 32]).unwrap().unwrap().amount, 70);
         assert_eq!(observer.blackchpok_balance(asset, [2; 32]).unwrap().unwrap().amount, 30);
+        if let (Some(exe), Some((root, anchor, _, config_path, digest))) = (&executable, &consumer) {
+            let identity = observer.blackchpok_identity().unwrap();
+            let current = BlackChpokPhaseArchiveFloor::blackchpok_from_identity(identity);
+            for (account, amount) in [([1; 32], 70u128), ([2; 32], 30u128)] {
+                let selector = format!("{}:0", blackchpok_hex(&[1; 32]));
+                let args = [std::ffi::OsString::from(selector), std::ffi::OsString::from(blackchpok_hex(&account))];
+                let expected = blackchpok_head(identity)
+                    + &format!("BLACKCHPOK_REVIEW_BALANCE_V1 {amount} TEST 2 100 100 0 0\n");
+                blackchpok_success(blackchpok_child(exe, "balance", config_path, digest,
+                    &root.0, &anchor.0, Some(current), &args, None), &expected);
+            }
+        }
         for node in &mut nodes { blackchpok_mesh_write(node.channel.as_mut().unwrap(), &[7]); }
         for node in &mut nodes {
             assert_eq!(node.blackchpok_receive(), [7]);
