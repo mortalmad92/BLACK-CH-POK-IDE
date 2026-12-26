@@ -1309,4 +1309,131 @@ mod blackchpok_tests {
         client.flush().unwrap();
         server.flush().unwrap();
     }
+
+    // BLACKCHPOK_AI: BOUNDARY=BLACKCHPOK-TLS-CHANNEL; STATE=IMPLEMENTED_UNVERIFIED
+    // Single-threaded review host. One shared Shield budget across all peers.
+    // The transport owns the adapter. Never hold a wire borrow across close.
+    use blackchpok_crypto::blackchpok_phase_transport::BlackChpokTransportError;
+
+    struct BlackChpokTestHost {
+        transport: BlackChpokPhaseTransport<BlackChpokTestTlsAdapter>,
+        wires: std::collections::BTreeMap<BlackChpokShieldSession,
+            (BlackChpokTestWire, std::time::Instant)>,
+    }
+
+    impl BlackChpokTestHost {
+        fn blackchpok_new() -> Self {
+            let limits = BlackChpokShieldLimits { sessions: 2, frame_bytes: 65_536,
+                global_burst: 32, session_burst: 16, faults: 2,
+                fault_window_ms: 1000, cooldown_ms: 2000 };
+            Self { transport: BlackChpokPhaseTransport::blackchpok_new(limits, 5000).unwrap(),
+                wires: Default::default() }
+        }
+
+        fn blackchpok_attach(&mut self, channel: BlackChpokTlsChannel)
+            -> Result<BlackChpokShieldSession, BlackChpokTransportError> {
+            if channel.blackchpok_is_closed() {
+                return Err(BlackChpokTransportError::Io(std::io::ErrorKind::BrokenPipe));
+            }
+            let deadline = std::time::Instant::now().checked_add(std::time::Duration::from_secs(30))
+                .ok_or(BlackChpokTransportError::DeadlineOverflow)?;
+            let wire = Rc::new(RefCell::new(channel));
+            let session = self.transport.blackchpok_attach_authenticated(
+                BlackChpokTestTlsAdapter(wire.clone()))?;
+            self.wires.insert(session, (wire, deadline));
+            Ok(session)
+        }
+
+        // Absolute review lifetime, independent of partial records or readiness.
+        fn blackchpok_expire_at(&mut self, now: std::time::Instant) {
+            let transport = &mut self.transport;
+            self.wires.retain(|session, (wire, deadline)| {
+                if now >= *deadline || wire.borrow().blackchpok_is_closed() {
+                    transport.blackchpok_close(*session);
+                    return false;
+                }
+                true
+            });
+        }
+
+        fn blackchpok_step(&mut self, inbox: &mut BlackChpokPhaseInbox<'_>)
+            -> Result<BlackChpokTransportBatch, BlackChpokTransportError> {
+            self.transport.blackchpok_expire()?;
+            self.blackchpok_expire_at(std::time::Instant::now());
+            let mut ready = Vec::with_capacity(self.wires.len());
+            // Probe nonblocking sockets once each on loopback. Always poll
+            // buffered plaintext even if this turn received no new TCP bytes.
+            for (&session, (wire, _)) in &self.wires {
+                let mut channel = wire.borrow_mut();
+                let read = channel.blackchpok_wants_wire_read();
+                let write = channel.blackchpok_wants_wire_write();
+                if channel.blackchpok_service_wire(read, write).is_ok() {
+                    ready.push(BlackChpokTransportReady { session, readable: true,
+                        writable: self.transport.blackchpok_wants_write(session) });
+                }
+            }
+            self.blackchpok_expire_at(std::time::Instant::now());
+            let result = self.transport.blackchpok_service_ready(inbox, &ready);
+            self.blackchpok_expire_at(std::time::Instant::now());
+            result
+        }
+    }
+
+    #[test]
+    fn blackchpok_tls_host_bounds_capacity_and_reclaims_silent_sessions() {
+        let mut host = BlackChpokTestHost::blackchpok_new();
+        let (_peer, a) = blackchpok_channel_pair();
+        let (_other, b) = blackchpok_channel_pair();
+        let (_extra, c) = blackchpok_channel_pair();
+        let first = host.blackchpok_attach(a).unwrap();
+        let second = host.blackchpok_attach(b).unwrap();
+        assert_eq!(host.blackchpok_attach(c), Err(BlackChpokTransportError::Capacity));
+        assert_eq!(host.wires.len(), 2);
+        let wire = host.wires[&first].0.clone();
+        let deadline = host.wires[&second].1;
+        host.blackchpok_expire_at(deadline);
+        assert!(wire.borrow().blackchpok_is_closed());
+        assert!(host.wires.is_empty());
+        assert_eq!(host.transport.blackchpok_session_count(), 0);
+        let (_replacement, d) = blackchpok_channel_pair();
+        let next = host.blackchpok_attach(d).unwrap();
+        assert!(next != first && next != second);
+        assert!(!host.transport.blackchpok_close(first));
+        assert_eq!(host.transport.blackchpok_session_count(), 1);
+    }
+
+    #[test]
+    fn blackchpok_tls_host_preserves_signed_vote_when_another_peer_disconnects() {
+        use BlackChpokVotePhase as P;
+        let actor = PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap();
+        let keys = [PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap()];
+        let review = blackchpok_test_review(&actor, &keys);
+        let blocks = review.blackchpok_blocks();
+        let mut inbox = BlackChpokPhaseInbox::blackchpok_new(blocks, 0).unwrap();
+        let mut sender_inbox = BlackChpokPhaseInbox::blackchpok_new(blocks, 0).unwrap();
+        let context = BlackChpokPhaseContext::blackchpok_new(blocks, 0, P::Prevote).unwrap();
+        let value = BlackChpokPhaseValue::Nil;
+        let vote = blackchpok_test_vote(&context, value, 0, &keys[0]);
+        let mut host = BlackChpokTestHost::blackchpok_new();
+        let (departing, a) = blackchpok_channel_pair();
+        let (peer, b) = blackchpok_channel_pair();
+        let lost = host.blackchpok_attach(a).unwrap();
+        let live = host.blackchpok_attach(b).unwrap();
+        let mut sender = BlackChpokTestEndpoint::blackchpok_new(peer);
+        sender.transport.blackchpok_queue_vote(sender.session, &context, value, &vote).unwrap();
+        drop(departing);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            sender.blackchpok_step(&mut sender_inbox);
+            host.blackchpok_step(&mut inbox).unwrap();
+            if !host.wires.contains_key(&lost) && inbox.blackchpok_count(P::Prevote, value) == 1 {
+                break;
+            }
+            std::thread::yield_now();
+        }
+        assert_eq!(inbox.blackchpok_count(P::Prevote, value), 1);
+        assert_eq!(host.transport.blackchpok_session_count(), 1);
+        assert_eq!(host.wires.len(), 1);
+        assert!(host.wires.contains_key(&live));
+    }
 }

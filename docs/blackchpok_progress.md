@@ -111,3 +111,9 @@ TLS Channel maturity 50; isolated encrypted Phase Transport integration maturity
 
 Exact base fb47a1ef97f53fd74c6517dcda3854e24bca808e CI 51847822956 completed 7/7 jobs successfully. macOS Intel 160293388465, Apple Silicon 160293388617, Linux x64 160293388619, ARM64 160293388740, Windows x64 160293388793, ARM64 160293388731: actual logs each 15/15 Debug and offline Release, 180 executions zero failed/ignored; both signed vote TCP integration regressions passed on every target. RustSec job 160293388819 loaded 1691 advisories and scanned 36 lock packages successfully. All seven jobs produced identical 7835-byte Cargo-generated lock text, all 33 registry package records unchanged compared with previous 34-package lock.
 Isolated encrypted Phase Transport maturity 50 (native CI); independent read readiness regression authored, pending CI. Chain 30%, Mobile 10%, project 18%, remaining 82%. No production acceptance increase.
+
+## 2026-12-26 — bounded authenticated loopback host
+
+Base da438f0355b74d23d33843d9dd1161ad5d66d920, TLS workflow 51851551439 passed 7/7. All six native targets passed 16 tests in each profile (192 executions), including independent reads under withheld write readiness. RustSec scanned 36 packages with 1691 advisories. Locked CI passed.
+
+Host tests pending. Chain 30%, Mobile 10%, project 18%, remaining 82%.
