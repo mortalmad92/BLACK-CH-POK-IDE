@@ -19,6 +19,7 @@ use crate::{
 };
 
 const BLACKCHPOK_PUBLIC_DOMAIN: &[u8] = b"BLACKCHPOK:CHAIN:PUBLIC-BUNDLE:v1\0";
+pub const BLACKCHPOK_CATCHUP_MAX_BLOCKS: usize = 4;
 pub const BLACKCHPOK_PUBLIC_HEADER_BYTES: usize = BLACKCHPOK_PUBLIC_DOMAIN.len() + 8 + 12;
 pub const BLACKCHPOK_PUBLIC_MAX_BYTES: usize = BLACKCHPOK_PUBLIC_HEADER_BYTES
     + BLACKCHPOK_BLOCK_MAX_BYTES + 2 * BLACKCHPOK_PHASE_CERTIFICATE_MAX_BYTES;
@@ -154,6 +155,26 @@ impl BlackChpokPublicObserver {
     /// Canonical proof bytes from the last independently retained archive head.
     pub fn blackchpok_export_latest(&self) -> Result<Vec<u8>, BlackChpokPublicError> {
         self.archive.blackchpok_export_latest().map_err(BlackChpokPublicError::Archive)
+    }
+
+    pub fn blackchpok_export_range(&self, prior: BlackChpokPhaseArchiveFloor, end: u64)
+        -> Result<Vec<Vec<u8>>, BlackChpokPublicError> {
+        self.archive.blackchpok_export_range(prior, end).map_err(BlackChpokPublicError::Archive)
+    }
+
+    /// Exact externally selected target; check all linked digests before
+    /// mutation, then independently verify and durably publish each block.
+    /// Not a multi-block transaction: a later storage/verification failure
+    /// preserves any already retained prefix for explicit reconciliation.
+    pub fn blackchpok_catch_up(&mut self, target: BlackChpokPhaseArchiveFloor, bundles: &[Vec<u8>])
+        -> Result<BlackChpokPhaseBlockIdentity, BlackChpokPublicError> {
+        self.archive.blackchpok_check_batch(target, bundles).map_err(BlackChpokPublicError::Archive)?;
+        for bytes in bundles { self.blackchpok_ingest(bytes)?; }
+        let identity = self.blackchpok_identity()?;
+        if BlackChpokPhaseArchiveFloor::blackchpok_from_identity(identity) != target {
+            return Err(BlackChpokPublicError::Archive(BlackChpokPhaseArchiveError::AnchorMismatch));
+        }
+        Ok(identity)
     }
 
     pub fn blackchpok_balance(&self, asset: BlackChpokAssetId, account: BlackChpokAccountId)

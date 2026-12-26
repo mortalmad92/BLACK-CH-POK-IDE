@@ -66,7 +66,7 @@ pub struct BlackChpokPhaseBlockStore {
     review: BlackChpokPhaseReview,
     scope: [u8;48],
     identity: BlackChpokPhaseBlockIdentity,
-    prior: Option<BlackChpokPhaseBlockIdentity>,
+    history: Vec<BlackChpokPhaseBlockIdentity>,
     poisoned: bool,
 }
 
@@ -177,18 +177,18 @@ impl BlackChpokPhaseBlockStore {
         let lease = BlackChpokStorageLease::blackchpok_claim(root).map_err(|e| E::Io(e.kind()))?;
         let count = blackchpok_candidate_count(&lease.root, BLACKCHPOK_PHASE_STORE_MAX_HEIGHT).map_err(E::Directory)?;
         if count != height { return Err(E::IdentityMismatch); }
-        let mut prior = None;
+        let mut history = vec![identity];
         for height in 1..=count {
             let bytes = blackchpok_read_candidate_bounded(&lease.root, height, BLACKCHPOK_PHASE_RECORD_MAX)
                 .map_err(E::Storage)?;
             let record = blackchpok_phase_decode_record(scope, identity, &bytes)?;
             let head = review.blackchpok_accept(record.proposal, record.round, record.prevote, record.precommit)?;
             if head.height != height { return Err(E::Layout); }
-            prior = Some(identity);
             identity = BlackChpokPhaseBlockIdentity { head, record_digest: record.digest };
+            history.push(identity);
         }
         if identity.head.height != height || identity.record_digest != digest { return Err(E::IdentityMismatch); }
-        Ok(Self { lease, review, scope, identity, prior, poisoned: false })
+        Ok(Self { lease, review, scope, identity, history, poisoned: false })
     }
 
     pub fn blackchpok_identity(&self) -> Result<BlackChpokPhaseBlockIdentity, BlackChpokPhaseBlockStoreError> {
@@ -202,24 +202,60 @@ impl BlackChpokPhaseBlockStore {
         Ok(self.review.blackchpok_blocks())
     }
 
-    /// Export only the exact last retained record, never an unconfirmed suffix.
-    /// Re-read under the existing lease and bind its digest to the verified head.
-    fn blackchpok_export_latest(&self, confirmed: BlackChpokPhaseBlockIdentity)
+    /// The in-memory index is reconstructed only by verified replay and
+    /// extended only by successful publication. Never trust a disk index.
+    fn blackchpok_history_identity(&self, height: u64)
+        -> Result<BlackChpokPhaseBlockIdentity, BlackChpokPhaseBlockStoreError> {
+        use BlackChpokPhaseBlockStoreError as E;
+        if height > self.blackchpok_identity()?.head.height { return Err(E::IdentityMismatch); }
+        let index = usize::try_from(height).map_err(|_| E::Capacity)?;
+        let identity = *self.history.get(index).ok_or(E::Layout)?;
+        if identity.head.height != height { return Err(E::Layout); }
+        Ok(identity)
+    }
+
+    /// Re-read only a confirmed historical record under the existing lease.
+    /// Both the predecessor and record digest come from verified history.
+    fn blackchpok_export_at(&self, confirmed: BlackChpokPhaseBlockIdentity, height: u64)
         -> Result<Vec<u8>, BlackChpokPhaseBlockStoreError> {
         use BlackChpokPhaseBlockStoreError as E;
         if self.blackchpok_identity()? != confirmed { return Err(E::IdentityMismatch); }
-        let prior = self.prior.ok_or(E::Layout)?;
-        if prior.head.height.checked_add(1) != Some(confirmed.head.height) {
-            return Err(E::IdentityMismatch);
-        }
-        let bytes = blackchpok_read_candidate_bounded(&self.lease.root, confirmed.head.height,
+        let prior = self.blackchpok_history_identity(height.checked_sub(1).ok_or(E::Layout)?)?;
+        let expected = self.blackchpok_history_identity(height)?;
+        let bytes = blackchpok_read_candidate_bounded(&self.lease.root, height,
             BLACKCHPOK_PHASE_RECORD_MAX).map_err(E::Storage)?;
         let record = blackchpok_phase_decode_record(self.scope, prior, &bytes)?;
-        if record.digest != confirmed.record_digest { return Err(E::IdentityMismatch); }
+        if record.digest != expected.record_digest { return Err(E::IdentityMismatch); }
         crate::blackchpok_public_archive::BlackChpokPublicBundle {
             round: record.round, proposal: record.proposal, prevote: record.prevote,
             precommit: record.precommit,
         }.blackchpok_encode().map_err(|_| E::Layout)
+    }
+
+    /// Preflight the exact linked record digests of a bounded batch before
+    /// any writes. This is not quorum validation; publication still executes
+    /// the existing complete independent verifier on every block.
+    fn blackchpok_check_batch(&self, confirmed: BlackChpokPhaseBlockIdentity,
+        target: BlackChpokPhaseArchiveFloor, bundles: &[Vec<u8>])
+        -> Result<(), BlackChpokPhaseBlockStoreError> {
+        use BlackChpokPhaseBlockStoreError as E;
+        if self.blackchpok_identity()? != confirmed { return Err(E::IdentityMismatch); }
+        if bundles.is_empty() || bundles.len() > crate::blackchpok_public_archive::BLACKCHPOK_CATCHUP_MAX_BLOCKS {
+            return Err(E::Capacity);
+        }
+        if confirmed.head.height.checked_add(bundles.len() as u64) != Some(target.height)
+            || target.height > BLACKCHPOK_PHASE_STORE_MAX_HEIGHT { return Err(E::IdentityMismatch); }
+        let mut prior = confirmed;
+        for bytes in bundles {
+            let bundle = crate::blackchpok_public_archive::BlackChpokPublicBundle::blackchpok_decode(bytes)
+                .map_err(|_| E::Layout)?;
+            let (_, digest) = blackchpok_phase_record(self.scope, prior, bundle.round,
+                bundle.proposal, bundle.prevote, bundle.precommit)?;
+            prior.head.height += 1;
+            prior.record_digest = digest;
+        }
+        if prior.record_digest != target.record_digest { return Err(E::IdentityMismatch); }
+        Ok(())
     }
 
     /// Preserve evidence on any storage failure; no automatic repair.
@@ -241,8 +277,8 @@ impl BlackChpokPhaseBlockStore {
         match result {
             Ok(head) => {
                 let Some(sync) = sync else { self.poisoned = true; return Err(E::Layout); };
-                self.prior = Some(prior);
                 self.identity = BlackChpokPhaseBlockIdentity { head, record_digest };
+                self.history.push(self.identity);
                 Ok(BlackChpokPhaseBlockReceipt { identity: self.identity, sync })
             }
             Err(error) => {
@@ -375,7 +411,26 @@ impl BlackChpokPhaseArchiveAuthority {
 
     pub fn blackchpok_export_latest(&self) -> Result<Vec<u8>, BlackChpokPhaseArchiveError> {
         let identity = self.blackchpok_identity()?;
-        self.archive.blackchpok_export_latest(identity).map_err(BlackChpokPhaseArchiveError::Archive)
+        self.archive.blackchpok_export_at(identity, identity.head.height).map_err(BlackChpokPhaseArchiveError::Archive)
+    }
+
+    pub fn blackchpok_export_range(&self, prior: BlackChpokPhaseArchiveFloor, end: u64)
+        -> Result<Vec<Vec<u8>>, BlackChpokPhaseArchiveError> {
+        use BlackChpokPhaseArchiveError as E;
+        let identity = self.blackchpok_identity()?;
+        let count = end.checked_sub(prior.height).ok_or(E::Capacity)?;
+        if count == 0 || count > crate::blackchpok_public_archive::BLACKCHPOK_CATCHUP_MAX_BLOCKS as u64
+            || end > identity.head.height { return Err(E::Capacity); }
+        let known = self.archive.blackchpok_history_identity(prior.height).map_err(E::Archive)?;
+        if known.record_digest != prior.record_digest { return Err(E::AnchorMismatch); }
+        (prior.height + 1..=end).map(|height|
+            self.archive.blackchpok_export_at(identity, height).map_err(E::Archive)).collect()
+    }
+
+    pub(crate) fn blackchpok_check_batch(&self, target: BlackChpokPhaseArchiveFloor, bundles: &[Vec<u8>])
+        -> Result<(), BlackChpokPhaseArchiveError> {
+        self.archive.blackchpok_check_batch(self.blackchpok_identity()?, target, bundles)
+            .map_err(BlackChpokPhaseArchiveError::Archive)
     }
 
     /// Local archive sync, then scoped monotonic retention and readback.

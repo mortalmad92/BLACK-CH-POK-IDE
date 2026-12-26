@@ -432,6 +432,48 @@ fn blackchpok_native_roles_export_and_independently_verify_two_blocks() {
     }
     assert_eq!(current.head.height, 2);
     blackchpok_review_sessions(chain, light, &config, &config_hash, first, &proofs);
+    // The independent consumer starts at genesis after the source already
+    // finalized two blocks. No IDE or validator process is required.
+    let catchup_root = BlackChpokProcessDir::blackchpok_new();
+    let catchup_anchor = BlackChpokProcessDir::blackchpok_new();
+    let call_catchup = |mode: &str, floor, extra: &[OsString], input: Option<&[u8]>|
+        blackchpok_child_with_prefix(light, &["review"], mode, &config, &config_hash,
+            &catchup_root.0, &catchup_anchor.0, floor, extra, input);
+    blackchpok_success(call_catchup("initialize", None, &[], None), &blackchpok_head(first));
+    let range = [first.head.height.to_string().into(), blackchpok_hex(&first.record_digest).into(),
+        current.head.height.to_string().into()];
+    let exported = call_chain("export-range", Some(floor), &range, None);
+    assert!(exported.status.success() && exported.stderr.is_empty());
+    let mut input = exported.stdout.as_slice();
+    for (bundle, _) in &proofs {
+        assert_eq!(blackchpok_role_protocol::blackchpok_read_role_frame(&mut input).unwrap().unwrap(), *bundle);
+    }
+    assert!(input.is_empty());
+    let target = [current.head.height.to_string().into(), blackchpok_hex(&current.record_digest).into()];
+    let initial = BlackChpokPhaseArchiveFloor::blackchpok_from_identity(first);
+    let wrong_prior = [range[0].clone(), OsString::from("ff".repeat(48)), range[2].clone()];
+    blackchpok_failure(call_chain("export-range", Some(floor), &wrong_prior, None), 4);
+    let future = [range[0].clone(), range[1].clone(), OsString::from("3")];
+    blackchpok_failure(call_chain("export-range", Some(floor), &future, None), 4);
+    blackchpok_failure(call_light("export-range", Some(floor), &range, None), 2);
+    blackchpok_failure(call_chain("catch-up-stdin", Some(floor), &target, None), 2);
+    let mut wrong_target = target.clone();
+    wrong_target[1] = "ff".repeat(48).into();
+    blackchpok_failure(call_catchup("catch-up-stdin", Some(initial), &wrong_target, Some(&exported.stdout)), 4);
+    let mut damaged = exported.stdout.clone();
+    *damaged.last_mut().unwrap() ^= 1;
+    blackchpok_failure(call_catchup("catch-up-stdin", Some(initial), &target, Some(&damaged)), 4);
+    blackchpok_failure(call_catchup("catch-up-stdin", Some(initial), &target,
+        Some(&exported.stdout[..exported.stdout.len()-1])), 3);
+    let mut extra = exported.stdout.clone();
+    extra.push(0);
+    blackchpok_failure(call_catchup("catch-up-stdin", Some(initial), &target, Some(&extra)), 3);
+    blackchpok_success(call_catchup("head", Some(initial), &[], None), &blackchpok_head(first));
+    blackchpok_success(call_catchup("catch-up-stdin", Some(initial), &target,
+        Some(&exported.stdout)), &blackchpok_head(current));
+    blackchpok_failure(call_catchup("catch-up-stdin", Some(initial), &target,
+        Some(&exported.stdout)), 4);
+    blackchpok_success(call_catchup("head", Some(floor), &[], None), &blackchpok_head(current));
     // A damaged retained record must never be exported as accepted evidence.
     let record = chain_archive.0.join("blackchpok_review_0000000000000002.bin");
     let mut corrupt = std::fs::read(&record).unwrap();

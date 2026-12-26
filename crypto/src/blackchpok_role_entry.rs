@@ -20,7 +20,7 @@ pub(crate) use blackchpok_archive_command::BlackChpokArchiveRole;
 
 pub(crate) fn blackchpok_entry(role: BlackChpokArchiveRole) -> std::process::ExitCode {
     use std::{ffi::OsStr, process::ExitCode};
-    let args: Vec<_> = std::env::args_os().skip(1).take(11).collect();
+    let args: Vec<_> = std::env::args_os().skip(1).take(12).collect();
     // No implicit initialization, unlocking, network or production mode.
     if args.first().map(|arg| arg.as_os_str()) != Some(OsStr::new("review")) {
         eprintln!("BLACKCHPOK_REVIEW_ERROR_V1 2");

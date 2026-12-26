@@ -14,7 +14,7 @@ use super::blackchpok_review_bootstrap::{blackchpok_genesis, blackchpok_role_gen
 use blackchpok_chain_core::{BlackChpokAccountId, BlackChpokAssetId};
 use blackchpok_crypto::{
     blackchpok_public_archive::{BlackChpokPublicBundle, BlackChpokPublicObserver,
-        BLACKCHPOK_PUBLIC_MAX_BYTES, BLACKCHPOK_PUBLIC_HEADER_BYTES,
+        BLACKCHPOK_PUBLIC_MAX_BYTES, BLACKCHPOK_PUBLIC_HEADER_BYTES, BLACKCHPOK_CATCHUP_MAX_BLOCKS,
         blackchpok_public_frame_len},
     blackchpok_storage_lease::blackchpok_phase_block_store::{
         BlackChpokPhaseArchiveFloor, BlackChpokPhaseBlockIdentity,
@@ -116,6 +116,8 @@ enum BlackChpokProcessAction {
     Initialize,
     Head(BlackChpokPhaseArchiveFloor),
     Export(BlackChpokPhaseArchiveFloor),
+    ExportRange(BlackChpokPhaseArchiveFloor, BlackChpokPhaseArchiveFloor, u64),
+    CatchUp(BlackChpokPhaseArchiveFloor, BlackChpokPhaseArchiveFloor, Vec<Vec<u8>>),
     Ingest(BlackChpokPhaseArchiveFloor, Vec<u8>),
     Balance(BlackChpokPhaseArchiveFloor, BlackChpokAssetId, BlackChpokAccountId),
 }
@@ -130,6 +132,8 @@ fn blackchpok_run(args: &[OsString], role: BlackChpokArchiveRole) -> Result<Vec<
     let expected_len = match mode { "initialize" => 5, "ingest" => 8,
         "ingest-stdin" | "head" => 7,
         "export" if role == BlackChpokArchiveRole::Chain => 7,
+        "export-range" if role == BlackChpokArchiveRole::Chain => 10,
+        "catch-up-stdin" if role == BlackChpokArchiveRole::LightNode => 9,
         "balance" if role != BlackChpokArchiveRole::Chain => 9,
         _ => return Err(E::Arguments) };
     if args.len() != expected_len { return Err(E::Arguments); }
@@ -144,6 +148,38 @@ fn blackchpok_run(args: &[OsString], role: BlackChpokArchiveRole) -> Result<Vec<
         "initialize" => BlackChpokProcessAction::Initialize,
         "head" => BlackChpokProcessAction::Head(floor()?),
         "export" => BlackChpokProcessAction::Export(floor()?),
+        "export-range" => BlackChpokProcessAction::ExportRange(floor()?, BlackChpokPhaseArchiveFloor {
+            height: blackchpok_number(blackchpok_text(&args[7])?)?,
+            record_digest: blackchpok_hex(blackchpok_text(&args[8])?)?,
+        }, blackchpok_number(blackchpok_text(&args[9])?)?),
+        "catch-up-stdin" => {
+            let prior = floor()?;
+            let target = BlackChpokPhaseArchiveFloor {
+                height: blackchpok_number(blackchpok_text(&args[7])?)?,
+                record_digest: blackchpok_hex(blackchpok_text(&args[8])?)?,
+            };
+            let count = target.height.checked_sub(prior.height).ok_or(E::Arguments)?;
+            if count == 0 || count > BLACKCHPOK_CATCHUP_MAX_BLOCKS as u64 { return Err(E::Arguments); }
+            let mut input = io::stdin().lock();
+            let mut bundles = Vec::new();
+            for _ in 0..count {
+                let bytes = blackchpok_read_frame_bounded(&mut input, BLACKCHPOK_PUBLIC_MAX_BYTES)
+                    .map_err(|_| E::Input)?.ok_or(E::Input)?;
+                BlackChpokPublicBundle::blackchpok_decode(&bytes)?;
+                bundles.push(bytes);
+            }
+            // Reject extra data before opening the archive, without allocating
+            // a further frame or waiting for its advertised body.
+            let mut extra = [0; 1];
+            loop {
+                match input.read(&mut extra) {
+                    Ok(0) => break,
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                    _ => return Err(E::Input),
+                }
+            }
+            BlackChpokProcessAction::CatchUp(prior, target, bundles)
+        }
         "ingest" => {
             let floor = floor()?;
             let bytes = blackchpok_read_file(Path::new(&args[7]), BLACKCHPOK_PUBLIC_MAX_BYTES)?;
@@ -184,6 +220,19 @@ fn blackchpok_run(args: &[OsString], role: BlackChpokArchiveRole) -> Result<Vec<
         BlackChpokProcessAction::Export(floor) => {
             let observer = BlackChpokPublicObserver::blackchpok_claim(archive, anchor, genesis, floor)?;
             Ok(observer.blackchpok_export_latest()?)
+        }
+        BlackChpokProcessAction::ExportRange(floor, prior, end) => {
+            let observer = BlackChpokPublicObserver::blackchpok_claim(archive, anchor, genesis, floor)?;
+            let mut output = Vec::new();
+            for bundle in observer.blackchpok_export_range(prior, end)? {
+                blackchpok_write_frame_bounded(&mut output, &bundle, BLACKCHPOK_PUBLIC_MAX_BYTES)
+                    .map_err(|_| E::Output)?;
+            }
+            Ok(output)
+        }
+        BlackChpokProcessAction::CatchUp(prior, target, bundles) => {
+            let mut observer = BlackChpokPublicObserver::blackchpok_claim(archive, anchor, genesis, prior)?;
+            Ok(blackchpok_head_line(observer.blackchpok_catch_up(target, &bundles)?).into_bytes())
         }
         BlackChpokProcessAction::Ingest(floor, bytes) => {
             let mut observer = BlackChpokPublicObserver::blackchpok_claim(archive, anchor, genesis, floor)?;
