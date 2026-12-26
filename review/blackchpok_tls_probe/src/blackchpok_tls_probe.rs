@@ -160,6 +160,130 @@ mod blackchpok_tests {
         message
     }
 
+    // BLACKCHPOK_AI: BOUNDARY=BLACKCHPOK-PEER-PINS; STATE=IMPLEMENTED_UNVERIFIED
+    // Immutable signed snapshot record. The externally trusted anchor
+    // identifies exact bytes, not just a revision or a valid signature.
+    // File synchronization is not an atomic external-anchor commit.
+    const BLACKCHPOK_PIN_RECORD_MAX: usize = BLACKCHPOK_PIN_DOMAIN.len() + 32 + 32 + 8 + 2
+        + BLACKCHPOK_PEER_PIN_LIMIT * (32 + 2 + BLACKCHPOK_PEER_PIN_BYTES)
+        + blackchpok_crypto::BLACKCHPOK_ML_DSA_SIGNATURE_BYTES;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    struct BlackChpokPinAnchor {
+        revision: u64,
+        digest: [u8; 48],
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum BlackChpokPinRecordError {
+        Policy(BlackChpokPinError),
+        Framing,
+        AnchorMismatch,
+        Io(std::io::ErrorKind),
+        Uncertain(std::io::ErrorKind),
+    }
+
+    fn blackchpok_pin_record_anchor(revision: u64, record: &[u8]) -> BlackChpokPinAnchor {
+        let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA384, record);
+        BlackChpokPinAnchor { revision, digest: digest.as_ref().try_into().unwrap() }
+    }
+
+    fn blackchpok_pin_record_take<'a>(input: &mut &'a [u8], count: usize)
+        -> Result<&'a [u8], BlackChpokPinRecordError> {
+        let (head, tail) = input.split_at_checked(count).ok_or(BlackChpokPinRecordError::Framing)?;
+        *input = tail;
+        Ok(head)
+    }
+
+    fn blackchpok_verify_pin_record(network: [u8; 32], authority: &BlackChpokPinAuthority,
+        expected: BlackChpokPinAnchor, record: &[u8])
+        -> Result<BlackChpokPeerPins, BlackChpokPinRecordError> {
+        use BlackChpokPinRecordError as E;
+        if record.len() > BLACKCHPOK_PIN_RECORD_MAX || record.len() < BLACKCHPOK_PIN_DOMAIN.len() + 74
+            + blackchpok_crypto::BLACKCHPOK_ML_DSA_SIGNATURE_BYTES {
+            return Err(E::Framing);
+        }
+        if expected.revision == 0 || blackchpok_pin_record_anchor(expected.revision, record) != expected {
+            return Err(E::AnchorMismatch);
+        }
+        let message_len = record.len() - blackchpok_crypto::BLACKCHPOK_ML_DSA_SIGNATURE_BYTES;
+        let (message, signature) = record.split_at(message_len);
+        let signature = signature.try_into().map_err(|_| E::Framing)?;
+        let mut input = message;
+        if blackchpok_pin_record_take(&mut input, BLACKCHPOK_PIN_DOMAIN.len())? != BLACKCHPOK_PIN_DOMAIN
+            || blackchpok_pin_record_take(&mut input, 32)? != authority.policy.as_slice()
+            || blackchpok_pin_record_take(&mut input, 32)? != network.as_slice() {
+            return Err(E::Framing);
+        }
+        let revision = u64::from_be_bytes(blackchpok_pin_record_take(&mut input, 8)?.try_into().unwrap());
+        if revision != expected.revision { return Err(E::AnchorMismatch); }
+        let count = u16::from_be_bytes(blackchpok_pin_record_take(&mut input, 2)?.try_into().unwrap()) as usize;
+        if count > BLACKCHPOK_PEER_PIN_LIMIT { return Err(E::Framing); }
+        let mut entries = Vec::with_capacity(count);
+        let mut previous = None;
+        for _ in 0..count {
+            let peer: [u8; 32] = blackchpok_pin_record_take(&mut input, 32)?.try_into().unwrap();
+            if previous.is_some_and(|old| old >= peer) { return Err(E::Framing); }
+            previous = Some(peer);
+            let size = u16::from_be_bytes(blackchpok_pin_record_take(&mut input, 2)?.try_into().unwrap()) as usize;
+            if size == 0 || size > BLACKCHPOK_PEER_PIN_BYTES { return Err(E::Framing); }
+            entries.push((peer, blackchpok_pin_record_take(&mut input, size)?.to_vec()));
+        }
+        if !input.is_empty() { return Err(E::Framing); }
+        let mut candidate = BlackChpokPeerPins::blackchpok_new(network);
+        candidate.blackchpok_replace(network, revision, &entries).map_err(E::Policy)?;
+        if blackchpok_pin_message(authority.policy, &candidate) != message { return Err(E::Framing); }
+        blackchpok_crypto::blackchpok_verify_mldsa65(&authority.public, message, signature)
+            .map_err(|_| E::Policy(BlackChpokPinError::VerificationRejected))?;
+        Ok(candidate)
+    }
+
+    // Trusted private parent directory and exclusive host storage ownership
+    // are prerequisites. Never overwrite, truncate, delete or reuse a failed
+    // file. On an uncertain write, no anchor is returned. The caller must
+    // not advance independent freshness until its storage commit succeeds.
+    fn blackchpok_stage_pin_record(path: &std::path::Path, network: [u8; 32],
+        authority: &BlackChpokPinAuthority, revision_floor: u64, revision: u64,
+        entries: &[([u8; 32], Vec<u8>)],
+        signature: &[u8; blackchpok_crypto::BLACKCHPOK_ML_DSA_SIGNATURE_BYTES])
+        -> Result<BlackChpokPinAnchor, BlackChpokPinRecordError> {
+        use BlackChpokPinRecordError as E;
+        let mut candidate = BlackChpokPeerPins::blackchpok_new(network);
+        candidate.revision = revision_floor;
+        candidate.blackchpok_replace(network, revision, entries).map_err(E::Policy)?;
+        let mut record = blackchpok_pin_message(authority.policy, &candidate);
+        record.extend_from_slice(signature);
+        let expected = blackchpok_pin_record_anchor(revision, &record);
+        blackchpok_verify_pin_record(network, authority, expected, &record)?;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(path).map_err(|error| E::Io(error.kind()))?;
+        file.write_all(&record).map_err(|error| E::Uncertain(error.kind()))?;
+        file.sync_all().map_err(|error| E::Uncertain(error.kind()))?;
+        // Parent-directory durability and independent anchor publication are
+        // deliberately outside this staging operation.
+        Ok(expected)
+    }
+
+    fn blackchpok_read_pin_record(file: std::fs::File, network: [u8; 32],
+        authority: &BlackChpokPinAuthority, expected: BlackChpokPinAnchor)
+        -> Result<BlackChpokPeerPins, BlackChpokPinRecordError> {
+        use BlackChpokPinRecordError as E;
+        let metadata = file.metadata().map_err(|error| E::Io(error.kind()))?;
+        if !metadata.is_file() || metadata.len() > BLACKCHPOK_PIN_RECORD_MAX as u64 {
+            return Err(E::Framing);
+        }
+        let mut record = Vec::new();
+        file.take(BLACKCHPOK_PIN_RECORD_MAX as u64 + 1).read_to_end(&mut record)
+            .map_err(|error| E::Io(error.kind()))?;
+        blackchpok_verify_pin_record(network, authority, expected, &record)
+    }
+
     // Pins are supplied independently by the fixture, never learned from
     // the connection. The certificate verifier only recognizes exact SPKI;
     // proof of possession still requires Rustls' real TLS transcript check.
@@ -1611,6 +1735,21 @@ mod blackchpok_tests {
             Ok(host)
         }
 
+        // Exact recovery is possible without a new network signature only
+        // when an independently trusted anchor names the accepted record.
+        // The file cannot supply its own expected revision or digest.
+        fn blackchpok_restore_signed_pins(frame_timeout_ms: u64, network: [u8; 32],
+            policy: [u8; 32], public: [u8; blackchpok_crypto::BLACKCHPOK_ML_DSA_PUBLIC_BYTES],
+            expected: BlackChpokPinAnchor, file: std::fs::File)
+            -> Result<Self, BlackChpokPinRecordError> {
+            let mut host = Self::blackchpok_new_signed(frame_timeout_ms, network, policy, public, expected.revision)
+                .map_err(BlackChpokPinRecordError::Policy)?;
+            let candidate = blackchpok_read_pin_record(file, network,
+                host.pin_authority.as_ref().unwrap(), expected)?;
+            host.pins = Some(candidate);
+            Ok(host)
+        }
+
         fn blackchpok_replace_signed_pins(&mut self, network: [u8; 32], revision: u64,
             entries: &[([u8; 32], Vec<u8>)],
             signature: &[u8; blackchpok_crypto::BLACKCHPOK_ML_DSA_SIGNATURE_BYTES])
@@ -2613,6 +2752,124 @@ mod blackchpok_tests {
         assert!(!host.pins.as_ref().unwrap().blackchpok_is_current(&ticket));
         assert_eq!(host.handshakes.blackchpok_count(), 0);
         assert!(host.pins.as_ref().unwrap().blackchpok_lookup(network, peer).is_none());
+    }
+
+    static BLACKCHPOK_PIN_TEST_SEQ: std::sync::atomic::AtomicUsize =
+        std::sync::atomic::AtomicUsize::new(0);
+
+    struct BlackChpokPinTestDir(std::path::PathBuf);
+    impl BlackChpokPinTestDir {
+        fn blackchpok_new() -> Self {
+            let base = std::env::temp_dir().canonicalize().unwrap();
+            for _ in 0..128 {
+                let n = BLACKCHPOK_PIN_TEST_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let path = base.join(format!("blackchpok_pin_test_{}_{n}", std::process::id()));
+                let mut builder = std::fs::DirBuilder::new();
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::DirBuilderExt;
+                    builder.mode(0o700);
+                }
+                match builder.create(&path) {
+                    Ok(()) => return Self(path),
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(error) => panic!("Synthetic pin directory: {error}"),
+                }
+            }
+            panic!("Synthetic pin directory exhausted")
+        }
+    }
+    impl Drop for BlackChpokPinTestDir {
+        fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+    }
+
+    #[test]
+    fn blackchpok_tls_pin_record_restores_exact_accepted_snapshot() {
+        use aws_lc_rs::signature::KeyPair;
+        use BlackChpokPinRecordError as E;
+        let root = BlackChpokPinTestDir::blackchpok_new();
+        let path = root.0.join("blackchpok_revision_7.bin");
+        let old_path = root.0.join("blackchpok_revision_6.bin");
+        let network = [1; 32];
+        let policy = [2; 32];
+        let peer = [3; 32];
+        let key = PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap();
+        let public = key.public_key().as_ref().try_into().unwrap();
+        let authority = BlackChpokPinAuthority { policy, public };
+        let (_, pin) = blackchpok_ephemeral_identity();
+        let entries = [(peer, pin.clone())];
+        let signature = blackchpok_sign_pin_fixture(&key, policy, network, 7, &entries);
+        let old = blackchpok_sign_pin_fixture(&key, policy, network, 6, &entries);
+        let expected = blackchpok_stage_pin_record(&path, network, &authority, 6, 7, &entries, &signature).unwrap();
+        let old_anchor = blackchpok_stage_pin_record(&old_path, network, &authority, 0, 6, &entries, &old).unwrap();
+        assert_eq!(expected.revision, 7);
+        assert!(matches!(blackchpok_stage_pin_record(&path, network, &authority, 6, 7, &entries, &signature),
+            Err(E::Io(std::io::ErrorKind::AlreadyExists))));
+        assert!(matches!(blackchpok_stage_pin_record(&root.0.join("blackchpok_stale.bin"), network, &authority,
+            7, 6, &entries, &old), Err(E::Policy(BlackChpokPinError::StaleRevision))));
+        let restored = BlackChpokTestHost::blackchpok_restore_signed_pins(5000, network, policy, public,
+            expected, std::fs::File::open(&path).unwrap()).unwrap();
+        let ticket = restored.pins.as_ref().unwrap().blackchpok_lookup(network, peer).unwrap();
+        assert_eq!(ticket.revision, 7);
+        assert_eq!(ticket.spki, pin);
+        assert!(matches!(BlackChpokTestHost::blackchpok_restore_signed_pins(5000, network, policy, public,
+            expected, std::fs::File::open(&old_path).unwrap()), Err(E::AnchorMismatch)));
+        assert!(matches!(BlackChpokTestHost::blackchpok_restore_signed_pins(5000, network, policy, public,
+            old_anchor, std::fs::File::open(&path).unwrap()), Err(E::AnchorMismatch)));
+        // A different valid signed snapshot at the same revision is not
+        // accepted as the exact externally selected record.
+        let conflict_path = root.0.join("blackchpok_conflict.bin");
+        let conflict = blackchpok_sign_pin_fixture(&key, policy, network, 7, &[]);
+        blackchpok_stage_pin_record(&conflict_path, network, &authority, 6, 7, &[], &conflict).unwrap();
+        assert!(matches!(BlackChpokTestHost::blackchpok_restore_signed_pins(5000, network, policy, public,
+            expected, std::fs::File::open(conflict_path).unwrap()), Err(E::AnchorMismatch)));
+    }
+
+    #[test]
+    fn blackchpok_tls_pin_record_rejects_corruption_and_invalid_framing() {
+        use aws_lc_rs::signature::KeyPair;
+        use BlackChpokPinRecordError as E;
+        let root = BlackChpokPinTestDir::blackchpok_new();
+        let path = root.0.join("blackchpok_revision_1.bin");
+        let network = [1; 32];
+        let policy = [2; 32];
+        let peer = [3; 32];
+        let key = PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap();
+        let public = key.public_key().as_ref().try_into().unwrap();
+        let authority = BlackChpokPinAuthority { policy, public };
+        let (_, pin) = blackchpok_ephemeral_identity();
+        let entries = [(peer, pin)];
+        let signature = blackchpok_sign_pin_fixture(&key, policy, network, 1, &entries);
+        let mut damaged = signature;
+        damaged[0] ^= 1;
+        assert!(matches!(blackchpok_stage_pin_record(&path, network, &authority, 0, 1, &entries, &damaged),
+            Err(E::Policy(BlackChpokPinError::VerificationRejected))));
+        assert!(!path.exists());
+        let expected = blackchpok_stage_pin_record(&path, network, &authority, 0, 1, &entries, &signature).unwrap();
+        let record = std::fs::read(&path).unwrap();
+        for length in [0, 1, record.len() - 1] {
+            assert!(blackchpok_verify_pin_record(network, &authority, expected, &record[..length]).is_err());
+        }
+        let mut changed = record.clone();
+        *changed.last_mut().unwrap() ^= 1;
+        assert!(matches!(blackchpok_verify_pin_record(network, &authority, expected, &changed), Err(E::AnchorMismatch)));
+        let forged_anchor = blackchpok_pin_record_anchor(1, &changed);
+        assert!(matches!(blackchpok_verify_pin_record(network, &authority, forged_anchor, &changed),
+            Err(E::Policy(BlackChpokPinError::VerificationRejected))));
+        let mut extra = record.clone();
+        extra.insert(record.len() - signature.len(), 0);
+        let extra_anchor = blackchpok_pin_record_anchor(1, &extra);
+        assert!(matches!(blackchpok_verify_pin_record(network, &authority, extra_anchor, &extra), Err(E::Framing)));
+        let wrong = PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap();
+        let wrong_authority = BlackChpokPinAuthority { policy, public: wrong.public_key().as_ref().try_into().unwrap() };
+        assert!(matches!(blackchpok_verify_pin_record(network, &wrong_authority, expected, &record),
+            Err(E::Policy(BlackChpokPinError::VerificationRejected))));
+        let oversized_path = root.0.join("blackchpok_oversized.bin");
+        let oversized = std::fs::File::create(&oversized_path).unwrap();
+        oversized.set_len(BLACKCHPOK_PIN_RECORD_MAX as u64 + 1).unwrap();
+        drop(oversized);
+        assert!(matches!(blackchpok_read_pin_record(std::fs::File::open(oversized_path).unwrap(),
+            network, &authority, expected), Err(E::Framing)));
     }
 
     #[test]
