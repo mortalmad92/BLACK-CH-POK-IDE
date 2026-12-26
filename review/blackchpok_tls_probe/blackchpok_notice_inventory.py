@@ -11,8 +11,10 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import tempfile
 import tomllib
+import zipfile
 
 BLACKCHPOK_REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
 BLACKCHPOK_NOTICE = re.compile(
@@ -157,13 +159,138 @@ def blackchpok_collect(lock_path, metadata_path, output):
     return result
 
 
+
+def blackchpok_safe_relative(value):
+    if not isinstance(value, str) or not value or "\\" in value or ":" in value:
+        raise ValueError("Unsafe bundle path")
+    if any(part in {"", ".", ".."} for part in value.split("/")):
+        raise ValueError("Noncanonical bundle path")
+    return value
+
+
+def blackchpok_verify_contents(names, read, lock_data):
+    inventory_name = "blackchpok_notice_inventory.json"
+    expected = {"Cargo.lock", inventory_name}
+    if read("Cargo.lock") != lock_data:
+        raise ValueError("Bundle lock differs from trusted lock")
+    inventory = json.loads(read(inventory_name))
+    if inventory["format"] != 1 or inventory["status"] != "candidate-evidence-not-legal-acceptance":
+        raise ValueError("Unexpected notice inventory format or status")
+    if inventory["lock_sha256"] != blackchpok_digest(lock_data):
+        raise ValueError("Lock digest mismatch")
+    lock = blackchpok_unique(tomllib.loads(lock_data.decode("utf-8"))["package"])
+    registry = {key: item for key, item in lock.items() if key[2] == BLACKCHPOK_REGISTRY}
+    if len(registry) + sum(key[2] is None for key in lock) != len(lock):
+        raise ValueError("Unsupported lock source")
+    packages = blackchpok_unique(inventory["packages"])
+    if packages.keys() != registry.keys():
+        raise ValueError("Bundle packages do not match trusted registry lock")
+    if inventory["locked_packages"] != len(lock) or inventory["registry_packages"] != len(registry):
+        raise ValueError("Package count mismatch")
+    count = total = 0
+    for key, package in packages.items():
+        name, version, _ = key
+        if package["registry_checksum"] != registry[key]["checksum"] or package["review_required"] is not True:
+            raise ValueError("Registry checksum or review boundary mismatch")
+        prefix = f"packages/{name}-{version}/"
+        paths = set()
+        for file in package["files"]:
+            relative = blackchpok_safe_relative(file["path"])
+            path = blackchpok_safe_relative(prefix + relative)
+            if path in expected:
+                raise ValueError("Duplicate inventory path")
+            expected.add(path)
+            paths.add(relative)
+            data = read(path)
+            count += 1
+            total += len(data)
+            if count > BLACKCHPOK_MAX_FILES or total > BLACKCHPOK_MAX_TOTAL:
+                raise ValueError("Notice inventory exceeds verification bounds")
+            if len(data) != file["bytes"] or blackchpok_digest(data) != file["sha256"]:
+                raise ValueError(f"Notice size or digest mismatch: {path}")
+            if relative == "Cargo.toml":
+                manifest = tomllib.loads(data.decode("utf-8"))["package"]
+                if manifest["name"] != name or manifest["version"] != version:
+                    raise ValueError("Manifest identity mismatch")
+                if manifest.get("license") != package["declared_license"]:
+                    raise ValueError("Manifest license declaration mismatch")
+        if "Cargo.toml" not in paths:
+            raise ValueError("Missing package manifest")
+        declared = package["declared_license_file"]
+        if declared is not None and declared not in paths:
+            raise ValueError("Missing declared license file")
+        if package["missing_notice_candidate"] != (paths == {"Cargo.toml"}):
+            raise ValueError("Candidate coverage flag mismatch")
+    if names != expected:
+        raise ValueError("Bundle contains missing or unlisted files")
+    if count != inventory["file_count"] or total != inventory["total_bytes"]:
+        raise ValueError("Inventory aggregate mismatch")
+    return {"registry_packages": len(registry), "file_count": count, "total_bytes": total,
+            "lock_sha256": blackchpok_digest(lock_data),
+            "status": "integrity-verified-legal-review-required"}
+
+
+def blackchpok_verify_bundle(bundle, lock_path):
+    # Read only; never extract an archive or follow a symlink.
+    lock_data = lock_path.read_bytes()
+    if bundle.is_dir() and not bundle.is_symlink():
+        root = bundle.resolve(strict=True)
+        names = set()
+        total_size = 0
+        for directory, directories, files in os.walk(root, followlinks=False):
+            directory = Path(directory)
+            if any((directory / child).is_symlink() for child in directories + files):
+                raise ValueError("Symlink in notice bundle")
+            for child in files:
+                path = directory / child
+                if not path.is_file():
+                    raise ValueError("Nonregular bundle file")
+                size = path.stat().st_size
+                total_size += size
+                names.add(blackchpok_safe_relative(path.relative_to(root).as_posix()))
+                if (size > BLACKCHPOK_MAX_FILE or len(names) > BLACKCHPOK_MAX_FILES + 2
+                        or total_size > BLACKCHPOK_MAX_TOTAL + 2 * BLACKCHPOK_MAX_FILE):
+                    raise ValueError("Bundle exceeds verification bounds")
+
+        def blackchpok_read_directory(name):
+            if name not in names:
+                raise ValueError(f"Missing bundle file: {name}")
+            return (root / name).read_bytes()
+
+        return blackchpok_verify_contents(names, blackchpok_read_directory, lock_data)
+    if not bundle.is_file() or bundle.is_symlink():
+        raise ValueError("Expected regular ZIP or bundle directory")
+    with zipfile.ZipFile(bundle) as archive:
+        entries = archive.infolist()
+        if len(entries) > BLACKCHPOK_MAX_FILES + 2:
+            raise ValueError("Too many ZIP entries")
+        names = set()
+        total_size = 0
+        for entry in entries:
+            name = blackchpok_safe_relative(entry.filename)
+            mode = stat.S_IFMT(entry.external_attr >> 16)
+            total_size += entry.file_size
+            if (name in names or entry.is_dir() or mode not in {0, stat.S_IFREG}
+                    or entry.flag_bits & 1 or entry.file_size > BLACKCHPOK_MAX_FILE
+                    or total_size > BLACKCHPOK_MAX_TOTAL + 2 * BLACKCHPOK_MAX_FILE):
+                raise ValueError("Unsafe or oversized ZIP entry")
+            names.add(name)
+
+        def blackchpok_read_zip(name):
+            if name not in names:
+                raise ValueError(f"Missing ZIP file: {name}")
+            return archive.read(name)
+
+        return blackchpok_verify_contents(names, blackchpok_read_zip, lock_data)
+
+
 def blackchpok_self_test():
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary).resolve()
         crate = root / "crate"
         crate.mkdir()
         manifest = crate / "Cargo.toml"
-        manifest.write_bytes(b"[package]\nname = 'fixture'\n")
+        manifest.write_bytes(b"[package]\nname = 'fixture'\nversion = '1.0.0'\nlicense = 'MIT'\n")
         (crate / "LICENSE-MIT").write_bytes(b"Exact notice\r\n")
         (crate / "licenses").mkdir()
         (crate / "licenses" / "nested.txt").write_bytes(b"Nested notice")
@@ -190,6 +317,33 @@ def blackchpok_self_test():
         }
         assert (output / "packages/fixture-1.0.0/LICENSE-MIT").read_bytes() == b"Exact notice\r\n"
         assert entry["files"][1]["sha256"] == blackchpok_digest(b"Exact notice\r\n")
+        assert blackchpok_verify_bundle(output, lock)["file_count"] == 3
+        archive_path = root / "bundle.zip"
+        with zipfile.ZipFile(archive_path, "w") as archive:
+            for path in sorted(output.rglob("*")):
+                if path.is_file():
+                    archive.write(path, path.relative_to(output).as_posix())
+        assert blackchpok_verify_bundle(archive_path, lock)["file_count"] == 3
+
+        def blackchpok_expect_invalid(bundle):
+            try:
+                blackchpok_verify_bundle(bundle, lock)
+            except ValueError:
+                return
+            raise AssertionError("Invalid notice bundle was accepted")
+
+        notice = output / "packages/fixture-1.0.0/LICENSE-MIT"
+        notice.write_bytes(b"Changed notice")
+        blackchpok_expect_invalid(output)
+        notice.write_bytes(b"Exact notice\r\n")
+        extra = output / "unlisted.txt"
+        extra.write_bytes(b"unlisted")
+        blackchpok_expect_invalid(output)
+        extra.unlink()
+        assert blackchpok_verify_bundle(output, lock)["file_count"] == 3
+        with zipfile.ZipFile(archive_path, "a") as archive:
+            archive.writestr("../escape.txt", b"unsafe")
+        blackchpok_expect_invalid(archive_path)
         for changed in [
             {**package, "version": "1.0.1"},
             {**package, "license_file": "../Cargo.lock"},
@@ -212,9 +366,14 @@ if __name__ == "__main__":
     parser.add_argument("--lock", type=Path)
     parser.add_argument("--metadata", type=Path)
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--verify", type=Path, help="Verify a candidate ZIP or directory against --lock")
     args = parser.parse_args()
     if args.self_test:
         blackchpok_self_test()
+    elif args.verify is not None:
+        if args.lock is None or args.metadata is not None or args.output is not None:
+            parser.error("--verify requires --lock only")
+        print(json.dumps(blackchpok_verify_bundle(args.verify, args.lock), sort_keys=True))
     else:
         if args.lock is None or args.metadata is None or args.output is None:
             parser.error("--lock, --metadata and --output are required")
