@@ -4,7 +4,7 @@
 //! INVARIANT: borrowed live TCP streams, bounded snapshot and finite wait;
 //! no socket ownership transfer, no registration cache or user-supplied descriptors.
 //! BOUNDARY: test-only sibling of the TLS module; only the ABI module may use unsafe.
-//! No production listener, TLS authority, cross-thread wakeup or scaling claim.
+//! No production listener, TLS authority, command queue or scaling claim.
 //! HANDOFF: docs/blackchpok_handoff.md
 #![deny(unsafe_code)]
 
@@ -262,4 +262,105 @@ fn blackchpok_native_readiness_rejects_invalid_snapshots() {
     assert_eq!(blackchpok_wait(&[BlackChpokSocketInterest { readable: false, ..valid }], now)
         .unwrap_err().kind(), io::ErrorKind::InvalidInput);
     assert!(blackchpok_wait(&[valid], now).unwrap().is_empty());
+}
+
+
+// BLACKCHPOK_AI: BOUNDARY=BLACKCHPOK-NATIVE-READINESS; STATE=IMPLEMENTED_UNVERIFIED
+// One private, coalescing notification bit. No network identity or command
+// is accepted here. Only trusted in-process producers get the sender.
+// The shared lock covers both setting and consuming the bit, preventing
+// a notification from being lost between reading and clearing it.
+struct BlackChpokWakeState {
+    writer: TcpStream,
+    pending: bool,
+}
+
+#[derive(Clone)]
+pub(super) struct BlackChpokWakeSender(
+    std::sync::Arc<std::sync::Mutex<BlackChpokWakeState>>,
+);
+
+pub(super) struct BlackChpokWakeReceiver {
+    reader: TcpStream,
+    state: std::sync::Arc<std::sync::Mutex<BlackChpokWakeState>>,
+}
+
+impl BlackChpokWakeSender {
+    pub(super) fn blackchpok_notify(&self) -> io::Result<bool> {
+        use std::io::Write;
+        let mut state = self.0.lock().map_err(|_| io::ErrorKind::Other)?;
+        if state.pending { return Ok(false); }
+        // Exactly one nonblocking byte; a failed write is not a wake.
+        match state.writer.write(&[1])? {
+            1 => { state.pending = true; Ok(true) }
+            0 => Err(io::ErrorKind::WriteZero.into()),
+            _ => Err(io::ErrorKind::InvalidData.into()),
+        }
+    }
+}
+
+impl BlackChpokWakeReceiver {
+    pub(super) fn blackchpok_stream(&self) -> &TcpStream { &self.reader }
+
+    pub(super) fn blackchpok_consume(&mut self) -> io::Result<bool> {
+        use std::io::Read;
+        let mut state = self.state.lock().map_err(|_| io::ErrorKind::Other)?;
+        let mut token = [0];
+        // At most one byte. A stale readiness notification may produce
+        // WouldBlock, in which case the pending bit is not cleared.
+        match self.reader.read(&mut token) {
+            Ok(1) if state.pending && token[0] == 1 => {
+                state.pending = false;
+                Ok(true)
+            }
+            Ok(0) => Err(io::ErrorKind::UnexpectedEof.into()),
+            Ok(_) => Err(io::ErrorKind::InvalidData.into()),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+pub(super) fn blackchpok_wake_pair() -> io::Result<(BlackChpokWakeSender, BlackChpokWakeReceiver)> {
+    use std::net::{Ipv4Addr, TcpListener};
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let writer = TcpStream::connect_timeout(&listener.local_addr()?, Duration::from_secs(3))?;
+    let (reader, peer) = listener.accept()?;
+    // Reject a raced local connection rather than treating it as an
+    // in-process notification source. The listener is never retained.
+    if peer != writer.local_addr()? || reader.local_addr()? != writer.peer_addr()? {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    drop(listener);
+    for stream in [&reader, &writer] {
+        stream.set_nonblocking(true)?;
+        stream.set_nodelay(true)?;
+    }
+    let state = std::sync::Arc::new(std::sync::Mutex::new(BlackChpokWakeState {
+        writer, pending: false,
+    }));
+    Ok((BlackChpokWakeSender(state.clone()), BlackChpokWakeReceiver { reader, state }))
+}
+
+#[test]
+fn blackchpok_native_wake_coalesces_and_rearms() {
+    let (sender, mut receiver) = blackchpok_wake_pair().unwrap();
+    let producers: Vec<_> = (0..4).map(|_| {
+        let sender = sender.clone();
+        std::thread::spawn(move || {
+            (0..1000).filter(|_| sender.blackchpok_notify().unwrap()).count()
+        })
+    }).collect();
+    assert_eq!(producers.into_iter().map(|worker| worker.join().unwrap()).sum::<usize>(), 1);
+    for turn in 0..2 {
+        let interest = BlackChpokSocketInterest { stream: receiver.blackchpok_stream(),
+            readable: true, writable: false };
+        let observed = blackchpok_wait(&[interest], Instant::now() + Duration::from_secs(3)).unwrap();
+        assert_eq!(observed, vec![BlackChpokSocketReady {
+            index: 0, readable: true, writable: false, terminal: false,
+        }]);
+        assert!(receiver.blackchpok_consume().unwrap());
+        assert!(!receiver.blackchpok_consume().unwrap());
+        if turn == 0 { assert!(sender.blackchpok_notify().unwrap()); }
+    }
 }

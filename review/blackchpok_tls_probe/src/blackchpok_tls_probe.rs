@@ -1437,6 +1437,14 @@ mod blackchpok_tests {
         fn blackchpok_native_turn(&mut self, inbox: &mut BlackChpokPhaseInbox<'_>,
             caller_deadline: std::time::Instant)
             -> Result<BlackChpokTransportBatch, BlackChpokTransportError> {
+            self.blackchpok_native_turn_with_wake(inbox, caller_deadline, None)
+                .map(|(batch, _)| batch)
+        }
+
+        fn blackchpok_native_turn_with_wake(&mut self, inbox: &mut BlackChpokPhaseInbox<'_>,
+            caller_deadline: std::time::Instant,
+            mut wake: Option<&mut super::blackchpok_native_readiness::BlackChpokWakeReceiver>)
+            -> Result<(BlackChpokTransportBatch, bool), BlackChpokTransportError> {
             use super::blackchpok_native_readiness::{blackchpok_wait, BlackChpokSocketInterest};
             use blackchpok_crypto::blackchpok_phase_transport::BlackChpokTransportEvent;
             use std::{io::ErrorKind, time::Instant};
@@ -1448,7 +1456,7 @@ mod blackchpok_tests {
             if let Some(wait) = self.blackchpok_wait_at(now)? {
                 deadline = deadline.min(now.checked_add(wait).ok_or(E::DeadlineOverflow)?);
             }
-            if self.blackchpok_has_local_work() || self.wires.is_empty() {
+            if self.blackchpok_has_local_work() || (self.wires.is_empty() && wake.is_none()) {
                 deadline = now.min(deadline);
             }
             let interests = self.blackchpok_wire_interests();
@@ -1456,13 +1464,17 @@ mod blackchpok_tests {
                 let borrowed: Vec<_> = interests.iter()
                     .map(|interest| self.wires[&interest.session].0.borrow())
                     .collect();
-                let sockets: Vec<_> = interests.iter().zip(&borrowed)
+                let mut sockets: Vec<_> = interests.iter().zip(&borrowed)
                     .map(|(interest, channel)| {
                         let (_, stream) = channel.channel.as_ref()
                             .ok_or(E::Io(ErrorKind::BrokenPipe))?;
                         Ok(BlackChpokSocketInterest { stream, readable: interest.readable,
                             writable: interest.writable })
                     }).collect::<Result<_, E>>()?;
+                if let Some(receiver) = wake.as_deref() {
+                    sockets.push(BlackChpokSocketInterest { stream: receiver.blackchpok_stream(),
+                        readable: true, writable: false });
+                }
                 blackchpok_wait(&sockets, deadline)
             };
             // Never retry indefinitely inside a turn. On interruption,
@@ -1478,7 +1490,16 @@ mod blackchpok_tests {
             expired.extend(self.blackchpok_on_timer(Instant::now())?);
             let mut ready = Vec::with_capacity(observed.len());
             let mut terminal = Vec::new();
+            let mut notified = false;
             for event in observed {
+                if event.index == interests.len() {
+                    let receiver = wake.as_deref_mut().ok_or(E::Io(ErrorKind::InvalidData))?;
+                    if event.terminal { return Err(E::Io(ErrorKind::BrokenPipe)); }
+                    if event.readable {
+                        notified = receiver.blackchpok_consume().map_err(|error| E::Io(error.kind()))?;
+                    }
+                    continue;
+                }
                 let interest = interests.get(event.index)
                     .ok_or(E::Io(ErrorKind::InvalidData))?;
                 if !self.wires.contains_key(&interest.session) { continue; }
@@ -1500,7 +1521,7 @@ mod blackchpok_tests {
                 batch.events.push(BlackChpokTransportEvent { session,
                     read: None, write: None, closed: true });
             }
-            Ok(batch)
+            Ok((batch, notified))
         }
 
         // Existing loopback driver remains an explicit nonblocking probe.
@@ -1925,6 +1946,45 @@ mod blackchpok_tests {
         assert!(host.wires.is_empty());
         assert_eq!(host.transport.blackchpok_session_count(), 0);
         assert!(!peer.blackchpok_is_closed());
+    }
+
+
+    #[test]
+    fn blackchpok_tls_native_turn_wakes_without_network_traffic() {
+        use super::blackchpok_native_readiness::blackchpok_wake_pair;
+        use std::time::{Duration, Instant};
+        let actor = PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap();
+        let keys = [PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap()];
+        let review = blackchpok_test_review(&actor, &keys);
+        let mut inbox = BlackChpokPhaseInbox::blackchpok_new(review.blackchpok_blocks(), 0).unwrap();
+        let mut host = BlackChpokTestHost::blackchpok_new(5000);
+        let (sender, mut receiver) = blackchpok_wake_pair().unwrap();
+        // Both empty and idle authenticated hosts must be interruptible.
+        let mut peer = None;
+        for with_peer in [false, true] {
+            if with_peer {
+                let (remote, channel) = blackchpok_channel_pair();
+                peer = Some(remote);
+                host.blackchpok_attach(channel).unwrap();
+            }
+            let producer = sender.clone();
+            let worker = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(30));
+                producer.blackchpok_notify().unwrap()
+            });
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let mut notified = false;
+            while !notified && Instant::now() < deadline {
+                let (batch, woke) = host.blackchpok_native_turn_with_wake(
+                    &mut inbox, deadline, Some(&mut receiver)).unwrap();
+                assert!(batch.events.is_empty() && batch.expired.is_empty());
+                notified = woke;
+            }
+            assert!(worker.join().unwrap());
+            assert!(notified, "Native wait did not observe local notification");
+            assert_eq!(host.transport.blackchpok_session_count(), usize::from(with_peer));
+        }
+        assert!(peer.is_some());
     }
 
 }
