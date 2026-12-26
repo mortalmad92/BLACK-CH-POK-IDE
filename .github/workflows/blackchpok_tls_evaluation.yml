@@ -215,22 +215,22 @@ jobs:
           work="${RUNNER_TEMP}/blackchpok_audit_candidate"
           evidence="${RUNNER_TEMP}/blackchpok_candidate_evidence"
           mkdir "$work" "$evidence"
-          cp "$source_dir/Cargo.toml" "$source_dir/blackchpok_audit_candidate.rs" "$work/"
+          cp "$source_dir/Cargo.toml" "$source_dir/Cargo.lock" "$source_dir/blackchpok_audit_candidate.rs" "$work/"
           cd "$work"
           rustup toolchain install 1.100.1 --profile minimal
           python3 "$source_dir/blackchpok_registry_check.py" --self-test
-          # New isolated candidate resolution only; retain generated lock for
-          # review before any acceptance. Never change the product lock.
-          cargo +1.100.1 generate-lockfile
+          # Exact Cargo-generated lock from successful candidate CI.
+          echo '21949fdaf4cbec6188d65cb588f353e0bf0f06da135decb7f8f7cd37e5a98ee9  Cargo.lock' | sha256sum --check --strict
           cp Cargo.lock "$evidence/Cargo.lock"
           echo 'evidence=true' >> "$GITHUB_OUTPUT"
-          cargo +1.100.1 tree --locked --target x86_64-unknown-linux-gnu -e normal,build > "$evidence/blackchpok_candidate_tree.txt"
-          cat "$evidence/blackchpok_candidate_tree.txt"
           if grep -E '^name = "(heapless|gix|faster-hex|quinn|quinn-proto|quinn-udp|reqwest|tame-index)"$' Cargo.lock; then
             echo "Unwanted network-stack dependency in candidate lock"; exit 1
           fi
           python3 "$source_dir/blackchpok_registry_check.py" --lock Cargo.lock --local blackchpok-audit-candidate
           python3 "$source_dir/blackchpok_registry_check.py" --lock "$product_lock" --local blackchpok-chain-core --local blackchpok-crypto --local blackchpok-tls-probe
+          cargo +1.100.1 fetch --locked
+          cargo +1.100.1 tree --locked --offline --target x86_64-unknown-linux-gnu -e normal,build > "$evidence/blackchpok_candidate_tree.txt"
+          cat "$evidence/blackchpok_candidate_tree.txt"
           # Use runner Git instead of RustSec's optional Git/HTTP stack.
           # Fresh clone, official origin, current main, bounded commit age.
           db="$work/advisory-db"
@@ -257,13 +257,52 @@ jobs:
           version = "1.0.151"
           source = "registry+https://github.com/rust-lang/crates.io-index"
           checksum = "c841b55ecdae098c80dcae9cf767f6f8a0c2cdb3416bbef72181df4d0fe73f14"
+          [[package]]
+          name = "quinn-proto"
+          version = "0.11.18"
+          source = "registry+https://github.com/rust-lang/crates.io-index"
+          checksum = "a9746dbde176634f4f2f1faf2404e30a31b2bc1e9cafb5329c95d8177a18c9fc"
+          [[package]]
+          name = "quinn-udp"
+          version = "0.5.15"
+          source = "registry+https://github.com/rust-lang/crates.io-index"
+          checksum = "35a133f956daabe89a61a685c2649f13d82d5aa4bd5d12d1277e1072a21c0694"
+          [[package]]
+          name = "url"
+          version = "2.5.8"
+          source = "registry+https://github.com/rust-lang/crates.io-index"
+          checksum = "ff67a8a4397373c3ef660812acab3268222035010ab8680ec4215f38ba3d0eed"
+          [[package]]
+          name = "rustix"
+          version = "1.1.5"
+          source = "registry+https://github.com/rust-lang/crates.io-index"
+          checksum = "891efababe418670775f199f0d233d84843c227a0949a883ce15b37c78d6629d"
           LOCK
           status=0
           "$scanner" "$db" "$work/blackchpok_positive.lock" > "$evidence/blackchpok_positive_report.txt" || status=$?
           test "$status" -eq 1
           cat "$evidence/blackchpok_positive_report.txt"
-          grep -F 'informational RUSTSEC-2026-0574 heapless 0.8.0' "$evidence/blackchpok_positive_report.txt"
-          grep -F 'vulnerability RUSTSEC-2026-0650 serde_json 1.0.151' "$evidence/blackchpok_positive_report.txt"
+          # Match every previous strict cargo-audit finding, not just samples.
+          for id in 0574 0575 0576 0577 0578 0579 0580 0581 0582; do
+            grep -Fx "informational RUSTSEC-2026-$id heapless 0.8.0" "$evidence/blackchpok_positive_report.txt"
+          done
+          grep -Fx 'informational RUSTSEC-2026-0486 rustix 1.1.5' "$evidence/blackchpok_positive_report.txt"
+          for id in 0649 0650 0659; do
+            grep -Fx "vulnerability RUSTSEC-2026-$id serde_json 1.0.151" "$evidence/blackchpok_positive_report.txt"
+          done
+          for id in 0523 0524; do
+            grep -Fx "vulnerability RUSTSEC-2026-$id quinn-proto 0.11.18" "$evidence/blackchpok_positive_report.txt"
+          done
+          grep -Fx 'vulnerability RUSTSEC-2026-0538 quinn-udp 0.5.15' "$evidence/blackchpok_positive_report.txt"
+          grep -Fx 'vulnerability RUSTSEC-2026-0592 url 2.5.8' "$evidence/blackchpok_positive_report.txt"
+          # A malformed input or missing database must be an error, never clean.
+          printf '%s\n' 'invalid lockfile [' > "$work/blackchpok_invalid.lock"
+          status=0
+          "$scanner" "$db" "$work/blackchpok_invalid.lock" || status=$?
+          test "$status" -eq 2
+          status=0
+          "$scanner" "$work/nonexistent-db" Cargo.lock || status=$?
+          test "$status" -eq 2
           # Never proceed to candidate product report if its own lock fails.
           "$scanner" "$db" Cargo.lock | tee "$evidence/blackchpok_candidate_self_report.txt"
           "$scanner" "$db" "$product_lock" | tee "$evidence/blackchpok_candidate_product_report.txt"
