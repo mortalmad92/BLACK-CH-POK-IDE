@@ -818,8 +818,17 @@ mod blackchpok_tests {
         // External frame/idle deadlines and fair scheduling remain required.
         fn blackchpok_service_wire(&mut self, readable: bool, writable: bool)
             -> std::io::Result<()> {
+            self.blackchpok_service_wire_observed(readable, writable).map(|_| ())
+        }
+
+        // The observation is true only when the real nonblocking TCP write
+        // returns WouldBlock. It does not imply remote receipt, and does not
+        // change the channel's readiness, lifetime or error policy.
+        fn blackchpok_service_wire_observed(&mut self, readable: bool, writable: bool)
+            -> std::io::Result<bool> {
             use std::io::ErrorKind as K;
             let (mut conn, mut io) = self.channel.take().ok_or(K::BrokenPipe)?;
+            let mut write_blocked = false;
             if writable && conn.wants_write() {
                 let mut writer = BlackChpokHandshakeWriter {
                     writer: &mut io, limit: BLACKCHPOK_TLS_CHANNEL_STEP,
@@ -828,7 +837,8 @@ mod blackchpok_tests {
                     Ok(0) => return Err(K::WriteZero.into()),
                     Ok(n) if n <= BLACKCHPOK_TLS_CHANNEL_STEP => {}
                     Ok(_) => return Err(K::InvalidData.into()),
-                    Err(error) if matches!(error.kind(), K::WouldBlock | K::Interrupted) => {}
+                    Err(error) if error.kind() == K::WouldBlock => { write_blocked = true; }
+                    Err(error) if error.kind() == K::Interrupted => {}
                     Err(error) => return Err(error),
                 }
             }
@@ -852,7 +862,7 @@ mod blackchpok_tests {
             }
             if conn.is_handshaking() { return Err(K::InvalidData.into()); }
             self.channel = Some((conn, io));
-            Ok(())
+            Ok(write_blocked)
         }
     }
 
@@ -1667,6 +1677,90 @@ mod blackchpok_tests {
         }
         assert!(!host.wires[&session].0.borrow().blackchpok_wants_wire_write());
         assert!(!host.blackchpok_has_local_work());
+    }
+
+
+    #[test]
+    fn blackchpok_tls_channel_recovers_from_real_tcp_write_backpressure() {
+        use std::{io::ErrorKind as K, time::{Duration, Instant}};
+
+        // Real local TCP, not a mock or withheld writable flag. The receiver
+        // deliberately does not read until the sender observes OS backpressure.
+        // Fixed byte/time ceilings and constant-size scratch buffers keep this
+        // regression bounded even on unusually large socket buffers.
+        const BLACKCHPOK_TEST_MAX_BYTES: usize = 64 * 1024 * 1024;
+        const BLACKCHPOK_TEST_TIMEOUT: Duration = Duration::from_secs(20);
+        let (mut sender, mut receiver) = blackchpok_channel_pair();
+        let mut scratch = [0u8; BLACKCHPOK_TLS_CHANNEL_STEP];
+        let mut sent = 0usize;
+        let fill_deadline = Instant::now() + BLACKCHPOK_TEST_TIMEOUT;
+        loop {
+            assert!(Instant::now() < fill_deadline, "TCP backpressure fill deadline");
+            if !sender.blackchpok_wants_wire_write() {
+                assert!(sent < BLACKCHPOK_TEST_MAX_BYTES, "TCP backpressure byte ceiling");
+                let limit = scratch.len().min(BLACKCHPOK_TEST_MAX_BYTES - sent);
+                for (index, byte) in scratch[..limit].iter_mut().enumerate() {
+                    *byte = ((sent + index) % 251) as u8;
+                }
+                let count = sender.write(&scratch[..limit]).unwrap();
+                assert!(count > 0 && count <= limit);
+                sent += count;
+            }
+            if sender.blackchpok_service_wire_observed(false, true).unwrap() {
+                break;
+            }
+        }
+        assert!(sent > 0);
+        assert!(sender.blackchpok_wants_wire_write());
+        assert_eq!(sender.flush().unwrap_err().kind(), K::WouldBlock);
+
+        // Reverse traffic must still make progress while the sender retains
+        // the ciphertext that was actually blocked by the operating system.
+        let reply = b"blackchpok-reverse-progress";
+        assert_eq!(receiver.write(reply).unwrap(), reply.len());
+        let mut reverse = [0u8; 64];
+        let mut received = 0usize;
+        let reverse_deadline = Instant::now() + BLACKCHPOK_TEST_TIMEOUT;
+        while received < reply.len() {
+            assert!(Instant::now() < reverse_deadline, "Reverse traffic deadline");
+            receiver.blackchpok_service_wire(false, true).unwrap();
+            sender.blackchpok_service_wire(true, false).unwrap();
+            match sender.read(&mut reverse[received..reply.len()]) {
+                Ok(n) => { assert!(n > 0); received += n; }
+                Err(error) if matches!(error.kind(), K::WouldBlock | K::Interrupted) => {}
+                Err(error) => panic!("Unexpected reverse read error: {:?}", error.kind()),
+            }
+            assert!(sender.blackchpok_wants_wire_write());
+            std::thread::yield_now();
+        }
+        assert_eq!(&reverse[..received], reply);
+        receiver.flush().unwrap();
+
+        // Resume receiver reads and sender writes. Verify every original
+        // plaintext byte and exact total without retaining the full stream.
+        let mut drained = 0usize;
+        let drain_deadline = Instant::now() + BLACKCHPOK_TEST_TIMEOUT;
+        while drained < sent || sender.blackchpok_wants_wire_write() {
+            assert!(Instant::now() < drain_deadline, "TCP recovery drain deadline");
+            sender.blackchpok_service_wire(false, true).unwrap();
+            receiver.blackchpok_service_wire(true, false).unwrap();
+            match receiver.read(&mut scratch) {
+                Ok(n) => {
+                    assert!(n > 0 && n <= sent - drained);
+                    for (index, byte) in scratch[..n].iter().enumerate() {
+                        assert_eq!(*byte, ((drained + index) % 251) as u8);
+                    }
+                    drained += n;
+                }
+                Err(error) if matches!(error.kind(), K::WouldBlock | K::Interrupted) => {}
+                Err(error) => panic!("Unexpected recovery read error: {:?}", error.kind()),
+            }
+            std::thread::yield_now();
+        }
+        assert_eq!(drained, sent);
+        sender.flush().unwrap();
+        assert_eq!(receiver.read(&mut scratch).unwrap_err().kind(), K::WouldBlock);
+        assert!(!sender.blackchpok_is_closed() && !receiver.blackchpok_is_closed());
     }
 
 }
