@@ -9,6 +9,8 @@
 use std::{ffi::OsString, fs::File, io::{self, Read, Write}, path::Path};
 #[path = "blackchpok_role_protocol.rs"]
 mod blackchpok_role_protocol;
+#[path = "blackchpok_explorer_cache.rs"]
+mod blackchpok_explorer_cache;
 use blackchpok_role_protocol::*;
 use super::blackchpok_review_bootstrap::{blackchpok_genesis, blackchpok_role_genesis, BlackChpokProcessError, BLACKCHPOK_BOOTSTRAP_MAX};
 use blackchpok_chain_core::{BlackChpokAccountId, BlackChpokAssetId};
@@ -116,6 +118,7 @@ enum BlackChpokProcessAction {
     Initialize,
     Head(BlackChpokPhaseArchiveFloor),
     ExplorerSnapshot(BlackChpokPhaseArchiveFloor),
+    ExplorerCachePublish(BlackChpokPhaseArchiveFloor),
     Export(BlackChpokPhaseArchiveFloor),
     ExportRange(BlackChpokPhaseArchiveFloor, BlackChpokPhaseArchiveFloor, u64),
     CatchUp(BlackChpokPhaseArchiveFloor, BlackChpokPhaseArchiveFloor, Vec<Vec<u8>>),
@@ -130,9 +133,18 @@ fn blackchpok_run(args: &[OsString], role: BlackChpokArchiveRole) -> Result<Vec<
     // ingest-stdin CONFIG CONFIG_SHA384 ARCHIVE ANCHOR HEIGHT RECORD_SHA384
     // balance CONFIG CONFIG_SHA384 ARCHIVE ANCHOR HEIGHT RECORD_SHA384 ASSET ACCOUNT
     let mode = args.first().ok_or(E::Arguments).and_then(blackchpok_text)?;
+    if mode == "explorer-cache-read" && role == BlackChpokArchiveRole::LightNode {
+        if args.len() != 5 { return Err(E::Arguments); }
+        let genesis = blackchpok_hex(blackchpok_text(&args[2])?)?;
+        let height = blackchpok_number(blackchpok_text(&args[3])?)?;
+        let expected = blackchpok_hex(blackchpok_text(&args[4])?)?;
+        return blackchpok_explorer_cache::blackchpok_read(Path::new(&args[1]), genesis, height, expected)
+            .map_err(|_| E::Archive);
+    }
     let expected_len = match mode { "initialize" => 5, "ingest" => 8,
         "ingest-stdin" | "head" => 7,
         "explorer-snapshot" if role == BlackChpokArchiveRole::LightNode => 7,
+        "explorer-cache-publish" if role == BlackChpokArchiveRole::LightNode => 8,
         "export" if role == BlackChpokArchiveRole::Chain => 7,
         "export-range" if role == BlackChpokArchiveRole::Chain => 10,
         "catch-up-stdin" if role == BlackChpokArchiveRole::LightNode => 9,
@@ -150,6 +162,7 @@ fn blackchpok_run(args: &[OsString], role: BlackChpokArchiveRole) -> Result<Vec<
         "initialize" => BlackChpokProcessAction::Initialize,
         "head" => BlackChpokProcessAction::Head(floor()?),
         "explorer-snapshot" => BlackChpokProcessAction::ExplorerSnapshot(floor()?),
+        "explorer-cache-publish" => BlackChpokProcessAction::ExplorerCachePublish(floor()?),
         "export" => BlackChpokProcessAction::Export(floor()?),
         "export-range" => BlackChpokProcessAction::ExportRange(floor()?, BlackChpokPhaseArchiveFloor {
             height: blackchpok_number(blackchpok_text(&args[7])?)?,
@@ -224,6 +237,13 @@ fn blackchpok_run(args: &[OsString], role: BlackChpokArchiveRole) -> Result<Vec<
             let observer = BlackChpokPublicObserver::blackchpok_claim(archive, anchor, genesis, floor)?;
             blackchpok_explorer_snapshot(&observer, &config_digest)
         }
+        BlackChpokProcessAction::ExplorerCachePublish(floor) => {
+            let observer = BlackChpokPublicObserver::blackchpok_claim(archive, anchor, genesis, floor)?;
+            let bytes = blackchpok_explorer_snapshot(&observer, &config_digest)?;
+            blackchpok_explorer_cache::blackchpok_publish(Path::new(&args[7]), archive, anchor,
+                Path::new(&args[1]), &config_digest, floor.height, &bytes).map_err(|_| E::Archive)?;
+            Ok(bytes)
+        }
         BlackChpokProcessAction::Export(floor) => {
             let observer = BlackChpokPublicObserver::blackchpok_claim(archive, anchor, genesis, floor)?;
             Ok(observer.blackchpok_export_latest()?)
@@ -282,7 +302,7 @@ fn blackchpok_explorer_snapshot(observer: &BlackChpokPublicObserver, config_dige
         blackchpok_hex_string(&identity.head.block), blackchpok_hex_string(&identity.head.state),
         blackchpok_hex_string(&identity.record_digest), native.decimals, native.maximum_issuance,
         native.lifetime_issued, native.burned, circulating);
-    if json.len() > 1024 { return Err(E::Output); }
+    if json.len() > blackchpok_explorer_cache::BLACKCHPOK_EXPLORER_CACHE_MAX { return Err(E::Output); }
     Ok(json.into_bytes())
 }
 

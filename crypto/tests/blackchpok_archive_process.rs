@@ -492,6 +492,48 @@ fn blackchpok_native_roles_export_and_independently_verify_two_blocks() {
     blackchpok_success(call_catchup("explorer-snapshot", Some(floor), &[], None), &expected);
     blackchpok_failure(call_catchup("explorer-snapshot", Some(initial), &[], None), 4);
     blackchpok_failure(call_chain("explorer-snapshot", Some(floor), &[], None), 2);
+    // Cache is a separate, explicitly provisioned public-data directory.
+    let cache = BlackChpokProcessDir::blackchpok_new();
+    let cache_args = [cache.0.clone().into_os_string()];
+    let snapshot_pin = blackchpok_hex(digest(&SHA384, expected.as_bytes()).as_ref());
+    // Offline read has no genesis, archive, anchor or network dependency.
+    let read_cache = |exe: &Path, height: &str, pin: &str| {
+        std::process::Command::new(exe).args(["review", "explorer-cache-read"])
+            .arg(&cache.0).arg(&config_hash).arg(height).arg(pin).output().unwrap()
+    };
+    blackchpok_failure(read_cache(light, "2", &snapshot_pin), 4);
+    assert!(std::fs::read_dir(&cache.0).unwrap().next().is_none());
+    blackchpok_failure(call_chain("explorer-cache-publish", Some(floor), &cache_args, None), 2);
+    blackchpok_failure(call_catchup("explorer-cache-publish", Some(initial), &cache_args, None), 4);
+    assert!(std::fs::read_dir(&cache.0).unwrap().next().is_none());
+    let overlap = [catchup_root.0.clone().into_os_string()];
+    blackchpok_failure(call_catchup("explorer-cache-publish", Some(floor), &overlap, None), 4);
+    blackchpok_success(call_catchup("explorer-cache-publish", Some(floor), &cache_args, None), &expected);
+    blackchpok_success(call_light("explorer-cache-publish", Some(floor), &cache_args, None), &expected);
+    let cached = cache.0.join("blackchpok_review_0000000000000004.bin");
+    assert_eq!(std::fs::read(&cached).unwrap(), expected.as_bytes());
+    blackchpok_success(read_cache(light, "2", &snapshot_pin), &expected);
+    blackchpok_failure(read_cache(chain, "2", &snapshot_pin), 2);
+    blackchpok_failure(read_cache(light, "1", &snapshot_pin), 4);
+    blackchpok_failure(read_cache(light, "4097", &snapshot_pin), 4);
+    blackchpok_failure(read_cache(light, "2", &"ff".repeat(48)), 4);
+    blackchpok_failure(std::process::Command::new(light).args(["review", "explorer-cache-read"])
+        .arg(&cache.0).arg("ff".repeat(48)).arg("2").arg(&snapshot_pin).output().unwrap(), 4);
+    // No reinterpreting a snapshot under another height, even with its pin.
+    let false_height = cache.0.join("blackchpok_review_0000000000000003.bin");
+    std::fs::copy(&cached, &false_height).unwrap();
+    blackchpok_failure(read_cache(light, "1", &snapshot_pin), 4);
+    let foreign = [light_archive.0.clone().into_os_string()];
+    blackchpok_failure(call_catchup("explorer-cache-publish", Some(floor), &foreign, None), 4);
+    // A damaged or conflicting snapshot never becomes active or is replaced.
+    let mut damaged_cache = expected.as_bytes().to_vec();
+    damaged_cache[0] ^= 1;
+    std::fs::write(&cached, &damaged_cache).unwrap();
+    blackchpok_failure(read_cache(light, "2", &snapshot_pin), 4);
+    blackchpok_failure(call_catchup("explorer-cache-publish", Some(floor), &cache_args, None), 4);
+    assert_eq!(std::fs::read(&cached).unwrap(), damaged_cache);
+    // The verified ledger is unaffected by the cache's failure.
+    blackchpok_success(call_catchup("head", Some(floor), &[], None), &blackchpok_head(current));
     // A damaged retained record must never be exported as accepted evidence.
     let record = chain_archive.0.join("blackchpok_review_0000000000000002.bin");
     let mut corrupt = std::fs::read(&record).unwrap();
