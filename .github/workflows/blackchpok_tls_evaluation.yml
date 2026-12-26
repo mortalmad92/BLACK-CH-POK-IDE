@@ -92,6 +92,26 @@ jobs:
           cargo +1.88.0-${{ matrix.target }} test --locked
           cargo +1.88.0-${{ matrix.target }} test --locked --offline --release
           git diff --exit-code -- Cargo.lock
+      - name: Collect native release-test build evidence
+        shell: bash
+        working-directory: review/blackchpok_tls_probe
+        run: |
+          set -euo pipefail
+          toolchain="1.88.0-${{ matrix.target }}"
+          rustup component add llvm-tools --toolchain "$toolchain"
+          cargo +"$toolchain" metadata --locked --offline --format-version 1 > "${RUNNER_TEMP}/blackchpok_build_metadata.json"
+          cargo +"$toolchain" test --locked --offline --release --no-run --message-format=json > "${RUNNER_TEMP}/blackchpok_build_messages.jsonl"
+          python_cmd=python3
+          if [[ "$RUNNER_OS" == Windows ]]; then python_cmd=python; fi
+          "$python_cmd" blackchpok_build_evidence.py --metadata "${RUNNER_TEMP}/blackchpok_build_metadata.json" --messages "${RUNNER_TEMP}/blackchpok_build_messages.jsonl" --output "${RUNNER_TEMP}/blackchpok_build_evidence" --sysroot "$(rustc +"$toolchain" --print sysroot)" --target "${{ matrix.target }}" --revision "$GITHUB_SHA"
+          git diff --exit-code -- Cargo.lock
+      - name: Preserve native build evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # GitHub v4.6.2
+        with:
+          name: blackchpok-native-build-${{ matrix.target }}-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/blackchpok_build_evidence/
+          if-no-files-found: error
+          retention-days: 14
 
 
   blackchpok_tls_advisory_audit:

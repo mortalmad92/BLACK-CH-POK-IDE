@@ -145,3 +145,5 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 - BlackChpok Native Readiness (`blackchpok_native_readiness`, `BLACKCHPOK-NATIVE-READINESS`): isolated first-party wrapper of standard native poll/WSAPoll socket APIs; no novel algorithm, production event loop or registration claim.
 
 - BlackChpok Audit Candidate (`blackchpok_audit_candidate`, `BLACKCHPOK-AUDIT-CANDIDATE`): first-party CI-only integration of the official RustSec 0.34.1 library, runner Git and exact sparse registry checks. Two candidate runs passed; mandatory gate transition implemented, pending combined CI. Not a novel vulnerability matching algorithm, a product runtime dependency, or independent security certification.
+
+- BlackChpok Build Evidence (`blackchpok_build_evidence`, `BLACKCHPOK-BUILD-EVIDENCE`): CI-only collection of Cargo machine-readable build metadata and standard LLVM object/archive inspection for isolated test executables; implementation pending native verification, not an independent legal or binary reproducibility certification.
