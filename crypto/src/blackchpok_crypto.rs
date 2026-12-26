@@ -71,6 +71,9 @@ pub mod blackchpok_phase_transport;
 #[cfg(feature = "chain-admission")]
 pub mod blackchpok_public_archive;
 
+#[cfg(feature = "chain-admission")]
+pub mod blackchpok_proposal_exchange;
+
 #[cfg(test)]
 mod blackchpok_tests {
     use super::*;

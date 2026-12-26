@@ -125,3 +125,7 @@ The isolated TLS review test `blackchpok_tls_integrated_testnet_two_blocks_durab
 ### Verified public proof exchange
 
 BlackChpok Public Archive is the shared isolated verification boundary for future BlackChpok Explorer and BlackChpok Light Node. It receives a versioned bounded proposal/prevote/precommit bundle, independently verifies both quorums and re-executes operations through the existing archive. Local balance queries include the accepted archive identity; they do not prove network freshness or a standalone Merkle proof. The expanded integrated review scenario sends proof bundles over a dedicated mutual TLS loopback connection, rejects tampered/replayed bundles and recovers the observer from an exact independent floor. No deployed endpoint or standalone process yet; native CI and independent security/legal acceptance remain required.
+
+### Authenticated proposal exchange
+
+BlackChpok Proposal Exchange encodes a bounded signed proposal and optional earlier prevote certificate. The integrated review mesh sends these frames over separate mutual TLS channels; each validator verifies against its current local parent/round and then reserves through the existing durable scheduler. Fixed-header validation is not consensus authorization. Current test harness owns ephemeral connection setup and process orchestration; no live endpoints or independent executable release yet.

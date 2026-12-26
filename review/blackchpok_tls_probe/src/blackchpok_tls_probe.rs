@@ -1654,15 +1654,23 @@ mod blackchpok_tests {
         use blackchpok_crypto::blackchpok_public_archive::{
             blackchpok_public_frame_len, BLACKCHPOK_PUBLIC_HEADER_BYTES,
         };
+        blackchpok_testnet_frame_transfer(sender, receiver, bytes, BLACKCHPOK_PUBLIC_HEADER_BYTES,
+            |header| blackchpok_public_frame_len(header).unwrap())
+    }
+
+    fn blackchpok_testnet_frame_transfer(sender: &mut BlackChpokTlsChannel,
+        receiver: &mut BlackChpokTlsChannel, bytes: &[u8], header_bytes: usize,
+        frame_len: impl FnOnce(&[u8]) -> usize) -> Vec<u8> {
         use std::{io::ErrorKind as K, time::{Duration, Instant}};
         let mut sent = 0;
-        let mut received = Vec::with_capacity(BLACKCHPOK_PUBLIC_HEADER_BYTES);
-        let mut expected = BLACKCHPOK_PUBLIC_HEADER_BYTES;
+        let mut received = Vec::with_capacity(header_bytes);
+        let mut expected = header_bytes;
+        let mut frame_len = Some(frame_len);
         let mut header_checked = false;
         let mut scratch = [0; 1024];
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
-            assert!(Instant::now() < deadline, "Public proof delivery deadline");
+            assert!(Instant::now() < deadline, "Testnet frame delivery deadline");
             if sent < bytes.len() {
                 match sender.write(&bytes[sent..]) {
                     Ok(n) => { assert!(n > 0); sent += n; }
@@ -1680,8 +1688,8 @@ mod blackchpok_tests {
                     Err(error) => panic!("Public proof read: {error}"),
                 }
             }
-            if !header_checked && received.len() == BLACKCHPOK_PUBLIC_HEADER_BYTES {
-                expected = blackchpok_public_frame_len(&received).unwrap();
+            if !header_checked && received.len() == header_bytes {
+                expected = frame_len.take().unwrap()(&received);
                 received.reserve_exact(expected - received.len());
                 header_checked = true;
             }
@@ -1705,6 +1713,9 @@ mod blackchpok_tests {
                     BlackChpokPhaseScheduler as T},
                 blackchpok_phase_lock::{BlackChpokPhaseAction as L, blackchpok_phase_proposal_message},
             },
+        };
+        use blackchpok_crypto::blackchpok_proposal_exchange::{
+            BlackChpokProposalFrame, BLACKCHPOK_PROPOSAL_HEADER_BYTES, blackchpok_proposal_frame_len,
         };
         use BlackChpokVotePhase as P;
         let actor = PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap();
@@ -1751,16 +1762,39 @@ mod blackchpok_tests {
                 asset, recipient: [2; 32], amount: 30 }),
         ];
         for (height, frame) in frames.iter().enumerate() {
-            let proposal = schedulers[0].blackchpok_blocks().unwrap().blackchpok_propose(&[frame.as_slice()]).unwrap();
+            let proposal = schedulers[height].blackchpok_blocks().unwrap().blackchpok_propose(&[frame.as_slice()]).unwrap();
             let (proposer, value, message) = blackchpok_phase_proposal_message(
-                schedulers[0].blackchpok_blocks().unwrap(), 0, &proposal, None).unwrap();
+                schedulers[height].blackchpok_blocks().unwrap(), 0, &proposal, None).unwrap();
             assert_eq!(proposer as usize, height);
             let proposer_signature = blackchpok_testnet_sign(&keys[proposer as usize], &message);
+            let encoded = BlackChpokProposalFrame { round: 0, valid_round: None,
+                proposal: &proposal, proof: &[], proposer_signature: &proposer_signature }.blackchpok_encode().unwrap();
             let mut votes = Vec::new();
-            for scheduler in &mut schedulers {
+            for (i, scheduler) in schedulers.iter_mut().enumerate() {
                 let floor = scheduler.blackchpok_floor().unwrap();
+                let received = if i == proposer as usize {
+                    encoded.clone()
+                } else {
+                    // Dedicated proof/proposal lane; vote sockets and quotas
+                    // remain untouched. Ephemeral pinned identities only.
+                    let (mut sender, mut receiver) = blackchpok_channel_pair();
+                    let mut invalid = encoded.clone();
+                    *invalid.last_mut().unwrap() ^= 1;
+                    let bad = blackchpok_testnet_frame_transfer(&mut sender, &mut receiver, &invalid,
+                        BLACKCHPOK_PROPOSAL_HEADER_BYTES, |header| blackchpok_proposal_frame_len(header).unwrap());
+                    let bad = BlackChpokProposalFrame::blackchpok_decode(&bad).unwrap();
+                    assert!(bad.blackchpok_verify(scheduler.blackchpok_blocks().unwrap(),
+                        scheduler.blackchpok_state().unwrap().round).is_err());
+                    assert_eq!(scheduler.blackchpok_floor().unwrap(), floor);
+                    blackchpok_testnet_frame_transfer(&mut sender, &mut receiver, &encoded,
+                        BLACKCHPOK_PROPOSAL_HEADER_BYTES, |header| blackchpok_proposal_frame_len(header).unwrap())
+                };
+                let decoded = BlackChpokProposalFrame::blackchpok_decode(&received).unwrap();
+                assert_eq!(decoded.blackchpok_verify(scheduler.blackchpok_blocks().unwrap(),
+                    scheduler.blackchpok_state().unwrap().round), Ok(value));
                 let receipt = scheduler.blackchpok_reserve(floor, L::PrevoteBlock {
-                    proposal: &proposal, valid_round: None, proof: &[], proposer_signature: &proposer_signature,
+                    proposal: decoded.proposal, valid_round: decoded.valid_round, proof: decoded.proof,
+                    proposer_signature: decoded.proposer_signature,
                 }).unwrap();
                 votes.push(scheduler.blackchpok_sign_reserved(receipt.floor).unwrap());
             }
@@ -1788,6 +1822,9 @@ mod blackchpok_tests {
                 assert_eq!(receipt.floor.archive.head, expected_head);
                 assert_eq!(scheduler.blackchpok_blocks().unwrap().blackchpok_ledger(),
                     reference.blackchpok_blocks().blackchpok_ledger());
+                // The old proposal cannot be reused under a new parent.
+                assert!(BlackChpokProposalFrame::blackchpok_decode(&encoded).unwrap()
+                    .blackchpok_verify(scheduler.blackchpok_blocks().unwrap(), 0).is_err());
                 retained.push(receipt.floor.archive);
             }
             assert!(retained.iter().all(|identity| identity == &retained[0]));

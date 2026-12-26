@@ -140,6 +140,27 @@ pub fn blackchpok_phase_proposal_message(blocks: &BlackChpokReviewBlocks, round:
     Ok((proposer, value, message))
 }
 
+// Shared exact verification for wire admission and durable replay. The
+// scheduler still owns lock/order/timeout enforcement and signing authority.
+pub(crate) fn blackchpok_verify_phase_proposal(blocks: &BlackChpokReviewBlocks, round: u64,
+    proposal: &[u8], valid_round: Option<u64>, proof: &[u8],
+    proposer_signature: &[u8;BLACKCHPOK_ML_DSA_SIGNATURE_BYTES])
+    -> Result<BlackChpokPhaseValue, BlackChpokPhaseLockError> {
+    use BlackChpokPhaseLockError as E;
+    let (proposer, value, message) = blackchpok_phase_proposal_message(blocks, round, proposal, valid_round)?;
+    let member = blocks.blackchpok_set().blackchpok_member(proposer).map_err(|_| E::Scope)?;
+    blackchpok_verify_mldsa65(&member.public, &message, proposer_signature).map_err(|_| E::SignerRejected)?;
+    match valid_round {
+        Some(prior) => {
+            BlackChpokPhaseContext::blackchpok_new(blocks, prior, BlackChpokVotePhase::Prevote)
+                .map_err(E::Phase)?.blackchpok_verify_certificate(value, proof).map_err(E::Phase)?;
+        }
+        None if proof.is_empty() => {}
+        None => return Err(E::InvalidProof),
+    }
+    Ok(value)
+}
+
 fn blackchpok_phase_initial_state() -> BlackChpokPhaseLockState {
     BlackChpokPhaseLockState { round: 0, step: BlackChpokPhaseStep::Prevote,
         locked: None, prevote: None, reserved: None }
@@ -164,14 +185,8 @@ fn blackchpok_phase_transition(blocks: &BlackChpokReviewBlocks, mut state: Black
             state.step = S::Precommit;
         }
         (S::Prevote, A::PrevoteBlock { proposal, valid_round, proof, proposer_signature }) => {
-            let (proposer, value, message) = blackchpok_phase_proposal_message(blocks, state.round, proposal, valid_round)?;
-            let member = blocks.blackchpok_set().blackchpok_member(proposer).map_err(|_| E::Scope)?;
-            blackchpok_verify_mldsa65(&member.public, &message, proposer_signature).map_err(|_| E::SignerRejected)?;
-            match valid_round {
-                Some(round) => { verify(round, P::Prevote, value, proof)?; }
-                None if proof.is_empty() => {}
-                None => return Err(E::InvalidProof),
-            }
+            let value = blackchpok_verify_phase_proposal(blocks, state.round, proposal,
+                valid_round, proof, proposer_signature)?;
             let V::Block(block) = value else { return Err(E::Layout); };
             if let Some((locked_round, locked_block)) = state.locked {
                 if block != locked_block && !valid_round.is_some_and(|round| round > locked_round) {
