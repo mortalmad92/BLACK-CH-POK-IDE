@@ -41,3 +41,5 @@ blackchpok_review_record=Хеш запису
 blackchpok_review_no_balance=Баланс не запитувався.
 blackchpok_review_unknown_asset=Актив невідомий у цьому знімку.
 blackchpok_review_balance=Баланс за цією квитанцією
+blackchpok_review_stop_session=Зупинити локальну сесію
+blackchpok_review_session_active=Власна локальна сесія перевірки активна

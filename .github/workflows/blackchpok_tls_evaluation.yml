@@ -10,6 +10,7 @@ on:
       - 'src/blackchpok_unix_host_lease.rs'
       - 'src/blackchpok_host_lease.rs'
       - 'src/blackchpok_readonly_client.rs'
+      - 'src/blackchpok_role_wire.rs'
       - '.github/workflows/blackchpok_tls_evaluation.yml'
   workflow_dispatch:
 

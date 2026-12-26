@@ -9,6 +9,10 @@
 use std::{ffi::{OsStr, OsString}, io::Read, path::Path, process::{Command, Stdio},
     sync::atomic::{AtomicBool, Ordering}, time::{Duration, Instant}};
 
+#[path = "blackchpok_role_wire.rs"]
+mod blackchpok_role_wire;
+use blackchpok_role_wire::*;
+
 const BLACKCHPOK_RESPONSE_MAX: usize = 1024;
 const BLACKCHPOK_QUERY_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -43,6 +47,7 @@ struct BlackChpokQuery<'a> {
     height: &'a str,
     record: &'a str,
     head: String,
+    receipt: Vec<u8>,
     balance: Option<(&'a str, &'a str)>,
 }
 
@@ -72,7 +77,14 @@ impl<'a> BlackChpokQuery<'a> {
             if !blackchpok_balance_selector(asset, account) { return Err(E::Arguments); }
             Some((asset, account))
         } else { None };
-        Ok(Self { executable, config, hash, archive, anchor, height, record,
+        let mut receipt = height.parse::<u64>().map_err(|_| E::Arguments)?.to_be_bytes().to_vec();
+        for digest in [block, state, record] {
+            for pair in digest.as_bytes().chunks_exact(2) {
+                let text = std::str::from_utf8(pair).map_err(|_| E::Arguments)?;
+                receipt.push(u8::from_str_radix(text, 16).map_err(|_| E::Arguments)?);
+            }
+        }
+        Ok(Self { executable, config, hash, archive, anchor, height, record, receipt,
             head: format!("BLACKCHPOK_REVIEW_HEAD_V1 {height} {block} {state} {record}\n"), balance })
     }
 
@@ -190,6 +202,163 @@ pub(crate) fn blackchpok_query_cancellable(args: &[OsString], cancel: &AtomicBoo
     BlackChpokQuery::blackchpok_parse(args)?.blackchpok_execute(Some(cancel))
 }
 
+
+// A session is owned by exactly one worker, never attached by PID or name.
+// It exposes only head/balance/stop. The child holds the host and store leases.
+// Small requests are sent one at a time after acknowledgment; the trusted
+// native child does not spawn descendants. A failed request ends this session.
+pub(crate) struct BlackChpokReadonlySession<'a> {
+    query: BlackChpokQuery<'a>,
+    child: std::process::Child,
+    input: Option<std::process::ChildStdin>,
+    responses: Option<std::sync::mpsc::Receiver<Result<Option<Vec<u8>>, BlackChpokQueryError>>>,
+    reader: Option<std::thread::JoinHandle<()>>,
+    errors: Option<std::thread::JoinHandle<Result<Vec<u8>, BlackChpokQueryError>>>,
+    reads: usize,
+}
+
+impl<'a> BlackChpokReadonlySession<'a> {
+    pub(crate) fn blackchpok_open(args: &'a [OsString], cancel: &AtomicBool) -> Result<Self, BlackChpokQueryError> {
+        use BlackChpokQueryError as E;
+        let query = BlackChpokQuery::blackchpok_parse(args)?;
+        if cancel.load(Ordering::Acquire) { return Err(E::Cancelled); }
+        let exe = query.executable.canonicalize().map_err(|_| E::Launch)?;
+        if !exe.is_file() || exe.file_name() != query.executable.file_name() { return Err(E::Launch); }
+        let mut child = Command::new(exe).args(["review", "session"])
+            .arg(query.config).arg(query.hash).arg(query.archive).arg(query.anchor)
+            .arg(query.height).arg(query.record)
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
+            .spawn().map_err(|_| E::Launch)?;
+        let input = child.stdin.take().expect("owned stdin");
+        let mut output = child.stdout.take().expect("owned stdout");
+        let stderr = child.stderr.take().expect("owned stderr");
+        let (send, responses) = std::sync::mpsc::sync_channel(1);
+        let mut session = Self { query, child, input: Some(input), responses: Some(responses),
+            reader: None, errors: None, reads: 0 };
+        session.reader = Some(std::thread::Builder::new().name("blackchpok_session_reader".into()).spawn(move || {
+            loop {
+                let result = blackchpok_read_frame_bounded(&mut output, BLACKCHPOK_RESPONSE_MAX).map_err(|_| E::Output);
+                let terminal = !matches!(&result, Ok(Some(_)));
+                if send.send(result).is_err() || terminal { break; }
+            }
+        }).map_err(|_| E::Launch)?);
+        session.errors = Some(std::thread::Builder::new().name("blackchpok_session_stderr".into())
+            .spawn(move || blackchpok_read_bounded(stderr)).map_err(|_| E::Launch)?);
+        let bytes = session.blackchpok_response(cancel)?;
+        if bytes != session.query.head.as_bytes() { return Err(E::Scope); }
+        Ok(session)
+    }
+
+    fn blackchpok_receive(&self, deadline: Instant, cancel: &AtomicBool) -> Result<Option<Vec<u8>>, BlackChpokQueryError> {
+        use BlackChpokQueryError as E;
+        use std::sync::mpsc::RecvTimeoutError;
+        loop {
+            if cancel.load(Ordering::Acquire) { return Err(E::Cancelled); }
+            let remaining = deadline.checked_duration_since(Instant::now()).ok_or(E::Timeout)?;
+            match self.responses.as_ref().ok_or(E::Output)?.recv_timeout(remaining.min(Duration::from_millis(20))) {
+                Ok(result) => return result,
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => return Err(E::Output),
+            }
+        }
+    }
+
+    fn blackchpok_exit(&mut self, deadline: Instant, cancel: &AtomicBool) -> Result<(), BlackChpokQueryError> {
+        use BlackChpokQueryError as E;
+        self.input.take();
+        let status = loop {
+            if cancel.load(Ordering::Acquire) { return Err(E::Cancelled); }
+            if let Some(status) = self.child.try_wait().map_err(|_| E::Launch)? { break status; }
+            if Instant::now() >= deadline { return Err(E::Timeout); }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        let diagnostics = self.errors.take().ok_or(E::Output)?.join().map_err(|_| E::Output)??;
+        if status.success() {
+            if diagnostics.is_empty() { Ok(()) } else { Err(E::Output) }
+        } else {
+            let code = status.code().ok_or(E::Output)?;
+            if (2..=7).contains(&code) && diagnostics == format!("BLACKCHPOK_REVIEW_ERROR_V1 {code}\n").as_bytes() {
+                Err(E::Role(code))
+            } else { Err(E::Output) }
+        }
+    }
+
+    fn blackchpok_response(&mut self, cancel: &AtomicBool) -> Result<Vec<u8>, BlackChpokQueryError> {
+        let deadline = Instant::now() + BLACKCHPOK_QUERY_TIMEOUT;
+        if let Some(bytes) = self.blackchpok_receive(deadline, cancel)? { return Ok(bytes); }
+        self.blackchpok_exit(deadline, cancel)?;
+        Err(BlackChpokQueryError::Output)
+    }
+
+    fn blackchpok_send(&mut self, opcode: u8, payload: &[u8], cancel: &AtomicBool) -> Result<Vec<u8>, BlackChpokQueryError> {
+        use BlackChpokQueryError as E;
+        if cancel.load(Ordering::Acquire) { return Err(E::Cancelled); }
+        let mut bytes = vec![opcode];
+        bytes.extend_from_slice(&self.query.receipt);
+        bytes.extend_from_slice(payload);
+        // One small command in flight, no arbitrary payload or ingest API.
+        blackchpok_write_frame_bounded(self.input.as_mut().ok_or(E::Output)?, &bytes,
+            1 + BLACKCHPOK_ROLE_RECEIPT_BYTES + 160).map_err(|_| E::Output)?;
+        self.blackchpok_response(cancel)
+    }
+
+    pub(crate) fn blackchpok_read(&mut self, cancel: &AtomicBool) -> Result<Vec<u8>, BlackChpokQueryError> {
+        use BlackChpokQueryError as E;
+        if self.reads >= BLACKCHPOK_ROLE_COMMAND_LIMIT - 1 { return Err(E::Arguments); }
+        let (opcode, payload) = match self.query.balance {
+            Some((asset, account)) => (BLACKCHPOK_ROLE_BALANCE, format!("{asset} {account}")),
+            None => (BLACKCHPOK_ROLE_HEAD, String::new()),
+        };
+        let result = self.blackchpok_send(opcode, payload.as_bytes(), cancel)
+            .and_then(|bytes| { self.query.blackchpok_validate(&bytes)?; Ok(bytes) });
+        match result {
+            Ok(bytes) => { self.reads += 1; Ok(bytes) }
+            Err(error) => {
+                // Fence future requests after an ambiguous or failed exchange.
+                self.input.take();
+                Err(error)
+            }
+        }
+    }
+
+    pub(crate) fn blackchpok_check_alive(&mut self, cancel: &AtomicBool) -> Result<(), BlackChpokQueryError> {
+        use BlackChpokQueryError as E;
+        if cancel.load(Ordering::Acquire) { return Err(E::Cancelled); }
+        if self.input.is_none() { return Err(E::Output); }
+        if self.child.try_wait().map_err(|_| E::Launch)?.is_some() {
+            self.blackchpok_exit(Instant::now() + BLACKCHPOK_QUERY_TIMEOUT, cancel)?;
+            return Err(E::Output);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn blackchpok_exhausted(&self) -> bool {
+        self.reads >= BLACKCHPOK_ROLE_COMMAND_LIMIT - 1
+    }
+
+    pub(crate) fn blackchpok_stop(mut self, cancel: &AtomicBool) -> Result<(), BlackChpokQueryError> {
+        use BlackChpokQueryError as E;
+        if self.blackchpok_send(BLACKCHPOK_ROLE_STOP, &[], cancel)? != BLACKCHPOK_ROLE_STOPPED { return Err(E::Output); }
+        self.input.take();
+        let deadline = Instant::now() + BLACKCHPOK_QUERY_TIMEOUT;
+        if self.blackchpok_receive(deadline, cancel)?.is_some() { return Err(E::Output); }
+        self.blackchpok_exit(deadline, cancel)
+    }
+}
+
+impl Drop for BlackChpokReadonlySession<'_> {
+    fn drop(&mut self) {
+        self.input.take();
+        self.responses.take(); // Unblock any bounded-channel sender before joining.
+        if !matches!(self.child.try_wait(), Ok(Some(_))) {
+            let _ = self.child.kill();
+        }
+        let _ = self.child.wait();
+        if let Some(reader) = self.reader.take() { let _ = reader.join(); }
+        if let Some(errors) = self.errors.take() { let _ = errors.join(); }
+    }
+}
+
 #[cfg(test)]
 mod blackchpok_tests {
     use super::*;
@@ -211,6 +380,11 @@ mod blackchpok_tests {
     fn blackchpok_query_exact_head_and_balance() {
         let args = blackchpok_args(true);
         let query = BlackChpokQuery::blackchpok_parse(&args).unwrap();
+        assert_eq!(query.receipt.len(), BLACKCHPOK_ROLE_RECEIPT_BYTES);
+        assert_eq!(&query.receipt[..8], &2u64.to_be_bytes());
+        assert_eq!(&query.receipt[8..56], &[0x22; 48]);
+        assert_eq!(&query.receipt[56..104], &[0x33; 48]);
+        assert_eq!(&query.receipt[104..], &[0x44; 48]);
         let good = query.head.clone() + "BLACKCHPOK_REVIEW_BALANCE_V1 30 TEST 2 100 100 0 0\n";
         assert_eq!(query.blackchpok_validate(good.as_bytes()), Ok(()));
         let unknown = query.head.clone() + "BLACKCHPOK_REVIEW_BALANCE_V1 unknown\n";

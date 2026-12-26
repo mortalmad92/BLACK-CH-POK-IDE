@@ -2545,16 +2545,30 @@ mod blackchpok_tests {
                 &blackchpok_head(accepted));
             // The exact same std-only client module used by BlackChpok IDE
             // queries the actual native Light Node, with no ledger dependency.
-            use super::blackchpok_readonly_client::{blackchpok_query, BlackChpokQueryError};
+            use super::blackchpok_readonly_client::{blackchpok_query, BlackChpokQueryError, BlackChpokReadonlySession};
             let query = vec![roles.light.clone().into_os_string(), roles.config.clone().into_os_string(),
                 roles.hash.clone().into(), roles.light_root.0.clone().into_os_string(),
                 roles.light_anchor.0.clone().into_os_string(), accepted.head.height.to_string().into(),
                 blackchpok_hex(&accepted.head.block).into(), blackchpok_hex(&accepted.head.state).into(),
                 blackchpok_hex(&accepted.record_digest).into()];
             assert_eq!(blackchpok_query(&query).unwrap(), blackchpok_head(accepted).into_bytes());
+            let cancel = std::sync::atomic::AtomicBool::new(false);
+            let mut session = BlackChpokReadonlySession::blackchpok_open(&query, &cancel).unwrap();
+            for _ in 0..63 {
+                session.blackchpok_check_alive(&cancel).unwrap();
+                assert_eq!(session.blackchpok_read(&cancel).unwrap(), blackchpok_head(accepted).into_bytes());
+            }
+            assert!(session.blackchpok_exhausted());
+            assert_eq!(session.blackchpok_read(&cancel), Err(BlackChpokQueryError::Arguments));
+            // The same real Light Node retains its lease across reads.
+            assert_eq!(blackchpok_query(&query), Err(BlackChpokQueryError::Role(6)));
+            session.blackchpok_stop(&cancel).unwrap();
+            assert_eq!(blackchpok_query(&query).unwrap(), blackchpok_head(accepted).into_bytes());
             let mut wrong = query.clone();
             wrong[7] = "ff".repeat(48).into();
             assert_eq!(blackchpok_query(&wrong), Err(BlackChpokQueryError::Scope));
+            assert!(matches!(BlackChpokReadonlySession::blackchpok_open(&wrong, &cancel),
+                Err(BlackChpokQueryError::Scope)));
             wrong = query.clone();
             wrong[5] = previous.head.height.to_string().into();
             wrong[6] = blackchpok_hex(&previous.head.block).into();
@@ -2571,8 +2585,17 @@ mod blackchpok_tests {
                 blackchpok_failure(roles.blackchpok_call(true, "balance", Some(current), &args, None), 2);
                 let mut request = query.clone();
                 request.extend(args);
-                assert_eq!(blackchpok_query(&request).unwrap(), expected.into_bytes());
+                assert_eq!(blackchpok_query(&request).unwrap(), expected.as_bytes());
+                let mut session = BlackChpokReadonlySession::blackchpok_open(&request, &cancel).unwrap();
+                assert_eq!(session.blackchpok_read(&cancel).unwrap(), expected.as_bytes());
+                assert_eq!(session.blackchpok_read(&cancel).unwrap(), expected.as_bytes());
+                session.blackchpok_stop(&cancel).unwrap();
             }
+            let mut session = BlackChpokReadonlySession::blackchpok_open(&query, &cancel).unwrap();
+            cancel.store(true, std::sync::atomic::Ordering::Release);
+            assert_eq!(session.blackchpok_read(&cancel), Err(BlackChpokQueryError::Cancelled));
+            drop(session);
+            assert_eq!(blackchpok_query(&query).unwrap(), blackchpok_head(accepted).into_bytes());
         }
     }
 

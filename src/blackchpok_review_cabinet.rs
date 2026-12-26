@@ -5,10 +5,10 @@
 //! BOUNDARY: explicitly provisioned trusted local executable and receipt.
 //! HANDOFF: docs/blackchpok_handoff.md
 #![forbid(unsafe_code)]
-use std::{ffi::OsString, sync::{Arc, atomic::{AtomicBool, Ordering}}, thread::JoinHandle};
+use std::{ffi::OsString, sync::{Arc, atomic::{AtomicBool, Ordering}, mpsc}, thread::JoinHandle};
 use eframe::egui;
 use crate::{blackchpok_language::BlackChpokLanguage, blackchpok_readonly_client::{
-    BlackChpokQueryError as E, blackchpok_validate_query, blackchpok_query_cancellable,
+    BlackChpokQueryError as E, blackchpok_validate_query, BlackChpokReadonlySession,
 }};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -48,9 +48,33 @@ impl BlackChpokSnapshot {
         Ok(Self { height: (*height).to_owned(), digests: [*block, *state, *record].map(str::to_owned), balance })
     }
 }
+enum BlackChpokSessionCommand { Read, Stop }
 struct BlackChpokJob {
     cancel: Arc<AtomicBool>,
-    worker: JoinHandle<Result<BlackChpokSnapshot, E>>,
+    commands: mpsc::SyncSender<BlackChpokSessionCommand>,
+    replies: mpsc::Receiver<(BlackChpokSnapshot, bool)>,
+    worker: JoinHandle<Result<(), E>>,
+    busy: bool,
+}
+fn blackchpok_session_worker(args: &[OsString], cancel: &AtomicBool,
+    commands: mpsc::Receiver<BlackChpokSessionCommand>, replies: mpsc::Sender<(BlackChpokSnapshot, bool)>)
+    -> Result<(), E> {
+    let mut session = BlackChpokReadonlySession::blackchpok_open(args, cancel)?;
+    loop {
+        let snapshot = BlackChpokSnapshot::blackchpok_parse(&session.blackchpok_read(cancel)?)?;
+        let exhausted = session.blackchpok_exhausted();
+        replies.send((snapshot, exhausted)).map_err(|_| E::Cancelled)?;
+        if exhausted { return session.blackchpok_stop(cancel); }
+        loop {
+            if cancel.load(Ordering::Acquire) { return Err(E::Cancelled); }
+            match commands.recv_timeout(std::time::Duration::from_millis(50)) {
+                Ok(BlackChpokSessionCommand::Read) => break,
+                Ok(BlackChpokSessionCommand::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) =>
+                    return session.blackchpok_stop(cancel),
+                Err(mpsc::RecvTimeoutError::Timeout) => session.blackchpok_check_alive(cancel)?,
+            }
+        }
+    }
 }
 
 #[derive(Default)]
@@ -65,30 +89,44 @@ impl BlackChpokReviewCabinet {
         Ok(Self { args, result: None, job: None })
     }
     fn blackchpok_start(&mut self, ctx: &egui::Context) {
-        if self.job.is_some() { return; }
+        if let Some(job) = &mut self.job {
+            if !job.busy && job.commands.try_send(BlackChpokSessionCommand::Read).is_ok() {
+                job.busy = true;
+                self.result = None;
+                ctx.request_repaint();
+            }
+            return;
+        }
         let Some(args) = self.args.clone() else { return; };
         self.result = None;
         let cancel = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&cancel);
-        let ctx = ctx.clone();
-        match std::thread::Builder::new().name("blackchpok_review_query".into()).spawn(move || {
-            let result = blackchpok_query_cancellable(&args, &flag)
-                .and_then(|bytes| BlackChpokSnapshot::blackchpok_parse(&bytes));
-            ctx.request_repaint();
-            result
-        }) {
-            Ok(worker) => self.job = Some(BlackChpokJob { cancel, worker }),
+        let (commands, receive) = mpsc::sync_channel(1);
+        let (send, replies) = mpsc::channel();
+        match std::thread::Builder::new().name("blackchpok_review_session".into())
+            .spawn(move || blackchpok_session_worker(&args, &flag, receive, send)) {
+            Ok(worker) => self.job = Some(BlackChpokJob { cancel, commands, replies, worker, busy: true }),
             Err(_) => self.result = Some(Err(E::Launch)),
         }
+        ctx.request_repaint();
     }
     pub(crate) fn blackchpok_poll(&mut self, ctx: &egui::Context) {
-        if let Some(job) = &self.job {
+        if let Some(job) = &mut self.job {
+            while let Ok((snapshot, closing)) = job.replies.try_recv() {
+                self.result = Some(Ok(snapshot));
+                // The last accepted snapshot cannot authorize a new command
+                // while the worker is completing the reserved stop.
+                job.busy = closing || job.cancel.load(Ordering::Acquire);
+            }
             if !job.worker.is_finished() {
                 ctx.request_repaint_after(std::time::Duration::from_millis(100));
                 return;
             }
             let job = self.job.take().expect("active worker");
-            self.result = Some(job.worker.join().unwrap_or(Err(E::Output)));
+            let outcome = job.worker.join().unwrap_or(Err(E::Output));
+            // A last response may arrive between the first drain and join.
+            while let Ok((snapshot, _)) = job.replies.try_recv() { self.result = Some(Ok(snapshot)); }
+            if let Err(error) = outcome { self.result = Some(Err(error)); }
         }
     }
     pub(crate) fn blackchpok_show(&mut self, ui: &mut egui::Ui, language: &BlackChpokLanguage) {
@@ -96,18 +134,24 @@ impl BlackChpokReviewCabinet {
         ui.label(tr("blackchpok_review_notice"));
         if self.args.is_none() { ui.label(tr("blackchpok_review_unconfigured")); return; }
         ui.horizontal_wrapped(|ui| {
-            if ui.add_enabled(self.job.is_none(), egui::Button::new(tr("blackchpok_review_refresh"))).clicked() {
+            if ui.add_enabled(self.job.as_ref().is_none_or(|job| !job.busy), egui::Button::new(tr("blackchpok_review_refresh"))).clicked() {
                 self.blackchpok_start(ui.ctx());
             }
-            if let Some(job) = &self.job {
-                if ui.button(tr("blackchpok_review_cancel")).clicked() { job.cancel.store(true, Ordering::Release); }
+            if let Some(job) = &mut self.job {
+                if job.busy {
+                    if ui.button(tr("blackchpok_review_cancel")).clicked() { job.cancel.store(true, Ordering::Release); }
+                } else if ui.button(tr("blackchpok_review_stop_session")).clicked()
+                    && job.commands.try_send(BlackChpokSessionCommand::Stop).is_ok() {
+                    job.busy = true;
+                }
             }
         });
         ui.separator();
-        if self.job.is_some() {
+        if self.job.as_ref().is_some_and(|job| job.busy) {
             ui.horizontal(|ui| { ui.spinner(); ui.label(tr("blackchpok_review_running")); });
             return;
         }
+        if self.job.is_some() { ui.label(tr("blackchpok_review_session_active")); }
         match &self.result {
             None => { ui.label(tr("blackchpok_review_idle")); }
             Some(Err(error)) => {
