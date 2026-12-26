@@ -1608,7 +1608,28 @@ mod blackchpok_tests {
                     sockets.push(BlackChpokSocketInterest { stream: receiver.blackchpok_stream(),
                         readable: true, writable: false });
                 }
-                wait(&sockets, deadline)
+                wait(&sockets, deadline).and_then(|ready| {
+                    // Validate the complete backend result before releasing
+                    // the exact snapshot or consuming a wake token. A
+                    // duplicate must never spend a second handshake budget.
+                    if ready.len() > sockets.len() {
+                        return Err(ErrorKind::InvalidData.into());
+                    }
+                    let mut seen = vec![false; sockets.len()];
+                    for event in &ready {
+                        let interest = sockets.get(event.index)
+                            .ok_or(ErrorKind::InvalidData)?;
+                        if seen[event.index]
+                            || (event.readable && !interest.readable)
+                            || (event.writable && !interest.writable)
+                            || !(event.readable || event.writable || event.terminal)
+                        {
+                            return Err(ErrorKind::InvalidData.into());
+                        }
+                        seen[event.index] = true;
+                    }
+                    Ok(ready)
+                })
             };
             // A stop observed after waiting takes precedence over every
             // returned socket event, including simultaneous application I/O.
@@ -2515,6 +2536,62 @@ mod blackchpok_tests {
         assert!(wire.borrow().blackchpok_is_closed());
         assert_eq!(inbox.blackchpok_count(phase, value), 0);
         assert_eq!(host.transport.blackchpok_session_count(), 0);
+    }
+
+    #[test]
+    fn blackchpok_tls_native_rejects_invalid_snapshots_before_dispatch() {
+        use super::blackchpok_native_readiness::{blackchpok_wake_pair, BlackChpokSocketReady};
+        use std::{io::ErrorKind as K, time::{Duration, Instant}};
+        let actor = PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap();
+        let keys = [PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap()];
+        let review = blackchpok_test_review(&actor, &keys);
+        let blocks = review.blackchpok_blocks();
+        let phase = BlackChpokVotePhase::Prevote;
+        let context = BlackChpokPhaseContext::blackchpok_new(blocks, 0, phase).unwrap();
+        let value = BlackChpokPhaseValue::Nil;
+        let vote = blackchpok_test_vote(&context, value, 0, &keys[0]);
+        // Out of range, duplicate, empty, unrequested wake write and
+        // oversized batch. Each malformed snapshot is a fatal backend error.
+        for case in 0..5 {
+            let mut inbox = BlackChpokPhaseInbox::blackchpok_new(blocks, 0).unwrap();
+            let mut host = BlackChpokTestHost::blackchpok_new(5000);
+            let (_peer, channel) = blackchpok_channel_pair();
+            let session = host.blackchpok_attach(channel).unwrap();
+            host.transport.blackchpok_queue_vote(session, &context, value, &vote).unwrap();
+            let wire = host.wires[&session].0.clone();
+            let (_, pin) = blackchpok_ephemeral_identity();
+            let (key, _) = blackchpok_ephemeral_identity();
+            let (_silent, socket) = blackchpok_loopback_pair();
+            host.blackchpok_admit_handshake(|| BlackChpokHandshakeGate::blackchpok_new(
+                rustls::Connection::Server(blackchpok_server(key, pin.clone())), socket, pin)).unwrap();
+            let (_sender, mut receiver) = blackchpok_wake_pair().unwrap();
+            let result = host.blackchpok_native_turn_with_backend(&mut inbox,
+                Instant::now() + Duration::from_secs(3), Some(&mut receiver),
+                |interests, _| {
+                    assert_eq!(interests.len(), 3);
+                    let valid = BlackChpokSocketReady { index: 0,
+                        readable: interests[0].readable, writable: interests[0].writable,
+                        terminal: false };
+                    let wake = BlackChpokSocketReady { index: interests.len() - 1,
+                        readable: true, writable: false, terminal: false };
+                    Ok(match case {
+                        0 => vec![valid, BlackChpokSocketReady { index: interests.len(), ..wake }],
+                        1 => vec![valid, valid],
+                        2 => vec![valid, BlackChpokSocketReady { readable: false, ..wake }],
+                        3 => vec![valid, BlackChpokSocketReady { writable: true, ..wake }],
+                        _ => vec![valid; interests.len() + 1],
+                    })
+                });
+            assert!(matches!(result, Err(BlackChpokTransportError::Io(K::InvalidData))));
+            assert!(host.stopped && host.wires.is_empty());
+            assert!(wire.borrow().blackchpok_is_closed());
+            assert_eq!(host.transport.blackchpok_session_count(), 0);
+            assert_eq!(host.handshakes.blackchpok_count(), 0);
+            assert_eq!(inbox.blackchpok_count(phase, value), 0);
+            let stopped = host.blackchpok_native_turn_with_backend(&mut inbox,
+                Instant::now(), None, |_, _| panic!("Stopped owner called backend")).unwrap();
+            assert!(stopped.stopped && stopped.batch.events.is_empty());
+        }
     }
 
     #[test]
