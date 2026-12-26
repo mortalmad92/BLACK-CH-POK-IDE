@@ -35,6 +35,9 @@ mod blackchpok_validator_scenario;
 mod blackchpok_readonly_client;
 
 #[cfg(test)]
+mod blackchpok_history_exchange;
+
+#[cfg(test)]
 mod blackchpok_tests {
     #![forbid(unsafe_code)]
     use std::{io::{Cursor, Read, Write}, sync::Arc};
@@ -2318,6 +2321,64 @@ mod blackchpok_tests {
         }
     }
 
+    // The actual native source and consumer retain separate stores. Only
+    // public proof frames cross the authenticated loopback transport.
+    fn blackchpok_mesh_history_catchup(roles: &BlackChpokMeshRolePair, hash: [u8;48],
+        initial: blackchpok_crypto::blackchpok_storage_lease::blackchpok_phase_block_store::BlackChpokPhaseBlockIdentity,
+        accepted: blackchpok_crypto::blackchpok_storage_lease::blackchpok_phase_block_store::BlackChpokPhaseBlockIdentity) {
+        use super::blackchpok_history_exchange::BlackChpokHistoryRequest;
+        use super::blackchpok_archive_child::{blackchpok_child_with_prefix, blackchpok_head, blackchpok_hex,
+            blackchpok_success, blackchpok_failure};
+        use blackchpok_crypto::blackchpok_storage_lease::blackchpok_phase_block_store::BlackChpokPhaseArchiveFloor;
+        use std::{ffi::OsString, time::{Duration, Instant}};
+        let prior = BlackChpokPhaseArchiveFloor::blackchpok_from_identity(initial);
+        let target = BlackChpokPhaseArchiveFloor::blackchpok_from_identity(accepted);
+        let range = [OsString::from(prior.height.to_string()), blackchpok_hex(&prior.record_digest).into(),
+            target.height.to_string().into()];
+        let request = BlackChpokHistoryRequest::blackchpok_new(hash, prior, target).unwrap();
+        let (client, server) = blackchpok_channel_pair();
+        let deadline = Instant::now() + Duration::from_secs(45);
+        let mut client = BlackChpokReviewTlsIo { channel: client, deadline };
+        let mut server = BlackChpokReviewTlsIo { channel: server, deadline };
+        let received = std::thread::scope(|scope| {
+            let source = scope.spawn(move || request.blackchpok_serve(&mut server, || {
+                let output = roles.blackchpok_call(true, "export-range", Some(target), &range, None);
+                if !output.status.success() || !output.stderr.is_empty() {
+                    return Err(std::io::ErrorKind::InvalidData.into());
+                }
+                Ok(output.stdout)
+            }));
+            let request = BlackChpokHistoryRequest::blackchpok_new(hash, prior, target).unwrap();
+            let result = request.blackchpok_fetch(&mut client);
+            drop(client);
+            source.join().unwrap().unwrap();
+            result.unwrap()
+        });
+        // This Light Node missed the entire two-block history. It cannot
+        // derive the target from the same peer; use the retained test receipt.
+        let root = BlackChpokPinTestDir::blackchpok_new();
+        let anchor = BlackChpokPinTestDir::blackchpok_new();
+        let call = |mode: &str, floor, extra: &[OsString], bytes: Option<&[u8]>|
+            blackchpok_child_with_prefix(&roles.light, &["review"], mode, &roles.config,
+                &roles.hash, &root.0, &anchor.0, floor, extra, bytes);
+        blackchpok_success(call("initialize", None, &[], None), &blackchpok_head(initial));
+        let target_args = [OsString::from(target.height.to_string()), blackchpok_hex(&target.record_digest).into()];
+        let mut damaged = received.clone();
+        *damaged.last_mut().unwrap() ^= 1;
+        blackchpok_failure(call("catch-up-stdin", Some(prior), &target_args, Some(&damaged)), 4);
+        blackchpok_success(call("head", Some(prior), &[], None), &blackchpok_head(initial));
+        blackchpok_success(call("catch-up-stdin", Some(prior), &target_args, Some(&received)),
+            &blackchpok_head(accepted));
+        blackchpok_failure(call("catch-up-stdin", Some(prior), &target_args, Some(&received)), 4);
+        for (account, amount) in [([1;32], 70u128), ([2;32], 30u128)] {
+            let args = [OsString::from(format!("{}:0", blackchpok_hex(&[1;32]))),
+                blackchpok_hex(&account).into()];
+            let expected = blackchpok_head(accepted)
+                + &format!("BLACKCHPOK_REVIEW_BALANCE_V1 {amount} TEST 2 100 100 0 0\n");
+            blackchpok_success(call("balance", Some(target), &args, None), &expected);
+        }
+    }
+
     fn blackchpok_test_peer_mesh(lose_peer: bool, reconnect: bool) {
         let _scenario = BLACKCHPOK_PROCESS_SCENARIO_GATE.lock().unwrap_or_else(|error| error.into_inner());
         assert!(!(lose_peer && reconnect));
@@ -2386,6 +2447,7 @@ mod blackchpok_tests {
         // Retain the final export and prior receipt for the offline
         // catch-up step, after every validator process has exited.
         let mut deferred = None;
+        let initial_identity = observer.blackchpok_identity().unwrap();
         let acknowledge = |nodes: &mut [BlackChpokTlsValidatorChild]| {
             for node in nodes {
                 let floor = node.blackchpok_receive();
@@ -2523,6 +2585,7 @@ mod blackchpok_tests {
         if let Some(roles) = roles {
             assert!(nodes.iter_mut().all(|node| node.child.try_wait().unwrap().is_some()));
             let (bytes, previous, accepted) = deferred.expect("Deferred final proof");
+            blackchpok_mesh_history_catchup(&roles, hash, initial_identity, accepted);
             let prior = BlackChpokPhaseArchiveFloor::blackchpok_from_identity(previous);
             let current = BlackChpokPhaseArchiveFloor::blackchpok_from_identity(accepted);
             // Reopen Chain without any running validators, and check that

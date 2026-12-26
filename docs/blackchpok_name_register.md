@@ -165,3 +165,5 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 - BlackChpok Review Cabinet (`blackchpok_review_cabinet`, `BLACKCHPOK-REVIEW-CABINET`): localized explicit snapshot window with one cancellable read-only query and exact integer display. Implemented-unverified.
 
 - BlackChpok Role Session (`blackchpok_role_protocol`, `BLACKCHPOK-ROLE-SESSION`): bounded trusted local review pipe, exact full receipt per operation, finite persistent native role lifecycle. Implemented-unverified; not a remote protocol or freshness authority.
+
+- BlackChpok History Exchange (`blackchpok_history_exchange`, `BLACKCHPOK-HISTORY-EXCHANGE`): bounded one-shot authenticated review proof range exchange, exact provisioned scope and receipt binding. Implemented-unverified; uses existing TLS and frame codec, not a new cryptographic algorithm or freshness authority.
