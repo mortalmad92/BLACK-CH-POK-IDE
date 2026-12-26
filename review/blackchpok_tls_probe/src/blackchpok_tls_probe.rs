@@ -1950,8 +1950,12 @@ mod blackchpok_tests {
         }
     }
 
+    // Isolate unrelated child-spawning scenarios; concurrency inside each remains.
+    static BLACKCHPOK_PROCESS_SCENARIO_GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn blackchpok_tls_independent_validator_processes_finalize_two_blocks() {
+        let _scenario = BLACKCHPOK_PROCESS_SCENARIO_GATE.lock().unwrap_or_else(|error| error.into_inner());
         let mut nodes: Vec<_> = (0..3).map(BlackChpokTlsValidatorChild::blackchpok_spawn).collect();
         let archive = BlackChpokPinTestDir::blackchpok_new();
         let anchor = BlackChpokPinTestDir::blackchpok_new();
@@ -2315,6 +2319,7 @@ mod blackchpok_tests {
     }
 
     fn blackchpok_test_peer_mesh(lose_peer: bool, reconnect: bool) {
+        let _scenario = BLACKCHPOK_PROCESS_SCENARIO_GATE.lock().unwrap_or_else(|error| error.into_inner());
         assert!(!(lose_peer && reconnect));
         use aws_lc_rs::{digest::{digest, SHA384}, signature::KeyPair};
         use blackchpok_chain_core::{BlackChpokAssetId, BlackChpokOperation, BlackChpokSupplyPolicy};
@@ -2583,6 +2588,7 @@ mod blackchpok_tests {
 
     #[test]
     fn blackchpok_tls_integrated_testnet_two_blocks_durable_signers_and_readonly_replay() {
+        let _scenario = BLACKCHPOK_PROCESS_SCENARIO_GATE.lock().unwrap_or_else(|error| error.into_inner());
         use blackchpok_chain_core::{BlackChpokAssetId, BlackChpokOperation, BlackChpokSupplyPolicy};
         use blackchpok_crypto::{
             blackchpok_consensus_phases::BlackChpokPhaseIngress,

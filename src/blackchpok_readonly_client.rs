@@ -7,13 +7,13 @@
 //! HANDOFF: docs/blackchpok_handoff.md
 #![forbid(unsafe_code)]
 use std::{ffi::{OsStr, OsString}, io::Read, path::Path, process::{Command, Stdio},
-    time::{Duration, Instant}};
+    sync::atomic::{AtomicBool, Ordering}, time::{Duration, Instant}};
 
 const BLACKCHPOK_RESPONSE_MAX: usize = 1024;
 const BLACKCHPOK_QUERY_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum BlackChpokQueryError { Arguments, Launch, Timeout, Output, Scope, Role(i32) }
+pub(crate) enum BlackChpokQueryError { Arguments, Launch, Timeout, Output, Scope, Cancelled, Role(i32) }
 
 fn blackchpok_text(value: &OsStr) -> Result<&str, BlackChpokQueryError> {
     value.to_str().ok_or(BlackChpokQueryError::Arguments)
@@ -112,8 +112,9 @@ impl<'a> BlackChpokQuery<'a> {
         Ok(())
     }
 
-    fn blackchpok_execute(&self) -> Result<Vec<u8>, BlackChpokQueryError> {
+    fn blackchpok_execute(&self, cancel: Option<&AtomicBool>) -> Result<Vec<u8>, BlackChpokQueryError> {
         use BlackChpokQueryError as E;
+        if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) { return Err(E::Cancelled); }
         // Caller must provision a trusted native executable and trusted local
         // directories. A filename or successful spawn does not authenticate it.
         let exe = self.executable.canonicalize().map_err(|_| E::Launch)?;
@@ -133,6 +134,11 @@ impl<'a> BlackChpokQuery<'a> {
         let errors = std::thread::spawn(move || blackchpok_read_bounded(stderr));
         let deadline = Instant::now() + BLACKCHPOK_QUERY_TIMEOUT;
         let status = loop {
+            if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+                let _ = child.kill();
+                let _ = child.wait();
+                break Err(E::Cancelled);
+            }
             match child.try_wait() {
                 Ok(Some(status)) => break Ok(status),
                 Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(5)),
@@ -173,7 +179,15 @@ fn blackchpok_read_bounded(input: impl Read) -> Result<Vec<u8>, BlackChpokQueryE
 
 /// Explicit review-only query. No access to mutable ledger internals.
 pub(crate) fn blackchpok_query(args: &[OsString]) -> Result<Vec<u8>, BlackChpokQueryError> {
-    BlackChpokQuery::blackchpok_parse(args)?.blackchpok_execute()
+    BlackChpokQuery::blackchpok_parse(args)?.blackchpok_execute(None)
+}
+
+pub(crate) fn blackchpok_validate_query(args: &[OsString]) -> Result<(), BlackChpokQueryError> {
+    BlackChpokQuery::blackchpok_parse(args).map(|_| ())
+}
+
+pub(crate) fn blackchpok_query_cancellable(args: &[OsString], cancel: &AtomicBool) -> Result<Vec<u8>, BlackChpokQueryError> {
+    BlackChpokQuery::blackchpok_parse(args)?.blackchpok_execute(Some(cancel))
 }
 
 #[cfg(test)]
@@ -187,6 +201,11 @@ mod blackchpok_tests {
             "22".repeat(48).into(), "33".repeat(48).into(), "44".repeat(48).into()];
         if balance { args.extend([OsString::from(format!("{}:0", "01".repeat(32))), "02".repeat(32).into()]); }
         args
+    }
+    #[test]
+    fn blackchpok_cancelled_query_never_launches() {
+        let args = blackchpok_args(false);
+        assert_eq!(blackchpok_query_cancellable(&args, &AtomicBool::new(true)), Err(BlackChpokQueryError::Cancelled));
     }
     #[test]
     fn blackchpok_query_exact_head_and_balance() {

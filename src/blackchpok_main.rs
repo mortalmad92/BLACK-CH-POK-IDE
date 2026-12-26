@@ -13,6 +13,8 @@ mod blackchpok_host_lease;
 #[path = "blackchpok_unix_host_lease.rs"]
 mod blackchpok_host_lease;
 mod blackchpok_readonly_client;
+mod blackchpok_review_cabinet;
+use blackchpok_review_cabinet::BlackChpokReviewCabinet;
 use eframe::egui;
 mod blackchpok_visual;
 mod blackchpok_language;
@@ -49,6 +51,8 @@ struct BlackChpokVisualFoundation {
     window_observed: Option<([u32; 2], bool)>,
     panel_gesture: bool,
     panel_observed: [Option<u32>; 6],
+    review_cabinet: BlackChpokReviewCabinet,
+    review_open: bool,
 }
 impl Default for BlackChpokVisualFoundation {
     fn default() -> Self {
@@ -57,6 +61,7 @@ impl Default for BlackChpokVisualFoundation {
             save_policy: BlackChpokSavePolicy::blackchpok_new(&preferences), preferences,
             languages: BlackChpokLanguages::blackchpok_bundled(), preference_path: None,
             save_failed: false, window_observed: None, panel_gesture: false, panel_observed: [None; 6],
+            review_cabinet: BlackChpokReviewCabinet::default(), review_open: false,
         }
     }
 }
@@ -130,6 +135,7 @@ impl eframe::App for BlackChpokVisualFoundation {
         egui::Rgba::from(egui::Color32::from_rgb(r, g, b)).to_array()
     }
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        self.review_cabinet.blackchpok_poll(ctx);
         self.blackchpok_capture_window(ctx);
         let pointer_down = ctx.input(|input| input.pointer.primary_down());
         // Capture a completed panel gesture on its release frame as well.
@@ -149,6 +155,7 @@ impl eframe::App for BlackChpokVisualFoundation {
                 for kind in [0, 1, 3, 5, 2, 4] {
                     if blackchpok_panel_icon(ui, kind, labels[kind], self.preferences.visible[kind], accent) { self.blackchpok_toggle(kind); }
                 }
+                if ui.button(tr("blackchpok_review_title")).clicked() { self.review_open = !self.review_open; }
                 ui.menu_button(tr("blackchpok_layout"), |ui| {
                     if ui.button(tr("blackchpok_restore_layout")).clicked() {
                         self.preferences.visible = BlackChpokPreferences::default().visible;
@@ -226,6 +233,14 @@ impl eframe::App for BlackChpokVisualFoundation {
                 });
             }
         });
+        if self.review_open {
+            let mut open = self.review_open;
+            egui::Window::new(tr("blackchpok_review_title")).id(egui::Id::new("blackchpok_review_cabinet"))
+                .open(&mut open).default_width(460.).vscroll(true).show(ctx, |ui| {
+                    self.review_cabinet.blackchpok_show(ui, &locale);
+                });
+            self.review_open = open;
+        }
         if self.preferences.language != initial_language { ctx.request_repaint(); }
         self.blackchpok_autosave(ctx);
         self.panel_gesture = pointer_down;
@@ -235,6 +250,7 @@ fn main() -> eframe::Result<()> {
     // Acquire before preferences, GUI, or future companion launches.
     let args: Vec<_> = std::env::args_os().skip(1).take(13).collect();
     let query = args.first().is_some_and(|arg| arg == "--review-query");
+    let view = args.first().is_some_and(|arg| arg == "--review-view");
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     let _host_lease = match blackchpok_host_lease::BlackChpokHostLease::blackchpok_claim(
         blackchpok_host_lease::BlackChpokHostRole::Ide,
@@ -242,7 +258,7 @@ fn main() -> eframe::Result<()> {
         Ok(lease) => lease,
         Err(error) if matches!(error.kind(), std::io::ErrorKind::AlreadyExists | std::io::ErrorKind::WouldBlock) => {
             eprintln!("BlackChpok IDE is already running.");
-            if query { std::process::exit(6); }
+            if query || view { std::process::exit(6); }
             return Ok(());
         }
         Err(error) => {
@@ -272,10 +288,17 @@ fn main() -> eframe::Result<()> {
             }
         }
     }
-    blackchpok_run()
+    let cabinet = match BlackChpokReviewCabinet::blackchpok_new(if view { Some(args[1..].to_vec()) } else { None }) {
+        Ok(cabinet) => cabinet,
+        Err(error) => {
+            eprintln!("BLACKCHPOK_IDE_REVIEW_QUERY_ERROR_V1 {error:?}");
+            std::process::exit(2);
+        }
+    };
+    blackchpok_run(cabinet, view)
 }
 
-fn blackchpok_run() -> eframe::Result<()> {
+fn blackchpok_run(review_cabinet: BlackChpokReviewCabinet, review_open: bool) -> eframe::Result<()> {
     let path = blackchpok_preferences_path();
     let loaded = path.as_ref().ok_or(std::io::Error::from(std::io::ErrorKind::NotFound))
         .and_then(|path| blackchpok_load_preferences(path));
@@ -297,6 +320,7 @@ fn blackchpok_run() -> eframe::Result<()> {
             save_policy: BlackChpokSavePolicy::blackchpok_new(&preferences), preferences,
             languages, preference_path: path, save_failed: load_failed,
             window_observed: None, panel_gesture: false, panel_observed: [None; 6],
+            review_cabinet, review_open,
         };
         cc.egui_ctx.set_visuals(app.preferences.theme.blackchpok_visuals());
         Ok(Box::new(app))

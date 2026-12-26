@@ -161,3 +161,5 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 - BlackChpok Native Role Entry (`blackchpok_role_entry`, `BLACKCHPOK-NATIVE-ROLE-ENTRY`): explicitly gated offline product-named native role bootstrap and shared archive commands, with fixed native host lease and no signing or live authority. Implemented-unverified. Existing BlackChpok Host Lease name also covers the shared Unix adapter; reused existing flock ABI, not a new invention.
 
 - BlackChpok Readonly Client (`blackchpok_readonly_client`, `BLACKCHPOK-READONLY-CLIENT`): std-only exact-receipt read-only local Light Node query boundary shared by BlackChpok IDE and isolated native integration tests. Implemented-unverified; no wallet authority, independent proof system or live secure API.
+
+- BlackChpok Review Cabinet (`blackchpok_review_cabinet`, `BLACKCHPOK-REVIEW-CABINET`): localized explicit snapshot window with one cancellable read-only query and exact integer display. Implemented-unverified.
