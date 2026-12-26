@@ -90,6 +90,25 @@ jobs:
           git fetch --no-tags --depth=1 origin "${GITHUB_SHA}"
           git checkout --detach FETCH_HEAD
           test "$(git rev-parse HEAD)" = "${GITHUB_SHA}"
+      - name: Collect exact locked notice candidates
+        shell: bash
+        working-directory: review/blackchpok_tls_probe
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.88.0 --profile minimal
+          python3 blackchpok_notice_inventory.py --self-test
+          cargo +1.88.0 fetch --locked
+          cargo +1.88.0 metadata --offline --locked --format-version 1 > "${RUNNER_TEMP}/blackchpok_tls_metadata.json"
+          python3 blackchpok_notice_inventory.py --lock Cargo.lock --metadata "${RUNNER_TEMP}/blackchpok_tls_metadata.json" --output "${RUNNER_TEMP}/blackchpok_tls_notices"
+          git diff --exit-code -- Cargo.lock
+      - name: Preserve exact notice evidence for review
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # GitHub v4.6.2
+        with:
+          name: blackchpok-tls-notices-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/blackchpok_tls_notices/
+          if-no-files-found: error
+          retention-days: 14
+          include-hidden-files: true
       - name: Audit retained lock against RustSec
         shell: bash
         run: |
