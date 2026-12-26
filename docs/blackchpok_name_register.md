@@ -141,3 +141,5 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 - BlackChpok TLS Handshake Pool (`BlackChpokHandshakePool`, `BLACKCHPOK-TLS-HANDSHAKE-POOL`): bounded pre-authentication review lifecycle and start quota, implemented-unverified; not a live listener or Sybil proof.
 
 - BlackChpok TLS Channel (`BlackChpokTlsChannel`, `BLACKCHPOK-TLS-CHANNEL`): bounded authenticated plaintext adapter and explicit encrypted wire service; isolated implemented-unverified, not live networking.
+
+- BlackChpok Native Readiness (`blackchpok_native_readiness`, `BLACKCHPOK-NATIVE-READINESS`): isolated first-party wrapper of standard native poll/WSAPoll socket APIs; no novel algorithm, production event loop or registration claim.
