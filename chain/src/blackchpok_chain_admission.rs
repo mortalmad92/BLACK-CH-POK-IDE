@@ -309,9 +309,10 @@ fn blackchpok_parse_review(bytes: &[u8]) -> Result<BlackChpokParsedReview<'_>, B
     })
 }
 
-/// Review-only executor owns the ledger and immutable, externally trusted
-/// network-scoped pins. No key registration/rotation from packets, no
-/// mutable ledger escape hatch. No service or production constructor.
+/// Review-only executor owns the ledger and externally trusted genesis pins.
+/// Only explicit v3 block records can replace a spend credential after
+/// independent authorization and a canonical delay. No mutable ledger
+/// escape hatch, service or production constructor.
 pub struct BlackChpokReviewAdmission<V: BlackChpokReviewVerifier> {
     ledger: BlackChpokLedger,
     network: BlackChpokNetworkId,
@@ -410,6 +411,8 @@ impl<V: BlackChpokReviewVerifier> BlackChpokReviewAdmission<V> {
             reserved: reserved.iter().copied().collect(), pending: BTreeMap::new(), retired: BTreeMap::new() });
         Ok(admission)
     }
+
+    pub fn blackchpok_is_recoverable(&self) -> bool { self.recovery.is_some() }
 
     pub fn blackchpok_max_frame(&self) -> usize {
         if self.recovery.is_some() { BLACKCHPOK_RECOVERY_FRAME_MAX.max(BLACKCHPOK_PROTECTED_REVIEW_MAX_BYTES) }

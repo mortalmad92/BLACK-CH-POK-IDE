@@ -258,6 +258,9 @@ impl BlackChpokReviewBlocks {
         before_commit: impl FnOnce(BlackChpokBlockHead) -> Result<(), T>,
     ) -> Result<BlackChpokBlockHead, T> {
         use BlackChpokBlockError as E;
+        // Recoverable wallet transitions are authorized only through the
+        // two-phase executor; the historical one-certificate path is closed.
+        if self.admission.blackchpok_is_recoverable() { return Err(E::Scope.into()); }
         let (expected, frames) = self.blackchpok_parse(bytes)?;
         let statement = self.blackchpok_statement(bytes, round)?;
         self.set.blackchpok_verify_certificate(statement, certificate).map_err(E::Quorum)?;
@@ -374,6 +377,38 @@ mod blackchpok_tests {
         let votes: Vec<_> = keys.iter().take(set.blackchpok_required_votes()).enumerate()
             .map(|(i,key)| BlackChpokCommitVote { index: i as u16, signature: blackchpok_sign(key, &msg) }).collect();
         set.blackchpok_encode_certificate(statement, &votes).unwrap()
+    }
+
+    #[test]
+    fn blackchpok_recoverable_genesis_requires_both_phase_certificates() {
+        use crate::blackchpok_consensus_phases::{BlackChpokPhaseValue as V, BlackChpokVotePhase as P};
+        let primary = blackchpok_key();
+        let approval = blackchpok_key();
+        let offline = blackchpok_key();
+        let keys: Vec<_> = (0..4).map(|_| blackchpok_key()).collect();
+        let policy = BlackChpokRecoveryPin { spend: BlackChpokApprovalPin {
+            actor: BLACKCHPOK_ACTOR, epoch: 1, primary: blackchpok_public(&primary),
+            approval: blackchpok_public(&approval) }, offline: blackchpok_public(&offline) };
+        let make = |policy: BlackChpokRecoveryPin, delay| BlackChpokReviewBlocks::blackchpok_new_recoverable(
+            BLACKCHPOK_NET, 8, BLACKCHPOK_LIMITS, [8;48], &[policy], delay, blackchpok_set(&keys), [7;48]);
+        assert!(make(policy, 1).is_err());
+        assert!(make(BlackChpokRecoveryPin { offline: policy.spend.primary, ..policy }, 2).is_err());
+        assert!(make(BlackChpokRecoveryPin { offline: blackchpok_public(&keys[0]), ..policy }, 2).is_err());
+        let mut blocks = make(policy, 2).unwrap();
+        let initial = blocks.blackchpok_head();
+        assert_ne!(initial.state, make(policy, 3).unwrap().blackchpok_head().state);
+        let proposal = blocks.blackchpok_propose(&[]).unwrap();
+        let statement = blocks.blackchpok_validate(&proposal, 0).unwrap();
+        let cert = blackchpok_cert(blocks.blackchpok_set(), &keys, statement);
+        assert_eq!(blocks.blackchpok_accept_review(&proposal, 0, &cert), Err(E::Scope));
+        assert_eq!(blocks.blackchpok_head(), initial);
+        let value = V::Block(statement.block);
+        let prevote = blackchpok_phase_test_certificate(&blocks, &keys, 0, P::Prevote, value);
+        let precommit = blackchpok_phase_test_certificate(&blocks, &keys, 0, P::Precommit, value);
+        let mut review = BlackChpokPhaseReview::blackchpok_new(blocks).unwrap();
+        assert!(review.blackchpok_accept(&proposal, 0, &prevote, &prevote).is_err());
+        assert_eq!(review.blackchpok_blocks().blackchpok_head(), initial);
+        assert_eq!(review.blackchpok_accept(&proposal, 0, &prevote, &precommit).unwrap().height, 1);
     }
 
     #[test]

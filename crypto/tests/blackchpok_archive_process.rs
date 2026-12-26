@@ -224,14 +224,24 @@ fn blackchpok_recoverable_wallet_delayed_rotation_and_archive_replay() {
     let offline = blackchpok_key();
     let new_primary = blackchpok_key();
     let new_approval = blackchpok_key();
+    let donor = blackchpok_key();
+    let donor_approval = blackchpok_key();
+    let donor_offline = blackchpok_key();
     let keys: Vec<_> = (0..4).map(|_| blackchpok_key()).collect();
     let mut config = blackchpok_config(&primary, &keys);
     let domain = b"BLACKCHPOK:ARCHIVE-REVIEW:GENESIS:v1\0";
     config[domain.len()-2] = b'3';
     let delay_offset = domain.len() + 32 + 8 + 48 + 1 + 12 + 4;
-    config.splice(delay_offset..delay_offset, 2u64.to_be_bytes());
+    // The fixture header originally contains one actor. Preserve sorted IDs
+    // and add an independent donor to test incoming credits during a freeze.
+    config[delay_offset-2..delay_offset].copy_from_slice(&2u16.to_be_bytes());
+    drop(config.splice(delay_offset..delay_offset, 2u64.to_be_bytes()));
     config.extend_from_slice(&blackchpok_public(&approval));
     config.extend_from_slice(&blackchpok_public(&offline));
+    config.extend_from_slice(&[2;32]);
+    config.extend_from_slice(&blackchpok_public(&donor));
+    config.extend_from_slice(&blackchpok_public(&donor_approval));
+    config.extend_from_slice(&blackchpok_public(&donor_offline));
     let scope: [u8;48] = digest(&SHA384, &config).as_ref().try_into().unwrap();
     let path = root.0.join("blackchpok_recovery_genesis.bin");
     std::fs::write(&path, &config).unwrap();
@@ -259,6 +269,16 @@ fn blackchpok_recoverable_wallet_delayed_rotation_and_archive_replay() {
     let transfer = || BlackChpokOperation::Transfer { asset, recipient: [2;32], amount: 10 };
     let create = wallet(&primary, &approval, 1, 0, BlackChpokOperation::CreateAsset {
         symbol: "TEST".into(), decimals: 2, initial: 100, policy: BlackChpokSupplyPolicy::Fixed });
+    let donor_frame = |nonce, operation| {
+        let request = BlackChpokExecutionRequest { network: [9;32], actor: [2;32], nonce, operation };
+        let message = blackchpok_protected_message(scope, &request, 1).unwrap();
+        blackchpok_protected_envelope(scope, &request, 1, &blackchpok_sign(&donor, &message),
+            &blackchpok_sign(&donor_approval, &message)).unwrap()
+    };
+    let gift = BlackChpokAssetId::Issued { creator: [2;32], nonce: 0 };
+    let donor_create = donor_frame(0, BlackChpokOperation::CreateAsset {
+        symbol: "GIFT".into(), decimals: 2, initial: 50, policy: BlackChpokSupplyPolicy::Fixed });
+    let donor_credit = donor_frame(1, BlackChpokOperation::Transfer { asset: gift, recipient: [1;32], amount: 7 });
     let first = intent(A::ReplacePrimary, 1, 1, 2, blackchpok_public(&new_primary));
     let first_frame = recovery(&first, &[&approval, &offline, &new_primary]);
     let cancel = intent(A::Cancel, 1, 2, 3, blackchpok_public(&new_primary));
@@ -269,10 +289,10 @@ fn blackchpok_recoverable_wallet_delayed_rotation_and_archive_replay() {
     let third_frame = recovery(&third, &[&new_primary, &offline, &new_approval]);
     let new_spend = wallet(&new_primary, &approval, 2, 4, transfer());
     let final_spend = wallet(&new_primary, &new_approval, 3, 6, transfer());
-    let sequence: [&[u8];9] = [&create, &first_frame, &cancel_frame, &second_frame, &[],
-        &new_spend, &third_frame, &[], &final_spend];
+    let sequence: [&[&[u8]];9] = [&[&create, &donor_create], &[&first_frame], &[&cancel_frame], &[&second_frame],
+        &[&donor_credit], &[&new_spend], &[&third_frame], &[], &[&final_spend]];
     let mut prior = BlackChpokPhaseArchiveFloor::blackchpok_from_identity(current);
-    for (index, frame) in sequence.into_iter().enumerate() {
+    for (index, frames) in sequence.into_iter().enumerate() {
         let height = index as u64 + 1;
         let blocks = review.blackchpok_blocks();
         let before = blocks.blackchpok_head();
@@ -287,6 +307,8 @@ fn blackchpok_recoverable_wallet_delayed_rotation_and_archive_replay() {
                 rejected.push(recovery(&validator, &[&approval, &offline, &keys[0]]));
                 let wrong_height = BlackChpokRecoveryIntent { height: 3, ..first };
                 rejected.push(recovery(&wrong_height, &[&approval, &offline, &new_primary]));
+                assert!(blocks.blackchpok_propose(&[&first_frame, &first_frame]).is_err());
+                assert_eq!(blocks.blackchpok_head(), before);
             }
             3 => {
                 rejected.push(wallet(&primary, &approval, 1, 2, transfer()));
@@ -314,13 +336,31 @@ fn blackchpok_recoverable_wallet_delayed_rotation_and_archive_replay() {
             assert!(blocks.blackchpok_propose(&[&bad]).is_err(), "Invalid recovery accepted at {height}");
             assert_eq!(blocks.blackchpok_head(), before);
         }
-        let proposal = if frame.is_empty() { blocks.blackchpok_propose(&[]).unwrap() }
-            else { blocks.blackchpok_propose(&[frame]).unwrap() };
+        let proposal = blocks.blackchpok_propose(frames).unwrap();
         let value = BlackChpokPhaseValue::Block(blocks.blackchpok_validate(&proposal, 0).unwrap().block);
         let prevote = blackchpok_certificate(blocks, &keys, BlackChpokVotePhase::Prevote, value);
         let precommit = blackchpok_certificate(blocks, &keys, BlackChpokVotePhase::Precommit, value);
         let bundle = BlackChpokPublicBundle { round: 0, proposal: &proposal, prevote: &prevote,
             precommit: &precommit }.blackchpok_encode().unwrap();
+        if height == 6 {
+            // Activation is staged at the start of the block. Even valid
+            // phase quorums over an invalid spend must not publish the new
+            // epoch or advance the accepted archive.
+            let mut tampered = proposal.clone();
+            *tampered.last_mut().unwrap() ^= 1;
+            let wrong_value = BlackChpokPhaseValue::Block(digest(&SHA384, &tampered).as_ref().try_into().unwrap());
+            let pv = blackchpok_certificate(blocks, &keys, BlackChpokVotePhase::Prevote, wrong_value);
+            let pc = blackchpok_certificate(blocks, &keys, BlackChpokVotePhase::Precommit, wrong_value);
+            let invalid = BlackChpokPublicBundle { round: 0, proposal: &tampered, prevote: &pv,
+                precommit: &pc }.blackchpok_encode().unwrap();
+            assert!(observer.blackchpok_ingest(&invalid).is_err());
+            assert_eq!(observer.blackchpok_identity().unwrap(), current);
+            assert!(review.blackchpok_accept(&tampered, 0, &pv, &pc).is_err());
+            assert_eq!(review.blackchpok_blocks().blackchpok_head(), before);
+            blackchpok_failure(blackchpok_pipe(&path, &hash, &archive.0, &anchor.0, prior, &invalid), 4);
+            blackchpok_success(blackchpok_child("head", &path, &hash, &archive.0, &anchor.0, Some(prior), &[]),
+                &blackchpok_head(current));
+        }
         current = observer.blackchpok_ingest(&bundle).unwrap();
         assert_eq!(review.blackchpok_accept(&proposal, 0, &prevote, &precommit).unwrap(), current.head);
         blackchpok_success(blackchpok_pipe(&path, &hash, &archive.0, &anchor.0, prior, &bundle),
@@ -328,6 +368,13 @@ fn blackchpok_recoverable_wallet_delayed_rotation_and_archive_replay() {
         prior = BlackChpokPhaseArchiveFloor::blackchpok_from_identity(current);
         blackchpok_success(blackchpok_child("head", &path, &hash, &archive.0, &anchor.0, Some(prior), &[]),
             &blackchpok_head(current));
+        if height == 5 {
+            assert_eq!(observer.blackchpok_balance(gift, [1;32]).unwrap().unwrap().amount, 7);
+            let args = [OsString::from(format!("{}:0", blackchpok_hex(&[2;32]))),
+                OsString::from(blackchpok_hex(&[1;32]))];
+            let expected = blackchpok_head(current) + "BLACKCHPOK_REVIEW_BALANCE_V1 7 GIFT 2 50 50 0 0\n";
+            blackchpok_success(blackchpok_child("balance", &path, &hash, &archive.0, &anchor.0, Some(prior), &args), &expected);
+        }
     }
     assert_eq!(current.head.height, 9);
     assert_eq!(review.blackchpok_blocks().blackchpok_ledger().blackchpok_next_nonce([1;32]), 7);

@@ -193,3 +193,5 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 - BlackChpok Treasury & Tokenomics (`BLACKCHPOK-TREASURY-TOKENOMICS`, design name): unified cabinet controls for genesis allocation, protected treasury grants, capped native issuance proposals and governed economic parameters. DESIGN ONLY; no actual issuance, unilateral mint authority or cap change.
 
 - BlackChpok Protected Admission (`BlackChpokApprovalPin`, `BLACKCHPOK-PROTECTED-ADMISSION`): immutable synthetic genesis dual ML-DSA-65 operation approval and policy-bound review state; implemented-unverified, not a new primitive or live wallet authority.
+
+- BlackChpok Wallet Recovery (`BlackChpokRecoveryPin`, `BlackChpokRecoveryIntent`, `BLACKCHPOK-WALLET-RECOVERY`): synthetic consensus-bound delayed spend-factor replacement and cancellation, offline independent authorization, block-height and epoch binding, reserved/retired key fences; implemented-unverified. Not a cryptographic primitive or production recovery approval.
