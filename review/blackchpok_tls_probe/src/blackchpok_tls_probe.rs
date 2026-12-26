@@ -1510,7 +1510,9 @@ mod blackchpok_tests {
             if let Some(wait) = self.blackchpok_wait_at(now)? {
                 deadline = deadline.min(now.checked_add(wait).ok_or(E::DeadlineOverflow)?);
             }
-            if self.blackchpok_has_local_work()
+            // Already collected lifecycle outcomes must be delivered now,
+            // even if another live but idle socket could block this turn.
+            if !expired.is_empty() || !handshakes.is_empty() || self.blackchpok_has_local_work()
                 || (self.wires.is_empty() && self.handshakes.blackchpok_count() == 0 && wake.is_none()) {
                 deadline = now.min(deadline);
             }
@@ -1601,6 +1603,10 @@ mod blackchpok_tests {
             // Service established traffic first. Any newly authenticated
             // channel starts application dispatch on the next turn.
             for (handle, event) in pending_ready {
+                // Established work and earlier handshakes may have consumed
+                // the remaining time since the native readiness snapshot.
+                handshakes.extend(self.handshakes.blackchpok_expire().into_iter()
+                    .map(|id| (id, BlackChpokHandshakeOutcome::Expired)));
                 if !self.handshakes.gates.contains_key(&handle) { continue; }
                 if event.terminal {
                     self.handshakes.blackchpok_cancel(handle);
@@ -1615,10 +1621,14 @@ mod blackchpok_tests {
                                 Ok(session) => BlackChpokHandshakeOutcome::Authenticated(session),
                                 Err(error) => BlackChpokHandshakeOutcome::AttachFailed(error),
                             },
+                            Err(BlackChpokHandshakePoolError::Gate(BlackChpokHandshakeError::Timeout)) =>
+                                BlackChpokHandshakeOutcome::Expired,
                             Err(error) => BlackChpokHandshakeOutcome::Rejected(error),
                         };
                         handshakes.push((handle, outcome));
                     }
+                    Err(BlackChpokHandshakePoolError::Gate(BlackChpokHandshakeError::Timeout)) =>
+                        handshakes.push((handle, BlackChpokHandshakeOutcome::Expired)),
                     Err(error) => handshakes.push((handle, BlackChpokHandshakeOutcome::Rejected(error))),
                 }
             }
@@ -2193,6 +2203,151 @@ mod blackchpok_tests {
             rustls::Connection::Server(blackchpok_server(key, pin.clone())), socket, pin)).unwrap();
         assert_ne!(handle, next);
         assert_eq!(host.handshakes.blackchpok_count(), 1);
+    }
+
+
+    #[test]
+    fn blackchpok_tls_native_turn_rejects_wrong_pin_without_disrupting_valid_votes() {
+        use std::time::{Duration, Instant};
+        use BlackChpokHandshakeError as H;
+        use BlackChpokHandshakePoolError as P;
+        let actor = PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap();
+        let keys = [PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap()];
+        let review = blackchpok_test_review(&actor, &keys);
+        let blocks = review.blackchpok_blocks();
+        let mut inbox = BlackChpokPhaseInbox::blackchpok_new(blocks, 0).unwrap();
+        let mut peer_inbox = BlackChpokPhaseInbox::blackchpok_new(blocks, 0).unwrap();
+        let phase = BlackChpokVotePhase::Prevote;
+        let context = BlackChpokPhaseContext::blackchpok_new(blocks, 0, phase).unwrap();
+        let value = BlackChpokPhaseValue::Nil;
+        let vote = blackchpok_test_vote(&context, value, 0, &keys[0]);
+        let mut host = BlackChpokTestHost::blackchpok_new(5000);
+        let (peer, channel) = blackchpok_channel_pair();
+        let live = host.blackchpok_attach(channel).unwrap();
+        let mut sender = BlackChpokTestEndpoint::blackchpok_new(peer);
+        sender.transport.blackchpok_queue_vote(sender.session, &context, value, &vote).unwrap();
+
+        let (client_key, client_pin) = blackchpok_ephemeral_identity();
+        let (server_key, _) = blackchpok_ephemeral_identity();
+        let (_, wrong_pin) = blackchpok_ephemeral_identity();
+        let (client_io, server_io) = blackchpok_loopback_pair();
+        let pending = host.blackchpok_admit_handshake(|| BlackChpokHandshakeGate::blackchpok_new(
+            rustls::Connection::Client(blackchpok_client(Some(client_key), wrong_pin.clone(), false)),
+            client_io, wrong_pin)).unwrap();
+        let mut remote = BlackChpokHandshakeGate::blackchpok_new(
+            rustls::Connection::Server(blackchpok_server(server_key, client_pin.clone())),
+            server_io, client_pin).unwrap();
+
+        let guard = Instant::now() + Duration::from_secs(5);
+        let mut rejected = false;
+        while !rejected || inbox.blackchpok_count(phase, value) == 0 {
+            assert!(Instant::now() < guard);
+            if !rejected { assert!(!remote.blackchpok_step().unwrap()); }
+            sender.blackchpok_step(&mut peer_inbox);
+            let turn = host.blackchpok_native_turn_full(&mut inbox,
+                Instant::now() + Duration::from_millis(5), None).unwrap();
+            for (handle, outcome) in turn.handshakes {
+                assert!(!rejected);
+                assert_eq!(handle, pending);
+                assert_eq!(outcome, BlackChpokHandshakeOutcome::Rejected(P::Gate(H::Rejected)));
+                rejected = true;
+            }
+            assert_eq!(host.transport.blackchpok_session_count(), 1);
+            assert!(host.wires.contains_key(&live));
+        }
+        assert!(rejected);
+        assert_eq!(inbox.blackchpok_count(phase, value), 1);
+        assert_eq!(host.handshakes.blackchpok_count(), 0);
+        assert_eq!(host.handshakes.starts.len(), 1);
+        assert!(matches!(host.handshakes.blackchpok_take_channel(pending), Err(P::Unknown)));
+    }
+
+    #[test]
+    fn blackchpok_tls_native_turn_closes_authenticated_overflow_without_eviction() {
+        use std::{io::ErrorKind as K, time::{Duration, Instant}};
+        let actor = PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap();
+        let keys = [PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap()];
+        let review = blackchpok_test_review(&actor, &keys);
+        let mut inbox = BlackChpokPhaseInbox::blackchpok_new(review.blackchpok_blocks(), 0).unwrap();
+        let mut host = BlackChpokTestHost::blackchpok_new(5000);
+        let (_first_peer, first) = blackchpok_channel_pair();
+        let (_second_peer, second) = blackchpok_channel_pair();
+        let first = host.blackchpok_attach(first).unwrap();
+        let second = host.blackchpok_attach(second).unwrap();
+        let (client_key, client_pin) = blackchpok_ephemeral_identity();
+        let (server_key, server_pin) = blackchpok_ephemeral_identity();
+        let (client_io, server_io) = blackchpok_loopback_pair();
+        let pending = host.blackchpok_admit_handshake(|| BlackChpokHandshakeGate::blackchpok_new(
+            rustls::Connection::Server(blackchpok_server(server_key, client_pin.clone())),
+            server_io, client_pin)).unwrap();
+        let mut remote = BlackChpokHandshakeGate::blackchpok_new(
+            rustls::Connection::Client(blackchpok_client(Some(client_key), server_pin.clone(), false)),
+            client_io, server_pin).unwrap();
+
+        let guard = Instant::now() + Duration::from_secs(5);
+        let mut rejected = false;
+        while !rejected {
+            assert!(Instant::now() < guard);
+            remote.blackchpok_step().unwrap();
+            let turn = host.blackchpok_native_turn_full(&mut inbox,
+                Instant::now() + Duration::from_millis(5), None).unwrap();
+            for (handle, outcome) in turn.handshakes {
+                assert!(!rejected);
+                assert_eq!(handle, pending);
+                assert_eq!(outcome, BlackChpokHandshakeOutcome::AttachFailed(
+                    BlackChpokTransportError::Capacity));
+                rejected = true;
+            }
+            assert_eq!(host.transport.blackchpok_session_count(), 2);
+            assert!(host.wires.contains_key(&first) && host.wires.contains_key(&second));
+        }
+        assert_eq!(host.handshakes.blackchpok_count(), 0);
+        assert_eq!(host.handshakes.starts.len(), 1);
+        assert!(matches!(host.handshakes.blackchpok_take_channel(pending),
+            Err(BlackChpokHandshakePoolError::Unknown)));
+        // The valid peer finished TLS, but its unadmitted TCP socket must
+        // actually close. No application session was allocated or evicted.
+        let (_, mut socket) = remote.blackchpok_take_authenticated().unwrap();
+        let guard = Instant::now() + Duration::from_secs(3);
+        loop {
+            assert!(Instant::now() < guard, "Overflow peer socket stayed open");
+            match socket.read(&mut [0u8; 1]) {
+                Ok(0) => break,
+                Err(error) if matches!(error.kind(), K::ConnectionReset | K::ConnectionAborted) => break,
+                Err(error) if matches!(error.kind(), K::WouldBlock | K::Interrupted) => {
+                    std::thread::yield_now();
+                }
+                other => panic!("Unexpected overflow socket read: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn blackchpok_tls_native_turn_reports_already_expired_gate_without_idle_wait() {
+        use std::time::{Duration, Instant};
+        let actor = PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap();
+        let keys = [PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap()];
+        let review = blackchpok_test_review(&actor, &keys);
+        let mut inbox = BlackChpokPhaseInbox::blackchpok_new(review.blackchpok_blocks(), 0).unwrap();
+        let mut host = BlackChpokTestHost::blackchpok_new(5000);
+        let (_peer, channel) = blackchpok_channel_pair();
+        let live = host.blackchpok_attach(channel).unwrap();
+        let (_, pin) = blackchpok_ephemeral_identity();
+        let (key, _) = blackchpok_ephemeral_identity();
+        let (_silent, socket) = blackchpok_loopback_pair();
+        let handle = host.blackchpok_admit_handshake(|| BlackChpokHandshakeGate::blackchpok_new(
+            rustls::Connection::Server(blackchpok_server(key, pin.clone())), socket, pin)).unwrap();
+        let now = Instant::now();
+        host.handshakes.gates.get_mut(&handle).unwrap().deadline = now;
+        let turn = host.blackchpok_native_turn_full(&mut inbox,
+            now + Duration::from_secs(5), None).unwrap();
+        assert_eq!(turn.handshakes, vec![(handle, BlackChpokHandshakeOutcome::Expired)]);
+        // A wide guard avoids asserting scheduler precision, while still
+        // detecting the prior five-second idle wait after known expiry.
+        assert!(now.elapsed() < Duration::from_secs(3));
+        assert_eq!(host.handshakes.blackchpok_count(), 0);
+        assert_eq!(host.transport.blackchpok_session_count(), 1);
+        assert!(host.wires.contains_key(&live));
     }
 
 }
