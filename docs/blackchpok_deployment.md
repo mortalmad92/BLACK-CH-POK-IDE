@@ -155,3 +155,7 @@ The isolated TLS matrix additionally runs `blackchpok_tls_independent_validator_
 ### Direct validator peer data plane
 
 The isolated test `blackchpok_tls_direct_validator_mesh_without_vote_relay` starts three independent native TLS child processes with a direct two-peer connection per process. A trusted fixture supplies exact public pins, public genesis, signed transactions and floor acknowledgments; proposals and votes travel directly between validators, which independently construct both quorum certificates and retain blocks. The fixture compares their final evidence through a non-signing observer. Fixed synthetic round-zero scheduling, loopback only, temporary keys; no autonomous Internet discovery, persistent key or production role. Native CI pending.
+
+### Direct mesh connection ordering and quorum-loss review
+
+The isolated peer mesh now uses a distinct loopback listener for each incoming edge rather than inferring peer identity from accept order. The regression forces reversed arrival order, retains exact public pins and tests a controlled participant stop after block 1. With only two of four configured validators the review must stop without a second committed block, then recover all exact prior archive receipts. No change to quorum or production listener design. Pending native CI.
