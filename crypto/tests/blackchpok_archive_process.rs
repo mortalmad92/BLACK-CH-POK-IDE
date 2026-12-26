@@ -525,6 +525,42 @@ fn blackchpok_native_roles_export_and_independently_verify_two_blocks() {
     blackchpok_failure(read_cache(light, "1", &snapshot_pin), 4);
     let foreign = [light_archive.0.clone().into_os_string()];
     blackchpok_failure(call_catchup("explorer-cache-publish", Some(floor), &foreign, None), 4);
+    // Independent ephemeral review authority, never a validator or wallet key.
+    use blackchpok_crypto::blackchpok_explorer_attestation::blackchpok_explorer_message;
+    let authority = blackchpok_key();
+    let public = blackchpok_public(&authority);
+    let key_pin = blackchpok_hex(digest(&SHA384, &public).as_ref());
+    let genesis: [u8;48] = digest(&SHA384, &std::fs::read(&config).unwrap()).as_ref().try_into().unwrap();
+    let message = blackchpok_explorer_message(genesis, floor, expected.as_bytes()).unwrap();
+    let unsigned = call_catchup("explorer-attestation-message", Some(floor), &[], None);
+    assert!(unsigned.status.success() && unsigned.stderr.is_empty());
+    assert_eq!(unsigned.stdout, message);
+    blackchpok_failure(call_chain("explorer-attestation-message", Some(floor), &[], None), 2);
+    blackchpok_failure(call_catchup("explorer-attestation-message", Some(initial), &[], None), 4);
+    let proof_root = BlackChpokProcessDir::blackchpok_new();
+    let key_file = proof_root.0.join("blackchpok_explorer_authority.bin");
+    let proof_file = proof_root.0.join("blackchpok_explorer_attestation.bin");
+    std::fs::write(&key_file, public).unwrap();
+    let signature = blackchpok_sign(&authority, &message);
+    let mut attestation = message;
+    attestation.extend_from_slice(&signature);
+    std::fs::write(&proof_file, &attestation).unwrap();
+    let read_attested = |exe: &Path, height: &str, record: &str, pin: &str| {
+        std::process::Command::new(exe).args(["review", "explorer-cache-read-attested"])
+            .arg(&cache.0).arg(&config_hash).arg(height).arg(record).arg(&key_file)
+            .arg(pin).arg(&proof_file).output().unwrap()
+    };
+    let record = blackchpok_hex(&floor.record_digest);
+    blackchpok_success(read_attested(light, "2", &record, &key_pin), &expected);
+    blackchpok_failure(read_attested(chain, "2", &record, &key_pin), 2);
+    blackchpok_failure(read_attested(light, "1", &record, &key_pin), 4);
+    blackchpok_failure(read_attested(light, "2", &"ff".repeat(48), &key_pin), 4);
+    blackchpok_failure(read_attested(light, "2", &record, &"ff".repeat(48)), 4);
+    let mut forged = attestation.clone();
+    *forged.last_mut().unwrap() ^= 1;
+    std::fs::write(&proof_file, forged).unwrap();
+    blackchpok_failure(read_attested(light, "2", &record, &key_pin), 4);
+    std::fs::write(&proof_file, &attestation).unwrap();
     // A damaged or conflicting snapshot never becomes active or is replaced.
     let mut damaged_cache = expected.as_bytes().to_vec();
     damaged_cache[0] ^= 1;
@@ -532,6 +568,7 @@ fn blackchpok_native_roles_export_and_independently_verify_two_blocks() {
     blackchpok_failure(read_cache(light, "2", &snapshot_pin), 4);
     blackchpok_failure(call_catchup("explorer-cache-publish", Some(floor), &cache_args, None), 4);
     assert_eq!(std::fs::read(&cached).unwrap(), damaged_cache);
+    blackchpok_failure(read_attested(light, "2", &record, &key_pin), 4);
     // The verified ledger is unaffected by the cache's failure.
     blackchpok_success(call_catchup("head", Some(floor), &[], None), &blackchpok_head(current));
     // A damaged retained record must never be exported as accepted evidence.

@@ -118,6 +118,7 @@ enum BlackChpokProcessAction {
     Initialize,
     Head(BlackChpokPhaseArchiveFloor),
     ExplorerSnapshot(BlackChpokPhaseArchiveFloor),
+    ExplorerAttestationMessage(BlackChpokPhaseArchiveFloor),
     ExplorerCachePublish(BlackChpokPhaseArchiveFloor),
     Export(BlackChpokPhaseArchiveFloor),
     ExportRange(BlackChpokPhaseArchiveFloor, BlackChpokPhaseArchiveFloor, u64),
@@ -141,9 +142,33 @@ fn blackchpok_run(args: &[OsString], role: BlackChpokArchiveRole) -> Result<Vec<
         return blackchpok_explorer_cache::blackchpok_read(Path::new(&args[1]), genesis, height, expected)
             .map_err(|_| E::Archive);
     }
+    if mode == "explorer-cache-read-attested" && role == BlackChpokArchiveRole::LightNode {
+        use blackchpok_crypto::{BLACKCHPOK_ML_DSA_PUBLIC_BYTES, blackchpok_explorer_attestation::{
+            BlackChpokExplorerAttestation, BLACKCHPOK_EXPLORER_ATTESTATION_BYTES,
+        }};
+        if args.len() != 8 { return Err(E::Arguments); }
+        let genesis = blackchpok_hex(blackchpok_text(&args[2])?)?;
+        let floor = BlackChpokPhaseArchiveFloor {
+            height: blackchpok_number(blackchpok_text(&args[3])?)?,
+            record_digest: blackchpok_hex(blackchpok_text(&args[4])?)?,
+        };
+        let key_path = Path::new(&args[5]);
+        let pin = blackchpok_hex(blackchpok_text(&args[6])?)?;
+        let proof_path = Path::new(&args[7]);
+        if !key_path.is_absolute() || !proof_path.is_absolute() { return Err(E::Arguments); }
+        let key: [u8;BLACKCHPOK_ML_DSA_PUBLIC_BYTES] = blackchpok_read_file(key_path, BLACKCHPOK_ML_DSA_PUBLIC_BYTES)?
+            .try_into().map_err(|_| E::Input)?;
+        let proof = blackchpok_read_file(proof_path, BLACKCHPOK_EXPLORER_ATTESTATION_BYTES)?;
+        let attestation = BlackChpokExplorerAttestation::blackchpok_verify(genesis, floor, &key, pin, &proof)
+            .map_err(|_| E::Archive)?;
+        let bytes = blackchpok_explorer_cache::blackchpok_read(Path::new(&args[1]), genesis, floor.height,
+            attestation.blackchpok_snapshot_digest()).map_err(|_| E::Archive)?;
+        attestation.blackchpok_verify_snapshot(&bytes).map_err(|_| E::Archive)?;
+        return Ok(bytes);
+    }
     let expected_len = match mode { "initialize" => 5, "ingest" => 8,
         "ingest-stdin" | "head" => 7,
-        "explorer-snapshot" if role == BlackChpokArchiveRole::LightNode => 7,
+        "explorer-snapshot" | "explorer-attestation-message" if role == BlackChpokArchiveRole::LightNode => 7,
         "explorer-cache-publish" if role == BlackChpokArchiveRole::LightNode => 8,
         "export" if role == BlackChpokArchiveRole::Chain => 7,
         "export-range" if role == BlackChpokArchiveRole::Chain => 10,
@@ -162,6 +187,7 @@ fn blackchpok_run(args: &[OsString], role: BlackChpokArchiveRole) -> Result<Vec<
         "initialize" => BlackChpokProcessAction::Initialize,
         "head" => BlackChpokProcessAction::Head(floor()?),
         "explorer-snapshot" => BlackChpokProcessAction::ExplorerSnapshot(floor()?),
+        "explorer-attestation-message" => BlackChpokProcessAction::ExplorerAttestationMessage(floor()?),
         "explorer-cache-publish" => BlackChpokProcessAction::ExplorerCachePublish(floor()?),
         "export" => BlackChpokProcessAction::Export(floor()?),
         "export-range" => BlackChpokProcessAction::ExportRange(floor()?, BlackChpokPhaseArchiveFloor {
@@ -236,6 +262,12 @@ fn blackchpok_run(args: &[OsString], role: BlackChpokArchiveRole) -> Result<Vec<
         BlackChpokProcessAction::ExplorerSnapshot(floor) => {
             let observer = BlackChpokPublicObserver::blackchpok_claim(archive, anchor, genesis, floor)?;
             blackchpok_explorer_snapshot(&observer, &config_digest)
+        }
+        BlackChpokProcessAction::ExplorerAttestationMessage(floor) => {
+            let observer = BlackChpokPublicObserver::blackchpok_claim(archive, anchor, genesis, floor)?;
+            let snapshot = blackchpok_explorer_snapshot(&observer, &config_digest)?;
+            blackchpok_crypto::blackchpok_explorer_attestation::blackchpok_explorer_message(config_digest, floor, &snapshot)
+                .map_err(|_| E::Archive)
         }
         BlackChpokProcessAction::ExplorerCachePublish(floor) => {
             let observer = BlackChpokPublicObserver::blackchpok_claim(archive, anchor, genesis, floor)?;

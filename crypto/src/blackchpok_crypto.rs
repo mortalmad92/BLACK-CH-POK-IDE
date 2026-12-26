@@ -72,6 +72,9 @@ pub mod blackchpok_phase_transport;
 pub mod blackchpok_public_archive;
 
 #[cfg(feature = "chain-admission")]
+pub mod blackchpok_explorer_attestation;
+
+#[cfg(feature = "chain-admission")]
 pub mod blackchpok_proposal_exchange;
 
 #[cfg(test)]
