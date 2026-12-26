@@ -3,7 +3,7 @@
 //! PURPOSE: isolated level-triggered socket wait with native OS APIs.
 //! INVARIANT: borrowed live TCP streams, bounded snapshot and finite wait;
 //! no socket ownership transfer, no registration cache or user-supplied descriptors.
-//! BOUNDARY: independent integration-test binary; only the ABI module may use unsafe.
+//! BOUNDARY: test-only sibling of the TLS module; only the ABI module may use unsafe.
 //! No production listener, TLS authority, cross-thread wakeup or scaling claim.
 //! HANDOFF: docs/blackchpok_handoff.md
 #![deny(unsafe_code)]
@@ -14,24 +14,24 @@ const BLACKCHPOK_MAX_INTERESTS: usize = 16;
 const BLACKCHPOK_MAX_WAIT: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Copy)]
-struct BlackChpokSocketInterest<'a> {
-    stream: &'a TcpStream,
-    readable: bool,
-    writable: bool,
+pub(super) struct BlackChpokSocketInterest<'a> {
+    pub(super) stream: &'a TcpStream,
+    pub(super) readable: bool,
+    pub(super) writable: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct BlackChpokSocketReady {
-    index: usize,
-    readable: bool,
-    writable: bool,
-    terminal: bool,
+pub(super) struct BlackChpokSocketReady {
+    pub(super) index: usize,
+    pub(super) readable: bool,
+    pub(super) writable: bool,
+    pub(super) terminal: bool,
 }
 
 // The caller owns the matching session snapshot throughout the wait. Index
 // identities are valid only for that snapshot, never persisted or reused as
 // network identities. A caller must rebuild interests after every dispatch.
-fn blackchpok_wait(
+pub(super) fn blackchpok_wait(
     interests: &[BlackChpokSocketInterest<'_>],
     deadline: Instant,
 ) -> io::Result<Vec<BlackChpokSocketReady>> {
