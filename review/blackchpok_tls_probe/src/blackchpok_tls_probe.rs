@@ -183,6 +183,27 @@ mod blackchpok_tests {
         Uncertain(std::io::ErrorKind),
     }
 
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum BlackChpokPinCommitMode {
+        Volatile,
+        Anchored(Option<BlackChpokPinAnchor>),
+    }
+
+    // Trusted independent compare-and-set adapter outcomes. Conflict
+    // means the expected anchor was not current; Uncertain means the
+    // adapter cannot attest whether its durable commit happened.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum BlackChpokPinPublishError {
+        Conflict,
+        Uncertain,
+    }
+
+    #[derive(Debug)]
+    enum BlackChpokPinCommitFailure {
+        BeforeCommit(BlackChpokPinRecordError),
+        Unconfirmed { cause: BlackChpokPinPublishError, outcome: BlackChpokNativeTurn },
+    }
+
     fn blackchpok_pin_record_anchor(revision: u64, record: &[u8]) -> BlackChpokPinAnchor {
         let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA384, record);
         BlackChpokPinAnchor { revision, digest: digest.as_ref().try_into().unwrap() }
@@ -1693,6 +1714,7 @@ mod blackchpok_tests {
         stopped: bool,
         pins: Option<BlackChpokPeerPins>,
         pin_authority: Option<BlackChpokPinAuthority>,
+        pin_commit_mode: BlackChpokPinCommitMode,
         handshakes: BlackChpokHandshakePool<std::net::TcpStream>,
         transport: BlackChpokPhaseTransport<BlackChpokTestTlsAdapter>,
         wires: std::collections::BTreeMap<BlackChpokShieldSession,
@@ -1705,6 +1727,7 @@ mod blackchpok_tests {
                 global_burst: 32, session_burst: 16, faults: 2,
                 fault_window_ms: 1000, cooldown_ms: 2000 };
             Self { stopped: false, pins: None, pin_authority: None,
+                pin_commit_mode: BlackChpokPinCommitMode::Volatile,
                 transport: BlackChpokPhaseTransport::blackchpok_new(limits, frame_timeout_ms).unwrap(),
                 wires: Default::default(),
                 handshakes: BlackChpokHandshakePool::blackchpok_new(
@@ -1735,6 +1758,16 @@ mod blackchpok_tests {
             Ok(host)
         }
 
+        // Bootstrap only after independently confirming the anchor store
+        // has no accepted record. The first publication must CAS from None.
+        fn blackchpok_new_anchored(frame_timeout_ms: u64, network: [u8; 32],
+            policy: [u8; 32], public: [u8; blackchpok_crypto::BLACKCHPOK_ML_DSA_PUBLIC_BYTES])
+            -> Result<Self, BlackChpokPinError> {
+            let mut host = Self::blackchpok_new_signed(frame_timeout_ms, network, policy, public, 0)?;
+            host.pin_commit_mode = BlackChpokPinCommitMode::Anchored(None);
+            Ok(host)
+        }
+
         // Exact recovery is possible without a new network signature only
         // when an independently trusted anchor names the accepted record.
         // The file cannot supply its own expected revision or digest.
@@ -1747,7 +1780,54 @@ mod blackchpok_tests {
             let candidate = blackchpok_read_pin_record(file, network,
                 host.pin_authority.as_ref().unwrap(), expected)?;
             host.pins = Some(candidate);
+            host.pin_commit_mode = BlackChpokPinCommitMode::Anchored(Some(expected));
             Ok(host)
+        }
+
+        // Exclusive owner transaction. The trusted host must hold a private
+        // storage lease and supply directory durability and an independent,
+        // scope-bound durable CAS. These callbacks are not network input.
+        // No revision is activated before positive CAS acknowledgement.
+        // A conflict, lost acknowledgement or callback unwind stops this
+        // owner, including existing sockets; only exact recovery may resume.
+        fn blackchpok_commit_signed_pins(&mut self, path: &std::path::Path,
+            network: [u8; 32], revision: u64, entries: &[([u8; 32], Vec<u8>)],
+            signature: &[u8; blackchpok_crypto::BLACKCHPOK_ML_DSA_SIGNATURE_BYTES],
+            sync_directory: impl FnOnce() -> std::io::Result<()>,
+            publish: impl FnOnce(Option<BlackChpokPinAnchor>, BlackChpokPinAnchor)
+                -> Result<(), BlackChpokPinPublishError>)
+            -> Result<BlackChpokNativeTurn, BlackChpokPinCommitFailure> {
+            use BlackChpokPinCommitFailure as F;
+            use BlackChpokPinRecordError as E;
+            let unavailable = || F::BeforeCommit(E::Policy(BlackChpokPinError::Unavailable));
+            if self.stopped { return Err(unavailable()); }
+            let BlackChpokPinCommitMode::Anchored(previous) = self.pin_commit_mode else {
+                return Err(unavailable());
+            };
+            let authority = self.pin_authority.as_ref().ok_or_else(unavailable)?;
+            let current = self.pins.as_ref().ok_or_else(unavailable)?;
+            if current.revision != previous.map_or(0, |anchor| anchor.revision) {
+                return Err(unavailable());
+            }
+            // A failed stage or directory barrier cannot publish an anchor.
+            // The previous committed record remains authoritative.
+            if network != current.network {
+                return Err(F::BeforeCommit(E::Policy(BlackChpokPinError::WrongNetwork)));
+            }
+            let next = blackchpok_stage_pin_record(path, current.network, authority,
+                current.revision, revision, entries, signature).map_err(F::BeforeCommit)?;
+            sync_directory().map_err(|error| F::BeforeCommit(E::Uncertain(error.kind())))?;
+            let file = std::fs::File::open(path).map_err(|error| F::BeforeCommit(E::Io(error.kind())))?;
+            let candidate = blackchpok_read_pin_record(file, current.network, authority, next)
+                .map_err(F::BeforeCommit)?;
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| publish(previous, next)))
+                .unwrap_or(Err(BlackChpokPinPublishError::Uncertain));
+            if let Err(cause) = result {
+                return Err(F::Unconfirmed { cause, outcome: self.blackchpok_stop() });
+            }
+            self.pins = Some(candidate);
+            self.pin_commit_mode = BlackChpokPinCommitMode::Anchored(Some(next));
+            Ok(self.blackchpok_revoke_prior_pins())
         }
 
         fn blackchpok_replace_signed_pins(&mut self, network: [u8; 32], revision: u64,
@@ -1755,7 +1835,9 @@ mod blackchpok_tests {
             signature: &[u8; blackchpok_crypto::BLACKCHPOK_ML_DSA_SIGNATURE_BYTES])
             -> Result<BlackChpokNativeTurn, BlackChpokPinError> {
             use BlackChpokPinError as E;
-            if self.stopped { return Err(E::Unavailable); }
+            if self.stopped || self.pin_commit_mode != BlackChpokPinCommitMode::Volatile {
+                return Err(E::Unavailable);
+            }
             let authority = self.pin_authority.as_ref().ok_or(E::Unavailable)?;
             let current = self.pins.as_ref().ok_or(E::Unavailable)?;
             // Validate bounds, uniqueness, network and revision before
@@ -2870,6 +2952,122 @@ mod blackchpok_tests {
         drop(oversized);
         assert!(matches!(blackchpok_read_pin_record(std::fs::File::open(oversized_path).unwrap(),
             network, &authority, expected), Err(E::Framing)));
+    }
+
+    #[test]
+    fn blackchpok_tls_pin_commit_orders_stage_barrier_and_anchor_before_activation() {
+        use aws_lc_rs::signature::KeyPair;
+        use std::cell::Cell;
+        use BlackChpokPinCommitFailure as F;
+        use BlackChpokPinRecordError as E;
+        let root = BlackChpokPinTestDir::blackchpok_new();
+        let network = [1; 32];
+        let policy = [2; 32];
+        let peer = [3; 32];
+        let key = PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap();
+        let public = key.public_key().as_ref().try_into().unwrap();
+        let (_, pin) = blackchpok_ephemeral_identity();
+        let entries = [(peer, pin)];
+        let signature = blackchpok_sign_pin_fixture(&key, policy, network, 1, &entries);
+        let mut host = BlackChpokTestHost::blackchpok_new_anchored(5000, network, policy, public).unwrap();
+        let path = root.0.join("blackchpok_revision_1.bin");
+        let anchor = Cell::new(None);
+        let barrier = Cell::new(false);
+        assert!(matches!(host.blackchpok_replace_signed_pins(network, 1, &entries, &signature),
+            Err(BlackChpokPinError::Unavailable)));
+        assert!(matches!(host.blackchpok_commit_signed_pins(&path, [9; 32], 1, &entries, &signature,
+            || panic!("Wrong scope reached directory barrier"), |_, _| panic!("Wrong scope published")),
+            Err(F::BeforeCommit(E::Policy(BlackChpokPinError::WrongNetwork)))));
+        assert!(!path.exists());
+        let update = host.blackchpok_commit_signed_pins(&path, network, 1, &entries, &signature,
+            || { assert!(path.is_file()); barrier.set(true); Ok(()) },
+            |previous, next| {
+                assert!(barrier.get());
+                assert_eq!(previous, anchor.get());
+                assert_eq!(next, blackchpok_pin_record_anchor(1, &std::fs::read(&path).unwrap()));
+                anchor.set(Some(next));
+                Ok(())
+            }).unwrap();
+        assert!(update.handshakes.is_empty() && update.batch.events.is_empty());
+        assert_eq!(host.pin_commit_mode, BlackChpokPinCommitMode::Anchored(anchor.get()));
+        let ticket = host.pins.as_ref().unwrap().blackchpok_lookup(network, peer).unwrap();
+        let revoke = blackchpok_sign_pin_fixture(&key, policy, network, 2, &[]);
+        let orphan = root.0.join("blackchpok_orphan.bin");
+        assert!(matches!(host.blackchpok_commit_signed_pins(&orphan, network, 2, &[], &revoke,
+            || Err(std::io::ErrorKind::Other.into()), |_, _| panic!("Failed barrier published")),
+            Err(F::BeforeCommit(E::Uncertain(std::io::ErrorKind::Other)))));
+        assert!(orphan.is_file());
+        assert!(!host.stopped && host.pins.as_ref().unwrap().blackchpok_is_current(&ticket));
+        let accepted = anchor.get().unwrap();
+        assert!(matches!(BlackChpokTestHost::blackchpok_restore_signed_pins(5000, network, policy,
+            public, accepted, std::fs::File::open(orphan).unwrap()), Err(E::AnchorMismatch)));
+        let restored = BlackChpokTestHost::blackchpok_restore_signed_pins(5000, network, policy, public,
+            accepted, std::fs::File::open(path).unwrap()).unwrap();
+        assert!(restored.pins.as_ref().unwrap().blackchpok_is_current(&ticket));
+    }
+
+    #[test]
+    fn blackchpok_tls_pin_commit_uncertain_publication_stops_owner_and_recovers_exact_record() {
+        use aws_lc_rs::signature::KeyPair;
+        use std::cell::Cell;
+        use BlackChpokPinCommitFailure as F;
+        use BlackChpokPinRecordError as E;
+        for mode in 0..3 {
+            let root = BlackChpokPinTestDir::blackchpok_new();
+            let network = [1; 32];
+            let policy = [2; 32];
+            let peer = [3; 32];
+            let key = PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap();
+            let public = key.public_key().as_ref().try_into().unwrap();
+            let (_, pin) = blackchpok_ephemeral_identity();
+            let (server_key, _) = blackchpok_ephemeral_identity();
+            let entries = [(peer, pin.clone())];
+            let signature = blackchpok_sign_pin_fixture(&key, policy, network, 1, &entries);
+            let mut host = BlackChpokTestHost::blackchpok_new_anchored(5000, network, policy, public).unwrap();
+            let old_path = root.0.join("blackchpok_old.bin");
+            let next_path = root.0.join("blackchpok_next.bin");
+            let anchor = Cell::new(None);
+            let update = host.blackchpok_commit_signed_pins(&old_path, network, 1, &entries, &signature,
+                || Ok(()), |old, next| { assert_eq!(old, anchor.get()); anchor.set(Some(next)); Ok(()) }).unwrap();
+            assert!(update.handshakes.is_empty());
+            let old_anchor = anchor.get().unwrap();
+            let ticket = host.pins.as_ref().unwrap().blackchpok_lookup(network, peer).unwrap();
+            let (_silent, socket) = blackchpok_loopback_pair();
+            let handle = host.blackchpok_admit_pinned_handshake(ticket, || BlackChpokHandshakeGate::blackchpok_new(
+                rustls::Connection::Server(blackchpok_server(server_key, pin.clone())), socket, pin)).unwrap();
+            let revoke = blackchpok_sign_pin_fixture(&key, policy, network, 2, &[]);
+            let failure = host.blackchpok_commit_signed_pins(&next_path, network, 2, &[], &revoke,
+                || Ok(()), |previous, next| {
+                    assert_eq!(previous, Some(old_anchor));
+                    if mode == 0 { return Err(BlackChpokPinPublishError::Conflict); }
+                    // Simulate a durable publication with a lost response
+                    // or a panicking adapter, not a physical power failure.
+                    anchor.set(Some(next));
+                    if mode == 2 { panic!("Synthetic lost acknowledgement"); }
+                    Err(BlackChpokPinPublishError::Uncertain)
+                }).unwrap_err();
+            match failure {
+                F::Unconfirmed { cause, outcome } => {
+                    assert_eq!(cause, if mode == 0 { BlackChpokPinPublishError::Conflict }
+                        else { BlackChpokPinPublishError::Uncertain });
+                    assert!(outcome.stopped);
+                    assert_eq!(outcome.handshakes, vec![(handle, BlackChpokHandshakeOutcome::Stopped)]);
+                }
+                other => panic!("Unexpected commit failure: {other:?}"),
+            }
+            assert!(host.stopped && host.handshakes.blackchpok_count() == 0);
+            assert!(matches!(host.blackchpok_commit_signed_pins(&next_path, network, 2, &[], &revoke,
+                || panic!("Stopped owner reached barrier"), |_, _| panic!("Stopped owner published")),
+                Err(F::BeforeCommit(E::Policy(BlackChpokPinError::Unavailable)))));
+            let accepted = anchor.get().unwrap();
+            let (correct, wrong) = if mode == 0 { (&old_path, &next_path) } else { (&next_path, &old_path) };
+            assert!(matches!(BlackChpokTestHost::blackchpok_restore_signed_pins(5000, network, policy, public,
+                accepted, std::fs::File::open(wrong).unwrap()), Err(E::AnchorMismatch)));
+            let restored = BlackChpokTestHost::blackchpok_restore_signed_pins(5000, network, policy, public,
+                accepted, std::fs::File::open(correct).unwrap()).unwrap();
+            assert_eq!(restored.pins.as_ref().unwrap().blackchpok_lookup(network, peer).is_some(), mode == 0);
+            assert_eq!(restored.pin_commit_mode, BlackChpokPinCommitMode::Anchored(Some(accepted)));
+        }
     }
 
     #[test]
