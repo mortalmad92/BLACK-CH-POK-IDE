@@ -180,3 +180,5 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 - BlackChpok Discovery Hint (`blackchpok_discovery_hint`, `BLACKCHPOK-DISCOVERY-HINT`): canonical signed scoped pseudonymous role hint and bounded RAM-only routing view using approved ML-DSA-65/SHA-384; no endpoint, identity enrollment, consensus or live authority. Implemented-unverified.
 
 - BlackChpok Discovery Exchange (`BlackChpokDiscoveryExchange`, `BLACKCHPOK-DISCOVERY-EXCHANGE`): bounded source-isolated authenticated role-hint exchange with fixed independent pin policy and fair source selection. Implemented-unverified; no endpoint publication, DHT or new cryptographic primitive.
+
+- BlackChpok Endpoint Offer (`BlackChpokEndpointScope`, `BlackChpokEndpointChallenge`, `BlackChpokEndpointGrant`, `BLACKCHPOK-ENDPOINT-OFFER`): signed recipient-specific short-lived one-use literal loopback dial authorization, encrypted in transit by existing mutually pinned TLS; no new primitive, public endpoint record or production authority. Implemented-unverified.

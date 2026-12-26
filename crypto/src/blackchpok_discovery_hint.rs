@@ -308,6 +308,139 @@ impl BlackChpokDiscoveryExchange {
     }
 }
 
+// BLACKCHPOK_AI: MODULE=BLACKCHPOK-ENDPOINT-OFFER; STATE=IMPLEMENTED_UNVERIFIED
+// Recipient-specific, direct authenticated channel only. Never publish or
+// relay this plaintext to a directory. Literal loopback review scope only.
+const BLACKCHPOK_ENDPOINT_DOMAIN: &[u8] = b"BLACKCHPOK:DISCOVERY:ENDPOINT:v1\0";
+pub const BLACKCHPOK_ENDPOINT_TTL: u64 = 30;
+const BLACKCHPOK_ENDPOINT_MESSAGE_BYTES: usize = BLACKCHPOK_ENDPOINT_DOMAIN.len() + 4 * 48 + 1 + 32 + 8 + 19;
+pub const BLACKCHPOK_ENDPOINT_WIRE_BYTES: usize = BLACKCHPOK_ENDPOINT_MESSAGE_BYTES + BLACKCHPOK_ML_DSA_SIGNATURE_BYTES;
+
+#[derive(Clone, Copy)]
+pub struct BlackChpokEndpointScope {
+    pub network: [u8;48],
+    pub recipient: [u8;48],
+    pub transport: [u8;48],
+    pub publisher: [u8;48],
+    pub role: BlackChpokDiscoveryRole,
+    pub challenge: [u8;32],
+}
+impl BlackChpokEndpointScope {
+    fn blackchpok_prefix(&self) -> Result<Vec<u8>, BlackChpokDiscoveryError> {
+        use BlackChpokDiscoveryError as E;
+        if [self.network, self.recipient, self.transport, self.publisher].contains(&[0;48])
+            || self.recipient == self.transport || self.publisher == self.transport
+            || self.publisher == self.recipient || self.challenge == [0;32] { return Err(E::Scope); }
+        let mut bytes = BLACKCHPOK_ENDPOINT_DOMAIN.to_vec();
+        for value in [self.network, self.recipient, self.transport, self.publisher] {
+            bytes.extend_from_slice(&value);
+        }
+        bytes.push(self.role.blackchpok_code());
+        bytes.extend_from_slice(&self.challenge);
+        Ok(bytes)
+    }
+}
+
+fn blackchpok_endpoint_bytes(endpoint: std::net::SocketAddr) -> Result<[u8;19], BlackChpokDiscoveryError> {
+    use std::net::SocketAddr;
+    use BlackChpokDiscoveryError as E;
+    if endpoint.port() == 0 || !endpoint.ip().is_loopback() { return Err(E::Scope); }
+    let mut bytes = [0;19];
+    match endpoint {
+        SocketAddr::V4(addr) => {
+            bytes[0] = 4;
+            bytes[1..5].copy_from_slice(&addr.ip().octets());
+        }
+        SocketAddr::V6(addr) => {
+            if addr.flowinfo() != 0 || addr.scope_id() != 0 { return Err(E::Layout); }
+            bytes[0] = 6;
+            bytes[1..17].copy_from_slice(&addr.ip().octets());
+        }
+    }
+    bytes[17..].copy_from_slice(&endpoint.port().to_be_bytes());
+    Ok(bytes)
+}
+
+fn blackchpok_decode_endpoint(bytes: &[u8]) -> Result<std::net::SocketAddr, BlackChpokDiscoveryError> {
+    use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+    use BlackChpokDiscoveryError as E;
+    if bytes.len() != 19 { return Err(E::Layout); }
+    let port = u16::from_be_bytes(bytes[17..].try_into().map_err(|_| E::Layout)?);
+    let addr = match bytes[0] {
+        4 if bytes[5..17] == [0;12] => SocketAddr::from((Ipv4Addr::from(<[u8;4]>::try_from(&bytes[1..5]).map_err(|_| E::Layout)?), port)),
+        6 => SocketAddr::from((Ipv6Addr::from(<[u8;16]>::try_from(&bytes[1..17]).map_err(|_| E::Layout)?), port)),
+        _ => return Err(E::Layout),
+    };
+    if blackchpok_endpoint_bytes(addr)?.as_slice() != bytes { return Err(E::Layout); }
+    Ok(addr)
+}
+
+/// Signing input for an independently approved discovery publisher.
+/// The receiver's fresh challenge and exact recipient/target transport pins
+/// are mandatory. Confidentiality comes from direct mutually pinned TLS,
+/// not the signature. This API must not be used as a public DHT record.
+pub fn blackchpok_endpoint_message(scope: BlackChpokEndpointScope, issued: u64,
+    endpoint: std::net::SocketAddr) -> Result<Vec<u8>, BlackChpokDiscoveryError> {
+    let mut bytes = scope.blackchpok_prefix()?;
+    issued.checked_add(BLACKCHPOK_ENDPOINT_TTL).ok_or(BlackChpokDiscoveryError::Clock)?;
+    bytes.extend_from_slice(&issued.to_be_bytes());
+    bytes.extend_from_slice(&blackchpok_endpoint_bytes(endpoint)?);
+    Ok(bytes)
+}
+
+/// One outstanding challenge; not Clone. The caller generates the challenge
+/// using the approved CSPRNG and supplies its own trusted clock. Consumed on
+/// success OR failure; no retry of untrusted data with the same challenge.
+pub struct BlackChpokEndpointChallenge {
+    scope: BlackChpokEndpointScope,
+    created: u64,
+}
+impl BlackChpokEndpointChallenge {
+    pub fn blackchpok_new(scope: BlackChpokEndpointScope, now: u64) -> Result<Self, BlackChpokDiscoveryError> {
+        scope.blackchpok_prefix()?;
+        now.checked_add(BLACKCHPOK_ENDPOINT_TTL).ok_or(BlackChpokDiscoveryError::Clock)?;
+        Ok(Self { scope, created: now })
+    }
+    pub fn blackchpok_accept(self, now: u64, public: &[u8;BLACKCHPOK_ML_DSA_PUBLIC_BYTES],
+        wire: &[u8]) -> Result<BlackChpokEndpointGrant, BlackChpokDiscoveryError> {
+        use BlackChpokDiscoveryError as E;
+        if now < self.created { return Err(E::Clock); }
+        if now - self.created >= BLACKCHPOK_ENDPOINT_TTL { return Err(E::Expired); }
+        if wire.len() != BLACKCHPOK_ENDPOINT_WIRE_BYTES { return Err(E::Layout); }
+        let prefix = self.scope.blackchpok_prefix()?;
+        if !wire.starts_with(&prefix) { return Err(E::Scope); }
+        if digest(&SHA384, public).as_ref() != self.scope.publisher.as_slice() { return Err(E::Authority); }
+        let offset = prefix.len();
+        let issued = u64::from_be_bytes(wire[offset..offset+8].try_into().map_err(|_| E::Layout)?);
+        if issued < self.created || issued > now { return Err(E::Expired); }
+        let endpoint = blackchpok_decode_endpoint(&wire[offset+8..BLACKCHPOK_ENDPOINT_MESSAGE_BYTES])?;
+        let signature = wire[BLACKCHPOK_ENDPOINT_MESSAGE_BYTES..].try_into().map_err(|_| E::Layout)?;
+        blackchpok_verify_mldsa65(public, &wire[..BLACKCHPOK_ENDPOINT_MESSAGE_BYTES], signature)
+            .map_err(|_| E::Signature)?;
+        Ok(BlackChpokEndpointGrant { endpoint, transport: self.scope.transport,
+            accepted: now, expires: self.created + BLACKCHPOK_ENDPOINT_TTL })
+    }
+}
+
+/// A one-use local dial capability, not a TLS authentication result.
+/// No Debug/Clone implementation, serialization or persistent address list.
+pub struct BlackChpokEndpointGrant {
+    endpoint: std::net::SocketAddr,
+    transport: [u8;48],
+    accepted: u64,
+    expires: u64,
+}
+impl BlackChpokEndpointGrant {
+    pub fn blackchpok_take(self, now: u64, transport: [u8;48])
+        -> Result<std::net::SocketAddr, BlackChpokDiscoveryError> {
+        use BlackChpokDiscoveryError as E;
+        if now < self.accepted { return Err(E::Clock); }
+        if now >= self.expires { return Err(E::Expired); }
+        if transport != self.transport { return Err(E::Authority); }
+        Ok(self.endpoint)
+    }
+}
+
 #[cfg(test)]
 mod blackchpok_tests {
     use super::*;
@@ -468,5 +601,60 @@ mod blackchpok_tests {
         extra.push(0);
         assert_eq!(exchange.blackchpok_receive(60, sources[0], &extra), Err(E::Layout));
         assert_eq!(exchange.blackchpok_receive(60, sources[0], &extra), Err(E::Budget));
+    }
+
+    #[test]
+    fn blackchpok_endpoint_exact_recipient_challenge_and_transport() {
+        use BlackChpokDiscoveryError as E;
+        let key = blackchpok_key();
+        let public = blackchpok_public(&key);
+        let scope = BlackChpokEndpointScope { network: [1;48], recipient: [2;48], transport: [3;48],
+            publisher: blackchpok_pin(&key), role: BlackChpokDiscoveryRole::LightNode, challenge: [4;32] };
+        for endpoint in ["127.0.0.1:1234", "[::1]:1234"] {
+            let endpoint = endpoint.parse().unwrap();
+            let mut wire = blackchpok_endpoint_message(scope, 101, endpoint).unwrap();
+            let signature = blackchpok_sign(&key, &wire);
+            wire.extend_from_slice(&signature);
+            let accept = |scope, now, bytes: &[u8]| BlackChpokEndpointChallenge::blackchpok_new(scope, 100)
+                .unwrap().blackchpok_accept(now, &public, bytes);
+            assert_eq!(accept(scope, 101, &wire).unwrap().blackchpok_take(102, scope.transport), Ok(endpoint));
+            assert_eq!(accept(scope, 101, &wire).unwrap().blackchpok_take(130, scope.transport), Err(E::Expired));
+            assert_eq!(accept(scope, 101, &wire).unwrap().blackchpok_take(102, [9;48]), Err(E::Authority));
+            assert_eq!(accept(scope, 101, &wire).unwrap().blackchpok_take(100, scope.transport), Err(E::Clock));
+            for changed in [
+                BlackChpokEndpointScope { recipient: [9;48], ..scope },
+                BlackChpokEndpointScope { challenge: [9;32], ..scope },
+                BlackChpokEndpointScope { network: [9;48], ..scope },
+                BlackChpokEndpointScope { transport: [9;48], ..scope },
+                BlackChpokEndpointScope { role: BlackChpokDiscoveryRole::Chain, ..scope },
+            ] { assert!(matches!(accept(changed, 101, &wire), Err(E::Scope))); }
+            assert!(matches!(accept(scope, 99, &wire), Err(E::Clock)));
+            assert!(matches!(accept(scope, 100, &wire), Err(E::Expired)));
+            assert!(matches!(accept(scope, 130, &wire), Err(E::Expired)));
+            assert!(matches!(accept(scope, 101, &wire[..wire.len()-1]), Err(E::Layout)));
+            *wire.last_mut().unwrap() ^= 1;
+            assert!(matches!(accept(scope, 101, &wire), Err(E::Signature)));
+        }
+    }
+
+    #[test]
+    fn blackchpok_endpoint_rejects_nonreview_routes_and_wrong_key() {
+        let key = blackchpok_key();
+        let wrong = blackchpok_public(&blackchpok_key());
+        let scope = BlackChpokEndpointScope { network: [1;48], recipient: [2;48], transport: [3;48],
+            publisher: blackchpok_pin(&key), role: BlackChpokDiscoveryRole::Chain, challenge: [4;32] };
+        for address in ["0.0.0.0:1", "192.0.2.1:1", "127.0.0.1:0", "[::]:1", "[::ffff:127.0.0.1]:1"] {
+            assert!(blackchpok_endpoint_message(scope, 100, address.parse().unwrap()).is_err());
+        }
+        let mut wire = blackchpok_endpoint_message(scope, 100, "127.0.0.1:1234".parse().unwrap()).unwrap();
+        let signature = blackchpok_sign(&key, &wire);
+        wire.extend_from_slice(&signature);
+        assert!(matches!(BlackChpokEndpointChallenge::blackchpok_new(scope, 100).unwrap()
+            .blackchpok_accept(100, &wrong, &wire), Err(BlackChpokDiscoveryError::Authority)));
+        assert!(BlackChpokEndpointChallenge::blackchpok_new(scope, u64::MAX).is_err());
+        assert!(BlackChpokEndpointChallenge::blackchpok_new(BlackChpokEndpointScope { challenge: [0;32], ..scope }, 100).is_err());
+        let mut invalid = blackchpok_endpoint_bytes("127.0.0.1:1234".parse().unwrap()).unwrap();
+        invalid[5] = 1;
+        assert!(blackchpok_decode_endpoint(&invalid).is_err());
     }
 }

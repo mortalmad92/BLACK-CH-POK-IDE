@@ -231,3 +231,7 @@ Canonical website source: separate private repository mortalmad92/blackchpok_sit
 ### Discovery peer exchange (review)
 
 BlackChpok Discovery Exchange accepts small signed role-hint batches only from independently configured authenticated transport identities, with separate approved discovery pins/roles, per-source credits and round-robin candidate selection. This is isolated native review logic, not a service registration, endpoint directory or public DHT. The public website https://blackchpok.pages.dev/ uses the separate private blackchpok_site repository and automatic Cloudflare Pages deployment from main. No site changes without production authorization; website outage must not prevent independently configured peer selection.
+
+### Direct endpoint bootstrap (isolated review)
+
+Recipient-specific signed offers travel only over the existing pinned PQ TLS review channel, bind a fresh challenge and the exact independently provisioned destination key, and authorize one bounded loopback dial. The direct bootstrap test refuses an unavailable contact and connects to the next approved route without website or GitHub. No WAN connection, DNS, public endpoint publication, DHT or OS registration is provided. The site and its automatic Cloudflare deployment remain untouched. Native CI pending.

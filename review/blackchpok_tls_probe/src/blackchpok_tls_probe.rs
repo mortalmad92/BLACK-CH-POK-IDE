@@ -1283,6 +1283,11 @@ mod blackchpok_tests {
     fn blackchpok_channel_pair_with_source() -> (BlackChpokTlsChannel, BlackChpokTlsChannel, [u8;48]) {
         let (client_key, client_pin) = blackchpok_ephemeral_identity();
         let (server_key, server_pin) = blackchpok_ephemeral_identity();
+        blackchpok_channel_pair_with_keys(client_key, client_pin, server_key, server_pin)
+    }
+
+    fn blackchpok_channel_pair_with_keys(client_key: Arc<CertifiedKey>, client_pin: Vec<u8>,
+        server_key: Arc<CertifiedKey>, server_pin: Vec<u8>) -> (BlackChpokTlsChannel, BlackChpokTlsChannel, [u8;48]) {
         let source = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA384, &server_pin)
             .as_ref().try_into().expect("SHA-384 length");
         let (client_io, server_io) = blackchpok_loopback_pair();
@@ -1393,6 +1398,193 @@ mod blackchpok_tests {
         let hint = outcomes[0].unwrap();
         assert_eq!(exchange.blackchpok_candidates(100, R::LightNode).unwrap(), vec![hint]);
         assert!(exchange.blackchpok_candidates(220, R::LightNode).unwrap().is_empty());
+    }
+
+    // Review-only direct bootstrap. Literal loopback endpoints and exact
+    // independently provisioned SPKI bytes; no DNS/HTTP/GitHub lookup.
+    // Every candidate is attempted at most once within one absolute deadline.
+    fn blackchpok_bootstrap_gate(mut gate: BlackChpokHandshakeGate<std::net::TcpStream>,
+        deadline: std::time::Instant) -> std::io::Result<BlackChpokReviewTlsIo> {
+        gate.deadline = gate.deadline.min(deadline);
+        while !gate.blackchpok_step().map_err(|_| std::io::ErrorKind::PermissionDenied)? {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let (mut conn, io) = gate.blackchpok_take_authenticated().map_err(|_| std::io::ErrorKind::PermissionDenied)?;
+        conn.set_buffer_limit(Some(BLACKCHPOK_TLS_CHANNEL_BUFFER));
+        Ok(BlackChpokReviewTlsIo { channel: BlackChpokTlsChannel { channel: Some((conn, io)), pin: None }, deadline })
+    }
+
+    enum BlackChpokBootstrapRoute {
+        Configured(std::net::SocketAddr),
+        Offered(blackchpok_crypto::blackchpok_discovery_hint::BlackChpokEndpointGrant),
+    }
+
+    fn blackchpok_bootstrap_connect(key: Arc<CertifiedKey>,
+        contacts: Vec<(BlackChpokBootstrapRoute, Vec<u8>)>, deadline: std::time::Instant,
+        now: impl Fn() -> u64) -> std::io::Result<(usize, BlackChpokReviewTlsIo)> {
+        use std::{io::ErrorKind as K, net::SocketAddr, time::{Duration, Instant}};
+        use BlackChpokBootstrapRoute as R;
+        let canonical = |addr: &SocketAddr| addr.ip().is_loopback() && addr.port() != 0
+            && match addr { SocketAddr::V4(_) => true, SocketAddr::V6(a) => a.scope_id() == 0 && a.flowinfo() == 0 };
+        if contacts.is_empty() || contacts.len() > 8
+            || contacts.iter().any(|(route, pin)| {
+                pin.is_empty() || pin.len() > BLACKCHPOK_HANDSHAKE_PIN_MAX
+                    || matches!(route, R::Configured(addr) if !canonical(addr))
+            }) {
+            return Err(K::InvalidInput.into());
+        }
+        for (index, (_, pin)) in contacts.iter().enumerate() {
+            if contacts[..index].iter().any(|(_, previous_pin)| previous_pin == pin) {
+                return Err(K::InvalidInput.into());
+            }
+        }
+        let mut attempted = Vec::with_capacity(contacts.len());
+        for (index, (route, pin)) in contacts.into_iter().enumerate() {
+            let remaining = deadline.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()).ok_or(K::TimedOut)?;
+            let attempt = (Instant::now() + remaining.min(Duration::from_secs(5))).min(deadline);
+            let address = match route {
+                R::Configured(addr) => addr,
+                R::Offered(grant) => {
+                    // Consume the exact destination capability immediately
+                    // before this actual dial, not when building the list.
+                    let target = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA384, &pin)
+                        .as_ref().try_into().expect("SHA-384 length");
+                    grant.blackchpok_take(now(), target).map_err(|_| K::PermissionDenied)?
+                }
+            };
+            if !canonical(&address) || attempted.contains(&address) { return Err(K::InvalidInput.into()); }
+            attempted.push(address);
+            let result = (|| -> std::io::Result<BlackChpokReviewTlsIo> {
+                let remaining = attempt.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()).ok_or(K::TimedOut)?;
+                let stream = std::net::TcpStream::connect_timeout(&address, remaining)?;
+                stream.set_nodelay(true)?;
+                stream.set_nonblocking(true)?;
+                let gate = BlackChpokHandshakeGate::blackchpok_new(
+                    rustls::Connection::Client(blackchpok_client(Some(key.clone()), pin.clone(), false)),
+                    stream, pin).map_err(|_| K::PermissionDenied)?;
+                let mut channel = blackchpok_bootstrap_gate(gate, attempt)?;
+                let mut ready = [0;1];
+                channel.read_exact(&mut ready)?;
+                if ready != [1] { return Err(K::InvalidData.into()); }
+                channel.deadline = deadline;
+                Ok(channel)
+            })();
+            if let Ok(channel) = result { return Ok((index, channel)); }
+        }
+        Err(K::NotConnected.into())
+    }
+
+    fn blackchpok_bootstrap_accept(listener: &std::net::TcpListener, deadline: std::time::Instant)
+        -> std::io::Result<std::net::TcpStream> {
+        use std::io::ErrorKind as K;
+        listener.set_nonblocking(true)?;
+        loop {
+            if std::time::Instant::now() >= deadline { return Err(K::TimedOut.into()); }
+            match listener.accept() {
+                Ok((stream, remote)) if remote.ip().is_loopback() => {
+                    stream.set_nodelay(true)?;
+                    stream.set_nonblocking(true)?;
+                    return Ok(stream);
+                }
+                Ok(_) => return Err(K::PermissionDenied.into()),
+                Err(error) if matches!(error.kind(), K::WouldBlock | K::Interrupted) =>
+                    std::thread::sleep(std::time::Duration::from_millis(1)),
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    #[test]
+    fn blackchpok_tls_recipient_offer_direct_bootstrap_without_site() {
+        use aws_lc_rs::{digest::{digest, SHA384}, rand::{SecureRandom, SystemRandom}, signature::KeyPair};
+        use blackchpok_crypto::blackchpok_discovery_hint::{
+            BlackChpokEndpointChallenge, BlackChpokEndpointScope, BlackChpokDiscoveryRole,
+            blackchpok_endpoint_message, BLACKCHPOK_ENDPOINT_WIRE_BYTES,
+        };
+        use std::{net::{Ipv4Addr, TcpListener}, time::{Instant, Duration}};
+        let (consumer_key, consumer_pin) = blackchpok_ephemeral_identity();
+        let (source_key, source_pin) = blackchpok_ephemeral_identity();
+        let (target_key, target_pin) = blackchpok_ephemeral_identity();
+        let (_, failed_pin) = blackchpok_ephemeral_identity();
+        let publisher = PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap();
+        let public: [u8;blackchpok_crypto::BLACKCHPOK_ML_DSA_PUBLIC_BYTES] =
+            publisher.public_key().as_ref().try_into().unwrap();
+        let hash = |bytes: &[u8]| -> [u8;48] { digest(&SHA384, bytes).as_ref().try_into().unwrap() };
+        let target = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let failed = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let target_addr = target.local_addr().unwrap();
+        let failed_addr = failed.local_addr().unwrap();
+        let (client, server, _) = blackchpok_channel_pair_with_keys(
+            consumer_key.clone(), consumer_pin.clone(), source_key, source_pin);
+        let recipient = hash(server.channel.as_ref().unwrap().0.peer_certificates().unwrap()[0].as_ref());
+        assert_eq!(recipient, hash(&consumer_pin));
+        let mut nonce = [0;32];
+        SystemRandom::new().fill(&mut nonce).unwrap();
+        let scope = BlackChpokEndpointScope { network: [7;48], recipient,
+            transport: hash(&target_pin), publisher: hash(&public),
+            role: BlackChpokDiscoveryRole::LightNode, challenge: nonce };
+        let origin = Instant::now();
+        let now = || 100 + origin.elapsed().as_secs();
+        let challenge = BlackChpokEndpointChallenge::blackchpok_new(scope, now()).unwrap();
+        let deadline = origin + Duration::from_secs(20);
+        let mut client = BlackChpokReviewTlsIo { channel: client, deadline };
+        let mut server = BlackChpokReviewTlsIo { channel: server, deadline };
+        let mut offer = vec![0;BLACKCHPOK_ENDPOINT_WIRE_BYTES];
+        std::thread::scope(|threads| {
+            let relay = threads.spawn(move || {
+                let mut received = [0;32];
+                server.read_exact(&mut received).unwrap();
+                let mut wire = blackchpok_endpoint_message(BlackChpokEndpointScope { challenge: received, ..scope },
+                    now(), target_addr).unwrap();
+                let signature = blackchpok_testnet_sign(&publisher, &wire);
+                wire.extend_from_slice(&signature);
+                server.write_all(&wire).unwrap();
+                server.flush().unwrap();
+            });
+            client.write_all(&nonce).unwrap();
+            client.flush().unwrap();
+            client.read_exact(&mut offer).unwrap();
+            relay.join().unwrap();
+        });
+        let grant = challenge.blackchpok_accept(now(), &public, &offer).unwrap();
+        drop(client);
+        // First approved route deliberately disconnects during handshake;
+        // the next route is the one-use signed offer for the exact target pin.
+        use BlackChpokBootstrapRoute as R;
+        assert!(matches!(blackchpok_bootstrap_connect(consumer_key.clone(), Vec::new(), deadline, now),
+            Err(error) if error.kind() == std::io::ErrorKind::InvalidInput));
+        assert!(matches!(blackchpok_bootstrap_connect(consumer_key.clone(),
+            vec![(R::Configured("192.0.2.1:1234".parse().unwrap()), failed_pin.clone())], deadline, now),
+            Err(error) if error.kind() == std::io::ErrorKind::InvalidInput));
+        let contacts = vec![(R::Configured(failed_addr), failed_pin), (R::Offered(grant), target_pin.clone())];
+        std::thread::scope(|threads| {
+            let unavailable = threads.spawn(move || {
+                drop(blackchpok_bootstrap_accept(&failed, deadline).unwrap());
+            });
+            let source = threads.spawn(move || {
+                let stream = blackchpok_bootstrap_accept(&target, deadline).unwrap();
+                let gate = BlackChpokHandshakeGate::blackchpok_new(
+                    rustls::Connection::Server(blackchpok_server(target_key, consumer_pin.clone())),
+                    stream, consumer_pin).unwrap();
+                let mut channel = blackchpok_bootstrap_gate(gate, deadline).unwrap();
+                channel.write_all(&[1]).unwrap();
+                channel.flush().unwrap();
+                let mut request = [0;4];
+                channel.read_exact(&mut request).unwrap();
+                assert_eq!(&request, b"head");
+                channel.write_all(b"okay").unwrap();
+                channel.flush().unwrap();
+            });
+            let (index, mut channel) = blackchpok_bootstrap_connect(consumer_key, contacts, deadline, now).unwrap();
+            assert_eq!(index, 1);
+            channel.write_all(b"head").unwrap();
+            channel.flush().unwrap();
+            let mut result = [0;4];
+            channel.read_exact(&mut result).unwrap();
+            assert_eq!(&result, b"okay");
+            unavailable.join().unwrap();
+            source.join().unwrap();
+        });
     }
 
     #[test]
