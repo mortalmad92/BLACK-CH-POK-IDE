@@ -1366,6 +1366,7 @@ mod blackchpok_tests {
         AttachFailed(BlackChpokTransportError),
     }
 
+    #[must_use = "Inspect the stop state, handshake outcomes, transport batch and wake notification"]
     struct BlackChpokNativeTurn {
         stopped: bool,
         batch: BlackChpokTransportBatch,
@@ -1500,21 +1501,8 @@ mod blackchpok_tests {
         // BLACKCHPOK_AI: BOUNDARY=BLACKCHPOK-NATIVE-READINESS; STATE=IMPLEMENTED_UNVERIFIED
         // Keep a synchronous borrowed-socket snapshot. The local dispatcher
         // owns session IDs, timers and TLS; the OS backend sees no authority.
-        fn blackchpok_native_turn(&mut self, inbox: &mut BlackChpokPhaseInbox<'_>,
-            caller_deadline: std::time::Instant)
-            -> Result<BlackChpokTransportBatch, BlackChpokTransportError> {
-            self.blackchpok_native_turn_with_wake(inbox, caller_deadline, None)
-                .map(|(batch, _)| batch)
-        }
-
-        fn blackchpok_native_turn_with_wake(&mut self, inbox: &mut BlackChpokPhaseInbox<'_>,
-            caller_deadline: std::time::Instant,
-            wake: Option<&mut super::blackchpok_native_readiness::BlackChpokWakeReceiver>)
-            -> Result<(BlackChpokTransportBatch, bool), BlackChpokTransportError> {
-            self.blackchpok_native_turn_full(inbox, caller_deadline, wake)
-                .map(|turn| (turn.batch, turn.notified))
-        }
-
+        // One entrypoint returns the complete lifecycle outcome. Do not
+        // project it into a batch or a wake flag at the owner boundary.
         // BLACKCHPOK_AI: BOUNDARY=BLACKCHPOK-TLS-HANDSHAKE-POOL; STATE=IMPLEMENTED_UNVERIFIED
         // Pending and authenticated handles occupy disjoint snapshot ranges.
         // Only a completed policy gate may enter the authenticated transport.
@@ -1536,7 +1524,11 @@ mod blackchpok_tests {
                 std::time::Instant) -> std::io::Result<Vec<super::blackchpok_native_readiness::BlackChpokSocketReady>>,
         ) -> Result<BlackChpokNativeTurn, BlackChpokTransportError> {
             let result = self.blackchpok_native_turn_inner(inbox, caller_deadline, wake, wait);
-            if result.is_err() { self.blackchpok_stop(); }
+            if result.is_err() {
+                // Preserve the original fatal error; cleanup is mandatory.
+                // A typed failure report is a separate owner API concern.
+                let _ = self.blackchpok_stop();
+            }
             result
         }
 
@@ -2098,7 +2090,8 @@ mod blackchpok_tests {
         while host.wires.contains_key(&lost) || inbox.blackchpok_count(P::Prevote, value) == 0 {
             assert!(Instant::now() < guard, "Native inbound vote deadline");
             sender.blackchpok_step(&mut sender_inbox);
-            host.blackchpok_native_turn(&mut inbox, Instant::now() + Duration::from_millis(5)).unwrap();
+            let turn = host.blackchpok_native_turn_full(&mut inbox, Instant::now() + Duration::from_millis(5), None).unwrap();
+            assert!(!turn.stopped && !turn.notified && turn.handshakes.is_empty());
         }
         assert_eq!(inbox.blackchpok_count(P::Prevote, value), 1);
         assert_eq!(host.transport.blackchpok_session_count(), 1);
@@ -2109,7 +2102,8 @@ mod blackchpok_tests {
         while host.transport.blackchpok_wants_write(live)
             || sender_inbox.blackchpok_count(P::Prevote, value) == 0 {
             assert!(Instant::now() < guard, "Native outbound vote deadline");
-            host.blackchpok_native_turn(&mut inbox, Instant::now() + Duration::from_millis(5)).unwrap();
+            let turn = host.blackchpok_native_turn_full(&mut inbox, Instant::now() + Duration::from_millis(5), None).unwrap();
+            assert!(!turn.stopped && !turn.notified && turn.handshakes.is_empty());
             sender.blackchpok_step(&mut sender_inbox);
         }
         assert_eq!(sender_inbox.blackchpok_count(P::Prevote, value), 1);
@@ -2137,8 +2131,9 @@ mod blackchpok_tests {
         // First actual read starts a frame, then the live peer stays silent.
         loop {
             assert!(Instant::now() < guard);
-            let batch = host.blackchpok_native_turn(&mut inbox, guard).unwrap();
-            if batch.events.iter().any(|event| event.session == session &&
+            let turn = host.blackchpok_native_turn_full(&mut inbox, guard, None).unwrap();
+            assert!(!turn.stopped && !turn.notified && turn.handshakes.is_empty());
+            if turn.batch.events.iter().any(|event| event.session == session &&
                 matches!(event.read, Some(Ok(BlackChpokTransportProgress::Pending { .. })))) {
                 break;
             }
@@ -2149,7 +2144,9 @@ mod blackchpok_tests {
         while expired.is_empty() {
             assert!(Instant::now() < guard);
             // No synthetic readiness and no explicit sleep in this driver.
-            expired = host.blackchpok_native_turn(&mut inbox, guard).unwrap().expired;
+            let turn = host.blackchpok_native_turn_full(&mut inbox, guard, None).unwrap();
+            assert!(!turn.stopped && !turn.notified && turn.handshakes.is_empty());
+            expired = turn.batch.expired;
         }
         assert_eq!(expired, vec![session]);
         assert!(wire.borrow().blackchpok_is_closed());
@@ -2185,10 +2182,11 @@ mod blackchpok_tests {
             let deadline = Instant::now() + Duration::from_secs(3);
             let mut notified = false;
             while !notified && Instant::now() < deadline {
-                let (batch, woke) = host.blackchpok_native_turn_with_wake(
+                let turn = host.blackchpok_native_turn_full(
                     &mut inbox, deadline, Some(&mut receiver)).unwrap();
-                assert!(batch.events.is_empty() && batch.expired.is_empty());
-                notified = woke;
+                assert!(!turn.stopped && turn.handshakes.is_empty());
+                assert!(turn.batch.events.is_empty() && turn.batch.expired.is_empty());
+                notified = turn.notified;
             }
             assert!(worker.join().unwrap());
             assert!(notified, "Native wait did not observe local notification");
@@ -2255,8 +2253,11 @@ mod blackchpok_tests {
         while b_inbox.blackchpok_count(BlackChpokVotePhase::Prevote, value) == 0
             || a.transport.blackchpok_wants_write(session) {
             assert!(Instant::now() < guard);
-            a.blackchpok_native_turn(&mut a_inbox, Instant::now() + Duration::from_millis(5)).unwrap();
-            b.blackchpok_native_turn(&mut b_inbox, Instant::now() + Duration::from_millis(5)).unwrap();
+            let a_turn = a.blackchpok_native_turn_full(&mut a_inbox, Instant::now() + Duration::from_millis(5), None).unwrap();
+            let b_turn = b.blackchpok_native_turn_full(&mut b_inbox, Instant::now() + Duration::from_millis(5), None).unwrap();
+            for turn in [a_turn, b_turn] {
+                assert!(!turn.stopped && !turn.notified && turn.handshakes.is_empty());
+            }
         }
         assert_eq!(b_inbox.blackchpok_count(BlackChpokVotePhase::Prevote, value), 1);
     }
@@ -2447,6 +2448,62 @@ mod blackchpok_tests {
         assert!(host.wires.contains_key(&live));
     }
 
+
+    #[test]
+    fn blackchpok_tls_native_stop_preserves_expired_and_live_lifecycle_outcomes() {
+        use super::blackchpok_native_readiness::blackchpok_wake_pair;
+        use std::time::{Duration, Instant};
+        let actor = PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap();
+        let keys = [PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap()];
+        let review = blackchpok_test_review(&actor, &keys);
+        let mut inbox = BlackChpokPhaseInbox::blackchpok_new(review.blackchpok_blocks(), 0).unwrap();
+        let mut host = BlackChpokTestHost::blackchpok_new(5000);
+        let (_peer_a, channel_a) = blackchpok_channel_pair();
+        let (_peer_b, channel_b) = blackchpok_channel_pair();
+        let expired_session = host.blackchpok_attach(channel_a).unwrap();
+        let live_session = host.blackchpok_attach(channel_b).unwrap();
+        let expired_wire = host.wires[&expired_session].0.clone();
+        let live_wire = host.wires[&live_session].0.clone();
+        let (_, pin) = blackchpok_ephemeral_identity();
+        let (key_a, _) = blackchpok_ephemeral_identity();
+        let (key_b, _) = blackchpok_ephemeral_identity();
+        let (_silent_a, socket_a) = blackchpok_loopback_pair();
+        let (_silent_b, socket_b) = blackchpok_loopback_pair();
+        let expired_gate = host.blackchpok_admit_handshake(|| BlackChpokHandshakeGate::blackchpok_new(
+            rustls::Connection::Server(blackchpok_server(key_a, pin.clone())), socket_a, pin.clone())).unwrap();
+        let live_gate = host.blackchpok_admit_handshake(|| BlackChpokHandshakeGate::blackchpok_new(
+            rustls::Connection::Server(blackchpok_server(key_b, pin.clone())), socket_b, pin.clone())).unwrap();
+        let now = Instant::now();
+        host.wires.get_mut(&expired_session).unwrap().1 = now;
+        host.handshakes.gates.get_mut(&expired_gate).unwrap().deadline = now;
+        let (sender, mut receiver) = blackchpok_wake_pair().unwrap();
+        let turn = host.blackchpok_native_turn_with_backend(&mut inbox,
+            now + Duration::from_secs(3), Some(&mut receiver), |interests, deadline| {
+                // Expiration was collected before waiting. Only the live
+                // session, live handshake and wake channel remain.
+                assert_eq!(interests.len(), 3);
+                assert!(deadline <= Instant::now());
+                assert!(sender.blackchpok_request_stop().unwrap());
+                Ok(Vec::new())
+            }).unwrap();
+        assert!(turn.stopped && !turn.notified);
+        assert_eq!(turn.batch.expired, vec![expired_session]);
+        assert_eq!(turn.batch.events.len(), 1);
+        assert_eq!(turn.batch.events[0].session, live_session);
+        assert!(turn.batch.events[0].closed);
+        assert!(turn.batch.events[0].read.is_none() && turn.batch.events[0].write.is_none());
+        assert_eq!(turn.handshakes.len(), 2);
+        assert!(turn.handshakes.contains(&(expired_gate, BlackChpokHandshakeOutcome::Expired)));
+        assert!(turn.handshakes.contains(&(live_gate, BlackChpokHandshakeOutcome::Stopped)));
+        assert!(expired_wire.borrow().blackchpok_is_closed());
+        assert!(live_wire.borrow().blackchpok_is_closed());
+        assert!(host.wires.is_empty());
+        assert_eq!(host.transport.blackchpok_session_count(), 0);
+        assert_eq!(host.handshakes.blackchpok_count(), 0);
+        let again = host.blackchpok_native_turn_full(&mut inbox, Instant::now(), Some(&mut receiver)).unwrap();
+        assert!(again.stopped && !again.notified && again.handshakes.is_empty());
+        assert!(again.batch.events.is_empty() && again.batch.expired.is_empty());
+    }
 
     #[test]
     fn blackchpok_tls_native_stop_wakes_and_closes_pending_and_established_sessions() {
