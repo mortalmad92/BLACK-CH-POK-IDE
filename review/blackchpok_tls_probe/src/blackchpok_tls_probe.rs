@@ -56,6 +56,83 @@ mod blackchpok_tests {
         (Arc::new(CertifiedKey::new(vec![CertificateDer::from(public.clone())], key)), public)
     }
 
+    // BLACKCHPOK_AI: BOUNDARY=BLACKCHPOK-PEER-PINS; STATE=IMPLEMENTED_UNVERIFIED
+    // Isolated trust-policy model. Only an independently authorized local
+    // provisioner may call replace; discovery and TLS bytes cannot provision
+    // trust. The revision fence is in-memory, not persistent anti-rollback.
+    const BLACKCHPOK_PEER_PIN_LIMIT: usize = 64;
+    const BLACKCHPOK_PEER_PIN_BYTES: usize = 4096;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum BlackChpokPinError {
+        WrongNetwork,
+        StaleRevision,
+        Capacity,
+        InvalidPin,
+        DuplicatePeer,
+        DuplicatePin,
+    }
+
+    struct BlackChpokPeerPins {
+        network: [u8; 32],
+        revision: u64,
+        pins: std::collections::BTreeMap<[u8; 32], Vec<u8>>,
+    }
+
+    struct BlackChpokPeerPin {
+        network: [u8; 32],
+        revision: u64,
+        peer: [u8; 32],
+        spki: Vec<u8>,
+    }
+
+    impl BlackChpokPeerPins {
+        fn blackchpok_new(network: [u8; 32]) -> Self {
+            Self { network, revision: 0, pins: std::collections::BTreeMap::new() }
+        }
+
+        // Full trusted snapshot, not a merge of network hints. Empty is
+        // allowed to revoke all pins. Validate everything before mutation.
+        fn blackchpok_replace(&mut self, network: [u8; 32], revision: u64,
+            entries: &[([u8; 32], Vec<u8>)]) -> Result<(), BlackChpokPinError> {
+            use BlackChpokPinError as E;
+            if network != self.network { return Err(E::WrongNetwork); }
+            if revision <= self.revision { return Err(E::StaleRevision); }
+            if entries.len() > BLACKCHPOK_PEER_PIN_LIMIT { return Err(E::Capacity); }
+            let mut next = std::collections::BTreeMap::new();
+            let mut unique = std::collections::BTreeSet::new();
+            for (peer, spki) in entries {
+                // Bound exact SPKI bytes; the existing Rustls verifier still
+                // validates the key and ML-DSA-65 proof of possession.
+                if spki.is_empty() || spki.len() > BLACKCHPOK_PEER_PIN_BYTES {
+                    return Err(E::InvalidPin);
+                }
+                if next.contains_key(peer) { return Err(E::DuplicatePeer); }
+                if !unique.insert(spki.as_slice()) { return Err(E::DuplicatePin); }
+                next.insert(*peer, spki.clone());
+            }
+            self.pins = next;
+            self.revision = revision;
+            Ok(())
+        }
+
+        fn blackchpok_lookup(&self, network: [u8; 32], peer: [u8; 32])
+            -> Option<BlackChpokPeerPin> {
+            if network != self.network { return None; }
+            self.pins.get(&peer).map(|spki| BlackChpokPeerPin {
+                network, revision: self.revision, peer, spki: spki.clone(),
+            })
+        }
+
+        // A caller must recheck before admission and at the actual owner
+        // boundary. Any snapshot change fences older tickets, including
+        // unchanged peers. This model does not close live channels itself.
+        fn blackchpok_is_current(&self, ticket: &BlackChpokPeerPin) -> bool {
+            ticket.network == self.network && ticket.revision == self.revision
+                && self.pins.get(&ticket.peer) == Some(&ticket.spki)
+        }
+    }
+
     // Pins are supplied independently by the fixture, never learned from
     // the connection. The certificate verifier only recognizes exact SPKI;
     // proof of possession still requires Rustls' real TLS transcript check.
@@ -223,6 +300,80 @@ mod blackchpok_tests {
         let mut received = vec![0; payload.len()];
         server.reader().read_exact(&mut received).unwrap();
         assert_eq!(received.as_slice(), payload);
+    }
+
+    #[test]
+    fn blackchpok_tls_peer_pin_snapshot_rejects_invalid_updates_atomically() {
+        use BlackChpokPinError as E;
+        let network = [1; 32];
+        let other_network = [2; 32];
+        let peer = [3; 32];
+        let other_peer = [4; 32];
+        let (_, pin) = blackchpok_ephemeral_identity();
+        let (_, replacement) = blackchpok_ephemeral_identity();
+        let mut pins = BlackChpokPeerPins::blackchpok_new(network);
+        assert!(pins.blackchpok_lookup(network, peer).is_none());
+        pins.blackchpok_replace(network, 1, &[(peer, pin.clone())]).unwrap();
+        let ticket = pins.blackchpok_lookup(network, peer).unwrap();
+        assert!(pins.blackchpok_lookup(other_network, peer).is_none());
+        assert!(pins.blackchpok_lookup(network, other_peer).is_none());
+        assert_eq!(pins.blackchpok_replace(other_network, 2, &[]), Err(E::WrongNetwork));
+        for revision in [0, 1] {
+            assert_eq!(pins.blackchpok_replace(network, revision, &[]), Err(E::StaleRevision));
+        }
+        assert_eq!(pins.blackchpok_replace(network, 2, &[(peer, Vec::new())]), Err(E::InvalidPin));
+        assert_eq!(pins.blackchpok_replace(network, 2,
+            &[(peer, vec![1; BLACKCHPOK_PEER_PIN_BYTES + 1])]), Err(E::InvalidPin));
+        assert_eq!(pins.blackchpok_replace(network, 2,
+            &[(peer, pin.clone()), (peer, replacement.clone())]), Err(E::DuplicatePeer));
+        assert_eq!(pins.blackchpok_replace(network, 2,
+            &[(peer, pin.clone()), (other_peer, pin.clone())]), Err(E::DuplicatePin));
+        let oversized = vec![(peer, pin.clone()); BLACKCHPOK_PEER_PIN_LIMIT + 1];
+        assert_eq!(pins.blackchpok_replace(network, 2, &oversized), Err(E::Capacity));
+        assert!(pins.blackchpok_is_current(&ticket));
+        assert_eq!(pins.blackchpok_lookup(network, peer).unwrap().spki, pin);
+        assert!(pins.blackchpok_lookup(network, other_peer).is_none());
+        pins.blackchpok_replace(network, 2, &[(peer, replacement.clone())]).unwrap();
+        assert!(!pins.blackchpok_is_current(&ticket));
+        assert_eq!(pins.blackchpok_lookup(network, peer).unwrap().spki, replacement);
+    }
+
+    #[test]
+    fn blackchpok_tls_peer_pin_rotation_fences_old_handshake_and_revokes_peer() {
+        let network = [1; 32];
+        let peer = [2; 32];
+        let (client_key, client_pin) = blackchpok_ephemeral_identity();
+        let (old_key, old_pin) = blackchpok_ephemeral_identity();
+        let (new_key, new_pin) = blackchpok_ephemeral_identity();
+        let mut pins = BlackChpokPeerPins::blackchpok_new(network);
+        pins.blackchpok_replace(network, 1, &[(peer, old_pin.clone())]).unwrap();
+        let old = pins.blackchpok_lookup(network, peer).unwrap();
+        let mut client = blackchpok_client(Some(client_key.clone()), old.spki.clone(), false);
+        let mut server = blackchpok_server(old_key.clone(), client_pin.clone());
+        blackchpok_pump(&mut client, &mut server).unwrap();
+        assert!(pins.blackchpok_is_current(&old));
+
+        // A valid transcript made with a previously trusted key is not
+        // admission authority after the local trust snapshot changes.
+        pins.blackchpok_replace(network, 2, &[(peer, new_pin.clone())]).unwrap();
+        assert!(!pins.blackchpok_is_current(&old));
+        let current = pins.blackchpok_lookup(network, peer).unwrap();
+        let mut stale_client = blackchpok_client(Some(client_key.clone()), current.spki.clone(), false);
+        let mut stale_server = blackchpok_server(old_key, client_pin.clone());
+        assert!(blackchpok_pump(&mut stale_client, &mut stale_server).is_err());
+
+        let mut client = blackchpok_client(Some(client_key), current.spki.clone(), false);
+        let mut server = blackchpok_server(new_key, client_pin);
+        blackchpok_pump(&mut client, &mut server).unwrap();
+        assert!(pins.blackchpok_is_current(&current));
+        assert_eq!(client.peer_certificates().unwrap()[0].as_ref(), new_pin.as_slice());
+
+        // Removing the peer also fences a completed but unadmitted handshake.
+        pins.blackchpok_replace(network, 3, &[]).unwrap();
+        assert!(!pins.blackchpok_is_current(&current));
+        assert!(pins.blackchpok_lookup(network, peer).is_none());
+        assert_eq!(pins.blackchpok_replace(network, 2, &[(peer, new_pin)]),
+            Err(BlackChpokPinError::StaleRevision));
     }
 
     #[test]
