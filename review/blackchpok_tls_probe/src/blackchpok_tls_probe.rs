@@ -363,11 +363,16 @@ mod blackchpok_tests {
         // and one bounded read. The owner must schedule expiry even when
         // the socket is idle and cap the number of simultaneous handshakes.
         fn blackchpok_step(&mut self) -> Result<bool, BlackChpokHandshakeError> {
+            self.blackchpok_step_ready(true, true)
+        }
+
+        fn blackchpok_step_ready(&mut self, readable: bool, writable: bool)
+            -> Result<bool, BlackChpokHandshakeError> {
             use BlackChpokHandshakeError as E;
             let (mut conn, mut io) = self.channel.take().ok_or(E::Closed)?;
             self.blackchpok_check_deadline()?;
             if !self.ready {
-                if conn.wants_write() {
+                if writable && conn.wants_write() {
                     let limit = self.wire_limit.saturating_sub(self.sent).min(BLACKCHPOK_HANDSHAKE_STEP_BYTES);
                     if limit == 0 { return Err(E::Capacity); }
                     let mut writer = BlackChpokHandshakeWriter { writer: &mut io, limit };
@@ -380,7 +385,7 @@ mod blackchpok_tests {
                     }
                     self.blackchpok_check_deadline()?;
                 }
-                if conn.is_handshaking() && conn.wants_read() {
+                if readable && conn.is_handshaking() && conn.wants_read() {
                     let limit = self.wire_limit.saturating_sub(self.received).min(BLACKCHPOK_HANDSHAKE_STEP_BYTES);
                     if limit == 0 { return Err(E::Capacity); }
                     let mut reader = (&mut io).take(limit as u64);
@@ -649,8 +654,14 @@ mod blackchpok_tests {
         // A readiness callback services one gate exactly once. Failure
         // drops that gate and socket, never resets the shared start quota.
         fn blackchpok_step(&mut self, handle: u64) -> Result<bool, BlackChpokHandshakePoolError> {
+            self.blackchpok_step_ready(handle, true, true)
+        }
+
+        fn blackchpok_step_ready(&mut self, handle: u64, readable: bool, writable: bool)
+            -> Result<bool, BlackChpokHandshakePoolError> {
             use BlackChpokHandshakePoolError as E;
-            let result = self.gates.get_mut(&handle).ok_or(E::Unknown)?.blackchpok_step();
+            let result = self.gates.get_mut(&handle).ok_or(E::Unknown)?
+                .blackchpok_step_ready(readable, writable);
             if result.is_err() { self.gates.remove(&handle); }
             result.map_err(E::Gate)
         }
@@ -1343,8 +1354,25 @@ mod blackchpok_tests {
     use blackchpok_crypto::blackchpok_phase_transport::BlackChpokTransportError;
 
     const BLACKCHPOK_TEST_HOST_SESSIONS: usize = 2;
+    const BLACKCHPOK_TEST_HOST_HANDSHAKES: usize = 2;
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum BlackChpokHandshakeOutcome {
+        Authenticated(BlackChpokShieldSession),
+        Expired,
+        Closed,
+        Rejected(BlackChpokHandshakePoolError),
+        AttachFailed(BlackChpokTransportError),
+    }
+
+    struct BlackChpokNativeTurn {
+        batch: BlackChpokTransportBatch,
+        notified: bool,
+        handshakes: Vec<(u64, BlackChpokHandshakeOutcome)>,
+    }
 
     struct BlackChpokTestHost {
+        handshakes: BlackChpokHandshakePool<std::net::TcpStream>,
         transport: BlackChpokPhaseTransport<BlackChpokTestTlsAdapter>,
         wires: std::collections::BTreeMap<BlackChpokShieldSession,
             (BlackChpokTestWire, std::time::Instant)>,
@@ -1356,7 +1384,17 @@ mod blackchpok_tests {
                 global_burst: 32, session_burst: 16, faults: 2,
                 fault_window_ms: 1000, cooldown_ms: 2000 };
             Self { transport: BlackChpokPhaseTransport::blackchpok_new(limits, frame_timeout_ms).unwrap(),
-                wires: Default::default() }
+                wires: Default::default(),
+                handshakes: BlackChpokHandshakePool::blackchpok_new(
+                    BLACKCHPOK_TEST_HOST_HANDSHAKES, 4).unwrap() }
+        }
+
+        // A trusted caller supplies an already nonblocking connected socket
+        // and pinned TLS factory. Admission limits precede TLS construction.
+        fn blackchpok_admit_handshake(&mut self,
+            factory: impl FnOnce() -> Result<BlackChpokHandshakeGate<std::net::TcpStream>, BlackChpokHandshakeError>)
+            -> Result<u64, BlackChpokHandshakePoolError> {
+            self.handshakes.blackchpok_admit(factory)
         }
 
         fn blackchpok_attach(&mut self, channel: BlackChpokTlsChannel)
@@ -1443,8 +1481,19 @@ mod blackchpok_tests {
 
         fn blackchpok_native_turn_with_wake(&mut self, inbox: &mut BlackChpokPhaseInbox<'_>,
             caller_deadline: std::time::Instant,
-            mut wake: Option<&mut super::blackchpok_native_readiness::BlackChpokWakeReceiver>)
+            wake: Option<&mut super::blackchpok_native_readiness::BlackChpokWakeReceiver>)
             -> Result<(BlackChpokTransportBatch, bool), BlackChpokTransportError> {
+            self.blackchpok_native_turn_full(inbox, caller_deadline, wake)
+                .map(|turn| (turn.batch, turn.notified))
+        }
+
+        // BLACKCHPOK_AI: BOUNDARY=BLACKCHPOK-TLS-HANDSHAKE-POOL; STATE=IMPLEMENTED_UNVERIFIED
+        // Pending and authenticated handles occupy disjoint snapshot ranges.
+        // Only a completed policy gate may enter the authenticated transport.
+        fn blackchpok_native_turn_full(&mut self, inbox: &mut BlackChpokPhaseInbox<'_>,
+            caller_deadline: std::time::Instant,
+            mut wake: Option<&mut super::blackchpok_native_readiness::BlackChpokWakeReceiver>)
+            -> Result<BlackChpokNativeTurn, BlackChpokTransportError> {
             use super::blackchpok_native_readiness::{blackchpok_wait, BlackChpokSocketInterest};
             use blackchpok_crypto::blackchpok_phase_transport::BlackChpokTransportEvent;
             use std::{io::ErrorKind, time::Instant};
@@ -1452,14 +1501,28 @@ mod blackchpok_tests {
 
             let mut expired = self.blackchpok_on_timer(Instant::now())?;
             let now = Instant::now();
+            let mut handshakes: Vec<_> = self.handshakes.blackchpok_expire_at(now).into_iter()
+                .map(|handle| (handle, BlackChpokHandshakeOutcome::Expired)).collect();
             let mut deadline = caller_deadline;
+            if let Some(next) = self.handshakes.blackchpok_next_deadline() {
+                deadline = deadline.min(next);
+            }
             if let Some(wait) = self.blackchpok_wait_at(now)? {
                 deadline = deadline.min(now.checked_add(wait).ok_or(E::DeadlineOverflow)?);
             }
-            if self.blackchpok_has_local_work() || (self.wires.is_empty() && wake.is_none()) {
+            if self.blackchpok_has_local_work()
+                || (self.wires.is_empty() && self.handshakes.blackchpok_count() == 0 && wake.is_none()) {
                 deadline = now.min(deadline);
             }
             let interests = self.blackchpok_wire_interests();
+            let pending_interests: Vec<_> = self.handshakes.gates.iter()
+                .filter_map(|(&handle, gate)| {
+                    let (conn, _) = gate.channel.as_ref()?;
+                    let readable = !gate.ready && conn.is_handshaking() && conn.wants_read();
+                    let writable = !gate.ready && conn.wants_write();
+                    (readable || writable).then_some((handle, readable, writable))
+                }).collect();
+            let wake_index = interests.len() + pending_interests.len();
             let result = {
                 let borrowed: Vec<_> = interests.iter()
                     .map(|interest| self.wires[&interest.session].0.borrow())
@@ -1471,6 +1534,11 @@ mod blackchpok_tests {
                         Ok(BlackChpokSocketInterest { stream, readable: interest.readable,
                             writable: interest.writable })
                     }).collect::<Result<_, E>>()?;
+                for &(handle, readable, writable) in &pending_interests {
+                    let (_, stream) = self.handshakes.gates[&handle].channel.as_ref()
+                        .ok_or(E::Io(ErrorKind::BrokenPipe))?;
+                    sockets.push(BlackChpokSocketInterest { stream, readable, writable });
+                }
                 if let Some(receiver) = wake.as_deref() {
                     sockets.push(BlackChpokSocketInterest { stream: receiver.blackchpok_stream(),
                         readable: true, writable: false });
@@ -1488,16 +1556,25 @@ mod blackchpok_tests {
             // The snapshot's borrows have ended. Expire again before
             // accepting any returned events, even if the OS woke late.
             expired.extend(self.blackchpok_on_timer(Instant::now())?);
+            handshakes.extend(self.handshakes.blackchpok_expire().into_iter()
+                .map(|handle| (handle, BlackChpokHandshakeOutcome::Expired)));
             let mut ready = Vec::with_capacity(observed.len());
+            let mut pending_ready = Vec::new();
             let mut terminal = Vec::new();
             let mut notified = false;
             for event in observed {
-                if event.index == interests.len() {
+                if event.index == wake_index {
                     let receiver = wake.as_deref_mut().ok_or(E::Io(ErrorKind::InvalidData))?;
                     if event.terminal { return Err(E::Io(ErrorKind::BrokenPipe)); }
                     if event.readable {
                         notified = receiver.blackchpok_consume().map_err(|error| E::Io(error.kind()))?;
                     }
+                    continue;
+                }
+                if event.index >= interests.len() {
+                    let &(handle, _, _) = pending_interests.get(event.index - interests.len())
+                        .ok_or(E::Io(ErrorKind::InvalidData))?;
+                    pending_ready.push((handle, event));
                     continue;
                 }
                 let interest = interests.get(event.index)
@@ -1521,7 +1598,33 @@ mod blackchpok_tests {
                 batch.events.push(BlackChpokTransportEvent { session,
                     read: None, write: None, closed: true });
             }
-            Ok((batch, notified))
+            // Service established traffic first. Any newly authenticated
+            // channel starts application dispatch on the next turn.
+            for (handle, event) in pending_ready {
+                if !self.handshakes.gates.contains_key(&handle) { continue; }
+                if event.terminal {
+                    self.handshakes.blackchpok_cancel(handle);
+                    handshakes.push((handle, BlackChpokHandshakeOutcome::Closed));
+                    continue;
+                }
+                match self.handshakes.blackchpok_step_ready(handle, event.readable, event.writable) {
+                    Ok(false) => {}
+                    Ok(true) => {
+                        let outcome = match self.handshakes.blackchpok_take_channel(handle) {
+                            Ok(channel) => match self.blackchpok_attach(channel) {
+                                Ok(session) => BlackChpokHandshakeOutcome::Authenticated(session),
+                                Err(error) => BlackChpokHandshakeOutcome::AttachFailed(error),
+                            },
+                            Err(error) => BlackChpokHandshakeOutcome::Rejected(error),
+                        };
+                        handshakes.push((handle, outcome));
+                    }
+                    Err(error) => handshakes.push((handle, BlackChpokHandshakeOutcome::Rejected(error))),
+                }
+            }
+            handshakes.extend(self.handshakes.blackchpok_expire().into_iter()
+                .map(|handle| (handle, BlackChpokHandshakeOutcome::Expired)));
+            Ok(BlackChpokNativeTurn { batch, notified, handshakes })
         }
 
         // Existing loopback driver remains an explicit nonblocking probe.
@@ -1985,6 +2088,111 @@ mod blackchpok_tests {
             assert_eq!(host.transport.blackchpok_session_count(), usize::from(with_peer));
         }
         assert!(peer.is_some());
+    }
+
+
+    #[test]
+    fn blackchpok_tls_native_turn_promotes_only_authenticated_handshakes() {
+        use std::time::{Duration, Instant};
+        let actor = PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap();
+        let keys = [PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap()];
+        let review = blackchpok_test_review(&actor, &keys);
+        let blocks = review.blackchpok_blocks();
+        let mut a_inbox = BlackChpokPhaseInbox::blackchpok_new(blocks, 0).unwrap();
+        let mut b_inbox = BlackChpokPhaseInbox::blackchpok_new(blocks, 0).unwrap();
+        let context = BlackChpokPhaseContext::blackchpok_new(
+            blocks, 0, BlackChpokVotePhase::Prevote).unwrap();
+        let value = BlackChpokPhaseValue::Nil;
+        let vote = blackchpok_test_vote(&context, value, 0, &keys[0]);
+        let (client_key, client_pin) = blackchpok_ephemeral_identity();
+        let (server_key, server_pin) = blackchpok_ephemeral_identity();
+        let (client_io, server_io) = blackchpok_loopback_pair();
+        let mut a = BlackChpokTestHost::blackchpok_new(5000);
+        let mut b = BlackChpokTestHost::blackchpok_new(5000);
+        let client = a.blackchpok_admit_handshake(|| BlackChpokHandshakeGate::blackchpok_new(
+            rustls::Connection::Client(blackchpok_client(Some(client_key), server_pin.clone(), false)),
+            client_io, server_pin)).unwrap();
+        let server = b.blackchpok_admit_handshake(|| BlackChpokHandshakeGate::blackchpok_new(
+            rustls::Connection::Server(blackchpok_server(server_key, client_pin.clone())),
+            server_io, client_pin)).unwrap();
+        assert_eq!(a.transport.blackchpok_session_count(), 0);
+        assert_eq!(b.transport.blackchpok_session_count(), 0);
+        let guard = Instant::now() + Duration::from_secs(5);
+        let (mut a_session, mut b_session) = (None, None);
+        while a_session.is_none() || b_session.is_none() {
+            assert!(Instant::now() < guard, "Native handshake deadline");
+            for (host, inbox, handle, session) in [
+                (&mut a, &mut a_inbox, client, &mut a_session),
+                (&mut b, &mut b_inbox, server, &mut b_session),
+            ] {
+                let turn = host.blackchpok_native_turn_full(inbox,
+                    Instant::now() + Duration::from_millis(5), None).unwrap();
+                for (observed, outcome) in turn.handshakes {
+                    assert_eq!(observed, handle);
+                    match outcome {
+                        BlackChpokHandshakeOutcome::Authenticated(id) => {
+                            assert!(session.replace(id).is_none());
+                        }
+                        other => panic!("Unexpected handshake outcome: {other:?}"),
+                    }
+                }
+            }
+        }
+        assert_eq!(a.handshakes.blackchpok_count(), 0);
+        assert_eq!(b.handshakes.blackchpok_count(), 0);
+        assert_eq!(a.transport.blackchpok_session_count(), 1);
+        assert_eq!(b.transport.blackchpok_session_count(), 1);
+        let session = a_session.unwrap();
+        a.transport.blackchpok_queue_vote(session, &context, value, &vote).unwrap();
+        let guard = Instant::now() + Duration::from_secs(5);
+        while b_inbox.blackchpok_count(BlackChpokVotePhase::Prevote, value) == 0
+            || a.transport.blackchpok_wants_write(session) {
+            assert!(Instant::now() < guard);
+            a.blackchpok_native_turn(&mut a_inbox, Instant::now() + Duration::from_millis(5)).unwrap();
+            b.blackchpok_native_turn(&mut b_inbox, Instant::now() + Duration::from_millis(5)).unwrap();
+        }
+        assert_eq!(b_inbox.blackchpok_count(BlackChpokVotePhase::Prevote, value), 1);
+    }
+
+    #[test]
+    fn blackchpok_tls_native_turn_expires_silent_handshake_and_preserves_capacity() {
+        use std::time::{Duration, Instant};
+        let actor = PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap();
+        let keys = [PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap()];
+        let review = blackchpok_test_review(&actor, &keys);
+        let mut inbox = BlackChpokPhaseInbox::blackchpok_new(review.blackchpok_blocks(), 0).unwrap();
+        let mut host = BlackChpokTestHost::blackchpok_new(5000);
+        let (_peer, channel) = blackchpok_channel_pair();
+        let live = host.blackchpok_attach(channel).unwrap();
+        let (_, client_pin) = blackchpok_ephemeral_identity();
+        let (server_key, _) = blackchpok_ephemeral_identity();
+        let (_silent, socket) = blackchpok_loopback_pair();
+        let handle = host.blackchpok_admit_handshake(|| BlackChpokHandshakeGate::blackchpok_new(
+            rustls::Connection::Server(blackchpok_server(server_key, client_pin.clone())),
+            socket, client_pin)).unwrap();
+        // Test-only shortened deadline; the default gate lifetime is unchanged.
+        host.handshakes.gates.get_mut(&handle).unwrap().deadline =
+            Instant::now() + Duration::from_millis(100);
+        let guard = Instant::now() + Duration::from_secs(3);
+        loop {
+            assert!(Instant::now() < guard, "Silent handshake did not expire");
+            let turn = host.blackchpok_native_turn_full(&mut inbox, guard, None).unwrap();
+            if !turn.handshakes.is_empty() {
+                assert_eq!(turn.handshakes, vec![(handle, BlackChpokHandshakeOutcome::Expired)]);
+                break;
+            }
+        }
+        assert_eq!(host.handshakes.blackchpok_count(), 0);
+        assert_eq!(host.transport.blackchpok_session_count(), 1);
+        assert!(host.wires.contains_key(&live));
+        assert_eq!(host.handshakes.starts.len(), 1);
+        let (_, pin) = blackchpok_ephemeral_identity();
+        let (key, _) = blackchpok_ephemeral_identity();
+        let (_replacement, socket) = blackchpok_loopback_pair();
+        let next = host.blackchpok_admit_handshake(|| BlackChpokHandshakeGate::blackchpok_new(
+            rustls::Connection::Server(blackchpok_server(key, pin.clone())), socket, pin)).unwrap();
+        assert_ne!(handle, next);
+        assert_eq!(host.handshakes.blackchpok_count(), 1);
     }
 
 }
