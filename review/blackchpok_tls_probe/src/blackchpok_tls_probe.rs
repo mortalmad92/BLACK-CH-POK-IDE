@@ -1276,8 +1276,15 @@ mod blackchpok_tests {
     }
 
     fn blackchpok_channel_pair() -> (BlackChpokTlsChannel, BlackChpokTlsChannel) {
+        let (client, server, _) = blackchpok_channel_pair_with_source();
+        (client, server)
+    }
+
+    fn blackchpok_channel_pair_with_source() -> (BlackChpokTlsChannel, BlackChpokTlsChannel, [u8;48]) {
         let (client_key, client_pin) = blackchpok_ephemeral_identity();
         let (server_key, server_pin) = blackchpok_ephemeral_identity();
+        let source = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA384, &server_pin)
+            .as_ref().try_into().expect("SHA-384 length");
         let (client_io, server_io) = blackchpok_loopback_pair();
         let mut pool = BlackChpokHandshakePool::blackchpok_new(2, 2).unwrap();
         let client = pool.blackchpok_admit(|| BlackChpokHandshakeGate::blackchpok_new(
@@ -1292,7 +1299,7 @@ mod blackchpok_tests {
             let b = pool.blackchpok_step(server).unwrap();
             if a && b {
                 return (pool.blackchpok_take_channel(client).unwrap(),
-                    pool.blackchpok_take_channel(server).unwrap());
+                    pool.blackchpok_take_channel(server).unwrap(), source);
             }
             std::thread::yield_now();
         }
@@ -1336,6 +1343,56 @@ mod blackchpok_tests {
         let hint = table.blackchpok_admit(100, pin, &public, &received).unwrap();
         assert_eq!(table.blackchpok_candidates(100, BlackChpokDiscoveryRole::LightNode).unwrap(), vec![hint]);
         assert!(table.blackchpok_candidates(220, BlackChpokDiscoveryRole::LightNode).unwrap().is_empty());
+    }
+
+    #[test]
+    fn blackchpok_tls_discovery_exchange_reserves_independent_source_budget() {
+        use aws_lc_rs::{digest::{digest, SHA384}, signature::KeyPair};
+        use blackchpok_crypto::blackchpok_discovery_hint::{
+            blackchpok_discovery_message, blackchpok_exchange_encode, BlackChpokDiscoveryExchange,
+            BlackChpokDiscoveryTarget, BlackChpokDiscoveryRole as R, BlackChpokDiscoveryError as E,
+        };
+        let network = [7;48];
+        let key = PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap();
+        let public: [u8;blackchpok_crypto::BLACKCHPOK_ML_DSA_PUBLIC_BYTES] =
+            key.public_key().as_ref().try_into().unwrap();
+        let pin = digest(&SHA384, &public).as_ref().try_into().unwrap();
+        let mut wire = blackchpok_discovery_message(network, pin, R::LightNode, 100).unwrap();
+        let signature = blackchpok_testnet_sign(&key, &wire);
+        wire.extend_from_slice(&signature);
+        let batch = blackchpok_exchange_encode(network, &[(&public, &wire)]).unwrap();
+        let (client_a, _, source_a) = blackchpok_channel_pair_with_source();
+        drop(client_a);
+        let (client, server, source_b) = blackchpok_channel_pair_with_source();
+        assert_ne!(source_a, source_b);
+        // These source pins come from the local fixture's provisioned TLS
+        // public keys, not from a packet. Check the completed peer identity.
+        let authenticated: [u8;48] = digest(&SHA384, client.channel.as_ref().unwrap().0
+            .peer_certificates().unwrap()[0].as_ref()).as_ref().try_into().unwrap();
+        assert_eq!(authenticated, source_b);
+        let mut exchange = BlackChpokDiscoveryExchange::blackchpok_new(network,
+            &[source_a, source_b], &[BlackChpokDiscoveryTarget { pin, role: R::LightNode }], 100).unwrap();
+        for _ in 0..2 {
+            assert_eq!(exchange.blackchpok_receive(100, source_a, &[]), Err(E::Layout));
+        }
+        assert_eq!(exchange.blackchpok_receive(100, source_a, &batch), Err(E::Budget));
+        assert_eq!(exchange.blackchpok_next_source(100), Ok(Some(source_b)));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut client = BlackChpokReviewTlsIo { channel: client, deadline };
+        let mut server = BlackChpokReviewTlsIo { channel: server, deadline };
+        let mut received = vec![0; batch.len()];
+        std::thread::scope(|scope| {
+            let send = scope.spawn(move || {
+                server.write_all(&batch).unwrap();
+                server.flush().unwrap();
+            });
+            client.read_exact(&mut received).unwrap();
+            send.join().unwrap();
+        });
+        let outcomes = exchange.blackchpok_receive(100, authenticated, &received).unwrap();
+        let hint = outcomes[0].unwrap();
+        assert_eq!(exchange.blackchpok_candidates(100, R::LightNode).unwrap(), vec![hint]);
+        assert!(exchange.blackchpok_candidates(220, R::LightNode).unwrap().is_empty());
     }
 
     #[test]

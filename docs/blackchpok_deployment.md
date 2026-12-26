@@ -227,3 +227,7 @@ Publish explicitly using `blackchpok_light_node review explorer-cache-publish CO
 ### BlackChpok Discovery review foundation
 
 Canonical website source: separate private repository mortalmad92/blackchpok_site; no deployment implicit in RUST development. The shared crypto Discovery Hint library validates short-lived signed network-scoped role hints using a separately pinned raw discovery public key and trusted local time. The bounded RAM table has no IP/port fields, persistent routing history, automatic key enrollment, DNS, DHT, socket dialing or service startup. An isolated TLS test demonstrates authenticated transfer without granting trust from transport. No live discovery command or service is enabled. Native CI pending; see blackchpok_discovery.md for limits and remaining gates.
+
+### Discovery peer exchange (review)
+
+BlackChpok Discovery Exchange accepts small signed role-hint batches only from independently configured authenticated transport identities, with separate approved discovery pins/roles, per-source credits and round-robin candidate selection. This is isolated native review logic, not a service registration, endpoint directory or public DHT. The public website https://blackchpok.pages.dev/ uses the separate private blackchpok_site repository and automatic Cloudflare Pages deployment from main. No site changes without production authorization; website outage must not prevent independently configured peer selection.

@@ -178,3 +178,5 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 - BlackChpok Explorer Web (`blackchpok_explorer_web`, `BLACKCHPOK-EXPLORER-WEB`): bounded static bilingual review projection generated only from verified attestation and exact snapshot, no new crypto, browser trust or deployed site. Implemented-unverified.
 
 - BlackChpok Discovery Hint (`blackchpok_discovery_hint`, `BLACKCHPOK-DISCOVERY-HINT`): canonical signed scoped pseudonymous role hint and bounded RAM-only routing view using approved ML-DSA-65/SHA-384; no endpoint, identity enrollment, consensus or live authority. Implemented-unverified.
+
+- BlackChpok Discovery Exchange (`BlackChpokDiscoveryExchange`, `BLACKCHPOK-DISCOVERY-EXCHANGE`): bounded source-isolated authenticated role-hint exchange with fixed independent pin policy and fair source selection. Implemented-unverified; no endpoint publication, DHT or new cryptographic primitive.

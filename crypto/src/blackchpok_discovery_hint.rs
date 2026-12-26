@@ -155,6 +155,159 @@ impl BlackChpokDiscoveryTable {
     }
 }
 
+// BLACKCHPOK_AI: MODULE=BLACKCHPOK-DISCOVERY-EXCHANGE; STATE=IMPLEMENTED_UNVERIFIED
+// BOUNDARY: authenticated source identity from the local transport adapter,
+// immutable independently provisioned source and target pins. No endpoint data.
+const BLACKCHPOK_EXCHANGE_DOMAIN: &[u8] = b"BLACKCHPOK:DISCOVERY:EXCHANGE:v1\0";
+pub const BLACKCHPOK_EXCHANGE_SOURCE_MAX: usize = 8;
+pub const BLACKCHPOK_EXCHANGE_RECORD_MAX: usize = 4;
+pub const BLACKCHPOK_EXCHANGE_BATCHES_PER_WINDOW: usize = 2;
+const BLACKCHPOK_EXCHANGE_HEADER: usize = BLACKCHPOK_EXCHANGE_DOMAIN.len() + 48 + 1;
+const BLACKCHPOK_EXCHANGE_RECORD_BYTES: usize = BLACKCHPOK_ML_DSA_PUBLIC_BYTES + BLACKCHPOK_DISCOVERY_WIRE_BYTES;
+pub const BLACKCHPOK_EXCHANGE_MAX_BYTES: usize =
+    BLACKCHPOK_EXCHANGE_HEADER + BLACKCHPOK_EXCHANGE_RECORD_MAX * BLACKCHPOK_EXCHANGE_RECORD_BYTES;
+
+// The carrier's public transport key pin is separate from a target's raw
+// discovery-key pin. The local provisioner authorizes both independently.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlackChpokDiscoveryTarget {
+    pub pin: [u8;48],
+    pub role: BlackChpokDiscoveryRole,
+}
+
+pub fn blackchpok_exchange_encode(network: [u8;48],
+    records: &[(&[u8;BLACKCHPOK_ML_DSA_PUBLIC_BYTES], &[u8])])
+    -> Result<Vec<u8>, BlackChpokDiscoveryError> {
+    use BlackChpokDiscoveryError as E;
+    if network == [0;48] { return Err(E::Scope); }
+    if records.is_empty() || records.len() > BLACKCHPOK_EXCHANGE_RECORD_MAX
+        || records.iter().any(|(_, wire)| wire.len() != BLACKCHPOK_DISCOVERY_WIRE_BYTES) {
+        return Err(E::Layout);
+    }
+    let mut bytes = Vec::with_capacity(BLACKCHPOK_EXCHANGE_HEADER + records.len() * BLACKCHPOK_EXCHANGE_RECORD_BYTES);
+    bytes.extend_from_slice(BLACKCHPOK_EXCHANGE_DOMAIN);
+    bytes.extend_from_slice(&network);
+    bytes.push(records.len() as u8);
+    for (public, wire) in records {
+        bytes.extend_from_slice(*public);
+        bytes.extend_from_slice(wire);
+    }
+    Ok(bytes)
+}
+
+/// Source-isolated peer exchange over already authenticated private channels.
+/// No network input can change trust or source membership. Do not expose
+/// the inner table's admission method alongside this gate for the same profile.
+/// Two batches of at most four hints per source per shared 60s window,
+/// at most eight sources: no single configured source can spend the global
+/// 64-attempt budget. This bounds authenticated input, not pre-auth traffic.
+pub struct BlackChpokDiscoveryExchange {
+    table: BlackChpokDiscoveryTable,
+    sources: Vec<([u8;48], usize)>,
+    targets: BTreeMap<[u8;48], BlackChpokDiscoveryRole>,
+    cursor: usize,
+}
+
+impl BlackChpokDiscoveryExchange {
+    pub fn blackchpok_new(network: [u8;48], sources: &[[u8;48]],
+        targets: &[BlackChpokDiscoveryTarget], now: u64) -> Result<Self, BlackChpokDiscoveryError> {
+        use BlackChpokDiscoveryError as E;
+        if sources.is_empty() || sources.len() > BLACKCHPOK_EXCHANGE_SOURCE_MAX
+            || targets.is_empty() || targets.len() > BLACKCHPOK_DISCOVERY_CAPACITY {
+            return Err(E::Capacity);
+        }
+        let mut approved_sources = Vec::with_capacity(sources.len());
+        for pin in sources {
+            if *pin == [0;48] || approved_sources.iter().any(|(known, _)| known == pin) {
+                return Err(E::Authority);
+            }
+            approved_sources.push((*pin, 0));
+        }
+        let mut approved_targets = BTreeMap::new();
+        for target in targets {
+            if target.pin == [0;48] || approved_sources.iter().any(|(pin, _)| *pin == target.pin)
+                || approved_targets.insert(target.pin, target.role).is_some() {
+                return Err(E::Authority);
+            }
+        }
+        Ok(Self {
+            table: BlackChpokDiscoveryTable::blackchpok_new(network, targets.len(), now)?,
+            sources: approved_sources, targets: approved_targets, cursor: 0,
+        })
+    }
+
+    fn blackchpok_advance(&mut self, now: u64) -> Result<(), BlackChpokDiscoveryError> {
+        let previous = self.table.window;
+        self.table.blackchpok_advance(now)?;
+        if self.table.window != previous {
+            for (_, batches) in &mut self.sources { *batches = 0; }
+        }
+        Ok(())
+    }
+
+    /// Round-robin selection among independently provisioned sources whose
+    /// budgets are not exhausted. This is an identity selector, not a dial
+    /// instruction, liveness check or assertion of independent operators.
+    pub fn blackchpok_next_source(&mut self, now: u64)
+        -> Result<Option<[u8;48]>, BlackChpokDiscoveryError> {
+        self.blackchpok_advance(now)?;
+        for _ in 0..self.sources.len() {
+            let index = self.cursor;
+            self.cursor = (self.cursor + 1) % self.sources.len();
+            let (pin, batches) = self.sources[index];
+            if batches < BLACKCHPOK_EXCHANGE_BATCHES_PER_WINDOW { return Ok(Some(pin)); }
+        }
+        Ok(None)
+    }
+
+    /// Source pin MUST come from the completed authenticated transport's
+    /// independently configured identity, never a field of this packet.
+    /// All malformed batches from known sources consume one batch credit.
+    /// Framing is checked before any admission; individual records have
+    /// independent typed outcomes and may be accepted/rejected separately.
+    pub fn blackchpok_receive(&mut self, now: u64, authenticated_source: [u8;48], bytes: &[u8])
+        -> Result<Vec<Result<BlackChpokDiscoveryHint, BlackChpokDiscoveryError>>, BlackChpokDiscoveryError> {
+        use BlackChpokDiscoveryError as E;
+        let index = self.sources.iter().position(|(pin, _)| *pin == authenticated_source)
+            .ok_or(E::Authority)?;
+        self.blackchpok_advance(now)?;
+        if self.sources[index].1 >= BLACKCHPOK_EXCHANGE_BATCHES_PER_WINDOW { return Err(E::Budget); }
+        self.sources[index].1 += 1;
+        if bytes.len() < BLACKCHPOK_EXCHANGE_HEADER || bytes.len() > BLACKCHPOK_EXCHANGE_MAX_BYTES
+            || !bytes.starts_with(BLACKCHPOK_EXCHANGE_DOMAIN) { return Err(E::Layout); }
+        let offset = BLACKCHPOK_EXCHANGE_DOMAIN.len();
+        if bytes[offset..offset+48] != self.table.network { return Err(E::Scope); }
+        let count = usize::from(bytes[offset+48]);
+        if count == 0 || count > BLACKCHPOK_EXCHANGE_RECORD_MAX
+            || bytes.len() != BLACKCHPOK_EXCHANGE_HEADER + count * BLACKCHPOK_EXCHANGE_RECORD_BYTES {
+            return Err(E::Layout);
+        }
+        let mut results = Vec::with_capacity(count);
+        for record in bytes[BLACKCHPOK_EXCHANGE_HEADER..].chunks_exact(BLACKCHPOK_EXCHANGE_RECORD_BYTES) {
+            let public: &[u8;BLACKCHPOK_ML_DSA_PUBLIC_BYTES] =
+                record[..BLACKCHPOK_ML_DSA_PUBLIC_BYTES].try_into().map_err(|_| E::Layout)?;
+            let wire = &record[BLACKCHPOK_ML_DSA_PUBLIC_BYTES..];
+            let pin: [u8;48] = digest(&SHA384, public).as_ref().try_into().expect("SHA-384 length");
+            let Some(role) = self.targets.get(&pin) else { results.push(Err(E::Authority)); continue; };
+            // Exact approved role remains enforced even after expiry, unlike
+            // the lower-level live hint table's temporary role fence.
+            let role_offset = BLACKCHPOK_DISCOVERY_DOMAIN.len() + 96;
+            if wire[role_offset] != role.blackchpok_code() {
+                results.push(Err(E::Scope));
+                continue;
+            }
+            results.push(self.table.blackchpok_admit(now, pin, public, wire));
+        }
+        Ok(results)
+    }
+
+    pub fn blackchpok_candidates(&mut self, now: u64, role: BlackChpokDiscoveryRole)
+        -> Result<Vec<BlackChpokDiscoveryHint>, BlackChpokDiscoveryError> {
+        self.blackchpok_advance(now)?;
+        self.table.blackchpok_candidates(now, role)
+    }
+}
+
 #[cfg(test)]
 mod blackchpok_tests {
     use super::*;
@@ -228,5 +381,92 @@ mod blackchpok_tests {
         assert!(table.blackchpok_admit(160, blackchpok_pin(&a), &blackchpok_public(&a), &first).is_ok());
         assert!(BlackChpokDiscoveryTable::blackchpok_new([1;48], 65, 0).is_err());
         assert!(blackchpok_discovery_message([1;48], [2;48], R::Chain, u64::MAX).is_err());
+    }
+
+    #[test]
+    fn blackchpok_exchange_isolates_sources_and_pins_roles() {
+        use BlackChpokDiscoveryError as E;
+        use BlackChpokDiscoveryRole as R;
+        let a = blackchpok_key();
+        let b = blackchpok_key();
+        let unapproved = blackchpok_key();
+        let network = [1;48];
+        let sources = [[8;48], [9;48]];
+        let targets = [BlackChpokDiscoveryTarget { pin: blackchpok_pin(&a), role: R::Chain },
+            BlackChpokDiscoveryTarget { pin: blackchpok_pin(&b), role: R::LightNode }];
+        let mut exchange = BlackChpokDiscoveryExchange::blackchpok_new(network, &sources, &targets, 100).unwrap();
+        let pa = blackchpok_public(&a);
+        let pb = blackchpok_public(&b);
+        let pu = blackchpok_public(&unapproved);
+        let wa = blackchpok_wire(&a, network, R::Chain, 100);
+        let wb = blackchpok_wire(&b, network, R::LightNode, 100);
+        let wu = blackchpok_wire(&unapproved, network, R::Chain, 100);
+        let wrong_role = blackchpok_wire(&a, network, R::Ide, 100);
+        let batch = blackchpok_exchange_encode(network, &[(&pa, &wa), (&pu, &wu),
+            (&pa, &wrong_role)]).unwrap();
+        assert_eq!(exchange.blackchpok_next_source(100), Ok(Some(sources[0])));
+        assert_eq!(exchange.blackchpok_next_source(100), Ok(Some(sources[1])));
+        assert_eq!(exchange.blackchpok_receive(100, [7;48], &batch), Err(E::Authority));
+        assert_eq!(exchange.blackchpok_receive(100, sources[0], &batch[..batch.len()-1]), Err(E::Layout));
+        assert!(exchange.blackchpok_candidates(100, R::Chain).unwrap().is_empty());
+        let results = exchange.blackchpok_receive(100, sources[0], &batch).unwrap();
+        assert!(results[0].is_ok());
+        assert_eq!(results[1], Err(E::Authority));
+        assert_eq!(results[2], Err(E::Scope));
+        assert_eq!(exchange.blackchpok_receive(100, sources[0], &batch), Err(E::Budget));
+        assert_eq!(exchange.blackchpok_next_source(100), Ok(Some(sources[1])));
+        let batch = blackchpok_exchange_encode(network, &[(&pb, &wb)]).unwrap();
+        assert!(exchange.blackchpok_receive(100, sources[1], &batch).unwrap()[0].is_ok());
+        assert_eq!(exchange.blackchpok_receive(100, sources[1], &batch).unwrap(), vec![Err(E::Replay)]);
+        assert_eq!(exchange.blackchpok_next_source(159), Ok(None));
+        assert_eq!(exchange.blackchpok_next_source(160), Ok(Some(sources[0])));
+        assert_eq!(exchange.blackchpok_candidates(220, R::Chain).unwrap(), vec![]);
+        let wrong_role = blackchpok_wire(&a, network, R::Ide, 220);
+        let wrong = blackchpok_exchange_encode(network, &[(&pa, &wrong_role)]).unwrap();
+        assert_eq!(exchange.blackchpok_receive(220, sources[0], &wrong).unwrap(), vec![Err(E::Scope)]);
+        assert!(exchange.blackchpok_candidates(220, R::Ide).unwrap().is_empty());
+        assert_eq!(exchange.blackchpok_next_source(219), Err(E::Clock));
+    }
+
+    #[test]
+    fn blackchpok_exchange_bounds_and_global_budget_reservation() {
+        use BlackChpokDiscoveryError as E;
+        use BlackChpokDiscoveryRole as R;
+        assert_eq!(BLACKCHPOK_EXCHANGE_SOURCE_MAX * BLACKCHPOK_EXCHANGE_BATCHES_PER_WINDOW
+            * BLACKCHPOK_EXCHANGE_RECORD_MAX, BLACKCHPOK_DISCOVERY_ATTEMPTS);
+        let sources: Vec<_> = (1..=8).map(|n| [n;48]).collect();
+        let key = blackchpok_key();
+        let public = blackchpok_public(&key);
+        let pin = blackchpok_pin(&key);
+        let targets = [BlackChpokDiscoveryTarget { pin, role: R::Chain }];
+        let network = [99;48];
+        assert!(BlackChpokDiscoveryExchange::blackchpok_new(network, &[], &targets, 0).is_err());
+        assert!(BlackChpokDiscoveryExchange::blackchpok_new(network, &[sources[0];2], &targets, 0).is_err());
+        assert!(BlackChpokDiscoveryExchange::blackchpok_new(network, &sources, &[targets[0];2], 0).is_err());
+        assert!(BlackChpokDiscoveryExchange::blackchpok_new(network, &[pin], &targets, 0).is_err());
+        let mut exchange = BlackChpokDiscoveryExchange::blackchpok_new(network, &sources, &targets, 0).unwrap();
+        let wire = blackchpok_wire(&key, network, R::Chain, 0);
+        let record = (&public, wire.as_slice());
+        assert!(blackchpok_exchange_encode(network, &[]).is_err());
+        assert!(blackchpok_exchange_encode(network, &[record;5]).is_err());
+        let batch = blackchpok_exchange_encode(network, &[record;4]).unwrap();
+        assert_eq!(batch.len(), BLACKCHPOK_EXCHANGE_MAX_BYTES);
+        // 64 bounded attempts across eight distinct local source identities.
+        for source in &sources {
+            for _ in 0..2 {
+                let results = exchange.blackchpok_receive(0, *source, &batch).unwrap();
+                assert_eq!(results.len(), 4);
+                assert!(results.iter().all(|r| r.is_ok() || *r == Err(E::Replay)));
+            }
+            assert_eq!(exchange.blackchpok_receive(0, *source, &batch), Err(E::Budget));
+        }
+        assert_eq!(exchange.blackchpok_next_source(59), Ok(None));
+        assert!(exchange.blackchpok_next_source(60).unwrap().is_some());
+        let wrong = blackchpok_exchange_encode([98;48], &[record]).unwrap();
+        assert_eq!(exchange.blackchpok_receive(60, sources[0], &wrong), Err(E::Scope));
+        let mut extra = batch;
+        extra.push(0);
+        assert_eq!(exchange.blackchpok_receive(60, sources[0], &extra), Err(E::Layout));
+        assert_eq!(exchange.blackchpok_receive(60, sources[0], &extra), Err(E::Budget));
     }
 }
