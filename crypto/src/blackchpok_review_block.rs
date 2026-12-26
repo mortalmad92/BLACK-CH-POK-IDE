@@ -2985,7 +2985,10 @@ mod blackchpok_tests {
         let ready = BlackChpokTransportReady { session, readable: true, writable: true };
         let oversized = vec![ready; 2 * BLACKCHPOK_TRANSPORT_MAX_SESSIONS + 1];
         assert_eq!(transport.blackchpok_service_ready(&mut inbox, &oversized),
-            Err(BlackChpokTransportError::ReadyBatchCapacity));
+            Err(BlackChpokTransportBatchFailure {
+                cause: BlackChpokTransportError::ReadyBatchCapacity,
+                batch: BlackChpokTransportBatch { expired: Vec::new(), events: Vec::new() },
+            }));
         assert_eq!((reads.get(), writes.get()), (0,0));
         let batch = transport.blackchpok_service_ready(&mut inbox, &[
             ready, BlackChpokTransportReady { session, readable: true, writable: false },
@@ -3007,6 +3010,75 @@ mod blackchpok_tests {
         assert!(transport.blackchpok_service_ready(&mut inbox, &[]).unwrap().events.is_empty());
         assert!(transport.blackchpok_close(session));
         assert!(transport.blackchpok_service_ready(&mut inbox, &[ready]).unwrap().events.is_empty());
+    }
+
+    #[test]
+    fn blackchpok_dispatch_preserves_accepted_vote_on_final_expiry_failure() {
+        use crate::blackchpok_consensus_phases::*;
+        use crate::blackchpok_phase_transport::*;
+        use std::{rc::Rc, cell::Cell, io::Cursor};
+        let actor = blackchpok_key();
+        let keys = [blackchpok_key()];
+        let blocks = blackchpok_chain(&actor, &keys);
+        let context = BlackChpokPhaseContext::blackchpok_new(&blocks, 0, BlackChpokVotePhase::Prevote).unwrap();
+        let value = BlackChpokPhaseValue::Nil;
+        let message = context.blackchpok_message(value).unwrap();
+        let vote = BlackChpokCommitVote { index: 0, signature: blackchpok_sign(&keys[0], &message) };
+        let frame = blackchpok_phase_frame(&context, value, &vote).unwrap();
+        let frame_len = frame.len();
+        let mut inbox = BlackChpokPhaseInbox::blackchpok_new(&blocks, 0).unwrap();
+        let mut transport = BlackChpokPhaseTransport::blackchpok_new(blackchpok_vote_ingress_limits(), 30_000).unwrap();
+        let reads = Rc::new(Cell::new(0));
+        let writes = Rc::new(Cell::new(0));
+        let session = transport.blackchpok_attach_authenticated(BlackChpokDispatchTestChannel {
+            input: Cursor::new(frame), reads: reads.clone(), writes: writes.clone(), fail_read: false,
+        }).unwrap();
+        let ready = BlackChpokTransportReady { session, readable: true, writable: false };
+        // An initial clock error is returned without touching the stream.
+        let early = transport.blackchpok_test_service_ready_with_expiry(&mut inbox, &[ready],
+            |_| Err(BlackChpokTransportError::Clock)).unwrap_err();
+        assert_eq!(early.cause, BlackChpokTransportError::Clock);
+        assert!(early.batch.events.is_empty() && early.batch.expired.is_empty());
+        assert_eq!(reads.get(), 0);
+        // Stop immediately before the last bounded fragment.
+        let mut remaining = frame_len;
+        for _ in 0..frame_len.div_ceil(1024) + 1 {
+            if remaining <= 1024 { break; }
+            let batch = transport.blackchpok_service_ready(&mut inbox, &[ready]).unwrap();
+            match batch.events[0].read {
+                Some(Ok(BlackChpokTransportProgress::Pending { remaining: next })) => {
+                    assert!(next < remaining);
+                    remaining = next;
+                }
+                other => panic!("Unexpected fragment outcome: {other:?}"),
+            }
+        }
+        assert!(remaining > 0 && remaining <= 1024);
+        assert_eq!(inbox.blackchpok_count(BlackChpokVotePhase::Prevote, value), 0);
+        let mut expiry_calls = 0;
+        let before = reads.get();
+        let failure = transport.blackchpok_test_service_ready_with_expiry(&mut inbox, &[ready],
+            |transport| {
+                expiry_calls += 1;
+                if expiry_calls == 1 { transport.blackchpok_expire() }
+                else { Err(BlackChpokTransportError::Clock) }
+            }).unwrap_err();
+        assert_eq!(expiry_calls, 2);
+        assert_eq!(reads.get(), before + 1);
+        assert_eq!(writes.get(), 0);
+        assert_eq!(failure.cause, BlackChpokTransportError::Clock);
+        assert!(failure.batch.expired.is_empty());
+        assert_eq!(failure.batch.events.len(), 1);
+        let event = &failure.batch.events[0];
+        assert_eq!(event.session, session);
+        assert_eq!(event.read, Some(Ok(BlackChpokTransportProgress::Complete(BlackChpokPhaseObservation::Accepted))));
+        assert!(event.write.is_none());
+        assert!(!event.closed);
+        assert_eq!(inbox.blackchpok_count(BlackChpokVotePhase::Prevote, value), 1);
+        // The owner closes the transport, not the already accepted inbox.
+        assert!(transport.blackchpok_close(session));
+        assert_eq!(transport.blackchpok_session_count(), 0);
+        assert_eq!(inbox.blackchpok_count(BlackChpokVotePhase::Prevote, value), 1);
     }
 
     #[test]

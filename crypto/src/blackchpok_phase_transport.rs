@@ -349,6 +349,16 @@ pub struct BlackChpokTransportBatch {
     pub events: Vec<BlackChpokTransportEvent>,
 }
 
+/// A batch-level failure does not roll back a vote already accepted by the
+/// inbox or bytes already accepted by the local writer. The owner must
+/// terminate the affected transport on a fatal clock/expiry error, preserve
+/// known progress and never infer remote receipt or retry the batch blindly.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlackChpokTransportBatchFailure {
+    pub cause: BlackChpokTransportError,
+    pub batch: BlackChpokTransportBatch,
+}
+
 impl<R: Read + Write> BlackChpokPhaseTransport<R> {
     /// Service one bounded snapshot of readiness. The trusted OS/backend
     /// adapter supplies at most one entry per direction per live channel,
@@ -360,13 +370,33 @@ impl<R: Read + Write> BlackChpokPhaseTransport<R> {
     /// backend-buffered plaintext, rather than rely on edge-only readiness.
     pub fn blackchpok_service_ready(&mut self, inbox: &mut BlackChpokPhaseInbox<'_>,
         ready: &[BlackChpokTransportReady])
-        -> Result<BlackChpokTransportBatch, BlackChpokTransportError> {
+        -> Result<BlackChpokTransportBatch, BlackChpokTransportBatchFailure> {
+        self.blackchpok_service_ready_with_expiry(inbox, ready, Self::blackchpok_expire)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn blackchpok_test_service_ready_with_expiry(&mut self,
+        inbox: &mut BlackChpokPhaseInbox<'_>, ready: &[BlackChpokTransportReady],
+        expire: impl FnMut(&mut Self) -> Result<Vec<BlackChpokShieldSession>, BlackChpokTransportError>)
+        -> Result<BlackChpokTransportBatch, BlackChpokTransportBatchFailure> {
+        self.blackchpok_service_ready_with_expiry(inbox, ready, expire)
+    }
+
+    fn blackchpok_service_ready_with_expiry(&mut self, inbox: &mut BlackChpokPhaseInbox<'_>,
+        ready: &[BlackChpokTransportReady],
+        mut expire: impl FnMut(&mut Self) -> Result<Vec<BlackChpokShieldSession>, BlackChpokTransportError>)
+        -> Result<BlackChpokTransportBatch, BlackChpokTransportBatchFailure> {
         use BlackChpokTransportError as E;
+        let mut batch = BlackChpokTransportBatch { expired: Vec::new(), events: Vec::new() };
         if ready.len() > 2 * BLACKCHPOK_TRANSPORT_MAX_SESSIONS {
-            return Err(E::ReadyBatchCapacity);
+            return Err(BlackChpokTransportBatchFailure { cause: E::ReadyBatchCapacity, batch });
         }
-        // Expiry runs even on an empty readiness snapshot.
-        let mut expired = self.blackchpok_expire()?;
+        // Expiry runs even on an empty readiness snapshot. Before dispatch,
+        // a failure has no known read/write progress to report.
+        batch.expired = match expire(self) {
+            Ok(expired) => expired,
+            Err(cause) => return Err(BlackChpokTransportBatchFailure { cause, batch }),
+        };
         let mut pending = BTreeMap::<BlackChpokShieldSession, (bool, bool)>::new();
         for event in ready {
             if !self.sessions.contains_key(&event.session) || !(event.readable || event.writable) {
@@ -376,7 +406,7 @@ impl<R: Read + Write> BlackChpokPhaseTransport<R> {
             flags.0 |= event.readable;
             flags.1 |= event.writable;
         }
-        let mut events = Vec::with_capacity(pending.len());
+        batch.events.reserve(pending.len());
         for (session, (readable, writable)) in pending {
             // At most one bounded read and one bounded write/flush per
             // live session. A failed channel cannot abort its peers.
@@ -384,17 +414,24 @@ impl<R: Read + Write> BlackChpokPhaseTransport<R> {
             let write = if writable && self.sessions.contains_key(&session) {
                 Some(self.blackchpok_write_ready(session))
             } else { None };
-            events.push(BlackChpokTransportEvent { session, read, write,
+            batch.events.push(BlackChpokTransportEvent { session, read, write,
                 closed: !self.sessions.contains_key(&session) });
         }
         // Other sessions may have expired while this batch was serviced.
         // Include their handles once; do not hide event-local closures.
-        expired.extend(self.blackchpok_expire()?);
-        expired.sort_unstable();
-        expired.dedup();
-        for event in &mut events {
+        let final_expiry = expire(self);
+        let failure = match final_expiry {
+            Ok(expired) => { batch.expired.extend(expired); None }
+            Err(cause) => Some(cause),
+        };
+        batch.expired.sort_unstable();
+        batch.expired.dedup();
+        for event in &mut batch.events {
             event.closed = !self.sessions.contains_key(&event.session);
         }
-        Ok(BlackChpokTransportBatch { expired, events })
+        match failure {
+            Some(cause) => Err(BlackChpokTransportBatchFailure { cause, batch }),
+            None => Ok(batch),
+        }
     }
 }

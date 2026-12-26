@@ -1828,9 +1828,19 @@ mod blackchpok_tests {
                         session, readable, writable,
                     })
                 }).collect();
-            let observed = self.transport.blackchpok_service_ready(inbox, &application_ready)?;
-            batch.expired.extend(observed.expired);
-            batch.events.extend(observed.events);
+            match self.transport.blackchpok_service_ready(inbox, &application_ready) {
+                Ok(observed) => {
+                    batch.expired.extend(observed.expired);
+                    batch.events.extend(observed.events);
+                }
+                Err(failure) => {
+                    batch.expired.extend(failure.batch.expired);
+                    batch.events.extend(failure.batch.events);
+                    // The native owner will close all remaining channels,
+                    // preserving these actual partial results in its report.
+                    return Err(failure.cause);
+                }
+            }
             self.blackchpok_collect_timer(std::time::Instant::now(), batch)?;
             batch.expired.sort_unstable();
             batch.expired.dedup();
