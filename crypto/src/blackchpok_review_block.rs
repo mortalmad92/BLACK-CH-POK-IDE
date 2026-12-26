@@ -10,7 +10,7 @@ use aws_lc_rs::digest::{Context, digest, SHA384};
 use blackchpok_chain_core::{
     BlackChpokLedger, BlackChpokLedgerError, BlackChpokLedgerLimits, BlackChpokNetworkId,
     blackchpok_chain_admission::{BlackChpokReviewAdmission, BlackChpokAdmissionError,
-        BLACKCHPOK_SIGNED_REVIEW_MAX_BYTES, BlackChpokApprovalPin},
+        BLACKCHPOK_SIGNED_REVIEW_MAX_BYTES, BlackChpokApprovalPin, BlackChpokRecoveryPin},
 };
 use crate::{
     blackchpok_chain_crypto::BlackChpokMldsa65Verifier,
@@ -127,6 +127,29 @@ impl BlackChpokReviewBlocks {
         Ok(Self { network, set, admission, genesis, head: genesis })
     }
 
+    /// Explicit recoverable synthetic genesis. Reserve validator keys against
+    /// wallet enrollment and every subsequent replacement. No legacy upgrade.
+    pub fn blackchpok_new_recoverable(network: BlackChpokNetworkId, decimals: u8,
+        limits: BlackChpokLedgerLimits, scope: [u8;48], policies: &[BlackChpokRecoveryPin],
+        delay: u64, set: BlackChpokValidatorSet, genesis_parent: [u8;48])
+        -> Result<Self, BlackChpokBlockError> {
+        use BlackChpokBlockError as E;
+        if set.blackchpok_network() != network || genesis_parent == [0;48] { return Err(E::Scope); }
+        if limits.assets > BLACKCHPOK_BLOCK_MAX_ASSETS || limits.balances > BLACKCHPOK_BLOCK_MAX_BALANCES
+            || limits.actors > BLACKCHPOK_BLOCK_MAX_ACTORS || policies.len() > BLACKCHPOK_BLOCK_MAX_ACTORS as usize {
+            return Err(E::Capacity);
+        }
+        let mut reserved = Vec::with_capacity(set.blackchpok_member_count());
+        for index in 0..set.blackchpok_member_count() {
+            reserved.push(set.blackchpok_member(index as u16).map_err(E::Quorum)?.public);
+        }
+        let admission = BlackChpokReviewAdmission::blackchpok_new_recoverable(network, decimals, limits,
+            scope, policies, delay, &reserved, BlackChpokMldsa65Verifier).map_err(E::Admission)?;
+        let state = blackchpok_state(&admission)?;
+        let genesis = BlackChpokBlockHead { height: 0, block: genesis_parent, state };
+        Ok(Self { network, set, admission, genesis, head: genesis })
+    }
+
     pub fn blackchpok_head(&self) -> BlackChpokBlockHead { self.head }
 
     pub(crate) fn blackchpok_genesis(&self) -> BlackChpokBlockHead { self.genesis }
@@ -157,8 +180,10 @@ impl BlackChpokReviewBlocks {
         }
         // One bounded isolated state copy per block, never per transaction.
         let mut candidate = self.admission.blackchpok_fork_review();
+        let height = self.head.height.checked_add(1).ok_or(E::Capacity)?;
+        candidate.blackchpok_begin_block(height).map_err(E::Admission)?;
         for (index, frame) in frames.iter().enumerate() {
-            candidate.blackchpok_submit(frame).map_err(|error| E::Record { index: index as u16, error })?;
+            candidate.blackchpok_submit_block_frame(frame).map_err(|error| E::Record { index: index as u16, error })?;
         }
         let state = blackchpok_state(&candidate)?;
         Ok((candidate, state))

@@ -205,6 +205,141 @@ fn blackchpok_independent_archive_process_verifies_two_blocks_and_restarts() {
 }
 
 
+/// Synthetic v3 public config, genuine independent signatures, both phase
+/// certificates and fresh process reconstruction at every retained height.
+#[test]
+fn blackchpok_recoverable_wallet_delayed_rotation_and_archive_replay() {
+    use blackchpok_chain_core::blackchpok_chain_admission::{
+        BlackChpokRecoveryAction as A, BlackChpokRecoveryIntent,
+        blackchpok_recovery_message, blackchpok_recovery_envelope,
+        blackchpok_protected_message, blackchpok_protected_envelope,
+    };
+    let root = BlackChpokProcessDir::blackchpok_new();
+    let archive = BlackChpokProcessDir::blackchpok_new();
+    let anchor = BlackChpokProcessDir::blackchpok_new();
+    let ref_archive = BlackChpokProcessDir::blackchpok_new();
+    let ref_anchor = BlackChpokProcessDir::blackchpok_new();
+    let primary = blackchpok_key();
+    let approval = blackchpok_key();
+    let offline = blackchpok_key();
+    let new_primary = blackchpok_key();
+    let new_approval = blackchpok_key();
+    let keys: Vec<_> = (0..4).map(|_| blackchpok_key()).collect();
+    let mut config = blackchpok_config(&primary, &keys);
+    let domain = b"BLACKCHPOK:ARCHIVE-REVIEW:GENESIS:v1\0";
+    config[domain.len()-2] = b'3';
+    let delay_offset = domain.len() + 32 + 8 + 48 + 1 + 12 + 4;
+    config.splice(delay_offset..delay_offset, 2u64.to_be_bytes());
+    config.extend_from_slice(&blackchpok_public(&approval));
+    config.extend_from_slice(&blackchpok_public(&offline));
+    let scope: [u8;48] = digest(&SHA384, &config).as_ref().try_into().unwrap();
+    let path = root.0.join("blackchpok_recovery_genesis.bin");
+    std::fs::write(&path, &config).unwrap();
+    let hash = blackchpok_hex(&scope);
+    let make = || blackchpok_review_bootstrap::blackchpok_genesis(&config, scope, None).unwrap();
+    let mut review = BlackChpokPhaseReview::blackchpok_new(make()).unwrap();
+    let mut observer = BlackChpokPublicObserver::blackchpok_initialize(&ref_archive.0, &ref_anchor.0, make()).unwrap();
+    let mut current = observer.blackchpok_identity().unwrap();
+    blackchpok_success(blackchpok_child("initialize", &path, &hash, &archive.0, &anchor.0, None, &[]),
+        &blackchpok_head(current));
+    let wallet = |p: &PqdsaKeyPair, a: &PqdsaKeyPair, epoch, nonce, operation| {
+        let request = BlackChpokExecutionRequest { network: [9;32], actor: [1;32], nonce, operation };
+        let message = blackchpok_protected_message(scope, &request, epoch).unwrap();
+        blackchpok_protected_envelope(scope, &request, epoch, &blackchpok_sign(p, &message),
+            &blackchpok_sign(a, &message)).unwrap()
+    };
+    let intent = |action, epoch, nonce, height, replacement| BlackChpokRecoveryIntent {
+        scope, network: [9;32], actor: [1;32], epoch, nonce, height, action, replacement };
+    let recovery = |i: &BlackChpokRecoveryIntent, signers: &[&PqdsaKeyPair]| {
+        let message = blackchpok_recovery_message(i).unwrap();
+        let signatures: Vec<_> = signers.iter().map(|key| blackchpok_sign(key, &message)).collect();
+        blackchpok_recovery_envelope(i, &signatures).unwrap()
+    };
+    let asset = BlackChpokAssetId::Issued { creator: [1;32], nonce: 0 };
+    let transfer = || BlackChpokOperation::Transfer { asset, recipient: [2;32], amount: 10 };
+    let create = wallet(&primary, &approval, 1, 0, BlackChpokOperation::CreateAsset {
+        symbol: "TEST".into(), decimals: 2, initial: 100, policy: BlackChpokSupplyPolicy::Fixed });
+    let first = intent(A::ReplacePrimary, 1, 1, 2, blackchpok_public(&new_primary));
+    let first_frame = recovery(&first, &[&approval, &offline, &new_primary]);
+    let cancel = intent(A::Cancel, 1, 2, 3, blackchpok_public(&new_primary));
+    let cancel_frame = recovery(&cancel, &[&primary, &approval]);
+    let second = intent(A::ReplacePrimary, 1, 3, 4, blackchpok_public(&new_primary));
+    let second_frame = recovery(&second, &[&approval, &offline, &new_primary]);
+    let third = intent(A::ReplaceApproval, 2, 5, 7, blackchpok_public(&new_approval));
+    let third_frame = recovery(&third, &[&new_primary, &offline, &new_approval]);
+    let new_spend = wallet(&new_primary, &approval, 2, 4, transfer());
+    let final_spend = wallet(&new_primary, &new_approval, 3, 6, transfer());
+    let sequence: [&[u8];9] = [&create, &first_frame, &cancel_frame, &second_frame, &[],
+        &new_spend, &third_frame, &[], &final_spend];
+    let mut prior = BlackChpokPhaseArchiveFloor::blackchpok_from_identity(current);
+    for (index, frame) in sequence.into_iter().enumerate() {
+        let height = index as u64 + 1;
+        let blocks = review.blackchpok_blocks();
+        let before = blocks.blackchpok_head();
+        let mut rejected = Vec::new();
+        match height {
+            2 => {
+                // Neither an offline key alone nor a stolen primary can reset.
+                rejected.push(recovery(&first, &[&offline, &offline, &new_primary]));
+                rejected.push(recovery(&first, &[&primary, &offline, &new_primary]));
+                rejected.push(recovery(&first, &[&approval, &offline, &approval]));
+                let validator = intent(A::ReplacePrimary, 1, 1, 2, blackchpok_public(&keys[0]));
+                rejected.push(recovery(&validator, &[&approval, &offline, &keys[0]]));
+                let wrong_height = BlackChpokRecoveryIntent { height: 3, ..first };
+                rejected.push(recovery(&wrong_height, &[&approval, &offline, &new_primary]));
+            }
+            3 => {
+                rejected.push(wallet(&primary, &approval, 1, 2, transfer()));
+                rejected.push(first_frame.clone());
+                rejected.push(recovery(&cancel, &[&approval, &offline]));
+            }
+            4 => rejected.push(first_frame.clone()),
+            5 => {
+                rejected.push(new_spend.clone());
+                rejected.push(wallet(&primary, &approval, 1, 4, transfer()));
+            }
+            6 => {
+                rejected.push(wallet(&primary, &approval, 1, 4, transfer()));
+                rejected.push(wallet(&primary, &approval, 2, 4, transfer()));
+            }
+            7 => {
+                let retired = intent(A::ReplaceApproval, 2, 5, 7, blackchpok_public(&primary));
+                rejected.push(recovery(&retired, &[&new_primary, &offline, &primary]));
+            }
+            8 => rejected.push(final_spend.clone()),
+            9 => rejected.push(wallet(&new_primary, &approval, 3, 6, transfer())),
+            _ => {}
+        }
+        for bad in rejected {
+            assert!(blocks.blackchpok_propose(&[&bad]).is_err(), "Invalid recovery accepted at {height}");
+            assert_eq!(blocks.blackchpok_head(), before);
+        }
+        let proposal = if frame.is_empty() { blocks.blackchpok_propose(&[]).unwrap() }
+            else { blocks.blackchpok_propose(&[frame]).unwrap() };
+        let value = BlackChpokPhaseValue::Block(blocks.blackchpok_validate(&proposal, 0).unwrap().block);
+        let prevote = blackchpok_certificate(blocks, &keys, BlackChpokVotePhase::Prevote, value);
+        let precommit = blackchpok_certificate(blocks, &keys, BlackChpokVotePhase::Precommit, value);
+        let bundle = BlackChpokPublicBundle { round: 0, proposal: &proposal, prevote: &prevote,
+            precommit: &precommit }.blackchpok_encode().unwrap();
+        current = observer.blackchpok_ingest(&bundle).unwrap();
+        assert_eq!(review.blackchpok_accept(&proposal, 0, &prevote, &precommit).unwrap(), current.head);
+        blackchpok_success(blackchpok_pipe(&path, &hash, &archive.0, &anchor.0, prior, &bundle),
+            &blackchpok_head(current));
+        prior = BlackChpokPhaseArchiveFloor::blackchpok_from_identity(current);
+        blackchpok_success(blackchpok_child("head", &path, &hash, &archive.0, &anchor.0, Some(prior), &[]),
+            &blackchpok_head(current));
+    }
+    assert_eq!(current.head.height, 9);
+    assert_eq!(review.blackchpok_blocks().blackchpok_ledger().blackchpok_next_nonce([1;32]), 7);
+    for (account, amount) in [([1;32],80u128), ([2;32],20u128)] {
+        let args = [OsString::from(format!("{}:0", blackchpok_hex(&[1;32]))),
+            OsString::from(blackchpok_hex(&account))];
+        let expected = blackchpok_head(current)
+            + &format!("BLACKCHPOK_REVIEW_BALANCE_V1 {amount} TEST 2 100 100 0 0\n");
+        blackchpok_success(blackchpok_child("balance", &path, &hash, &archive.0, &anchor.0, Some(prior), &args), &expected);
+    }
+}
+
 #[path = "../src/blackchpok_review_bootstrap.rs"]
 mod blackchpok_review_bootstrap;
 #[path = "../src/blackchpok_validator_protocol.rs"]

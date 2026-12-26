@@ -39,6 +39,153 @@ pub struct BlackChpokApprovalPin {
     pub approval: [u8; BLACKCHPOK_ML_DSA_PUBLIC_BYTES],
 }
 
+/// Recoverable synthetic genesis enrolls a separate offline public key.
+/// No private key, OTP or cloud identity enters consensus.
+pub type BlackChpokWalletKey = [u8; BLACKCHPOK_ML_DSA_PUBLIC_BYTES];
+#[derive(Clone, Copy)]
+pub struct BlackChpokRecoveryPin {
+    pub spend: BlackChpokApprovalPin,
+    pub offline: BlackChpokWalletKey,
+}
+
+pub const BLACKCHPOK_RECOVERY_DOMAIN: &[u8] = b"BLACKCHPOK:CHAIN:WALLET-RECOVERY:v1\0";
+const BLACKCHPOK_RECOVERY_MESSAGE_BYTES: usize =
+    BLACKCHPOK_RECOVERY_DOMAIN.len() + 48 + 32 + 32 + 8 + 8 + 8 + 1 + BLACKCHPOK_ML_DSA_PUBLIC_BYTES;
+pub const BLACKCHPOK_RECOVERY_FRAME_MAX: usize = BLACKCHPOK_RECOVERY_MESSAGE_BYTES
+    + 3 * BLACKCHPOK_ML_DSA_SIGNATURE_BYTES;
+// Synthetic evaluation resource bounds, not production policy parameters.
+const BLACKCHPOK_RECOVERY_MAX_ACTORS: usize = 64;
+const BLACKCHPOK_RECOVERY_MAX_RESERVED: usize = 128;
+const BLACKCHPOK_RECOVERY_MAX_RETIRED_PER_ACTOR: usize = 16;
+const BLACKCHPOK_RECOVERY_MAX_DELAY: u64 = 4096;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlackChpokRecoveryAction { ReplacePrimary, ReplaceApproval, Cancel }
+
+#[derive(Clone, Copy)]
+pub struct BlackChpokRecoveryIntent {
+    pub scope: [u8;48],
+    pub network: BlackChpokNetworkId,
+    pub actor: BlackChpokAccountId,
+    pub epoch: u64,
+    pub nonce: u64,
+    pub height: u64,
+    pub action: BlackChpokRecoveryAction,
+    pub replacement: BlackChpokWalletKey,
+}
+
+fn blackchpok_recovery_tag(action: BlackChpokRecoveryAction) -> u8 {
+    match action {
+        BlackChpokRecoveryAction::ReplacePrimary => 1,
+        BlackChpokRecoveryAction::ReplaceApproval => 2,
+        BlackChpokRecoveryAction::Cancel => 3,
+    }
+}
+
+fn blackchpok_recovery_signature_count(action: BlackChpokRecoveryAction) -> usize {
+    if action == BlackChpokRecoveryAction::Cancel { 2 } else { 3 }
+}
+
+/// Exact, height-bound operation. Replacement signatures are ordered
+/// surviving spend factor, offline factor, new factor (proof of possession).
+/// Cancellation signatures are ordered current primary, current approval.
+pub fn blackchpok_recovery_message(intent: &BlackChpokRecoveryIntent)
+    -> Result<Vec<u8>, BlackChpokAdmissionError> {
+    use BlackChpokAdmissionError as E;
+    if intent.scope == [0;48] || intent.network == [0;32] || intent.actor == [0;32]
+        || intent.epoch == 0 || intent.height == 0 || intent.replacement == [0;BLACKCHPOK_ML_DSA_PUBLIC_BYTES] {
+        return Err(E::InvalidEnvelope);
+    }
+    let mut bytes = Vec::with_capacity(BLACKCHPOK_RECOVERY_MESSAGE_BYTES);
+    bytes.extend_from_slice(BLACKCHPOK_RECOVERY_DOMAIN);
+    bytes.extend_from_slice(&intent.scope);
+    bytes.extend_from_slice(&intent.network);
+    bytes.extend_from_slice(&intent.actor);
+    bytes.extend_from_slice(&intent.epoch.to_be_bytes());
+    bytes.extend_from_slice(&intent.nonce.to_be_bytes());
+    bytes.extend_from_slice(&intent.height.to_be_bytes());
+    bytes.push(blackchpok_recovery_tag(intent.action));
+    bytes.extend_from_slice(&intent.replacement);
+    Ok(bytes)
+}
+
+pub fn blackchpok_recovery_envelope(intent: &BlackChpokRecoveryIntent,
+    signatures: &[[u8; BLACKCHPOK_ML_DSA_SIGNATURE_BYTES]])
+    -> Result<Vec<u8>, BlackChpokAdmissionError> {
+    if signatures.len() != blackchpok_recovery_signature_count(intent.action) {
+        return Err(BlackChpokAdmissionError::InvalidEnvelope);
+    }
+    let mut bytes = blackchpok_recovery_message(intent)?;
+    for signature in signatures { bytes.extend_from_slice(signature); }
+    Ok(bytes)
+}
+
+fn blackchpok_recovery_take<const N: usize>(rest: &mut &[u8]) -> Result<[u8;N], BlackChpokAdmissionError> {
+    let (head, tail) = rest.split_at_checked(N).ok_or(BlackChpokAdmissionError::InvalidEnvelope)?;
+    *rest = tail;
+    head.try_into().map_err(|_| BlackChpokAdmissionError::InvalidEnvelope)
+}
+
+fn blackchpok_parse_recovery(bytes: &[u8]) -> Result<BlackChpokRecoveryIntent, BlackChpokAdmissionError> {
+    use BlackChpokAdmissionError as E;
+    if bytes.len() > BLACKCHPOK_RECOVERY_FRAME_MAX { return Err(E::TooLarge); }
+    let mut rest = bytes.strip_prefix(BLACKCHPOK_RECOVERY_DOMAIN).ok_or(E::InvalidEnvelope)?;
+    let scope = blackchpok_recovery_take(&mut rest)?;
+    let network = blackchpok_recovery_take(&mut rest)?;
+    let actor = blackchpok_recovery_take(&mut rest)?;
+    let epoch = u64::from_be_bytes(blackchpok_recovery_take(&mut rest)?);
+    let nonce = u64::from_be_bytes(blackchpok_recovery_take(&mut rest)?);
+    let height = u64::from_be_bytes(blackchpok_recovery_take(&mut rest)?);
+    let action = match blackchpok_recovery_take::<1>(&mut rest)?[0] {
+        1 => BlackChpokRecoveryAction::ReplacePrimary,
+        2 => BlackChpokRecoveryAction::ReplaceApproval,
+        3 => BlackChpokRecoveryAction::Cancel,
+        _ => return Err(E::InvalidEnvelope),
+    };
+    let replacement = blackchpok_recovery_take(&mut rest)?;
+    if rest.len() != blackchpok_recovery_signature_count(action) * BLACKCHPOK_ML_DSA_SIGNATURE_BYTES {
+        return Err(E::InvalidEnvelope);
+    }
+    Ok(BlackChpokRecoveryIntent { scope, network, actor, epoch, nonce, height, action, replacement })
+}
+
+#[derive(Clone, Copy)]
+struct BlackChpokPendingFactor {
+    action: BlackChpokRecoveryAction,
+    key: BlackChpokWalletKey,
+    activation: u64,
+}
+
+#[derive(Clone)]
+struct BlackChpokWalletRecovery {
+    height: u64,
+    delay: u64,
+    offline: BTreeMap<BlackChpokAccountId, BlackChpokWalletKey>,
+    reserved: BTreeSet<BlackChpokWalletKey>,
+    pending: BTreeMap<BlackChpokAccountId, BlackChpokPendingFactor>,
+    retired: BTreeMap<BlackChpokWalletKey, BlackChpokAccountId>,
+}
+
+impl BlackChpokWalletRecovery {
+    fn blackchpok_visit(&self, visit: &mut impl FnMut(&[u8])) {
+        visit(&self.height.to_be_bytes());
+        visit(&self.delay.to_be_bytes());
+        visit(&(self.offline.len() as u32).to_be_bytes());
+        for (actor, key) in &self.offline { visit(actor); visit(key); }
+        visit(&(self.reserved.len() as u32).to_be_bytes());
+        for key in &self.reserved { visit(key); }
+        visit(&(self.pending.len() as u32).to_be_bytes());
+        for (actor, change) in &self.pending {
+            visit(actor);
+            visit(&[blackchpok_recovery_tag(change.action)]);
+            visit(&change.activation.to_be_bytes());
+            visit(&change.key);
+        }
+        visit(&(self.retired.len() as u32).to_be_bytes());
+        for (key, actor) in &self.retired { visit(key); visit(actor); }
+    }
+}
+
 pub const BLACKCHPOK_SIGNED_REVIEW_MAX_BYTES: usize =
     BLACKCHPOK_SIGNED_REVIEW_DOMAIN.len() + 2 + BLACKCHPOK_REVIEW_MAX_BYTES
     + BLACKCHPOK_ML_DSA_SIGNATURE_BYTES;
@@ -59,6 +206,8 @@ pub enum BlackChpokAdmissionError {
     Codec(BlackChpokCodecError),
     UnknownActor,
     InvalidPolicyEpoch,
+    RecoveryPending,
+    RecoveryHeight,
     Verification(BlackChpokVerificationError),
     Ledger(BlackChpokLedgerError),
 }
@@ -171,6 +320,7 @@ pub struct BlackChpokReviewAdmission<V: BlackChpokReviewVerifier> {
     // None is exclusively the historical single-signature synthetic review mode.
     approvals: Option<BTreeMap<BlackChpokAccountId, (u64, [u8; BLACKCHPOK_ML_DSA_PUBLIC_BYTES])>>,
     protected_scope: [u8;48],
+    recovery: Option<BlackChpokWalletRecovery>,
 }
 
 impl<V: BlackChpokReviewVerifier> BlackChpokReviewAdmission<V> {
@@ -196,7 +346,7 @@ impl<V: BlackChpokReviewVerifier> BlackChpokReviewAdmission<V> {
                 return Err(E::InvalidPins);
             }
         }
-        Ok(Self { ledger, network, pins: by_actor, verifier, approvals: None, protected_scope: [0;48] })
+        Ok(Self { ledger, network, pins: by_actor, verifier, approvals: None, protected_scope: [0;48], recovery: None })
     }
 
     /// BLACKCHPOK_AI: BOUNDARY=BLACKCHPOK-PROTECTED-ADMISSION; STATE=IMPLEMENTED_UNVERIFIED
@@ -227,9 +377,158 @@ impl<V: BlackChpokReviewVerifier> BlackChpokReviewAdmission<V> {
         Ok(admission)
     }
 
+    /// BLACKCHPOK_AI: BOUNDARY=BLACKCHPOK-WALLET-RECOVERY; STATE=IMPLEMENTED_UNVERIFIED
+    /// Explicit v3 synthetic genesis; historical v1/v2 states never gain
+    /// recovery authority by receiving a packet. The caller supplies the
+    /// exact independently pinned config scope and reserved validator keys.
+    pub fn blackchpok_new_recoverable(
+        network: BlackChpokNetworkId, decimals: u8, limits: BlackChpokLedgerLimits,
+        scope: [u8;48], policies: &[BlackChpokRecoveryPin], delay: u64,
+        reserved: &[BlackChpokWalletKey], verifier: V,
+    ) -> Result<Self, BlackChpokAdmissionError> {
+        use BlackChpokAdmissionError as E;
+        if !(2..=BLACKCHPOK_RECOVERY_MAX_DELAY).contains(&delay)
+            || policies.len() > BLACKCHPOK_RECOVERY_MAX_ACTORS
+            || reserved.len() > BLACKCHPOK_RECOVERY_MAX_RESERVED {
+            return Err(E::InvalidPins);
+        }
+        let mut keys = BTreeSet::new();
+        for key in reserved {
+            if *key == [0;BLACKCHPOK_ML_DSA_PUBLIC_BYTES] || !keys.insert(*key) { return Err(E::InvalidPins); }
+        }
+        let mut offline = BTreeMap::new();
+        for policy in policies {
+            if policy.offline == [0;BLACKCHPOK_ML_DSA_PUBLIC_BYTES]
+                || !keys.insert(policy.spend.primary) || !keys.insert(policy.spend.approval)
+                || !keys.insert(policy.offline) || offline.insert(policy.spend.actor, policy.offline).is_some() {
+                return Err(E::InvalidPins);
+            }
+        }
+        let spend: Vec<_> = policies.iter().map(|policy| policy.spend).collect();
+        let mut admission = Self::blackchpok_new_protected(network, decimals, limits, scope, &spend, verifier)?;
+        admission.recovery = Some(BlackChpokWalletRecovery { height: 0, delay, offline,
+            reserved: reserved.iter().copied().collect(), pending: BTreeMap::new(), retired: BTreeMap::new() });
+        Ok(admission)
+    }
+
     pub fn blackchpok_max_frame(&self) -> usize {
-        if self.approvals.is_some() { BLACKCHPOK_PROTECTED_REVIEW_MAX_BYTES }
+        if self.recovery.is_some() { BLACKCHPOK_RECOVERY_FRAME_MAX.max(BLACKCHPOK_PROTECTED_REVIEW_MAX_BYTES) }
+        else if self.approvals.is_some() { BLACKCHPOK_PROTECTED_REVIEW_MAX_BYTES }
         else { BLACKCHPOK_SIGNED_REVIEW_MAX_BYTES }
+    }
+
+    /// Only the isolated block executor supplies the next canonical height.
+    /// Stage activations before transactions, including in empty blocks.
+    /// All fallible invariant checks precede mutation; the whole staged block
+    /// is discarded unless its certificates and resulting state are accepted.
+    pub fn blackchpok_begin_block(&mut self, height: u64) -> Result<(), BlackChpokAdmissionError> {
+        use BlackChpokAdmissionError as E;
+        let Some(recovery) = self.recovery.as_mut() else { return Ok(()); };
+        if recovery.height.checked_add(1) != Some(height) { return Err(E::RecoveryHeight); }
+        let approvals = self.approvals.as_mut().ok_or(E::InvalidPins)?;
+        let mut due = Vec::new();
+        for (&actor, change) in &recovery.pending {
+            if change.activation < height { return Err(E::RecoveryHeight); }
+            if change.activation != height { continue; }
+            let primary = self.pins.get(&actor).ok_or(E::InvalidPins)?;
+            let (epoch, approval) = approvals.get(&actor).ok_or(E::InvalidPins)?;
+            let next = epoch.checked_add(1).ok_or(E::InvalidPolicyEpoch)?;
+            let (new_primary, new_approval, retired) = match change.action {
+                BlackChpokRecoveryAction::ReplacePrimary => (change.key, *approval, *primary),
+                BlackChpokRecoveryAction::ReplaceApproval => (*primary, change.key, *approval),
+                BlackChpokRecoveryAction::Cancel => return Err(E::InvalidEnvelope),
+            };
+            if recovery.retired.contains_key(&retired) { return Err(E::InvalidPins); }
+            due.push((actor, next, new_primary, new_approval, retired));
+        }
+        for (actor, epoch, primary, approval, retired) in due {
+            self.pins.insert(actor, primary);
+            approvals.insert(actor, (epoch, approval));
+            recovery.retired.insert(retired, actor);
+            recovery.pending.remove(&actor);
+        }
+        recovery.height = height;
+        Ok(())
+    }
+
+    /// Review-only height-aware block record execution. A recoverable state
+    /// cannot be fed into the historical flat submission or WAL interfaces.
+    pub fn blackchpok_submit_block_frame(&mut self, bytes: &[u8]) -> Result<(), BlackChpokAdmissionError> {
+        if let Some(recovery) = &self.recovery {
+            if recovery.height == 0 { return Err(BlackChpokAdmissionError::RecoveryHeight); }
+            if bytes.starts_with(BLACKCHPOK_RECOVERY_DOMAIN) {
+                return self.blackchpok_apply_recovery(bytes);
+            }
+            let request = self.blackchpok_verified_request(bytes)?;
+            return self.ledger.blackchpok_apply(&request).map(|_| ()).map_err(BlackChpokAdmissionError::Ledger);
+        }
+        self.blackchpok_submit(bytes).map(|_| ())
+    }
+
+    fn blackchpok_apply_recovery(&mut self, bytes: &[u8]) -> Result<(), BlackChpokAdmissionError> {
+        use BlackChpokAdmissionError as E;
+        use BlackChpokRecoveryAction as A;
+        let intent = blackchpok_parse_recovery(bytes)?;
+        let recovery = self.recovery.as_mut().ok_or(E::InvalidEnvelope)?;
+        if intent.scope != self.protected_scope || intent.network != self.network {
+            return Err(E::InvalidEnvelope);
+        }
+        if intent.height != recovery.height { return Err(E::RecoveryHeight); }
+        let primary = self.pins.get(&intent.actor).ok_or(E::UnknownActor)?;
+        let approvals = self.approvals.as_ref().ok_or(E::InvalidPins)?;
+        let (epoch, approval) = approvals.get(&intent.actor).ok_or(E::UnknownActor)?;
+        let offline = recovery.offline.get(&intent.actor).ok_or(E::UnknownActor)?;
+        if intent.epoch != *epoch { return Err(E::InvalidPolicyEpoch); }
+        if intent.nonce != self.ledger.blackchpok_next_nonce(intent.actor) {
+            return Err(E::Ledger(BlackChpokLedgerError::InvalidNonce));
+        }
+        let next_nonce = intent.nonce.checked_add(1).ok_or(E::Ledger(BlackChpokLedgerError::Overflow))?;
+        if !self.ledger.nonces.contains_key(&intent.actor)
+            && self.ledger.nonces.len() >= self.ledger.limits.actors as usize {
+            return Err(E::Ledger(BlackChpokLedgerError::Capacity));
+        }
+        let (message, signatures) = bytes.split_at(BLACKCHPOK_RECOVERY_MESSAGE_BYTES);
+        let verify = |index: usize, key: &BlackChpokWalletKey| -> Result<(), E> {
+            let offset = index * BLACKCHPOK_ML_DSA_SIGNATURE_BYTES;
+            let signature = signatures[offset..offset + BLACKCHPOK_ML_DSA_SIGNATURE_BYTES]
+                .try_into().map_err(|_| E::InvalidEnvelope)?;
+            self.verifier.blackchpok_verify(key, message, signature).map_err(E::Verification)
+        };
+        if intent.action == A::Cancel {
+            let pending = recovery.pending.get(&intent.actor).ok_or(E::InvalidEnvelope)?;
+            if pending.key != intent.replacement || pending.activation <= recovery.height {
+                return Err(E::InvalidEnvelope);
+            }
+            verify(0, primary)?;
+            verify(1, approval)?;
+            recovery.pending.remove(&intent.actor);
+        } else {
+            if recovery.pending.contains_key(&intent.actor) { return Err(E::RecoveryPending); }
+            let key = &intent.replacement;
+            if *key == [0;BLACKCHPOK_ML_DSA_PUBLIC_BYTES] || recovery.reserved.contains(key)
+                || recovery.retired.contains_key(key) || self.pins.values().any(|old| old == key)
+                || approvals.values().any(|(_, old)| old == key)
+                || recovery.offline.values().any(|old| old == key)
+                || recovery.pending.values().any(|old| &old.key == key) {
+                return Err(E::InvalidPins);
+            }
+            if recovery.retired.values().filter(|&&actor| actor == intent.actor).count()
+                >= BLACKCHPOK_RECOVERY_MAX_RETIRED_PER_ACTOR {
+                return Err(E::Ledger(BlackChpokLedgerError::Capacity));
+            }
+            epoch.checked_add(1).ok_or(E::InvalidPolicyEpoch)?;
+            let activation = recovery.height.checked_add(recovery.delay).ok_or(E::RecoveryHeight)?;
+            // A surviving spend credential plus independently enrolled offline
+            // credential authorizes replacement; the new key proves possession.
+            let survivor = if intent.action == A::ReplacePrimary { approval } else { primary };
+            verify(0, survivor)?;
+            verify(1, offline)?;
+            verify(2, key)?;
+            recovery.pending.insert(intent.actor, BlackChpokPendingFactor { action: intent.action,
+                key: *key, activation });
+        }
+        self.ledger.nonces.insert(intent.actor, next_nonce);
+        Ok(())
     }
 
     pub fn blackchpok_ledger(&self) -> &BlackChpokLedger {
@@ -248,6 +547,7 @@ impl<V: BlackChpokReviewVerifier> BlackChpokReviewAdmission<V> {
             },
             network: self.network, pins: self.pins.clone(), verifier: self.verifier.clone(),
             approvals: self.approvals.clone(), protected_scope: self.protected_scope,
+            recovery: self.recovery.clone(),
         }
     }
 
@@ -261,7 +561,11 @@ impl<V: BlackChpokReviewVerifier> BlackChpokReviewAdmission<V> {
         -> Result<(), BlackChpokLedgerError> {
         self.ledger.blackchpok_audit()?;
         let ledger = &self.ledger;
-        if self.approvals.is_some() {
+        if let Some(recovery) = &self.recovery {
+            visit(b"BLACKCHPOK:CHAIN:RECOVERABLE-REVIEW-STATE:v3\0");
+            visit(&self.protected_scope);
+            recovery.blackchpok_visit(&mut visit);
+        } else if self.approvals.is_some() {
             visit(b"BLACKCHPOK:CHAIN:PROTECTED-REVIEW-STATE:v2\0");
             visit(&self.protected_scope);
         } else {
@@ -348,6 +652,9 @@ impl<V: BlackChpokReviewVerifier> BlackChpokReviewAdmission<V> {
             }
             let request = blackchpok_decode_review(&rest[58..58 + length]).map_err(E::Codec)?;
             if request.network != self.network { return Err(E::Ledger(BlackChpokLedgerError::InvalidNetwork)); }
+            if self.recovery.as_ref().is_some_and(|state| state.pending.contains_key(&request.actor)) {
+                return Err(E::RecoveryPending);
+            }
             let primary = self.pins.get(&request.actor).ok_or(E::UnknownActor)?;
             let (expected_epoch, approval) = approvals.get(&request.actor).ok_or(E::UnknownActor)?;
             if epoch != *expected_epoch { return Err(E::InvalidPolicyEpoch); }
@@ -379,6 +686,7 @@ impl<V: BlackChpokReviewVerifier> BlackChpokReviewAdmission<V> {
     /// All validation and cryptographic verification occur before execution.
     /// No durability, consensus, expiration or production authority claim.
     pub fn blackchpok_submit(&mut self, bytes: &[u8]) -> Result<BlackChpokExecutionReceipt, BlackChpokAdmissionError> {
+        if self.recovery.is_some() { return Err(BlackChpokAdmissionError::RecoveryHeight); }
         let request = self.blackchpok_verified_request(bytes)?;
         self.ledger.blackchpok_apply(&request).map_err(BlackChpokAdmissionError::Ledger)
     }
@@ -391,6 +699,7 @@ impl<V: BlackChpokReviewVerifier> BlackChpokReviewAdmission<V> {
     pub fn blackchpok_submit_after<E>(
         &mut self, bytes: &[u8], before_commit: impl FnOnce() -> Result<(), E>,
     ) -> Result<Result<BlackChpokExecutionReceipt, E>, BlackChpokAdmissionError> {
+        if self.recovery.is_some() { return Err(BlackChpokAdmissionError::RecoveryHeight); }
         let request = self.blackchpok_verified_request(bytes)?;
         self.ledger.blackchpok_apply_after(&request, before_commit)
             .map_err(BlackChpokAdmissionError::Ledger)
