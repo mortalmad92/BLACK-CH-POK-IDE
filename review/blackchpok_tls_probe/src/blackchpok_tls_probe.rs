@@ -2253,6 +2253,63 @@ mod blackchpok_tests {
         blackchpok_test_peer_mesh(false, true);
     }
 
+    // BLACKCHPOK_AI: BOUNDARY=BLACKCHPOK-NATIVE-ROLE-ENTRY; STATE=IMPLEMENTED_UNVERIFIED
+    // The actual independently built, host-leased role executables consume
+    // only public evidence, never the validator stores or signing keys.
+    struct BlackChpokMeshRolePair {
+        chain: std::path::PathBuf,
+        light: std::path::PathBuf,
+        chain_root: BlackChpokPinTestDir,
+        chain_anchor: BlackChpokPinTestDir,
+        light_root: BlackChpokPinTestDir,
+        light_anchor: BlackChpokPinTestDir,
+        _provision: BlackChpokPinTestDir,
+        config: std::path::PathBuf,
+        hash: String,
+    }
+
+    impl BlackChpokMeshRolePair {
+        fn blackchpok_new(config: &[u8], hash: &[u8; 48],
+            initial: blackchpok_crypto::blackchpok_storage_lease::blackchpok_phase_block_store::BlackChpokPhaseBlockIdentity)
+            -> Option<Self> {
+            use super::blackchpok_archive_child::{blackchpok_head, blackchpok_hex, blackchpok_success};
+            let chain = std::env::var_os("BLACKCHPOK_CHAIN_REVIEW_EXE");
+            let light = std::env::var_os("BLACKCHPOK_LIGHT_NODE_REVIEW_EXE");
+            let (chain, light) = match (chain, light) {
+                (Some(chain), Some(light)) => (std::path::PathBuf::from(chain), std::path::PathBuf::from(light)),
+                (None, None) if std::env::var_os("GITHUB_ACTIONS").is_none() => return None,
+                _ => panic!("Native role verification requires both executables"),
+            };
+            assert!(chain.is_absolute() && light.is_absolute() && chain.is_file() && light.is_file());
+            assert_ne!(chain.canonicalize().unwrap(), light.canonicalize().unwrap());
+            let provision = BlackChpokPinTestDir::blackchpok_new();
+            let path = provision.0.join("blackchpok_public_genesis.bin");
+            std::fs::write(&path, config).unwrap();
+            let roles = Self { chain, light, chain_root: BlackChpokPinTestDir::blackchpok_new(),
+                chain_anchor: BlackChpokPinTestDir::blackchpok_new(),
+                light_root: BlackChpokPinTestDir::blackchpok_new(),
+                light_anchor: BlackChpokPinTestDir::blackchpok_new(),
+                _provision: provision, config: path, hash: blackchpok_hex(hash) };
+            for chain in [true, false] {
+                blackchpok_success(roles.blackchpok_call(chain, "initialize", None, &[], None),
+                    &blackchpok_head(initial));
+            }
+            Some(roles)
+        }
+
+        fn blackchpok_call(&self, chain: bool, mode: &str,
+            floor: Option<blackchpok_crypto::blackchpok_storage_lease::blackchpok_phase_block_store::BlackChpokPhaseArchiveFloor>,
+            extra: &[std::ffi::OsString], input: Option<&[u8]>) -> std::process::Output {
+            let (exe, root, anchor) = if chain {
+                (&self.chain, &self.chain_root, &self.chain_anchor)
+            } else {
+                (&self.light, &self.light_root, &self.light_anchor)
+            };
+            super::blackchpok_archive_child::blackchpok_child_with_prefix(exe, &["review"], mode,
+                &self.config, &self.hash, &root.0, &anchor.0, floor, extra, input)
+        }
+    }
+
     fn blackchpok_test_peer_mesh(lose_peer: bool, reconnect: bool) {
         assert!(!(lose_peer && reconnect));
         use aws_lc_rs::{digest::{digest, SHA384}, signature::KeyPair};
@@ -2314,6 +2371,12 @@ mod blackchpok_tests {
                 (root, anchor, provision, config_path, digest)
             })
         } else { None };
+        let roles = if reconnect {
+            BlackChpokMeshRolePair::blackchpok_new(&config, &hash, observer.blackchpok_identity().unwrap())
+        } else { None };
+        // Retain the final export and prior receipt for the offline
+        // catch-up step, after every validator process has exited.
+        let mut deferred = None;
         let acknowledge = |nodes: &mut [BlackChpokTlsValidatorChild]| {
             for node in nodes {
                 let floor = node.blackchpok_receive();
@@ -2391,6 +2454,37 @@ mod blackchpok_tests {
                 blackchpok_failure(blackchpok_child(exe, "ingest-stdin", config_path, digest,
                     &root.0, &anchor.0, Some(current), &[], Some(&bundles[1])), 4);
             }
+            if let Some(roles) = &roles {
+                let prior = BlackChpokPhaseArchiveFloor::blackchpok_from_identity(previous);
+                let next = BlackChpokPhaseArchiveFloor::blackchpok_from_identity(accepted);
+                let mut damaged = bundles[0].clone();
+                *damaged.last_mut().unwrap() ^= 1;
+                blackchpok_failure(roles.blackchpok_call(true, "ingest-stdin", Some(prior),
+                    &[], Some(&damaged)), 4);
+                blackchpok_success(roles.blackchpok_call(true, "ingest-stdin", Some(prior),
+                    &[], Some(&bundles[0])), &blackchpok_head(accepted));
+                blackchpok_failure(roles.blackchpok_call(true, "export", Some(prior), &[], None), 4);
+                let export = roles.blackchpok_call(true, "export", Some(next), &[], None);
+                assert!(export.status.success() && export.stderr.is_empty());
+                assert_eq!(export.stdout, bundles[0]);
+                blackchpok_failure(roles.blackchpok_call(false, "export", Some(prior), &[], None), 2);
+                if height == 0 {
+                    blackchpok_failure(roles.blackchpok_call(false, "ingest-stdin", Some(prior),
+                        &[], Some(&damaged)), 4);
+                    blackchpok_success(roles.blackchpok_call(false, "ingest-stdin", Some(prior),
+                        &[], Some(&export.stdout)), &blackchpok_head(accepted));
+                    blackchpok_failure(roles.blackchpok_call(false, "ingest-stdin", Some(next),
+                        &[], Some(&export.stdout)), 4);
+                } else {
+                    // Light Node deliberately misses block 2. It must
+                    // reject a floor it has never retained, rather than
+                    // reporting Chain's latest head without verification.
+                    blackchpok_failure(roles.blackchpok_call(false, "head", Some(next), &[], None), 4);
+                    blackchpok_success(roles.blackchpok_call(false, "head", Some(prior), &[], None),
+                        &blackchpok_head(previous));
+                    deferred = Some((export.stdout, previous, accepted));
+                }
+            }
             assert_eq!(accepted.head.height, height as u64 + 1);
             let mut identity = accepted.head.height.to_be_bytes().to_vec();
             identity.extend_from_slice(&accepted.head.block);
@@ -2416,6 +2510,39 @@ mod blackchpok_tests {
         for node in &mut nodes {
             assert_eq!(node.blackchpok_receive(), [7]);
             blackchpok_mesh_wait_exit(node);
+        }
+        if let Some(roles) = roles {
+            assert!(nodes.iter_mut().all(|node| node.child.try_wait().unwrap().is_some()));
+            let (bytes, previous, accepted) = deferred.expect("Deferred final proof");
+            let prior = BlackChpokPhaseArchiveFloor::blackchpok_from_identity(previous);
+            let current = BlackChpokPhaseArchiveFloor::blackchpok_from_identity(accepted);
+            // Reopen Chain without any running validators, and check that
+            // its independently retained export is still exactly available.
+            let exported = roles.blackchpok_call(true, "export", Some(current), &[], None);
+            assert!(exported.status.success() && exported.stderr.is_empty());
+            assert_eq!(exported.stdout, bytes);
+            let mut damaged = exported.stdout.clone();
+            *damaged.last_mut().unwrap() ^= 1;
+            blackchpok_failure(roles.blackchpok_call(false, "ingest-stdin", Some(prior),
+                &[], Some(&damaged)), 4);
+            blackchpok_success(roles.blackchpok_call(false, "head", Some(prior), &[], None),
+                &blackchpok_head(previous));
+            blackchpok_success(roles.blackchpok_call(false, "ingest-stdin", Some(prior),
+                &[], Some(&exported.stdout)), &blackchpok_head(accepted));
+            blackchpok_failure(roles.blackchpok_call(false, "ingest-stdin", Some(current),
+                &[], Some(&exported.stdout)), 4);
+            blackchpok_failure(roles.blackchpok_call(false, "head", Some(prior), &[], None), 4);
+            blackchpok_success(roles.blackchpok_call(false, "head", Some(current), &[], None),
+                &blackchpok_head(accepted));
+            for (account, amount) in [([1; 32], 70u128), ([2; 32], 30u128)] {
+                let selector = format!("{}:0", blackchpok_hex(&[1; 32]));
+                let args = [std::ffi::OsString::from(selector),
+                    std::ffi::OsString::from(blackchpok_hex(&account))];
+                let expected = blackchpok_head(accepted)
+                    + &format!("BLACKCHPOK_REVIEW_BALANCE_V1 {amount} TEST 2 100 100 0 0\n");
+                blackchpok_success(roles.blackchpok_call(false, "balance", Some(current), &args, None), &expected);
+                blackchpok_failure(roles.blackchpok_call(true, "balance", Some(current), &args, None), 2);
+            }
         }
     }
 

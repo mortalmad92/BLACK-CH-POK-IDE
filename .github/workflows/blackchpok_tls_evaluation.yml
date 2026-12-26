@@ -7,6 +7,8 @@ on:
       - 'crypto/**'
       - 'chain/**'
       - 'src/blackchpok_unix_lock.rs'
+      - 'src/blackchpok_unix_host_lease.rs'
+      - 'src/blackchpok_host_lease.rs'
       - '.github/workflows/blackchpok_tls_evaluation.yml'
   workflow_dispatch:
 
@@ -85,17 +87,42 @@ jobs:
           fi
           cargo +1.88.0-${{ matrix.target }} metadata --locked --format-version 1
           git diff --exit-code -- Cargo.lock
-      - name: Build independent native archive review child
+      - name: Provision protected role lease markers on isolated Unix CI host
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$RUNNER_OS" in
+            Linux) root=/run/blackchpok ;;
+            macOS) root=/private/var/run/blackchpok ;;
+            *) exit 1 ;;
+          esac
+          # Fresh hosted runner only; refuse existing paths, never replace.
+          sudo -n mkdir -m 0755 "$root"
+          for role in chain light_node; do
+            sudo -n touch "$root/blackchpok_${role}.lock"
+            sudo -n chmod 0444 "$root/blackchpok_${role}.lock"
+          done
+      - name: Build independent native archive and product role children
         shell: bash
         working-directory: review/blackchpok_tls_probe
         run: |
           set -euo pipefail
           target="${{ matrix.target }}"
-          cargo +1.88.0-"$target" build --manifest-path ../../crypto/Cargo.toml --locked --release --features chain-admission --bin blackchpok_archive_review --target "$target" --target-dir "${RUNNER_TEMP}/blackchpok_archive_child"
-          executable="${RUNNER_TEMP}/blackchpok_archive_child/$target/release/blackchpok_archive_review"
-          if [[ "$RUNNER_OS" == Windows ]]; then executable="$executable.exe"; fi
-          test -f "$executable"
-          echo "BLACKCHPOK_ARCHIVE_REVIEW_EXE=$executable" >> "$GITHUB_ENV"
+          cargo +1.88.0-"$target" build --manifest-path ../../crypto/Cargo.toml --locked --release --features chain-admission --bin blackchpok_archive_review --bin blackchpok_chain --bin blackchpok_light_node --target "$target" --target-dir "${RUNNER_TEMP}/blackchpok_archive_child"
+          prefix="${RUNNER_TEMP}/blackchpok_archive_child/$target/release"
+          for role in blackchpok_archive_review blackchpok_chain blackchpok_light_node; do
+            executable="$prefix/$role"
+            if [[ "$RUNNER_OS" == Windows ]]; then executable="$executable.exe"; fi
+            test -f "$executable"
+            case "$role" in
+              blackchpok_archive_review) variable=BLACKCHPOK_ARCHIVE_REVIEW_EXE ;;
+              blackchpok_chain) variable=BLACKCHPOK_CHAIN_REVIEW_EXE ;;
+              blackchpok_light_node) variable=BLACKCHPOK_LIGHT_NODE_REVIEW_EXE ;;
+              *) exit 1 ;;
+            esac
+            echo "$variable=$executable" >> "$GITHUB_ENV"
+          done
           git diff --exit-code -- ../../crypto/Cargo.lock Cargo.lock
       - name: Verify isolated native TLS handshakes
         shell: bash
