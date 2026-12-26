@@ -93,14 +93,18 @@ mod blackchpok_native_abi {
     #[cfg(target_os = "windows")]
     const BLACKCHPOK_WRITE: c_short = 0x0010; // POLLWRNORM
     #[cfg(target_os = "windows")]
-    const BLACKCHPOK_TERMINAL: c_short = 0x0001 | 0x0002 | 0x0004;
+    const BLACKCHPOK_TERMINAL: c_short = 0x0001 | 0x0002; // POLLERR | POLLHUP
+    #[cfg(target_os = "windows")]
+    const BLACKCHPOK_INVALID: c_short = 0x0004; // POLLNVAL
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     const BLACKCHPOK_READ: c_short = 0x0001; // POLLIN
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     const BLACKCHPOK_WRITE: c_short = 0x0004; // POLLOUT
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    const BLACKCHPOK_TERMINAL: c_short = 0x0008 | 0x0010 | 0x0020;
+    const BLACKCHPOK_TERMINAL: c_short = 0x0008 | 0x0010; // POLLERR | POLLHUP
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    const BLACKCHPOK_INVALID: c_short = 0x0020; // POLLNVAL
 
     // The CI-only blackchpok_native_abi C witness independently checks these
     // assumptions against the installed native SDK headers and linked APIs.
@@ -178,23 +182,80 @@ mod blackchpok_native_abi {
             return Err(io::Error::last_os_error());
         }
         // Interrupted waits are returned to the owner; no hidden retries.
-        if usize::try_from(result).ok() != Some(fds.iter().filter(|entry| entry.revents != 0).count()) {
+        blackchpok_decode_poll(fds, result)
+    }
+
+    // Decode only a complete successful native snapshot. Ordinary peer
+    // disconnects are session-local; POLLNVAL contradicts our live borrowed
+    // socket invariant and is a fatal backend error, not a peer event.
+    // Do not mask unrequested bits, even alongside a valid readiness flag.
+    fn blackchpok_decode_poll(fds: Vec<BlackChpokPollFd>, result: c_int)
+        -> io::Result<Vec<BlackChpokSocketReady>> {
+        let count = usize::try_from(result).map_err(|_| io::ErrorKind::InvalidData)?;
+        if count != fds.iter().filter(|entry| entry.revents != 0).count() {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        let mut ready = Vec::with_capacity(result as usize);
+        let mut ready = Vec::with_capacity(count);
         for (index, entry) in fds.into_iter().enumerate() {
             if entry.revents == 0 { continue; }
-            if entry.revents & !(BLACKCHPOK_READ | BLACKCHPOK_WRITE | BLACKCHPOK_TERMINAL) != 0 {
+            let requested = entry.events & (BLACKCHPOK_READ | BLACKCHPOK_WRITE);
+            if entry.revents & BLACKCHPOK_INVALID != 0
+                || entry.revents & !(requested | BLACKCHPOK_TERMINAL) != 0 {
                 return Err(io::ErrorKind::InvalidData.into());
             }
             ready.push(BlackChpokSocketReady {
                 index,
-                readable: entry.revents & entry.events & BLACKCHPOK_READ != 0,
-                writable: entry.revents & entry.events & BLACKCHPOK_WRITE != 0,
+                readable: entry.revents & BLACKCHPOK_READ != 0,
+                writable: entry.revents & BLACKCHPOK_WRITE != 0,
                 terminal: entry.revents & BLACKCHPOK_TERMINAL != 0,
             });
         }
         Ok(ready)
+    }
+
+    #[test]
+    fn blackchpok_native_decode_preserves_requested_and_terminal_flags() {
+        // Synthetic descriptor values are used only in this pure decoder.
+        // No OS call, ownership conversion or invalid raw socket is created.
+        let ready = blackchpok_decode_poll(vec![
+            BlackChpokPollFd { fd: 0, events: BLACKCHPOK_READ, revents: 0 },
+            BlackChpokPollFd { fd: 1, events: BLACKCHPOK_WRITE, revents: BLACKCHPOK_WRITE },
+            BlackChpokPollFd { fd: 2, events: BLACKCHPOK_READ, revents: BLACKCHPOK_TERMINAL },
+            BlackChpokPollFd { fd: 3, events: BLACKCHPOK_READ | BLACKCHPOK_WRITE,
+                revents: BLACKCHPOK_READ | BLACKCHPOK_WRITE | BLACKCHPOK_TERMINAL },
+        ], 3).unwrap();
+        assert_eq!(ready, vec![
+            BlackChpokSocketReady { index: 1, readable: false, writable: true, terminal: false },
+            BlackChpokSocketReady { index: 2, readable: false, writable: false, terminal: true },
+            BlackChpokSocketReady { index: 3, readable: true, writable: true, terminal: true },
+        ]);
+        assert!(blackchpok_decode_poll(vec![], 0).unwrap().is_empty());
+    }
+
+    #[test]
+    fn blackchpok_native_decode_rejects_entire_invalid_snapshot() {
+        for invalid in [
+            BLACKCHPOK_INVALID,
+            BLACKCHPOK_READ | BLACKCHPOK_INVALID,
+            BLACKCHPOK_TERMINAL | BLACKCHPOK_INVALID,
+            BLACKCHPOK_WRITE,
+            BLACKCHPOK_READ | BLACKCHPOK_WRITE,
+            BLACKCHPOK_TERMINAL | BLACKCHPOK_WRITE,
+            0x4000,
+            BLACKCHPOK_READ | 0x4000,
+        ] {
+            let result = blackchpok_decode_poll(vec![
+                BlackChpokPollFd { fd: 0, events: BLACKCHPOK_READ, revents: BLACKCHPOK_READ },
+                BlackChpokPollFd { fd: 1, events: BLACKCHPOK_READ, revents: invalid },
+            ], 2);
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
+        }
+        for count in [-1, 0, 2, i32::MAX] {
+            let result = blackchpok_decode_poll(vec![
+                BlackChpokPollFd { fd: 0, events: BLACKCHPOK_READ, revents: BLACKCHPOK_READ },
+            ], count);
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
+        }
     }
 }
 
