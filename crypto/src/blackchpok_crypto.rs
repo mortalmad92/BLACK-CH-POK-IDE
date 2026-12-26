@@ -56,6 +56,8 @@ pub mod blackchpok_storage_lease;
 
 pub mod blackchpok_consensus_quorum;
 
+pub mod blackchpok_discovery_hint;
+
 #[cfg(feature = "chain-admission")]
 pub mod blackchpok_review_block;
 

@@ -1300,6 +1300,45 @@ mod blackchpok_tests {
     }
 
     #[test]
+    fn blackchpok_tls_discovery_hint_does_not_provision_trust() {
+        use aws_lc_rs::{digest::{digest, SHA384}, signature::KeyPair};
+        use blackchpok_crypto::blackchpok_discovery_hint::{
+            blackchpok_discovery_message, BlackChpokDiscoveryTable, BlackChpokDiscoveryError,
+            BlackChpokDiscoveryRole, BLACKCHPOK_DISCOVERY_WIRE_BYTES,
+        };
+        // Separate ephemeral Discovery key, not either TLS transport key.
+        let key = PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap();
+        let public: [u8;blackchpok_crypto::BLACKCHPOK_ML_DSA_PUBLIC_BYTES] =
+            key.public_key().as_ref().try_into().unwrap();
+        let pin: [u8;48] = digest(&SHA384, &public).as_ref().try_into().unwrap();
+        let network = [7;48];
+        let mut wire = blackchpok_discovery_message(network, pin, BlackChpokDiscoveryRole::LightNode, 100).unwrap();
+        let signature = blackchpok_testnet_sign(&key, &wire);
+        wire.extend_from_slice(&signature);
+        assert_eq!(wire.len(), BLACKCHPOK_DISCOVERY_WIRE_BYTES);
+        let (client, server) = blackchpok_channel_pair();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut client = BlackChpokReviewTlsIo { channel: client, deadline };
+        let mut server = BlackChpokReviewTlsIo { channel: server, deadline };
+        let mut received = vec![0; BLACKCHPOK_DISCOVERY_WIRE_BYTES];
+        std::thread::scope(|scope| {
+            let send = scope.spawn(move || {
+                server.write_all(&wire).unwrap();
+                server.flush().unwrap();
+            });
+            client.read_exact(&mut received).unwrap();
+            send.join().unwrap();
+        });
+        let mut table = BlackChpokDiscoveryTable::blackchpok_new(network, 4, 100).unwrap();
+        // Even a mutually authenticated transport cannot supply new trust.
+        assert_eq!(table.blackchpok_admit(100, [9;48], &public, &received),
+            Err(BlackChpokDiscoveryError::Authority));
+        let hint = table.blackchpok_admit(100, pin, &public, &received).unwrap();
+        assert_eq!(table.blackchpok_candidates(100, BlackChpokDiscoveryRole::LightNode).unwrap(), vec![hint]);
+        assert!(table.blackchpok_candidates(220, BlackChpokDiscoveryRole::LightNode).unwrap().is_empty());
+    }
+
+    #[test]
     fn blackchpok_tls_channel_plaintext_api_does_not_drive_wire() {
         use std::io::ErrorKind as K;
         let (mut client, mut server) = blackchpok_channel_pair();
