@@ -14,6 +14,10 @@
 mod blackchpok_native_readiness;
 
 #[cfg(test)]
+#[path = "../../../crypto/tests/support/blackchpok_archive_child.rs"]
+mod blackchpok_archive_child;
+
+#[cfg(test)]
 mod blackchpok_tests {
     #![forbid(unsafe_code)]
     use std::{io::{Cursor, Read, Write}, sync::Arc};
@@ -1739,6 +1743,28 @@ mod blackchpok_tests {
         let mut observer = BlackChpokPublicObserver::blackchpok_initialize(&observer_root.0, &observer_anchor.0,
             blackchpok_test_genesis(&actor, &keys)).unwrap();
         let (mut exporter, mut consumer) = blackchpok_channel_pair();
+        use super::blackchpok_archive_child::{blackchpok_child, blackchpok_config,
+            blackchpok_head, blackchpok_hex, blackchpok_success, blackchpok_failure};
+        // Native CI must bridge the exact received TLS proof bytes to an
+        // independently built child. Local fixture runs without a child
+        // retain the original in-process observer coverage.
+        let executable = std::env::var_os("BLACKCHPOK_ARCHIVE_REVIEW_EXE").map(std::path::PathBuf::from);
+        if std::env::var_os("GITHUB_ACTIONS").is_some() {
+            assert!(executable.is_some(), "CI must supply the native archive child");
+        }
+        let child = executable.as_ref().map(|exe| {
+            assert!(exe.is_absolute() && exe.is_file());
+            let root = BlackChpokPinTestDir::blackchpok_new();
+            let anchor = BlackChpokPinTestDir::blackchpok_new();
+            let provision = BlackChpokPinTestDir::blackchpok_new();
+            let config = provision.0.join("blackchpok_public_genesis.bin");
+            let bytes = blackchpok_config(&actor, &keys);
+            let hash = blackchpok_hex(aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA384, &bytes).as_ref());
+            std::fs::write(&config, bytes).unwrap();
+            blackchpok_success(blackchpok_child(exe, "initialize", &config, &hash,
+                &root.0, &anchor.0, None, &[], None), &blackchpok_head(observer.blackchpok_identity().unwrap()));
+            (root, anchor, provision, config, hash)
+        });
         // Keep the original full-ledger equality regression independently
         // of the public consumer's deliberately narrow query facade.
         let mut reference = blackchpok_test_review(&actor, &keys);
@@ -1841,6 +1867,10 @@ mod blackchpok_tests {
             let received = blackchpok_testnet_public_transfer(&mut exporter, &mut consumer, &invalid);
             assert!(observer.blackchpok_ingest(&received).is_err());
             assert_eq!(observer.blackchpok_identity().unwrap(), before);
+            if let (Some(exe), Some((root, anchor, _, config, hash))) = (&executable, &child) {
+                blackchpok_failure(blackchpok_child(exe, "ingest-stdin", config, hash, &root.0, &anchor.0,
+                    Some(BlackChpokPhaseArchiveFloor::blackchpok_from_identity(before)), &[], Some(&received)), 4);
+            }
             let received = blackchpok_testnet_public_transfer(&mut exporter, &mut consumer, &encoded);
             assert_eq!(received, encoded);
             let accepted = observer.blackchpok_ingest(&received).unwrap();
@@ -1848,6 +1878,13 @@ mod blackchpok_tests {
             assert!(observer.blackchpok_ingest(&received).is_err());
             assert_eq!(observer.blackchpok_identity().unwrap(), accepted);
             assert!(retained.iter().all(|identity| *identity == accepted));
+            if let (Some(exe), Some((root, anchor, _, config, hash))) = (&executable, &child) {
+                blackchpok_success(blackchpok_child(exe, "ingest-stdin", config, hash, &root.0, &anchor.0,
+                    Some(BlackChpokPhaseArchiveFloor::blackchpok_from_identity(before)), &[], Some(&received)),
+                    &blackchpok_head(accepted));
+                blackchpok_failure(blackchpok_child(exe, "ingest-stdin", config, hash, &root.0, &anchor.0,
+                    Some(BlackChpokPhaseArchiveFloor::blackchpok_from_identity(accepted)), &[], Some(&received)), 4);
+            }
             for scheduler in &schedulers {
                 let ledger = scheduler.blackchpok_blocks().unwrap().blackchpok_ledger();
                 for account in [[1; 32], [2; 32]] {
@@ -1860,6 +1897,17 @@ mod blackchpok_tests {
         }
         let final_identity = observer.blackchpok_identity().unwrap();
         assert_eq!(final_identity.head.height, 2);
+        if let (Some(exe), Some((root, anchor, _, config, hash))) = (&executable, &child) {
+            for (account, amount) in [([1; 32], 70u128), ([2; 32], 30u128)] {
+                let selector = format!("{}:0", blackchpok_hex(&[1; 32]));
+                let args = [std::ffi::OsString::from(selector), std::ffi::OsString::from(blackchpok_hex(&account))];
+                let expected = blackchpok_head(final_identity)
+                    + &format!("BLACKCHPOK_REVIEW_BALANCE_V1 {amount} TEST 2 100 100 0 0\n");
+                blackchpok_success(blackchpok_child(exe, "balance", config, hash, &root.0, &anchor.0,
+                    Some(BlackChpokPhaseArchiveFloor::blackchpok_from_identity(final_identity)), &args, None), &expected);
+            }
+            println!("BlackChpok native TLS-to-archive child verified two retained blocks");
+        }
         assert_eq!(observer.blackchpok_balance(asset, [1; 32]).unwrap().unwrap().amount, 70);
         assert_eq!(observer.blackchpok_balance(asset, [2; 32]).unwrap().unwrap().amount, 30);
         assert!(observer.blackchpok_balance(BlackChpokAssetId::Issued { creator: [8; 32], nonce: 99 },

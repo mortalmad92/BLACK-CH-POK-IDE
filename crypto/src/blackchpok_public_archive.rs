@@ -127,8 +127,16 @@ impl BlackChpokPublicObserver {
 
     pub fn blackchpok_claim(root: &Path, anchor: &Path, genesis: BlackChpokReviewBlocks,
         floor: BlackChpokPhaseArchiveFloor) -> Result<Self, BlackChpokPublicError> {
-        Ok(Self { archive: BlackChpokPhaseArchiveAuthority::blackchpok_claim(root, anchor, genesis, floor)
-            .map_err(BlackChpokPublicError::Archive)? })
+        let archive = BlackChpokPhaseArchiveAuthority::blackchpok_claim(root, anchor, genesis, floor)
+            .map_err(BlackChpokPublicError::Archive)?;
+        // The underlying recovery authority accepts a retained minimum.
+        // Public consumers require the exact externally selected receipt,
+        // not automatic adoption of a newer locally discovered revision.
+        let identity = archive.blackchpok_identity().map_err(BlackChpokPublicError::Archive)?;
+        if identity.head.height != floor.height || identity.record_digest != floor.record_digest {
+            return Err(BlackChpokPublicError::Archive(BlackChpokPhaseArchiveError::AnchorMismatch));
+        }
+        Ok(Self { archive })
     }
 
     pub fn blackchpok_ingest(&mut self, bytes: &[u8])

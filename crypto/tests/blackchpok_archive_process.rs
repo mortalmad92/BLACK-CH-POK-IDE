@@ -6,8 +6,12 @@
 #![cfg(feature = "chain-admission")]
 #![forbid(unsafe_code)]
 
-use std::{ffi::OsString, path::{Path, PathBuf}, process::{Command, Output, Stdio},
-    sync::atomic::{AtomicUsize, Ordering}, time::{Duration, Instant}};
+#[path = "support/blackchpok_archive_child.rs"]
+mod blackchpok_archive_child;
+use blackchpok_archive_child::{blackchpok_config, blackchpok_hex, blackchpok_head,
+    blackchpok_success, blackchpok_failure};
+use std::{ffi::OsString, path::{Path, PathBuf}, process::Output,
+    sync::atomic::{AtomicUsize, Ordering}};
 use aws_lc_rs::{digest::{digest, SHA384}, signature::{KeyPair, PqdsaKeyPair, ML_DSA_65_SIGNING}};
 use blackchpok_chain_core::{BlackChpokAssetId, BlackChpokExecutionRequest, BlackChpokLedgerLimits,
     BlackChpokOperation, BlackChpokSupplyPolicy, blackchpok_chain_admission::{
@@ -20,7 +24,7 @@ use blackchpok_crypto::{BLACKCHPOK_ML_DSA_PUBLIC_BYTES, BLACKCHPOK_ML_DSA_SIGNAT
     blackchpok_public_archive::{BlackChpokPublicBundle, BlackChpokPublicObserver},
     blackchpok_review_block::{BlackChpokReviewBlocks, BlackChpokPhaseReview},
     blackchpok_storage_lease::blackchpok_phase_block_store::{
-        BlackChpokPhaseBlockIdentity, BlackChpokPhaseArchiveFloor,
+        BlackChpokPhaseArchiveFloor,
     },
 };
 
@@ -60,14 +64,6 @@ fn blackchpok_sign(key: &PqdsaKeyPair, message: &[u8]) -> [u8; BLACKCHPOK_ML_DSA
     assert_eq!(key.sign(message, &mut signature).unwrap(), signature.len());
     signature
 }
-fn blackchpok_hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect::<Vec<_>>().concat()
-}
-fn blackchpok_head(identity: BlackChpokPhaseBlockIdentity) -> String {
-    format!("BLACKCHPOK_REVIEW_HEAD_V1 {} {} {} {}\n", identity.head.height,
-        blackchpok_hex(&identity.head.block), blackchpok_hex(&identity.head.state),
-        blackchpok_hex(&identity.record_digest))
-}
 fn blackchpok_genesis(actor: &PqdsaKeyPair, keys: &[PqdsaKeyPair]) -> BlackChpokReviewBlocks {
     let members: Vec<_> = keys.iter().enumerate().map(|(i, key)| BlackChpokValidator {
         id: [(i + 1) as u8; 32], public: blackchpok_public(key),
@@ -76,23 +72,6 @@ fn blackchpok_genesis(actor: &PqdsaKeyPair, keys: &[PqdsaKeyPair]) -> BlackChpok
         BlackChpokLedgerLimits { assets: 4, balances: 8, actors: 4 },
         &[([1; 32], blackchpok_public(actor))],
         BlackChpokValidatorSet::blackchpok_new([9; 32], 1, &members).unwrap(), [7; 48]).unwrap()
-}
-fn blackchpok_config(actor: &PqdsaKeyPair, keys: &[PqdsaKeyPair]) -> Vec<u8> {
-    let mut bytes = b"BLACKCHPOK:ARCHIVE-REVIEW:GENESIS:v1\0".to_vec();
-    bytes.extend_from_slice(&[9; 32]);
-    bytes.extend_from_slice(&1u64.to_be_bytes());
-    bytes.extend_from_slice(&[7; 48]);
-    bytes.push(8);
-    for limit in [4u32, 8, 4] { bytes.extend_from_slice(&limit.to_be_bytes()); }
-    bytes.extend_from_slice(&(keys.len() as u16).to_be_bytes());
-    bytes.extend_from_slice(&1u16.to_be_bytes());
-    for (i, key) in keys.iter().enumerate() {
-        bytes.extend_from_slice(&[(i + 1) as u8; 32]);
-        bytes.extend_from_slice(&blackchpok_public(key));
-    }
-    bytes.extend_from_slice(&[1; 32]);
-    bytes.extend_from_slice(&blackchpok_public(actor));
-    bytes
 }
 fn blackchpok_frame(actor: &PqdsaKeyPair, nonce: u64, operation: BlackChpokOperation) -> Vec<u8> {
     let request = BlackChpokExecutionRequest { network: [9; 32], actor: [1; 32], nonce, operation };
@@ -114,37 +93,14 @@ fn blackchpok_certificate(blocks: &BlackChpokReviewBlocks, keys: &[PqdsaKeyPair]
 
 fn blackchpok_child(mode: &str, config: &Path, config_hash: &str, archive: &Path, anchor: &Path,
     floor: Option<BlackChpokPhaseArchiveFloor>, extra: &[OsString]) -> Output {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_blackchpok_archive_review"));
-    command.arg(mode).arg(config).arg(config_hash).arg(archive).arg(anchor);
-    if let Some(floor) = floor {
-        command.arg(floor.height.to_string()).arg(blackchpok_hex(&floor.record_digest));
-    }
-    let mut child = command.args(extra).stdin(Stdio::null()).stdout(Stdio::piped())
-        .stderr(Stdio::piped()).spawn().unwrap();
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
-        if child.try_wait().unwrap().is_some() { break; }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            panic!("Independent archive process timed out");
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    let output = child.wait_with_output().unwrap();
-    assert!(output.stdout.len() <= 1024 && output.stderr.len() <= 1024);
-    output
+    blackchpok_archive_child::blackchpok_child(Path::new(env!("CARGO_BIN_EXE_blackchpok_archive_review")),
+        mode, config, config_hash, archive, anchor, floor, extra, None)
 }
 
-fn blackchpok_success(output: Output, expected: &str) {
-    assert!(output.status.success(), "{:?}", output);
-    assert!(output.stderr.is_empty());
-    assert_eq!(String::from_utf8(output.stdout).unwrap(), expected);
-}
-fn blackchpok_failure(output: Output, code: i32) {
-    assert_eq!(output.status.code(), Some(code), "{:?}", output);
-    assert!(output.stdout.is_empty());
-    assert_eq!(String::from_utf8(output.stderr).unwrap(), format!("BLACKCHPOK_REVIEW_ERROR_V1 {code}\n"));
+fn blackchpok_pipe(config: &Path, config_hash: &str, archive: &Path, anchor: &Path,
+    floor: BlackChpokPhaseArchiveFloor, bytes: &[u8]) -> Output {
+    blackchpok_archive_child::blackchpok_child(Path::new(env!("CARGO_BIN_EXE_blackchpok_archive_review")),
+        "ingest-stdin", config, config_hash, archive, anchor, Some(floor), &[], Some(bytes))
 }
 
 #[test]
@@ -154,7 +110,15 @@ fn blackchpok_independent_archive_process_verifies_two_blocks_and_restarts() {
     let anchor = root.0.join("anchor");
     let ref_archive = root.0.join("reference_archive");
     let ref_anchor = root.0.join("reference_anchor");
-    for path in [&archive, &anchor, &ref_archive, &ref_anchor] { std::fs::create_dir(path).unwrap(); }
+    for path in [&archive, &anchor, &ref_archive, &ref_anchor] {
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(path).unwrap();
+    }
     let actor = blackchpok_key();
     let keys: Vec<_> = (0..4).map(|_| blackchpok_key()).collect();
     let config = root.0.join("public_genesis.bin");
@@ -201,8 +165,18 @@ fn blackchpok_independent_archive_process_verifies_two_blocks_and_restarts() {
         std::fs::write(&path, &bundle).unwrap();
         accepted = reference.blackchpok_ingest(&bundle).unwrap();
         assert_eq!(review.blackchpok_accept(&proposal, 0, &prevote, &precommit).unwrap(), accepted.head);
-        blackchpok_success(blackchpok_child("ingest", &config, &config_hash, &archive, &anchor,
-            Some(floor), &[path.clone().into_os_string()]), &blackchpok_head(accepted));
+        if index == 0 {
+            blackchpok_success(blackchpok_child("ingest", &config, &config_hash, &archive, &anchor,
+                Some(floor), &[path.clone().into_os_string()]), &blackchpok_head(accepted));
+        } else {
+            let mut trailing = bundle.clone();
+            trailing.push(0);
+            blackchpok_failure(blackchpok_pipe(&config, &config_hash, &archive, &anchor, floor, &trailing), 3);
+            blackchpok_failure(blackchpok_pipe(&config, &config_hash, &archive, &anchor, floor,
+                &bundle[..bundle.len() - 1]), 3);
+            blackchpok_success(blackchpok_pipe(&config, &config_hash, &archive, &anchor, floor, &bundle),
+                &blackchpok_head(accepted));
+        }
         // Reopening with the now-current floor still rejects a replay.
         blackchpok_failure(blackchpok_child("ingest", &config, &config_hash, &archive, &anchor,
             Some(BlackChpokPhaseArchiveFloor::blackchpok_from_identity(accepted)),
@@ -220,6 +194,10 @@ fn blackchpok_independent_archive_process_verifies_two_blocks_and_restarts() {
         blackchpok_failure(blackchpok_child("balance", &config, &config_hash, &archive, &anchor,
             Some(initial_floor), &args), 4);
     }
+    let mut wrong_floor = floor;
+    wrong_floor.record_digest[0] ^= 1;
+    blackchpok_failure(blackchpok_child("balance", &config, &config_hash, &archive, &anchor,
+        Some(wrong_floor), &[OsString::from(&selector), OsString::from(blackchpok_hex(&[1; 32]))]), 4);
     let unknown = [OsString::from(format!("{}:99", blackchpok_hex(&[1; 32]))),
         OsString::from(blackchpok_hex(&[1; 32]))];
     blackchpok_success(blackchpok_child("balance", &config, &config_hash, &archive, &anchor,

@@ -84,6 +84,18 @@ jobs:
           fi
           cargo +1.88.0-${{ matrix.target }} metadata --locked --format-version 1
           git diff --exit-code -- Cargo.lock
+      - name: Build independent native archive review child
+        shell: bash
+        working-directory: review/blackchpok_tls_probe
+        run: |
+          set -euo pipefail
+          target="${{ matrix.target }}"
+          cargo +1.88.0-"$target" build --manifest-path ../../crypto/Cargo.toml --locked --release --features chain-admission --bin blackchpok_archive_review --target "$target" --target-dir "${RUNNER_TEMP}/blackchpok_archive_child"
+          executable="${RUNNER_TEMP}/blackchpok_archive_child/$target/release/blackchpok_archive_review"
+          if [[ "$RUNNER_OS" == Windows ]]; then executable="$executable.exe"; fi
+          test -f "$executable"
+          echo "BLACKCHPOK_ARCHIVE_REVIEW_EXE=$executable" >> "$GITHUB_ENV"
+          git diff --exit-code -- ../../crypto/Cargo.lock Cargo.lock
       - name: Verify isolated native TLS handshakes
         shell: bash
         working-directory: review/blackchpok_tls_probe

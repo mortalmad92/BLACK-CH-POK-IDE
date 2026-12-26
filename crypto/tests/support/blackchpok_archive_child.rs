@@ -1,0 +1,85 @@
+//! First-party material under BCCL-1.0; see LICENSE. Third-party rights are preserved.
+//! BLACKCHPOK_AI: MODULE=BLACKCHPOK-ARCHIVE-PROCESS-TEST; STATE=IMPLEMENTED_UNVERIFIED
+//! PURPOSE: shared native child orchestration for isolated archive and TLS tests.
+//! BOUNDARY: test-only, public inputs and ephemeral fixture paths.
+//! HANDOFF: docs/blackchpok_handoff.md
+use std::{ffi::OsString, io::Write, path::Path, process::{Command, Output, Stdio},
+    time::{Duration, Instant}};
+use aws_lc_rs::signature::{KeyPair, PqdsaKeyPair};
+use blackchpok_crypto::blackchpok_storage_lease::blackchpok_phase_block_store::{
+    BlackChpokPhaseBlockIdentity, BlackChpokPhaseArchiveFloor,
+};
+
+pub(crate) fn blackchpok_hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect::<Vec<_>>().concat()
+}
+pub(crate) fn blackchpok_head(identity: BlackChpokPhaseBlockIdentity) -> String {
+    format!("BLACKCHPOK_REVIEW_HEAD_V1 {} {} {} {}\n", identity.head.height,
+        blackchpok_hex(&identity.head.block), blackchpok_hex(&identity.head.state),
+        blackchpok_hex(&identity.record_digest))
+}
+pub(crate) fn blackchpok_config(actor: &PqdsaKeyPair, keys: &[PqdsaKeyPair]) -> Vec<u8> {
+    let mut bytes = b"BLACKCHPOK:ARCHIVE-REVIEW:GENESIS:v1\0".to_vec();
+    bytes.extend_from_slice(&[9; 32]);
+    bytes.extend_from_slice(&1u64.to_be_bytes());
+    bytes.extend_from_slice(&[7; 48]);
+    bytes.push(8);
+    for limit in [4u32, 8, 4] { bytes.extend_from_slice(&limit.to_be_bytes()); }
+    bytes.extend_from_slice(&(keys.len() as u16).to_be_bytes());
+    bytes.extend_from_slice(&1u16.to_be_bytes());
+    for (i, key) in keys.iter().enumerate() {
+        bytes.extend_from_slice(&[(i + 1) as u8; 32]);
+        bytes.extend_from_slice(key.public_key().as_ref());
+    }
+    bytes.extend_from_slice(&[1; 32]);
+    bytes.extend_from_slice(actor.public_key().as_ref());
+    bytes
+}
+pub(crate) fn blackchpok_child(executable: &Path, mode: &str, config: &Path, config_hash: &str,
+    archive: &Path, anchor: &Path, floor: Option<BlackChpokPhaseArchiveFloor>,
+    extra: &[OsString], input: Option<&[u8]>) -> Output {
+    let mut command = Command::new(executable);
+    command.arg(mode).arg(config).arg(config_hash).arg(archive).arg(anchor);
+    if let Some(floor) = floor {
+        command.arg(floor.height.to_string()).arg(blackchpok_hex(&floor.record_digest));
+    }
+    let mut child = command.args(extra)
+        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    // Do not block the supervisor writing to a child that has stalled.
+    // Closing the owned pipe sends EOF; no validator private key crosses it.
+    let writer = input.map(|bytes| {
+        let bytes = bytes.to_vec();
+        let mut pipe = child.stdin.take().unwrap();
+        std::thread::spawn(move || pipe.write_all(&bytes))
+    });
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if child.try_wait().unwrap().is_some() { break; }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            if let Some(writer) = writer { let _ = writer.join(); }
+            panic!("Independent archive process timed out");
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let output = child.wait_with_output().unwrap();
+    if let Some(writer) = writer {
+        let result = writer.join().unwrap();
+        if output.status.success() { result.unwrap(); }
+    }
+    assert!(output.stdout.len() <= 1024 && output.stderr.len() <= 1024);
+    output
+}
+
+pub(crate) fn blackchpok_success(output: Output, expected: &str) {
+    assert!(output.status.success(), "{:?}", output);
+    assert!(output.stderr.is_empty());
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), expected);
+}
+pub(crate) fn blackchpok_failure(output: Output, code: i32) {
+    assert_eq!(output.status.code(), Some(code), "{:?}", output);
+    assert!(output.stdout.is_empty());
+    assert_eq!(String::from_utf8(output.stderr).unwrap(), format!("BLACKCHPOK_REVIEW_ERROR_V1 {code}\n"));
+}

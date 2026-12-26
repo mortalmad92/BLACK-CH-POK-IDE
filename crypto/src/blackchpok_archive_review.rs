@@ -14,7 +14,8 @@ use blackchpok_crypto::{
     BLACKCHPOK_ML_DSA_PUBLIC_BYTES,
     blackchpok_consensus_quorum::{BlackChpokValidator, BlackChpokValidatorSet, BLACKCHPOK_MAX_VALIDATORS},
     blackchpok_public_archive::{BlackChpokPublicBundle, BlackChpokPublicObserver,
-        BlackChpokPublicError, BLACKCHPOK_PUBLIC_MAX_BYTES},
+        BlackChpokPublicError, BLACKCHPOK_PUBLIC_MAX_BYTES, BLACKCHPOK_PUBLIC_HEADER_BYTES,
+        blackchpok_public_frame_len},
     blackchpok_review_block::BlackChpokReviewBlocks,
     blackchpok_storage_lease::blackchpok_phase_block_store::{
         BlackChpokPhaseArchiveFloor, BlackChpokPhaseBlockIdentity,
@@ -49,6 +50,29 @@ fn blackchpok_read_file(path: &Path, max: usize) -> Result<Vec<u8>, BlackChpokPr
     let mut bytes = Vec::new();
     file.take(max as u64 + 1).read_to_end(&mut bytes).map_err(|_| E::Input)?;
     if bytes.len() > max || bytes.len() as u64 != meta.len() { return Err(E::Input); }
+    Ok(bytes)
+}
+
+// Read a single exact frame from an owned, supervised local pipe. EOF
+// terminates the message; any extra byte is rejected before opening stores.
+// The supervising process owns the wall-clock timeout and closes stdin.
+fn blackchpok_read_bundle(mut input: impl Read) -> Result<Vec<u8>, BlackChpokProcessError> {
+    use BlackChpokProcessError as E;
+    let mut header = [0; BLACKCHPOK_PUBLIC_HEADER_BYTES];
+    input.read_exact(&mut header).map_err(|_| E::Input)?;
+    let length = blackchpok_public_frame_len(&header)?;
+    let mut bytes = vec![0; length];
+    bytes[..header.len()].copy_from_slice(&header);
+    input.read_exact(&mut bytes[header.len()..]).map_err(|_| E::Input)?;
+    let mut trailing = [0; 1];
+    loop {
+        match input.read(&mut trailing) {
+            Ok(0) => break,
+            Ok(_) => return Err(E::Input),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return Err(E::Input),
+        }
+    }
     Ok(bytes)
 }
 
@@ -166,9 +190,11 @@ fn blackchpok_run(args: &[OsString]) -> Result<String, BlackChpokProcessError> {
     use BlackChpokProcessError as E;
     // initialize CONFIG CONFIG_SHA384 ARCHIVE ANCHOR
     // ingest CONFIG CONFIG_SHA384 ARCHIVE ANCHOR HEIGHT RECORD_SHA384 BUNDLE
+    // ingest-stdin CONFIG CONFIG_SHA384 ARCHIVE ANCHOR HEIGHT RECORD_SHA384
     // balance CONFIG CONFIG_SHA384 ARCHIVE ANCHOR HEIGHT RECORD_SHA384 ASSET ACCOUNT
     let mode = args.first().ok_or(E::Arguments).and_then(blackchpok_text)?;
-    let expected_len = match mode { "initialize" => 5, "ingest" => 8, "balance" => 9,
+    let expected_len = match mode { "initialize" => 5, "ingest" => 8,
+        "ingest-stdin" => 7, "balance" => 9,
         _ => return Err(E::Arguments) };
     if args.len() != expected_len { return Err(E::Arguments); }
     let config_digest = blackchpok_hex(blackchpok_text(&args[2])?)?;
@@ -183,6 +209,12 @@ fn blackchpok_run(args: &[OsString]) -> Result<String, BlackChpokProcessError> {
         "ingest" => {
             let floor = floor()?;
             let bytes = blackchpok_read_file(Path::new(&args[7]), BLACKCHPOK_PUBLIC_MAX_BYTES)?;
+            BlackChpokPublicBundle::blackchpok_decode(&bytes)?;
+            BlackChpokProcessAction::Ingest(floor, bytes)
+        }
+        "ingest-stdin" => {
+            let floor = floor()?;
+            let bytes = blackchpok_read_bundle(io::stdin().lock())?;
             BlackChpokPublicBundle::blackchpok_decode(&bytes)?;
             BlackChpokProcessAction::Ingest(floor, bytes)
         }
