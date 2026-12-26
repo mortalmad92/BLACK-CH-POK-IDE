@@ -1422,7 +1422,8 @@ mod blackchpok_tests {
 
     fn blackchpok_bootstrap_connect(key: Arc<CertifiedKey>,
         contacts: Vec<(BlackChpokBootstrapRoute, Vec<u8>)>, deadline: std::time::Instant,
-        now: impl Fn() -> u64, policy_revision: u64) -> std::io::Result<(usize, BlackChpokReviewTlsIo)> {
+        now: impl Fn() -> u64, policy: &blackchpok_crypto::blackchpok_discovery_hint::BlackChpokOwnerPolicy,
+        floor: blackchpok_crypto::blackchpok_discovery_hint::BlackChpokOwnerPolicyFloor) -> std::io::Result<(usize, BlackChpokReviewTlsIo)> {
         use std::{io::ErrorKind as K, net::SocketAddr, time::{Duration, Instant}};
         use BlackChpokBootstrapRoute as R;
         let canonical = |addr: &SocketAddr| addr.ip().is_loopback() && addr.port() != 0
@@ -1450,7 +1451,7 @@ mod blackchpok_tests {
                     // before this actual dial, not when building the list.
                     let target = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA384, &pin)
                         .as_ref().try_into().expect("SHA-384 length");
-                    grant.blackchpok_take(now(), target, policy_revision, &approval).map_err(|_| K::PermissionDenied)?
+                    grant.blackchpok_take(now(), target, floor, &approval, policy).map_err(|_| K::PermissionDenied)?
                 }
             };
             if !canonical(&address) || attempted.contains(&address) { return Err(K::InvalidInput.into()); }
@@ -1501,7 +1502,8 @@ mod blackchpok_tests {
         use aws_lc_rs::{digest::{digest, SHA384}, rand::{SecureRandom, SystemRandom}, signature::KeyPair};
         use blackchpok_crypto::blackchpok_discovery_hint::{
             BlackChpokEndpointChallenge, BlackChpokEndpointScope, BlackChpokOwnerRoute,
-            BlackChpokOwnerRouteApproval, blackchpok_owner_route_message,
+            BlackChpokOwnerRouteApproval, blackchpok_owner_route_message, BlackChpokOwnerPolicy,
+            BlackChpokOwnerPolicyFloor, BlackChpokOwnerPolicyTrust, blackchpok_owner_policy_message,
             blackchpok_endpoint_message, BLACKCHPOK_ENDPOINT_WIRE_BYTES,
             blackchpok_discovery_message, blackchpok_exchange_encode, BlackChpokDiscoveryExchange,
             BlackChpokDiscoveryTarget,
@@ -1587,13 +1589,27 @@ mod blackchpok_tests {
         let approval = BlackChpokOwnerRouteApproval::blackchpok_verify(route, 1,
             &owner_public, hash(&owner_public), &device_public, hash(&device_public),
             &blackchpok_testnet_sign(&owner, &message), &blackchpok_testnet_sign(&device, &message)).unwrap();
+        let trust = BlackChpokOwnerPolicyTrust { network, owner: &owner_public, owner_pin: hash(&owner_public),
+            device: &device_public, device_pin: hash(&device_public) };
+        let mut policy_bytes = blackchpok_owner_policy_message(&trust, 1, [0;48], &[route]).unwrap();
+        let os = blackchpok_testnet_sign(&owner, &policy_bytes);
+        let ds = blackchpok_testnet_sign(&device, &policy_bytes);
+        policy_bytes.extend_from_slice(&os);
+        policy_bytes.extend_from_slice(&ds);
+        let floor = BlackChpokOwnerPolicyFloor { revision: 1, digest: hash(&policy_bytes) };
+        use blackchpok_crypto::blackchpok_storage_lease::blackchpok_owner_policy_store::BlackChpokOwnerPolicyStore;
+        let policy_root = BlackChpokPinTestDir::blackchpok_new();
+        let stored = BlackChpokOwnerPolicyStore::blackchpok_publish(&policy_root.0, &trust, None, floor, &policy_bytes).unwrap();
+        drop(stored);
+        let stored = BlackChpokOwnerPolicyStore::blackchpok_open(&policy_root.0, &trust, floor).unwrap();
+        let policy: &BlackChpokOwnerPolicy = stored.blackchpok_policy();
         // First approved route deliberately disconnects during handshake;
         // the next route is the one-use signed offer for the exact target pin.
         use BlackChpokBootstrapRoute as R;
-        assert!(matches!(blackchpok_bootstrap_connect(consumer_key.clone(), Vec::new(), deadline, now, 1),
+        assert!(matches!(blackchpok_bootstrap_connect(consumer_key.clone(), Vec::new(), deadline, now, policy, floor),
             Err(error) if error.kind() == std::io::ErrorKind::InvalidInput));
         assert!(matches!(blackchpok_bootstrap_connect(consumer_key.clone(),
-            vec![(R::Configured("192.0.2.1:1234".parse().unwrap()), failed_pin.clone())], deadline, now, 1),
+            vec![(R::Configured("192.0.2.1:1234".parse().unwrap()), failed_pin.clone())], deadline, now, policy, floor),
             Err(error) if error.kind() == std::io::ErrorKind::InvalidInput));
         let contacts = vec![(R::Configured(failed_addr), failed_pin), (R::Offered(grant, approval), target_pin.clone())];
         std::thread::scope(|threads| {
@@ -1610,7 +1626,7 @@ mod blackchpok_tests {
                 channel.flush().unwrap();
                 serve(&mut channel);
             });
-            let (index, mut channel) = blackchpok_bootstrap_connect(consumer_key, contacts, deadline, now, 1).unwrap();
+            let (index, mut channel) = blackchpok_bootstrap_connect(consumer_key, contacts, deadline, now, policy, floor).unwrap();
             assert_eq!(index, 1);
             let result = fetch(&mut channel);
             drop(channel);

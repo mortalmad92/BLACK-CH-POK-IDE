@@ -69,6 +69,9 @@ pub mod blackchpok_phase_lock;
 #[path = "blackchpok_phase_block_store.rs"]
 pub mod blackchpok_phase_block_store;
 
+#[path = "blackchpok_owner_policy_store.rs"]
+pub mod blackchpok_owner_policy_store;
+
 
 fn blackchpok_invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "invalid private storage object")
@@ -598,6 +601,55 @@ mod blackchpok_tests {
     }
     impl Drop for BlackChpokTestRoot {
         fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+    }
+
+    #[test]
+    fn blackchpok_owner_policy_disk_exact_revocation_no_rollback() {
+        use aws_lc_rs::digest::{digest, SHA384};
+        use crate::blackchpok_discovery_hint::{blackchpok_owner_policy_message, BlackChpokOwnerPolicyTrust,
+            BlackChpokOwnerPolicyFloor, BlackChpokOwnerRoute, BlackChpokDiscoveryRole};
+        use super::blackchpok_owner_policy_store::BlackChpokOwnerPolicyStore;
+        let root = BlackChpokTestRoot::blackchpok_new();
+        let owner = blackchpok_key();
+        let device = blackchpok_key();
+        let op = blackchpok_public(&owner);
+        let dp = blackchpok_public(&device);
+        let hash = |bytes: &[u8]| -> [u8;48] { digest(&SHA384, bytes).as_ref().try_into().unwrap() };
+        let trust = BlackChpokOwnerPolicyTrust { network: [1;48], owner: &op, owner_pin: hash(&op),
+            device: &dp, device_pin: hash(&dp) };
+        let route = BlackChpokOwnerRoute { network: trust.network, transport: [2;48], publisher: [3;48],
+            role: BlackChpokDiscoveryRole::Chain, endpoint: "127.0.0.1:1234".parse().unwrap(), revision: 1 };
+        let sign = |revision, prior, routes: &[BlackChpokOwnerRoute]| {
+            let mut bytes = blackchpok_owner_policy_message(&trust, revision, prior, routes).unwrap();
+            let os = blackchpok_sign(&owner, &bytes);
+            let ds = blackchpok_sign(&device, &bytes);
+            bytes.extend_from_slice(&os); bytes.extend_from_slice(&ds);
+            (BlackChpokOwnerPolicyFloor { revision, digest: hash(&bytes) }, bytes)
+        };
+        let (first, bytes) = sign(1, [0;48], &[route]);
+        assert!(BlackChpokOwnerPolicyStore::blackchpok_open(&root.0, &trust, first).is_err());
+        assert_eq!(fs::read_dir(&root.0).unwrap().count(), 0);
+        let active = BlackChpokOwnerPolicyStore::blackchpok_publish(&root.0, &trust, None, first, &bytes).unwrap();
+        assert_eq!(active.blackchpok_policy().blackchpok_route_count(), 1);
+        assert!(BlackChpokOwnerPolicyStore::blackchpok_open(&root.0, &trust, first).is_err());
+        drop(active);
+        let (second, revoked) = sign(2, first.digest, &[]);
+        assert!(BlackChpokOwnerPolicyStore::blackchpok_publish(&root.0, &trust, None, second, &revoked).is_err());
+        let (wrong, wrong_bytes) = sign(2, [9;48], &[]);
+        assert!(BlackChpokOwnerPolicyStore::blackchpok_publish(&root.0, &trust, Some(first), wrong, &wrong_bytes).is_err());
+        let active = BlackChpokOwnerPolicyStore::blackchpok_publish(&root.0, &trust, Some(first), second, &revoked).unwrap();
+        assert_eq!(active.blackchpok_policy().blackchpok_route_count(), 0);
+        drop(active);
+        assert!(BlackChpokOwnerPolicyStore::blackchpok_open(&root.0, &trust, first).is_err());
+        assert!(BlackChpokOwnerPolicyStore::blackchpok_publish(&root.0, &trust, Some(first), second, &revoked).is_err());
+        assert_eq!(BlackChpokOwnerPolicyStore::blackchpok_open(&root.0, &trust, second).unwrap()
+            .blackchpok_policy().blackchpok_floor(), second);
+        let path = root.0.join("blackchpok_review_0000000000000002.bin");
+        let mut damaged = revoked.clone(); *damaged.last_mut().unwrap() ^= 1;
+        fs::write(&path, &damaged).unwrap();
+        assert!(BlackChpokOwnerPolicyStore::blackchpok_open(&root.0, &trust, second).is_err());
+        assert!(BlackChpokOwnerPolicyStore::blackchpok_open(&root.0, &trust, first).is_err());
+        assert_eq!(fs::read(path).unwrap(), damaged);
     }
 
     #[test]

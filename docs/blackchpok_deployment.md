@@ -241,3 +241,7 @@ Recipient-specific signed offers travel only over the existing pinned PQ TLS rev
 New dynamically offered managed routes require an exact dual-signature BlackChpok Owner Route Approval at dial, bound to network, role, endpoint, transport/discovery pins and independently supplied policy revision. Fixture uses ephemeral synthetic keys, not actual owner credentials. QR authenticator enrollment and owner cabinet UI are not yet implemented; TOTP is local step-up, not a portable signature. Existing independently provisioned configured seeds remain available. The discovered review route now carries actual historical export and independently validated Light Node catch-up. No website or production activation.
 
 The discovered history test also requires an authenticated PEX hint before requesting the address offer. Existing independent native consumer verification remains mandatory.
+
+### Owner policy retention (isolated review)
+
+The isolated discovered-history path now stores a dual-signed full allowlist of managed route commitments, reopens at an independently supplied exact signed-record digest and revision, and checks membership at dial in addition to the individual approval. Omitted routes cannot be used with stale or freshly issued standalone approval. The local store is immutable and lease-protected; no raw address records, newest-file inference or automatic rollback. Synthetic keys only. No owner cabinet GUI, QR enrollment, deployed authorization service or globally enforced revocation yet. Native CI pending.

@@ -184,3 +184,6 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 - BlackChpok Endpoint Offer (`BlackChpokEndpointScope`, `BlackChpokEndpointChallenge`, `BlackChpokEndpointGrant`, `BLACKCHPOK-ENDPOINT-OFFER`): signed recipient-specific short-lived one-use literal loopback dial authorization, encrypted in transit by existing mutually pinned TLS; no new primitive, public endpoint record or production authority. Implemented-unverified.
 
 - BlackChpok Owner Route Approval (`BlackChpokOwnerRouteApproval`, `BLACKCHPOK-OWNER-ROUTE-APPROVAL`): exact dual-signature authorization of a managed route at independently provisioned policy revision; uses existing ML-DSA-65, not a consensus or wallet authority. Implemented-unverified.
+
+- BlackChpok Owner Policy (`BlackChpokOwnerPolicy`, `BLACKCHPOK-OWNER-POLICY`): exact dual-signed full managed-route allowlist with independent digest/revision and revocation by omission.
+- BlackChpok Owner Policy Store (`BlackChpokOwnerPolicyStore`, `BLACKCHPOK-OWNER-POLICY-STORE`): immutable local signed-policy records under existing cooperating lease; no self-issued floor or automatic fallback. Implemented-unverified.
