@@ -72,6 +72,8 @@ mod blackchpok_tests {
         DuplicatePeer,
         DuplicatePin,
         Unavailable,
+        VerificationRejected,
+        InvalidAuthority,
     }
 
     struct BlackChpokPeerPins {
@@ -133,6 +135,29 @@ mod blackchpok_tests {
             ticket.network == self.network && ticket.revision == self.revision
                 && self.pins.get(&ticket.peer) == Some(&ticket.spki)
         }
+    }
+
+    // Domain-separated canonical snapshot. The provisioned policy ID scopes
+    // independent trust sets even when they share a network and authority.
+    const BLACKCHPOK_PIN_DOMAIN: &[u8] = b"BLACKCHPOK:TLS:PEER-PINS:v1\0";
+    struct BlackChpokPinAuthority {
+        policy: [u8; 32],
+        public: [u8; blackchpok_crypto::BLACKCHPOK_ML_DSA_PUBLIC_BYTES],
+    }
+
+    fn blackchpok_pin_message(policy: [u8; 32], pins: &BlackChpokPeerPins) -> Vec<u8> {
+        let mut message = Vec::new();
+        message.extend_from_slice(BLACKCHPOK_PIN_DOMAIN);
+        message.extend_from_slice(&policy);
+        message.extend_from_slice(&pins.network);
+        message.extend_from_slice(&pins.revision.to_be_bytes());
+        message.extend_from_slice(&(pins.pins.len() as u16).to_be_bytes());
+        for (peer, spki) in &pins.pins {
+            message.extend_from_slice(peer);
+            message.extend_from_slice(&(spki.len() as u16).to_be_bytes());
+            message.extend_from_slice(spki);
+        }
+        message
     }
 
     // Pins are supplied independently by the fixture, never learned from
@@ -1543,6 +1568,7 @@ mod blackchpok_tests {
     struct BlackChpokTestHost {
         stopped: bool,
         pins: Option<BlackChpokPeerPins>,
+        pin_authority: Option<BlackChpokPinAuthority>,
         handshakes: BlackChpokHandshakePool<std::net::TcpStream>,
         transport: BlackChpokPhaseTransport<BlackChpokTestTlsAdapter>,
         wires: std::collections::BTreeMap<BlackChpokShieldSession,
@@ -1554,7 +1580,7 @@ mod blackchpok_tests {
             let limits = BlackChpokShieldLimits { sessions: BLACKCHPOK_TEST_HOST_SESSIONS as _, frame_bytes: 65_536,
                 global_burst: 32, session_burst: 16, faults: 2,
                 fault_window_ms: 1000, cooldown_ms: 2000 };
-            Self { stopped: false, pins: None,
+            Self { stopped: false, pins: None, pin_authority: None,
                 transport: BlackChpokPhaseTransport::blackchpok_new(limits, frame_timeout_ms).unwrap(),
                 wires: Default::default(),
                 handshakes: BlackChpokHandshakePool::blackchpok_new(
@@ -1568,14 +1594,58 @@ mod blackchpok_tests {
             host
         }
 
-        // Local provisioner only, serialized with dispatch by &mut self.
+        // The public authority and revision floor come from a separate
+        // trusted provisioner. Starting at a floor restores no peer trust:
+        // a strictly newer signed snapshot is needed before admission.
+        // This fixture neither persists nor authenticates the floor itself.
+        fn blackchpok_new_signed(frame_timeout_ms: u64, network: [u8; 32],
+            policy: [u8; 32],
+            public: [u8; blackchpok_crypto::BLACKCHPOK_ML_DSA_PUBLIC_BYTES],
+            revision_floor: u64) -> Result<Self, BlackChpokPinError> {
+            if policy == [0; 32] || public.iter().all(|&byte| byte == 0) {
+                return Err(BlackChpokPinError::InvalidAuthority);
+            }
+            let mut host = Self::blackchpok_new_scoped(frame_timeout_ms, network);
+            host.pins.as_mut().unwrap().revision = revision_floor;
+            host.pin_authority = Some(BlackChpokPinAuthority { policy, public });
+            Ok(host)
+        }
+
+        fn blackchpok_replace_signed_pins(&mut self, network: [u8; 32], revision: u64,
+            entries: &[([u8; 32], Vec<u8>)],
+            signature: &[u8; blackchpok_crypto::BLACKCHPOK_ML_DSA_SIGNATURE_BYTES])
+            -> Result<BlackChpokNativeTurn, BlackChpokPinError> {
+            use BlackChpokPinError as E;
+            if self.stopped { return Err(E::Unavailable); }
+            let authority = self.pin_authority.as_ref().ok_or(E::Unavailable)?;
+            let current = self.pins.as_ref().ok_or(E::Unavailable)?;
+            // Validate bounds, uniqueness, network and revision before
+            // encoding or verifying. No state changes on any failure.
+            let mut candidate = BlackChpokPeerPins::blackchpok_new(current.network);
+            candidate.revision = current.revision;
+            candidate.blackchpok_replace(network, revision, entries)?;
+            blackchpok_crypto::blackchpok_verify_mldsa65(&authority.public,
+                &blackchpok_pin_message(authority.policy, &candidate), signature)
+                .map_err(|_| E::VerificationRejected)?;
+            self.pins = Some(candidate);
+            Ok(self.blackchpok_revoke_prior_pins())
+        }
+
+        // Unsigned provisioning is exclusively an isolated fixture path.
+        // A signed owner cannot downgrade to that path.
         // A successful full snapshot fences every old ticket immediately,
         // even unchanged peers. No socket I/O or quota refund during removal.
         fn blackchpok_replace_pins(&mut self, network: [u8; 32], revision: u64,
             entries: &[([u8; 32], Vec<u8>)]) -> Result<BlackChpokNativeTurn, BlackChpokPinError> {
-            if self.stopped { return Err(BlackChpokPinError::Unavailable); }
+            if self.stopped || self.pin_authority.is_some() {
+                return Err(BlackChpokPinError::Unavailable);
+            }
             self.pins.as_mut().ok_or(BlackChpokPinError::Unavailable)?
                 .blackchpok_replace(network, revision, entries)?;
+            Ok(self.blackchpok_revoke_prior_pins())
+        }
+
+        fn blackchpok_revoke_prior_pins(&mut self) -> BlackChpokNativeTurn {
             let handshakes = std::mem::take(&mut self.handshakes.gates).into_keys()
                 .map(|handle| (handle, BlackChpokHandshakeOutcome::Revoked)).collect();
             let mut batch = BlackChpokTransportBatch { events: Vec::new(), expired: Vec::new() };
@@ -1584,7 +1654,7 @@ mod blackchpok_tests {
                 wire.borrow_mut().channel = None;
                 Self::blackchpok_record_closed(&mut batch, session);
             }
-            Ok(BlackChpokNativeTurn { stopped: false, notified: false, handshakes, batch })
+            BlackChpokNativeTurn { stopped: false, notified: false, handshakes, batch }
         }
 
         fn blackchpok_admit_pinned_handshake(&mut self, ticket: BlackChpokPeerPin,
@@ -2482,6 +2552,96 @@ mod blackchpok_tests {
         assert!(peer.is_some());
     }
 
+
+    fn blackchpok_sign_pin_fixture(key: &PqdsaKeyPair, policy: [u8; 32], network: [u8; 32],
+        revision: u64, entries: &[([u8; 32], Vec<u8>)])
+        -> [u8; blackchpok_crypto::BLACKCHPOK_ML_DSA_SIGNATURE_BYTES] {
+        let mut candidate = BlackChpokPeerPins::blackchpok_new(network);
+        candidate.blackchpok_replace(network, revision, entries).unwrap();
+        let mut signature = [0; blackchpok_crypto::BLACKCHPOK_ML_DSA_SIGNATURE_BYTES];
+        assert_eq!(key.sign(&blackchpok_pin_message(policy, &candidate), &mut signature).unwrap(),
+            signature.len());
+        signature
+    }
+
+    #[test]
+    fn blackchpok_tls_signed_pins_reject_wrong_authority_scope_and_tampering() {
+        use aws_lc_rs::signature::KeyPair;
+        use BlackChpokPinError as E;
+        let network = [1; 32];
+        let policy = [2; 32];
+        let peer = [3; 32];
+        let other_peer = [4; 32];
+        let authority = PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap();
+        let wrong = PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap();
+        let public = authority.public_key().as_ref().try_into().unwrap();
+        let (_, pin) = blackchpok_ephemeral_identity();
+        let (_, other_pin) = blackchpok_ephemeral_identity();
+        let (server_key, _) = blackchpok_ephemeral_identity();
+        let entries = [(peer, pin.clone()), (other_peer, other_pin)];
+        let mut host = BlackChpokTestHost::blackchpok_new_signed(5000, network, policy, public, 0).unwrap();
+        let signature = blackchpok_sign_pin_fixture(&authority, policy, network, 1, &entries);
+        let reversed = [entries[1].clone(), entries[0].clone()];
+        let update = host.blackchpok_replace_signed_pins(network, 1, &reversed, &signature).unwrap();
+        assert!(update.batch.events.is_empty() && update.handshakes.is_empty());
+        let ticket = host.pins.as_ref().unwrap().blackchpok_lookup(network, peer).unwrap();
+        let (_silent, socket) = blackchpok_loopback_pair();
+        let handle = host.blackchpok_admit_pinned_handshake(ticket.clone(), || BlackChpokHandshakeGate::blackchpok_new(
+            rustls::Connection::Server(blackchpok_server(server_key, pin.clone())), socket, pin.clone())).unwrap();
+
+        let revoke = blackchpok_sign_pin_fixture(&authority, policy, network, 2, &[]);
+        let wrong_sig = blackchpok_sign_pin_fixture(&wrong, policy, network, 2, &[]);
+        let wrong_scope = blackchpok_sign_pin_fixture(&authority, [9; 32], network, 2, &[]);
+        let wrong_network = blackchpok_sign_pin_fixture(&authority, policy, [9; 32], 2, &[]);
+        let mut damaged = revoke;
+        damaged[0] ^= 1;
+        for rejected in [&wrong_sig, &wrong_scope, &wrong_network, &damaged] {
+            assert!(matches!(host.blackchpok_replace_signed_pins(network, 2, &[], rejected),
+                Err(E::VerificationRejected)));
+        }
+        assert!(matches!(host.blackchpok_replace_signed_pins(network, 3, &[], &revoke),
+            Err(E::VerificationRejected)));
+        assert!(matches!(host.blackchpok_replace_signed_pins(network, 2, &entries, &revoke),
+            Err(E::VerificationRejected)));
+        assert!(matches!(host.blackchpok_replace_pins(network, 2, &[]), Err(E::Unavailable)));
+        assert!(matches!(host.blackchpok_replace_signed_pins(network, 1, &entries, &signature),
+            Err(E::StaleRevision)));
+        assert!(host.pins.as_ref().unwrap().blackchpok_is_current(&ticket));
+        assert_eq!(host.handshakes.blackchpok_count(), 1);
+        let update = host.blackchpok_replace_signed_pins(network, 2, &[], &revoke).unwrap();
+        assert_eq!(update.handshakes, vec![(handle, BlackChpokHandshakeOutcome::Revoked)]);
+        assert!(!host.pins.as_ref().unwrap().blackchpok_is_current(&ticket));
+        assert_eq!(host.handshakes.blackchpok_count(), 0);
+        assert!(host.pins.as_ref().unwrap().blackchpok_lookup(network, peer).is_none());
+    }
+
+    #[test]
+    fn blackchpok_tls_signed_pins_restart_floor_requires_newer_snapshot() {
+        use aws_lc_rs::signature::KeyPair;
+        use BlackChpokPinError as E;
+        let network = [1; 32];
+        let policy = [2; 32];
+        let peer = [3; 32];
+        let authority = PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap();
+        let public = authority.public_key().as_ref().try_into().unwrap();
+        let (_, pin) = blackchpok_ephemeral_identity();
+        let entries = [(peer, pin)];
+        let previous = blackchpok_sign_pin_fixture(&authority, policy, network, 7, &entries);
+        let newer = blackchpok_sign_pin_fixture(&authority, policy, network, 8, &entries);
+        assert!(matches!(BlackChpokTestHost::blackchpok_new_signed(5000, network, [0; 32], public, 7),
+            Err(E::InvalidAuthority)));
+        let mut host = BlackChpokTestHost::blackchpok_new_signed(5000, network, policy, public, 7).unwrap();
+        assert!(host.pins.as_ref().unwrap().blackchpok_lookup(network, peer).is_none());
+        assert!(matches!(host.blackchpok_replace_signed_pins(network, 7, &entries, &previous),
+            Err(E::StaleRevision)));
+        let update = host.blackchpok_replace_signed_pins(network, 8, &entries, &newer).unwrap();
+        assert!(update.handshakes.is_empty() && update.batch.events.is_empty());
+        assert_eq!(host.pins.as_ref().unwrap().blackchpok_lookup(network, peer).unwrap().revision, 8);
+        let stopped = host.blackchpok_stop();
+        assert!(stopped.stopped);
+        assert!(matches!(host.blackchpok_replace_signed_pins(network, 9, &entries, &newer),
+            Err(E::Unavailable)));
+    }
 
     #[test]
     fn blackchpok_tls_scoped_owner_revokes_pending_and_established_before_dispatch() {
