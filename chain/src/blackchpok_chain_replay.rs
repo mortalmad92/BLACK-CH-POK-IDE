@@ -11,10 +11,12 @@ use super::{
     BlackChpokNetworkId,
     blackchpok_chain_admission::{BlackChpokAdmissionError, BlackChpokReviewAdmission,
         BlackChpokReviewVerifier, BLACKCHPOK_ML_DSA_PUBLIC_BYTES,
-        BLACKCHPOK_SIGNED_REVIEW_MAX_BYTES},
+        BLACKCHPOK_SIGNED_REVIEW_MAX_BYTES, BLACKCHPOK_PROTECTED_REVIEW_MAX_BYTES,
+        BlackChpokApprovalPin},
 };
 
 pub const BLACKCHPOK_REPLAY_DOMAIN: &[u8] = b"BLACKCHPOK:CHAIN:REVIEW-REPLAY:v1\0";
+pub const BLACKCHPOK_PROTECTED_REPLAY_DOMAIN: &[u8] = b"BLACKCHPOK:CHAIN:PROTECTED-REPLAY:v1\0";
 pub const BLACKCHPOK_REPLAY_MAX_RECORDS: usize = 4096;
 pub const BLACKCHPOK_REPLAY_MAX_BYTES: usize =
     BLACKCHPOK_REPLAY_DOMAIN.len() + 32 + 1 + 4
@@ -72,10 +74,10 @@ fn blackchpok_take<'a>(rest: &mut &'a [u8], n: usize) -> Result<&'a [u8], BlackC
     Ok(part)
 }
 
-fn blackchpok_frame<'a>(rest: &mut &'a [u8]) -> Result<&'a [u8], BlackChpokReplayError> {
+fn blackchpok_frame<'a>(rest: &mut &'a [u8], maximum: usize) -> Result<&'a [u8], BlackChpokReplayError> {
     use BlackChpokReplayError as E;
     let n = u16::from_be_bytes(blackchpok_take(rest, 2)?.try_into().map_err(|_| E::Framing)?) as usize;
-    if n == 0 || n > BLACKCHPOK_SIGNED_REVIEW_MAX_BYTES { return Err(E::Framing); }
+    if n == 0 || n > maximum { return Err(E::Framing); }
     blackchpok_take(rest, n)
 }
 
@@ -104,12 +106,81 @@ pub fn blackchpok_replay_review<V: BlackChpokReviewVerifier>(
     if count > BLACKCHPOK_REPLAY_MAX_RECORDS as u32 { return Err(E::Capacity); }
     // Preflight all framing before any signature verification or ledger allocation.
     let mut probe = rest;
-    for _ in 0..count { blackchpok_frame(&mut probe)?; }
+    for _ in 0..count { blackchpok_frame(&mut probe, BLACKCHPOK_SIGNED_REVIEW_MAX_BYTES)?; }
     if !probe.is_empty() { return Err(E::Framing); }
     let mut admission = BlackChpokReviewAdmission::blackchpok_new(
         network, decimals, limits, pins, verifier).map_err(E::Admission)?;
     for index in 0..count {
-        admission.blackchpok_submit(blackchpok_frame(&mut rest)?)
+        admission.blackchpok_submit(blackchpok_frame(&mut rest, BLACKCHPOK_SIGNED_REVIEW_MAX_BYTES)?)
+            .map_err(|error| E::Record { index, error })?;
+    }
+    admission.blackchpok_ledger().blackchpok_audit().map_err(E::Audit)?;
+    Ok(admission)
+}
+
+/// BLACKCHPOK_AI: BOUNDARY=BLACKCHPOK-PROTECTED-REPLAY; STATE=IMPLEMENTED_UNVERIFIED
+/// Canonical protected history framing. Retain the existing aggregate
+/// checkpoint byte limit; larger dual-signature frames reduce the number
+/// of records that fit. Encoding is not signature or finality validation.
+pub fn blackchpok_encode_protected_replay(
+    network: BlackChpokNetworkId, decimals: u8, scope: [u8;48], frames: &[&[u8]],
+) -> Result<Vec<u8>, BlackChpokReplayError> {
+    use BlackChpokReplayError as E;
+    if network == [0;32] || scope == [0;48] || super::blackchpok_native_cap(decimals).is_err() {
+        return Err(E::Scope);
+    }
+    if frames.len() > BLACKCHPOK_REPLAY_MAX_RECORDS { return Err(E::Capacity); }
+    let mut size = BLACKCHPOK_PROTECTED_REPLAY_DOMAIN.len() + 32 + 1 + 48 + 4;
+    for frame in frames {
+        if frame.is_empty() || frame.len() > BLACKCHPOK_PROTECTED_REVIEW_MAX_BYTES {
+            return Err(E::Framing);
+        }
+        size = size.checked_add(2 + frame.len()).ok_or(E::Capacity)?;
+        if size > BLACKCHPOK_REPLAY_MAX_BYTES { return Err(E::Capacity); }
+    }
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(size).map_err(|_| E::Allocation)?;
+    bytes.extend_from_slice(BLACKCHPOK_PROTECTED_REPLAY_DOMAIN);
+    bytes.extend_from_slice(&network);
+    bytes.push(decimals);
+    bytes.extend_from_slice(&scope);
+    bytes.extend_from_slice(&(frames.len() as u32).to_be_bytes());
+    for frame in frames {
+        let length = u16::try_from(frame.len()).map_err(|_| E::Capacity)?;
+        bytes.extend_from_slice(&length.to_be_bytes());
+        bytes.extend_from_slice(frame);
+    }
+    Ok(bytes)
+}
+
+/// Fresh isolated protected replay. Never fall back to single-signature
+/// admission. The trusted caller must retain the exact genesis configuration,
+/// history digest and resulting state independently; use the crypto adapter
+/// to verify the latter two. No file selection, finality or live mutation.
+pub fn blackchpok_replay_protected<V: BlackChpokReviewVerifier>(
+    network: BlackChpokNetworkId, decimals: u8, limits: BlackChpokLedgerLimits,
+    scope: [u8;48], policies: &[BlackChpokApprovalPin], verifier: V, bytes: &[u8],
+) -> Result<BlackChpokReviewAdmission<V>, BlackChpokReplayError> {
+    use BlackChpokReplayError as E;
+    if bytes.len() > BLACKCHPOK_REPLAY_MAX_BYTES { return Err(E::Capacity); }
+    if network == [0;32] || scope == [0;48] || super::blackchpok_native_cap(decimals).is_err() {
+        return Err(E::Scope);
+    }
+    let mut rest = bytes.strip_prefix(BLACKCHPOK_PROTECTED_REPLAY_DOMAIN).ok_or(E::Framing)?;
+    if blackchpok_take(&mut rest, 32)? != network.as_slice()
+        || blackchpok_take(&mut rest, 1)? != [decimals].as_slice()
+        || blackchpok_take(&mut rest, 48)? != scope.as_slice() {
+        return Err(E::Scope);
+    }
+    let count = u32::from_be_bytes(blackchpok_take(&mut rest, 4)?.try_into().map_err(|_| E::Framing)?);
+    if count > BLACKCHPOK_REPLAY_MAX_RECORDS as u32 { return Err(E::Capacity); }
+    let mut probe = rest;
+    for _ in 0..count { blackchpok_frame(&mut probe, BLACKCHPOK_PROTECTED_REVIEW_MAX_BYTES)?; }
+    if !probe.is_empty() { return Err(E::Framing); }
+    let mut admission = BlackChpokReviewAdmission::blackchpok_new_protected(
+        network, decimals, limits, scope, policies, verifier).map_err(E::Admission)?;
+    for index in 0..count {
+        admission.blackchpok_submit(blackchpok_frame(&mut rest, BLACKCHPOK_PROTECTED_REVIEW_MAX_BYTES)?)
             .map_err(|error| E::Record { index, error })?;
     }
     admission.blackchpok_ledger().blackchpok_audit().map_err(E::Audit)?;
@@ -161,6 +232,38 @@ mod blackchpok_tests {
         -> Result<BlackChpokReviewAdmission<BlackChpokFixture>, BlackChpokReplayError> {
         blackchpok_replay_review(BLACKCHPOK_NET, 8, BLACKCHPOK_LIMITS,
             &[(BLACKCHPOK_ACTOR, BLACKCHPOK_KEY)], verifier, bytes)
+    }
+
+    #[test]
+    fn blackchpok_protected_replay_rejects_noncanonical_history_and_downgrade() {
+        use super::super::blackchpok_chain_admission::blackchpok_protected_envelope;
+        use BlackChpokReplayError as E;
+        let scope = [8;48];
+        let policies = [BlackChpokApprovalPin { actor: BLACKCHPOK_ACTOR, epoch: 1,
+            primary: BLACKCHPOK_KEY, approval: [7; BLACKCHPOK_ML_DSA_PUBLIC_BYTES] }];
+        let recover = |bytes: &[u8]| blackchpok_replay_protected(BLACKCHPOK_NET, 8,
+            BLACKCHPOK_LIMITS, scope, &policies, BlackChpokFixture(Vec::new()), bytes);
+        let empty = blackchpok_encode_protected_replay(BLACKCHPOK_NET, 8, scope, &[]).unwrap();
+        recover(&empty).unwrap();
+        for cut in 0..empty.len() { assert!(recover(&empty[..cut]).is_err()); }
+        let mut trailing = empty.clone();
+        trailing.push(0);
+        assert!(matches!(recover(&trailing), Err(E::Framing)));
+        let other = blackchpok_encode_protected_replay(BLACKCHPOK_NET, 8, [9;48], &[]).unwrap();
+        assert!(matches!(recover(&other), Err(E::Scope)));
+        let legacy = blackchpok_encode_replay(BLACKCHPOK_NET, 8, &[]).unwrap();
+        assert!(matches!(recover(&legacy), Err(E::Framing)));
+        let (legacy_frames, _) = blackchpok_fixture();
+        let mixed = blackchpok_encode_protected_replay(BLACKCHPOK_NET, 8, scope, &[&legacy_frames[0]]).unwrap();
+        assert!(matches!(recover(&mixed), Err(E::Record { index: 0, error: BlackChpokAdmissionError::InvalidEnvelope })));
+        let protected = blackchpok_protected_envelope(scope, &blackchpok_requests()[0], 1,
+            &BLACKCHPOK_SIG, &BLACKCHPOK_SIG).unwrap();
+        let stream = blackchpok_encode_protected_replay(BLACKCHPOK_NET, 8, scope, &[&protected]).unwrap();
+        assert!(matches!(blackchpok_recover(&stream, BlackChpokFixture(Vec::new())), Err(E::Framing)));
+        for cut in 0..stream.len() { assert!(recover(&stream[..cut]).is_err()); }
+        let largest = vec![0u8; BLACKCHPOK_PROTECTED_REVIEW_MAX_BYTES];
+        let too_large = vec![largest.as_slice(); BLACKCHPOK_REPLAY_MAX_RECORDS];
+        assert_eq!(blackchpok_encode_protected_replay(BLACKCHPOK_NET, 8, scope, &too_large), Err(E::Capacity));
     }
 
     #[test]

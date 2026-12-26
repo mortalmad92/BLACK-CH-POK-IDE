@@ -100,7 +100,7 @@ fn blackchpok_genesis_checked(bytes: &[u8], expected: [u8; 48],
         } else { pins.push((id, primary)); }
     }
     if !rest.is_empty() { return Err(E::Genesis); }
-    if (synthetic || validator.is_some()) && (network != [9; 32] || members.len() != 4 || epoch != 1) {
+    if (protected || synthetic || validator.is_some()) && (network != [9; 32] || members.len() != 4 || epoch != 1) {
         return Err(E::Genesis);
     }
     if let Some((index, public)) = validator {

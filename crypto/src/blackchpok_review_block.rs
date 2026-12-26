@@ -112,6 +112,14 @@ impl BlackChpokReviewBlocks {
             || limits.actors > BLACKCHPOK_BLOCK_MAX_ACTORS || policies.len() > BLACKCHPOK_BLOCK_MAX_ACTORS as usize {
             return Err(E::Capacity);
         }
+        // Enforce role-key separation here as well as in native bootstrap.
+        // A direct library caller cannot bypass the same trusted policy check.
+        for index in 0..set.blackchpok_member_count() {
+            let validator = set.blackchpok_member(index as u16).map_err(E::Quorum)?;
+            if policies.iter().any(|policy| policy.primary == validator.public || policy.approval == validator.public) {
+                return Err(E::Admission(BlackChpokAdmissionError::InvalidPins));
+            }
+        }
         let admission = BlackChpokReviewAdmission::blackchpok_new_protected(network, decimals, limits,
             scope, policies, BlackChpokMldsa65Verifier).map_err(E::Admission)?;
         let state = blackchpok_state(&admission)?;
@@ -358,6 +366,12 @@ mod blackchpok_tests {
         let mut a = make(policy).unwrap();
         let mut b = make(policy).unwrap();
         assert!(make(BlackChpokApprovalPin { approval: policy.primary, ..policy }).is_err());
+        assert!(make(BlackChpokApprovalPin { approval: blackchpok_public(&keys[0]), ..policy }).is_err());
+        assert!(make(BlackChpokApprovalPin { primary: blackchpok_public(&keys[0]), ..policy }).is_err());
+        let largest = vec![0u8; a.admission.blackchpok_max_frame()];
+        let excessive = vec![largest.as_slice(); BLACKCHPOK_BLOCK_MAX_RECORDS];
+        assert_eq!(a.blackchpok_propose(&excessive), Err(E::Capacity));
+        assert!(matches!(a.blackchpok_parse(&vec![0; BLACKCHPOK_BLOCK_MAX_BYTES + 1]), Err(E::Capacity)));
         assert_ne!(a.blackchpok_head().state, make(BlackChpokApprovalPin { epoch: 2, ..policy }).unwrap().blackchpok_head().state);
         assert_ne!(a.blackchpok_head().state, make(BlackChpokApprovalPin { approval: blackchpok_public(&wrong), ..policy }).unwrap().blackchpok_head().state);
         assert_ne!(a.blackchpok_head().state, blackchpok_chain(&primary, &keys).blackchpok_head().state);

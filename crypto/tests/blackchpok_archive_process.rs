@@ -332,6 +332,14 @@ mod blackchpok_host_lease;
 #[test]
 #[ignore = "requires isolated host-wide role lease provisioning; mandatory native CI runs explicitly"]
 fn blackchpok_native_roles_export_and_independently_verify_two_blocks() {
+    // Keep historical v1 regression coverage while adding protected v2,
+    // under the existing serialized mandatory native CI gate.
+    blackchpok_native_roles_scenario(false);
+    blackchpok_native_roles_scenario(true);
+}
+
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+fn blackchpok_native_roles_scenario(protected: bool) {
     use blackchpok_host_lease::{BlackChpokHostLease, BlackChpokHostRole};
     use blackchpok_archive_child::blackchpok_child_with_prefix;
     let chain = Path::new(env!("CARGO_BIN_EXE_blackchpok_chain"));
@@ -350,12 +358,15 @@ fn blackchpok_native_roles_export_and_independently_verify_two_blocks() {
     let mut bytes = blackchpok_config(&actor, &keys);
     let domain = b"BLACKCHPOK:ARCHIVE-REVIEW:GENESIS:v1\0";
     assert!(bytes.starts_with(domain));
-    bytes[domain.len()-2] = b'2';
-    bytes.extend_from_slice(&blackchpok_public(&device));
+    if protected {
+        bytes[domain.len()-2] = b'2';
+        bytes.extend_from_slice(&blackchpok_public(&device));
+    }
     let scope: [u8;48] = digest(&SHA384, &bytes).as_ref().try_into().unwrap();
     let config_hash = blackchpok_hex(&scope);
     std::fs::write(&config, &bytes).unwrap();
     let make = || {
+        if !protected { return blackchpok_genesis(&actor, &keys); }
         let members: Vec<_> = keys.iter().enumerate().map(|(i, key)| BlackChpokValidator {
             id: [(i+1) as u8;32], public: blackchpok_public(key),
         }).collect();
@@ -366,6 +377,7 @@ fn blackchpok_native_roles_export_and_independently_verify_two_blocks() {
             BlackChpokValidatorSet::blackchpok_new([9;32], 1, &members).unwrap(), [7;48]).unwrap()
     };
     let protected_frame = |nonce, operation| {
+        if !protected { return blackchpok_frame(&actor, nonce, operation); }
         let request = BlackChpokExecutionRequest { network: [9;32], actor: [1;32], nonce, operation };
         let message = blackchpok_protected_message(scope, &request, 1).unwrap();
         blackchpok_protected_envelope(scope, &request, 1, &blackchpok_sign(&actor, &message),
@@ -412,6 +424,25 @@ fn blackchpok_native_roles_export_and_independently_verify_two_blocks() {
         &blackchpok_hex(digest(&SHA384, &wrong).as_ref()), &wrong_root.0, &wrong_anchor.0,
         None, &[], None), 3);
     assert!(std::fs::read_dir(&wrong_root.0).unwrap().next().is_none());
+    if protected {
+        let legacy = blackchpok_config(&actor, &keys);
+        let old_config = root.0.join("blackchpok_legacy_genesis.bin");
+        std::fs::write(&old_config, &legacy).unwrap();
+        blackchpok_failure(blackchpok_child_with_prefix(chain, &["review"], "head", &old_config,
+            &blackchpok_hex(digest(&SHA384, &legacy).as_ref()), &chain_archive.0,
+            &chain_anchor.0, Some(initial_floor), &[], None), 4);
+        let mut duplicate = bytes.clone();
+        let end = duplicate.len();
+        duplicate[end-BLACKCHPOK_ML_DSA_PUBLIC_BYTES..].copy_from_slice(&blackchpok_public(&actor));
+        let bad_config = root.0.join("blackchpok_duplicate_approval.bin");
+        std::fs::write(&bad_config, &duplicate).unwrap();
+        blackchpok_failure(blackchpok_child_with_prefix(chain, &["review"], "initialize", &bad_config,
+            &blackchpok_hex(digest(&SHA384, &duplicate).as_ref()), &wrong_root.0, &wrong_anchor.0,
+            None, &[], None), 3);
+        let old_frame = blackchpok_frame(&actor, 0, BlackChpokOperation::CreateAsset {
+            symbol: "TEST".into(), decimals: 2, initial: 100, policy: BlackChpokSupplyPolicy::Fixed });
+        assert!(review.blackchpok_blocks().blackchpok_propose(&[&old_frame]).is_err());
+    }
 
     let asset = BlackChpokAssetId::Issued { creator: [1;32], nonce: 0 };
     let frames = [
