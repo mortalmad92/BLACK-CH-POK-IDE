@@ -102,7 +102,18 @@ mod blackchpok_native_abi {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     const BLACKCHPOK_TERMINAL: c_short = 0x0008 | 0x0010 | 0x0020;
 
+    // The CI-only blackchpok_native_abi C witness independently checks these
+    // assumptions against the installed native SDK headers and linked APIs.
     // Assert the C layouts on every supported build, not just the host.
+    const _: () = {
+        assert!(std::mem::size_of::<c_int>() == 4);
+        assert!(std::mem::size_of::<c_short>() == 2);
+        assert!(std::mem::offset_of!(BlackChpokPollFd, fd) == 0);
+    };
+    #[cfg(target_os = "linux")]
+    const _: () = assert!(std::mem::size_of::<BlackChpokPollCount>() == 8);
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    const _: () = assert!(std::mem::size_of::<BlackChpokPollCount>() == 4);
     #[cfg(target_os = "windows")]
     const _: () = {
         assert!(std::mem::size_of::<BlackChpokPollFd>() == 16);

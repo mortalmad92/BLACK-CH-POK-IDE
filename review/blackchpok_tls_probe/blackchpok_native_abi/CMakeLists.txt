@@ -1,0 +1,21 @@
+# First-party material under BCCL-1.0; see LICENSE. Third-party rights are preserved.
+# BLACKCHPOK_AI: BOUNDARY=BLACKCHPOK-NATIVE-READINESS; STATE=IMPLEMENTED_UNVERIFIED
+# CMake-mandated entrypoint name, isolated native header witness only.
+cmake_minimum_required(VERSION 3.21)
+project(blackchpok_native_abi LANGUAGES C)
+enable_testing()
+if(NOT BLACKCHPOK_EXPECT_ARCH MATCHES "^(X64|ARM64)$")
+    message(FATAL_ERROR "Expected architecture must be X64 or ARM64")
+endif()
+add_executable(blackchpok_native_abi blackchpok_native_abi.c)
+set_target_properties(blackchpok_native_abi PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS OFF)
+target_compile_definitions(blackchpok_native_abi PRIVATE BLACKCHPOK_EXPECT_${BLACKCHPOK_EXPECT_ARCH}=1)
+if(MSVC)
+    target_compile_options(blackchpok_native_abi PRIVATE /WX)
+else()
+    target_compile_options(blackchpok_native_abi PRIVATE -Werror=incompatible-pointer-types)
+endif()
+if(WIN32)
+    target_link_libraries(blackchpok_native_abi PRIVATE ws2_32)
+endif()
+add_test(NAME blackchpok_native_abi COMMAND blackchpok_native_abi)

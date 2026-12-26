@@ -50,6 +50,23 @@ jobs:
           rustup toolchain install "1.88.0-${{ matrix.target }}" --profile minimal
           test "$(rustc +1.88.0-${{ matrix.target }} -vV | tr -d '\r' | sed -n 's/^host: //p')" = "${{ matrix.target }}"
           test -z "${CARGO_BUILD_TARGET:-}"
+      - name: Verify native system header ABI
+        shell: bash
+        working-directory: review/blackchpok_tls_probe
+        run: |
+          set -euo pipefail
+          build="${RUNNER_TEMP}/blackchpok_native_abi"
+          args=()
+          if [[ "${RUNNER_OS}" == Windows ]]; then
+            case "${RUNNER_ARCH}" in
+              X64) args=(-A x64) ;;
+              ARM64) args=(-A ARM64) ;;
+              *) exit 1 ;;
+            esac
+          fi
+          cmake -S blackchpok_native_abi -B "$build" "${args[@]}" -DBLACKCHPOK_EXPECT_ARCH="${RUNNER_ARCH}"
+          cmake --build "$build" --config Release
+          ctest --test-dir "$build" -C Release --output-on-failure --verbose
       - name: Verify retained dependency graph and record evidence
         shell: bash
         working-directory: review/blackchpok_tls_probe
@@ -111,6 +128,7 @@ jobs:
           retention-days: 14
           include-hidden-files: true
       - name: Audit retained lock against RustSec
+        id: blackchpok_audit
         shell: bash
         run: |
           set -euo pipefail
@@ -142,12 +160,21 @@ jobs:
           fi
           cmp Cargo.lock "${RUNNER_TEMP}/blackchpok_audit_reviewed.lock"
           "${RUNNER_TEMP}/blackchpok_audit_tool/bin/cargo-audit" audit --version
-          "${RUNNER_TEMP}/blackchpok_audit_tool/bin/cargo-audit" audit --file Cargo.lock --deny warnings
-          "${RUNNER_TEMP}/blackchpok_audit_tool/bin/cargo-audit" audit --file "$lock" --deny warnings
-          mkdir "${RUNNER_TEMP}/blackchpok_audit_evidence"
-          cp Cargo.lock "${RUNNER_TEMP}/blackchpok_audit_evidence/Cargo.lock"
-          cp "${RUNNER_TEMP}/blackchpok_audit_original.lock" "${RUNNER_TEMP}/blackchpok_audit_evidence/blackchpok_audit_original.lock"
-      - name: Preserve reviewed audit-tool lock
+          evidence="${RUNNER_TEMP}/blackchpok_audit_evidence"
+          mkdir "$evidence"
+          cp Cargo.lock "$evidence/Cargo.lock"
+          cp "${RUNNER_TEMP}/blackchpok_audit_original.lock" "$evidence/blackchpok_audit_original.lock"
+          cp "${RUNNER_TEMP}/blackchpok_audit_install.log" "$evidence/"
+          cargo +1.100.1 tree --locked --offline --no-default-features --target x86_64-unknown-linux-gnu -e normal,build > "$evidence/blackchpok_audit_active_tree.txt"
+          cargo +1.100.1 tree --locked --offline --no-default-features --target x86_64-unknown-linux-gnu -e normal,build --prefix none --format '{p}' > "$evidence/blackchpok_audit_active_packages.txt"
+          cat "$evidence/blackchpok_audit_active_packages.txt"
+          echo 'evidence=true' >> "$GITHUB_OUTPUT"
+          # Keep the full-lock audit strict. Retain its actual failure evidence
+          # for remediation; never proceed to product audit after failure.
+          "${RUNNER_TEMP}/blackchpok_audit_tool/bin/cargo-audit" audit --file Cargo.lock --deny warnings 2>&1 | tee "$evidence/blackchpok_audit_self_report.txt"
+          "${RUNNER_TEMP}/blackchpok_audit_tool/bin/cargo-audit" audit --file "$lock" --deny warnings 2>&1 | tee "$evidence/blackchpok_product_audit_report.txt"
+      - name: Preserve audit-tool evidence (including failed self-audit)
+        if: always() && steps.blackchpok_audit.outputs.evidence == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # GitHub v4.6.2
         with:
           name: blackchpok-audit-lock-${{ github.sha }}-${{ github.run_attempt }}
