@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -35,6 +36,92 @@ def blackchpok_inspect(tool, flags, path):
     if not result.stdout or len(result.stdout) > 16 * 1024 * 1024:
         raise ValueError("Empty or oversized tool output")
     return result.stdout.decode("utf-8", errors="strict")
+
+
+def blackchpok_reconcile_map(target, map_bytes, archives):
+    # Exact native archive member names, never Rust wrapper symbols.
+    known = {member.encode("ascii") for archive in archives for member in archive["members"]}
+    reported, positive, discarded = set(), set(), set()
+    native = re.compile(rb"libaws_lc_sys-[0-9a-f]+\.rlib\(([^()]+)\)")
+    state = None
+    ids = {}
+    markers = set()
+    for line in map_bytes.splitlines():
+        if target.endswith("-unknown-linux-gnu"):
+            if line == b"Discarded input sections":
+                state = "discarded"
+                markers.add(state)
+            elif line == b"Linker script and memory map":
+                state = "mapped"
+                markers.add(state)
+            elif line == b"Memory Configuration":
+                state = None
+            match = native.search(line)
+            if not match or match[1] not in known:
+                continue
+            member = match[1]
+            reported.add(member)
+            if state == "discarded":
+                discarded.add(member)
+            elif state == "mapped":
+                address = re.search(rb"\b(0x[0-9a-fA-F]+)\s+(0x[0-9a-fA-F]+)\s+\S", line[:match.start()])
+                # A positive mapped address and length is evidence, not
+                # proof of a loadable or reachable instruction.
+                if address and all(int(x, 16) > 0 for x in address.groups()):
+                    positive.add(member)
+        elif target.endswith("-apple-darwin"):
+            if line in (b"# Object files:", b"# Symbols:", b"# Dead Stripped Symbols:"):
+                state = line
+                markers.add(state)
+            elif line.startswith(b"# Sections:"):
+                state = None
+            elif state == b"# Object files:":
+                index = re.match(rb"\[\s*(\d+)\]", line)
+                member = native.search(line)
+                if index and member and member[1] in known:
+                    ids[int(index[1])] = member[1]
+                    reported.add(member[1])
+            elif state in (b"# Symbols:", b"# Dead Stripped Symbols:"):
+                sym = re.match(rb"(0x[0-9a-fA-F]+|<<dead>>)\s+(0x[0-9a-fA-F]+)\s+\[\s*(\d+)\]", line)
+                if sym and int(sym[3]) in ids:
+                    member = ids[int(sym[3])]
+                    if state == b"# Dead Stripped Symbols:" and sym[1] == b"<<dead>>":
+                        discarded.add(member)
+                    elif state == b"# Symbols:" and sym[1] != b"<<dead>>" and int(sym[1], 16) > 0 and int(sym[2], 16) > 0:
+                        positive.add(member)
+        elif target.endswith("-pc-windows-msvc"):
+            if b"Publics by Value" in line and b"Lib:Object" in line:
+                state = "public"
+                markers.add(state)
+            elif line.strip() == b"Static symbols":
+                state = "static"
+                markers.add(state)
+            if state in ("public", "static"):
+                match = re.search(rb"\blibaws_lc_sys-[0-9a-f]+:([^\s]+)\s*$", line)
+                address = re.match(rb"\s*([0-9a-fA-F]{4}):[0-9a-fA-F]+\s+", line)
+                if match and match[1] in known and address and int(address[1], 16) > 0:
+                    reported.add(match[1])
+                    positive.add(match[1])
+        else:
+            raise ValueError("Unsupported native linker target")
+    required = ({"discarded", "mapped"} if target.endswith("-unknown-linux-gnu") else
+                {b"# Object files:", b"# Symbols:", b"# Dead Stripped Symbols:"}
+                if target.endswith("-apple-darwin") else {"public", "static"})
+    if not required <= markers or not positive:
+        raise ValueError("Missing expected linker map sections or native evidence")
+
+    def blackchpok_names(items):
+        return sorted(x.decode("ascii") for x in items)
+
+    return {
+        "archive_member_count": len(known),
+        "reported": blackchpok_names(reported),
+        "positive_evidence": blackchpok_names(positive),
+        "discarded_evidence": blackchpok_names(discarded) if not target.endswith("-pc-windows-msvc") else None,
+        "reported_without_positive_evidence": blackchpok_names(reported - positive),
+        "not_reported": blackchpok_names(known - reported),
+        "scope": "conservative linker evidence; absence is not exclusion proof; not source or legal acceptance",
+    }
 
 
 def blackchpok_collect(metadata, messages, output, sysroot, target, revision, link_map=None):
@@ -137,6 +224,7 @@ def blackchpok_collect(metadata, messages, output, sysroot, target, revision, li
             "aws_lc_reference_lines": references,
             "scope": "linker-reported-references-not-exact-live-section-inventory",
         }
+        report["native_member_evidence"] = blackchpok_reconcile_map(target, map_bytes, archives)
     (output / "blackchpok_build_evidence.json").write_text(
         json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     print(f"BlackChpok build evidence: {len(records)} compiler artifacts, "
