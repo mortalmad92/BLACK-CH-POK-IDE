@@ -1,0 +1,133 @@
+//! First-party material under BCCL-1.0; see LICENSE. Third-party rights are preserved.
+//! BLACKCHPOK_AI: MODULE=BLACKCHPOK-VALIDATOR-REVIEW-PROCESS; STATE=IMPLEMENTED_UNVERIFIED
+//! PURPOSE: same two-block acceptance scenario across pipe and isolated TLS processes.
+//! BOUNDARY: synthetic keys and state; trusted fixture orchestration only.
+//! HANDOFF: docs/blackchpok_handoff.md
+use aws_lc_rs::{digest::{digest, SHA384}, signature::{KeyPair, PqdsaKeyPair, ML_DSA_65_SIGNING}};
+use blackchpok_chain_core::{BlackChpokAssetId, BlackChpokExecutionRequest, BlackChpokOperation,
+    BlackChpokSupplyPolicy, blackchpok_chain_admission::{blackchpok_review_envelope, blackchpok_review_message}};
+use blackchpok_crypto::{BLACKCHPOK_ML_DSA_PUBLIC_BYTES, BLACKCHPOK_ML_DSA_SIGNATURE_BYTES,
+    blackchpok_consensus_quorum::BlackChpokCommitVote,
+    blackchpok_consensus_phases::{BlackChpokPhaseContext, BlackChpokPhaseValue, BlackChpokPhaseVotes, BlackChpokVotePhase},
+    blackchpok_public_archive::{BlackChpokPublicBundle, BlackChpokPublicObserver},
+    blackchpok_review_block::{BlackChpokReviewBlocks, BlackChpokPhaseReview},
+    blackchpok_proposal_exchange::BlackChpokProposalFrame};
+use crate::{blackchpok_archive_child, blackchpok_review_bootstrap, blackchpok_validator_protocol::*};
+
+pub(crate) trait BlackChpokValidatorHarness {
+    fn blackchpok_receive(&mut self) -> Vec<u8>;
+    fn blackchpok_request(&mut self, bytes: Vec<u8>) -> Vec<u8>;
+    fn blackchpok_floor(&self) -> &[u8];
+    fn blackchpok_retain(&mut self, floor: Vec<u8>);
+    fn blackchpok_stop(&mut self);
+    fn blackchpok_command(&mut self, command: u8, payload: &[u8]) -> Vec<u8> {
+        let mut bytes = vec![command];
+        bytes.extend_from_slice(self.blackchpok_floor());
+        bytes.extend_from_slice(payload);
+        self.blackchpok_request(bytes)
+    }
+}
+
+fn blackchpok_key() -> PqdsaKeyPair { PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap() }
+fn blackchpok_public(key: &PqdsaKeyPair) -> [u8; BLACKCHPOK_ML_DSA_PUBLIC_BYTES] {
+    key.public_key().as_ref().try_into().unwrap()
+}
+fn blackchpok_sign(key: &PqdsaKeyPair, message: &[u8]) -> [u8; BLACKCHPOK_ML_DSA_SIGNATURE_BYTES] {
+    let mut signature = [0; BLACKCHPOK_ML_DSA_SIGNATURE_BYTES];
+    assert_eq!(key.sign(message, &mut signature).unwrap(), signature.len());
+    signature
+}
+fn blackchpok_frame(actor: &PqdsaKeyPair, nonce: u64, operation: BlackChpokOperation) -> Vec<u8> {
+    let request = BlackChpokExecutionRequest { network: [9; 32], actor: [1; 32], nonce, operation };
+    let signature = blackchpok_sign(actor, &blackchpok_review_message(&request).unwrap());
+    blackchpok_review_envelope(&request, &signature).unwrap()
+}
+fn blackchpok_child_certificate(nodes: &mut [impl BlackChpokValidatorHarness], blocks: &BlackChpokReviewBlocks,
+    phase: BlackChpokVotePhase, value: BlackChpokPhaseValue) -> Vec<u8> {
+    let context = BlackChpokPhaseContext::blackchpok_new(blocks, 0, phase).unwrap();
+    let mut votes = BlackChpokPhaseVotes::blackchpok_new(context);
+    for (index, node) in nodes.iter_mut().enumerate() {
+        let bytes = node.blackchpok_command(BLACKCHPOK_SIGN, &[]);
+        assert_eq!(bytes.len(), 2 + BLACKCHPOK_ML_DSA_SIGNATURE_BYTES);
+        let observed = u16::from_be_bytes(bytes[..2].try_into().unwrap());
+        assert_eq!(observed, index as u16);
+        votes.blackchpok_submit(value, BlackChpokCommitVote {
+            index: observed, signature: bytes[2..].try_into().unwrap(),
+        }).unwrap();
+        if index < 2 { assert!(votes.blackchpok_certificate(value).is_err()); }
+    }
+    votes.blackchpok_certificate(value).unwrap()
+}
+
+pub(crate) fn blackchpok_run_scenario(nodes: &mut [impl BlackChpokValidatorHarness],
+    archive: &std::path::Path, anchor: &std::path::Path) {
+    assert_eq!(nodes.len(), 3);
+    let actor = blackchpok_key();
+    let mut public: Vec<[u8; BLACKCHPOK_ML_DSA_PUBLIC_BYTES]> = nodes.iter_mut()
+        .map(|node| node.blackchpok_receive().try_into().unwrap()).collect();
+    // Fourth member is offline; no fourth signature is produced.
+    let offline = blackchpok_key();
+    public.push(blackchpok_public(&offline));
+    drop(offline);
+    let config = blackchpok_archive_child::blackchpok_config_public(&blackchpok_public(&actor), &public);
+    let hash: [u8; 48] = digest(&SHA384, &config).as_ref().try_into().unwrap();
+    let mut request = vec![BLACKCHPOK_INIT];
+    request.extend_from_slice(&hash);
+    request.extend_from_slice(&config);
+    let mut reference = BlackChpokPhaseReview::blackchpok_new(
+        blackchpok_review_bootstrap::blackchpok_genesis(&config, hash, None).unwrap()).unwrap();
+    let mut observer = BlackChpokPublicObserver::blackchpok_initialize(archive, anchor,
+        blackchpok_review_bootstrap::blackchpok_genesis(&config, hash, None).unwrap()).unwrap();
+    for node in nodes.iter_mut() {
+        let floor = node.blackchpok_request(request.clone());
+        node.blackchpok_retain(floor);
+    }
+    let asset = BlackChpokAssetId::Issued { creator: [1; 32], nonce: 0 };
+    let frames = [
+        blackchpok_frame(&actor, 0, BlackChpokOperation::CreateAsset {
+            symbol: "TEST".into(), decimals: 2, initial: 100, policy: BlackChpokSupplyPolicy::Fixed }),
+        blackchpok_frame(&actor, 1, BlackChpokOperation::Transfer { asset, recipient: [2; 32], amount: 30 }),
+    ];
+    for (height, frame) in frames.iter().enumerate() {
+        let blocks = reference.blackchpok_blocks();
+        let encoded = nodes[height].blackchpok_command(BLACKCHPOK_PROPOSE, frame);
+        let proposal = BlackChpokProposalFrame::blackchpok_decode(&encoded).unwrap();
+        let value = proposal.blackchpok_verify(blocks, 0).unwrap();
+        let mut damaged = encoded.clone();
+        *damaged.last_mut().unwrap() ^= 1;
+        for node in nodes.iter_mut() {
+            let old = node.blackchpok_floor().to_vec();
+            assert_eq!(node.blackchpok_command(BLACKCHPOK_PREVOTE, &damaged), vec![BLACKCHPOK_REJECTED]);
+            let floor = node.blackchpok_command(BLACKCHPOK_PREVOTE, &encoded);
+            node.blackchpok_retain(floor);
+            // External acknowledgment must advance before the child will sign.
+            let mut stale = vec![BLACKCHPOK_SIGN];
+            stale.extend_from_slice(&old);
+            assert_eq!(node.blackchpok_request(stale), vec![BLACKCHPOK_REJECTED]);
+        }
+        let prevotes = blackchpok_child_certificate(nodes, blocks, BlackChpokVotePhase::Prevote, value);
+        for node in nodes.iter_mut() {
+            let floor = node.blackchpok_command(BLACKCHPOK_PRECOMMIT, &prevotes);
+            node.blackchpok_retain(floor);
+        }
+        let precommits = blackchpok_child_certificate(nodes, blocks, BlackChpokVotePhase::Precommit, value);
+        let bundle = BlackChpokPublicBundle { round: 0, proposal: proposal.proposal,
+            prevote: &prevotes, precommit: &precommits }.blackchpok_encode().unwrap();
+        let accepted = observer.blackchpok_ingest(&bundle).unwrap();
+        assert_eq!(reference.blackchpok_accept(proposal.proposal, 0, &prevotes, &precommits).unwrap(), accepted.head);
+        let mut identity = accepted.head.height.to_be_bytes().to_vec();
+        identity.extend_from_slice(&accepted.head.block);
+        identity.extend_from_slice(&accepted.head.state);
+        identity.extend_from_slice(&accepted.record_digest);
+        for node in nodes.iter_mut() {
+            let floor = node.blackchpok_command(BLACKCHPOK_ADVANCE, &bundle);
+            node.blackchpok_retain(floor);
+            assert_eq!(&node.blackchpok_floor()[8..8 + identity.len()], identity.as_slice());
+        }
+    }
+    assert_eq!(observer.blackchpok_identity().unwrap().head.height, 2);
+    assert_eq!(observer.blackchpok_balance(asset, [1; 32]).unwrap().unwrap().amount, 70);
+    assert_eq!(observer.blackchpok_balance(asset, [2; 32]).unwrap().unwrap().amount, 30);
+    assert_eq!(reference.blackchpok_blocks().blackchpok_ledger().blackchpok_next_nonce([1; 32]), 2);
+    for node in nodes.iter_mut() { node.blackchpok_stop(); }
+}

@@ -18,6 +18,19 @@ mod blackchpok_native_readiness;
 mod blackchpok_archive_child;
 
 #[cfg(test)]
+#[path = "../../../crypto/src/blackchpok_review_bootstrap.rs"]
+mod blackchpok_review_bootstrap;
+#[cfg(test)]
+#[path = "../../../crypto/src/blackchpok_validator_protocol.rs"]
+mod blackchpok_validator_protocol;
+#[cfg(test)]
+#[path = "../../../crypto/src/blackchpok_validator_session.rs"]
+mod blackchpok_validator_session;
+#[cfg(test)]
+#[path = "../../../crypto/tests/support/blackchpok_validator_scenario.rs"]
+mod blackchpok_validator_scenario;
+
+#[cfg(test)]
 mod blackchpok_tests {
     #![forbid(unsafe_code)]
     use std::{io::{Cursor, Read, Write}, sync::Arc};
@@ -1704,6 +1717,233 @@ mod blackchpok_tests {
             }
             std::thread::yield_now();
         }
+    }
+
+    // The test executable is also the isolated TLS validator child.
+    // Public pins are exchanged through a trusted private fixture directory,
+    // never learned from the connection. The socket carries only the
+    // synthetic supervisor protocol, not public peer commands.
+    struct BlackChpokReviewTlsIo {
+        channel: BlackChpokTlsChannel,
+        deadline: std::time::Instant,
+    }
+    impl BlackChpokReviewTlsIo {
+        fn blackchpok_new(mut gate: BlackChpokHandshakeGate<std::net::TcpStream>) -> Self {
+            while !gate.blackchpok_step().unwrap() {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            let (mut conn, io) = gate.blackchpok_take_authenticated().unwrap();
+            conn.set_buffer_limit(Some(BLACKCHPOK_TLS_CHANNEL_BUFFER));
+            Self { channel: BlackChpokTlsChannel { channel: Some((conn, io)), pin: None },
+                deadline: std::time::Instant::now() + std::time::Duration::from_secs(60) }
+        }
+        fn blackchpok_check(&self) -> std::io::Result<()> {
+            if std::time::Instant::now() >= self.deadline {
+                Err(std::io::ErrorKind::TimedOut.into())
+            } else { Ok(()) }
+        }
+    }
+    impl Read for BlackChpokReviewTlsIo {
+        fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
+            if bytes.is_empty() { return Ok(0); }
+            loop {
+                self.blackchpok_check()?;
+                match self.channel.read(bytes) {
+                    Err(error) if matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted) => {
+                        self.channel.blackchpok_service_wire(true, true)?;
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                    result => return result,
+                }
+            }
+        }
+    }
+    impl Write for BlackChpokReviewTlsIo {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            if bytes.is_empty() { return Ok(0); }
+            loop {
+                self.blackchpok_check()?;
+                match self.channel.write(bytes) {
+                    Err(error) if matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted) => {
+                        self.channel.blackchpok_service_wire(false, true)?;
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                    result => return result,
+                }
+            }
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            loop {
+                self.blackchpok_check()?;
+                match self.channel.flush() {
+                    Err(error) if matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted) => {
+                        self.channel.blackchpok_service_wire(false, true)?;
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                    result => return result,
+                }
+            }
+        }
+    }
+
+    fn blackchpok_review_pin(path: &std::path::Path) -> Vec<u8> {
+        let file = std::fs::File::open(path).unwrap();
+        let mut pin = Vec::new();
+        file.take(BLACKCHPOK_PEER_PIN_BYTES as u64 + 1).read_to_end(&mut pin).unwrap();
+        assert!(!pin.is_empty() && pin.len() <= BLACKCHPOK_PEER_PIN_BYTES);
+        pin
+    }
+
+    #[test]
+    #[ignore = "isolated child entry; spawned only by the TLS process scenario"]
+    fn blackchpok_tls_validator_child_entry() {
+        use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+        use std::time::Duration;
+        let root = std::path::PathBuf::from(std::env::var_os("BLACKCHPOK_TLS_CHILD_ROOT").expect("fixture root"));
+        let index: u16 = std::env::var("BLACKCHPOK_TLS_CHILD_INDEX").unwrap().parse().unwrap();
+        let port: u16 = std::env::var("BLACKCHPOK_TLS_CHILD_PORT").unwrap().parse().unwrap();
+        assert!(root.is_absolute() && index < 3 && port != 0);
+        let parent_pin = blackchpok_review_pin(&root.join("supervisor.spki"));
+        let (key, pin) = blackchpok_ephemeral_identity();
+        // Publish only a complete public pin into the private directory.
+        let pending = root.join("child.pending");
+        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&pending).unwrap();
+        file.write_all(&pin).unwrap();
+        drop(file);
+        std::fs::rename(pending, root.join("child.spki")).unwrap();
+        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+        let io = TcpStream::connect_timeout(&address, Duration::from_secs(5)).unwrap();
+        io.set_nodelay(true).unwrap();
+        io.set_nonblocking(true).unwrap();
+        let gate = BlackChpokHandshakeGate::blackchpok_new(
+            rustls::Connection::Client(blackchpok_client(Some(key), parent_pin.clone(), false)),
+            io, parent_pin).unwrap();
+        let mut channel = BlackChpokReviewTlsIo::blackchpok_new(gate);
+        // Wait for supervisor's authenticated readiness before sending
+        // application bytes (the handshake gate forbids early data).
+        let mut ready = [0; 1];
+        channel.read_exact(&mut ready).unwrap();
+        assert_eq!(ready, [1]);
+        let roots: Vec<_> = (0..6).map(|n| root.join(format!("blackchpok_store_{n}"))).collect();
+        super::blackchpok_validator_session::blackchpok_run_validator(index, &roots, &mut channel).unwrap();
+    }
+
+    struct BlackChpokTlsValidatorChild {
+        child: std::process::Child,
+        channel: Option<BlackChpokReviewTlsIo>,
+        floor: Vec<u8>,
+        root: BlackChpokPinTestDir,
+    }
+    impl Drop for BlackChpokTlsValidatorChild {
+        fn drop(&mut self) {
+            self.channel.take();
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+    impl BlackChpokTlsValidatorChild {
+        fn blackchpok_spawn(index: usize) -> Self {
+            use std::{net::{Ipv4Addr, TcpListener}, process::{Command, Stdio}, time::{Duration, Instant}};
+            let root = BlackChpokPinTestDir::blackchpok_new();
+            for n in 0..6 {
+                let mut builder = std::fs::DirBuilder::new();
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::DirBuilderExt;
+                    builder.mode(0o700);
+                }
+                builder.create(root.0.join(format!("blackchpok_store_{n}"))).unwrap();
+            }
+            let (key, pin) = blackchpok_ephemeral_identity();
+            std::fs::write(root.0.join("supervisor.spki"), &pin).unwrap();
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let child = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "blackchpok_tests::blackchpok_tls_validator_child_entry", "--ignored", "--nocapture"])
+                .env("BLACKCHPOK_TLS_CHILD_ROOT", &root.0)
+                .env("BLACKCHPOK_TLS_CHILD_INDEX", index.to_string())
+                .env("BLACKCHPOK_TLS_CHILD_PORT", port.to_string())
+                .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::inherit()).spawn().unwrap();
+            // Install cleanup before any fallible handshake or provisioning.
+            let mut owner = Self { child, channel: None, floor: Vec::new(), root };
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let pin_path = owner.root.0.join("child.spki");
+            while !pin_path.is_file() {
+                assert!(owner.child.try_wait().unwrap().is_none());
+                assert!(Instant::now() < deadline, "Child public pin deadline");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            let child_pin = blackchpok_review_pin(&pin_path);
+            let io = loop {
+                assert!(Instant::now() < deadline, "Child connection deadline");
+                match listener.accept() {
+                    Ok((io, peer)) => {
+                        assert!(peer.ip().is_loopback());
+                        break io;
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        assert!(owner.child.try_wait().unwrap().is_none());
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                    Err(error) => panic!("Child connection: {error}"),
+                }
+            };
+            drop(listener);
+            io.set_nodelay(true).unwrap();
+            io.set_nonblocking(true).unwrap();
+            let gate = BlackChpokHandshakeGate::blackchpok_new(
+                rustls::Connection::Server(blackchpok_server(key, child_pin.clone())),
+                io, child_pin).unwrap();
+            let mut channel = BlackChpokReviewTlsIo::blackchpok_new(gate);
+            channel.write_all(&[1]).unwrap();
+            channel.flush().unwrap();
+            owner.channel = Some(channel);
+            owner
+        }
+    }
+    impl super::blackchpok_validator_scenario::BlackChpokValidatorHarness for BlackChpokTlsValidatorChild {
+        fn blackchpok_receive(&mut self) -> Vec<u8> {
+            super::blackchpok_validator_protocol::blackchpok_read_frame(self.channel.as_mut().unwrap()).unwrap()
+        }
+        fn blackchpok_request(&mut self, bytes: Vec<u8>) -> Vec<u8> {
+            super::blackchpok_validator_protocol::blackchpok_write_frame(self.channel.as_mut().unwrap(), &bytes).unwrap();
+            self.blackchpok_receive()
+        }
+        fn blackchpok_floor(&self) -> &[u8] { &self.floor }
+        fn blackchpok_retain(&mut self, floor: Vec<u8>) {
+            assert_eq!(floor.len(), super::blackchpok_validator_protocol::BLACKCHPOK_FLOOR_BYTES);
+            if !self.floor.is_empty() {
+                let previous = u64::from_be_bytes(self.floor[..8].try_into().unwrap());
+                let next = u64::from_be_bytes(floor[..8].try_into().unwrap());
+                assert_eq!(next, previous + 1);
+            }
+            self.floor = floor;
+        }
+        fn blackchpok_stop(&mut self) {
+            use super::blackchpok_validator_protocol::BLACKCHPOK_STOP;
+            let response = super::blackchpok_validator_scenario::BlackChpokValidatorHarness::blackchpok_command(
+                self, BLACKCHPOK_STOP, &[]);
+            assert_eq!(response, vec![BLACKCHPOK_STOP]);
+            self.channel.take();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                if let Some(status) = self.child.try_wait().unwrap() {
+                    assert!(status.success());
+                    break;
+                }
+                assert!(std::time::Instant::now() < deadline, "TLS validator stop deadline");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+    }
+
+    #[test]
+    fn blackchpok_tls_independent_validator_processes_finalize_two_blocks() {
+        let mut nodes: Vec<_> = (0..3).map(BlackChpokTlsValidatorChild::blackchpok_spawn).collect();
+        let archive = BlackChpokPinTestDir::blackchpok_new();
+        let anchor = BlackChpokPinTestDir::blackchpok_new();
+        super::blackchpok_validator_scenario::blackchpok_run_scenario(&mut nodes, &archive.0, &anchor.0);
     }
 
     #[test]
