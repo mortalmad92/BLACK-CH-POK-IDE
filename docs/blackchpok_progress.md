@@ -116,4 +116,6 @@ Isolated encrypted Phase Transport maturity 50 (native CI); independent read rea
 
 Base da438f0355b74d23d33843d9dd1161ad5d66d920, TLS workflow 51851551439 passed 7/7. All six native targets passed 16 tests in each profile (192 executions), including independent reads under withheld write readiness. RustSec scanned 36 packages with 1691 advisories. Locked CI passed.
 
-Host tests pending. Chain 30%, Mobile 10%, project 18%, remaining 82%.
+Chain 30%, Mobile 10%, project 18%, remaining 82%.
+
+Verified 640efa762cb79667a11256568ea8a2e29c6db25d in [TLS run 51943371688](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/51943371688), 7/7 successful. Windows, Linux and macOS on x64 and ARM64 each passed all 18 tests in Debug and Release (216 executions, zero failed or ignored). Both host regressions passed in all 12 suites. RustSec job 160598787393 scanned 36 packages against 1691 advisories. Evidence covers isolated loopback only. No production acceptance change.
