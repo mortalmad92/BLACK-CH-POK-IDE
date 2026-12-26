@@ -19,6 +19,11 @@ pub(crate) fn blackchpok_head(identity: BlackChpokPhaseBlockIdentity) -> String 
         blackchpok_hex(&identity.record_digest))
 }
 pub(crate) fn blackchpok_config(actor: &PqdsaKeyPair, keys: &[PqdsaKeyPair]) -> Vec<u8> {
+    let public: Vec<_> = keys.iter().map(|key| key.public_key().as_ref().try_into().unwrap()).collect();
+    blackchpok_config_public(actor.public_key().as_ref().try_into().unwrap(), &public)
+}
+pub(crate) fn blackchpok_config_public(actor: &[u8; blackchpok_crypto::BLACKCHPOK_ML_DSA_PUBLIC_BYTES],
+    keys: &[[u8; blackchpok_crypto::BLACKCHPOK_ML_DSA_PUBLIC_BYTES]]) -> Vec<u8> {
     let mut bytes = b"BLACKCHPOK:ARCHIVE-REVIEW:GENESIS:v1\0".to_vec();
     bytes.extend_from_slice(&[9; 32]);
     bytes.extend_from_slice(&1u64.to_be_bytes());
@@ -29,10 +34,10 @@ pub(crate) fn blackchpok_config(actor: &PqdsaKeyPair, keys: &[PqdsaKeyPair]) -> 
     bytes.extend_from_slice(&1u16.to_be_bytes());
     for (i, key) in keys.iter().enumerate() {
         bytes.extend_from_slice(&[(i + 1) as u8; 32]);
-        bytes.extend_from_slice(key.public_key().as_ref());
+        bytes.extend_from_slice(key);
     }
     bytes.extend_from_slice(&[1; 32]);
-    bytes.extend_from_slice(actor.public_key().as_ref());
+    bytes.extend_from_slice(actor);
     bytes
 }
 pub(crate) fn blackchpok_child(executable: &Path, mode: &str, config: &Path, config_hash: &str,

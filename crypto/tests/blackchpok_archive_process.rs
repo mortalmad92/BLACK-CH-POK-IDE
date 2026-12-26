@@ -203,3 +203,192 @@ fn blackchpok_independent_archive_process_verifies_two_blocks_and_restarts() {
     blackchpok_success(blackchpok_child("balance", &config, &config_hash, &archive, &anchor,
         Some(floor), &unknown), &(blackchpok_head(accepted) + "BLACKCHPOK_REVIEW_BALANCE_V1 unknown\n"));
 }
+
+
+#[path = "../src/blackchpok_review_bootstrap.rs"]
+mod blackchpok_review_bootstrap;
+#[path = "../src/blackchpok_validator_protocol.rs"]
+mod blackchpok_validator_protocol;
+
+struct BlackChpokValidatorChild {
+    child: std::process::Child,
+    requests: Option<std::sync::mpsc::Sender<Vec<u8>>>,
+    responses: std::sync::mpsc::Receiver<std::io::Result<Vec<u8>>>,
+    worker: Option<std::thread::JoinHandle<()>>,
+    floor: Vec<u8>,
+    _roots: Vec<BlackChpokProcessDir>,
+}
+
+impl BlackChpokValidatorChild {
+    fn blackchpok_spawn(index: usize) -> Self {
+        use std::process::{Command, Stdio};
+        use blackchpok_validator_protocol::{blackchpok_read_frame, blackchpok_write_frame};
+        let roots: Vec<_> = (0..6).map(|_| BlackChpokProcessDir::blackchpok_new()).collect();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_blackchpok_validator_review"))
+            .arg(index.to_string()).args(roots.iter().map(|root| &root.0))
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn().unwrap();
+        let mut input = child.stdin.take().unwrap();
+        let mut output = child.stdout.take().unwrap();
+        let (send, receive) = std::sync::mpsc::channel::<Vec<u8>>();
+        let (reply, responses) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            if reply.send(blackchpok_read_frame(&mut output)).is_err() { return; }
+            while let Ok(request) = receive.recv() {
+                let response = blackchpok_write_frame(&mut input, &request)
+                    .and_then(|_| blackchpok_read_frame(&mut output));
+                let failed = response.is_err();
+                if reply.send(response).is_err() || failed { break; }
+            }
+        });
+        Self { child, requests: Some(send), responses, worker: Some(worker),
+            floor: Vec::new(), _roots: roots }
+    }
+
+    fn blackchpok_receive(&self) -> Vec<u8> {
+        self.responses.recv_timeout(std::time::Duration::from_secs(30))
+            .expect("Validator process response deadline").expect("Validator process pipe")
+    }
+
+    fn blackchpok_request(&self, bytes: Vec<u8>) -> Vec<u8> {
+        self.requests.as_ref().unwrap().send(bytes).unwrap();
+        self.blackchpok_receive()
+    }
+
+    fn blackchpok_command(&self, command: u8, payload: &[u8]) -> Vec<u8> {
+        let mut bytes = vec![command];
+        bytes.extend_from_slice(&self.floor);
+        bytes.extend_from_slice(payload);
+        self.blackchpok_request(bytes)
+    }
+
+    fn blackchpok_retain(&mut self, floor: Vec<u8>) {
+        use blackchpok_validator_protocol::BLACKCHPOK_FLOOR_BYTES;
+        assert_eq!(floor.len(), BLACKCHPOK_FLOOR_BYTES);
+        if !self.floor.is_empty() {
+            let previous = u64::from_be_bytes(self.floor[..8].try_into().unwrap());
+            let next = u64::from_be_bytes(floor[..8].try_into().unwrap());
+            assert_eq!(next, previous + 1);
+        }
+        self.floor = floor;
+    }
+
+    fn blackchpok_stop(&mut self) {
+        use blackchpok_validator_protocol::BLACKCHPOK_STOP;
+        assert_eq!(self.blackchpok_command(BLACKCHPOK_STOP, &[]), vec![BLACKCHPOK_STOP]);
+        self.requests.take();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                assert!(status.success());
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "Validator stop deadline");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        self.worker.take().unwrap().join().unwrap();
+    }
+}
+
+impl Drop for BlackChpokValidatorChild {
+    fn drop(&mut self) {
+        self.requests.take();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        if let Some(worker) = self.worker.take() { let _ = worker.join(); }
+    }
+}
+
+fn blackchpok_child_certificate(nodes: &[BlackChpokValidatorChild], blocks: &BlackChpokReviewBlocks,
+    phase: BlackChpokVotePhase, value: BlackChpokPhaseValue) -> Vec<u8> {
+    use blackchpok_validator_protocol::BLACKCHPOK_SIGN;
+    let context = BlackChpokPhaseContext::blackchpok_new(blocks, 0, phase).unwrap();
+    let mut votes = BlackChpokPhaseVotes::blackchpok_new(context);
+    for (index, node) in nodes.iter().enumerate() {
+        let bytes = node.blackchpok_command(BLACKCHPOK_SIGN, &[]);
+        assert_eq!(bytes.len(), 2 + BLACKCHPOK_ML_DSA_SIGNATURE_BYTES);
+        let observed = u16::from_be_bytes(bytes[..2].try_into().unwrap());
+        assert_eq!(observed, index as u16);
+        votes.blackchpok_submit(value, BlackChpokCommitVote {
+            index: observed, signature: bytes[2..].try_into().unwrap(),
+        }).unwrap();
+        if index < 2 { assert!(votes.blackchpok_certificate(value).is_err()); }
+    }
+    votes.blackchpok_certificate(value).unwrap()
+}
+
+#[test]
+fn blackchpok_independent_validator_processes_finalize_two_blocks_without_key_export() {
+    use blackchpok_validator_protocol::*;
+    use blackchpok_crypto::blackchpok_proposal_exchange::BlackChpokProposalFrame;
+    let actor = blackchpok_key();
+    let mut nodes: Vec<_> = (0..3).map(BlackChpokValidatorChild::blackchpok_spawn).collect();
+    let mut public: Vec<[u8; BLACKCHPOK_ML_DSA_PUBLIC_BYTES]> = nodes.iter()
+        .map(|node| node.blackchpok_receive().try_into().unwrap()).collect();
+    // Fourth member is offline; no fourth signature is produced.
+    let offline = blackchpok_key();
+    public.push(blackchpok_public(&offline));
+    drop(offline);
+    let config = blackchpok_archive_child::blackchpok_config_public(&blackchpok_public(&actor), &public);
+    let hash: [u8; 48] = digest(&SHA384, &config).as_ref().try_into().unwrap();
+    let mut request = vec![BLACKCHPOK_INIT];
+    request.extend_from_slice(&hash);
+    request.extend_from_slice(&config);
+    let mut reference = BlackChpokPhaseReview::blackchpok_new(
+        blackchpok_review_bootstrap::blackchpok_genesis(&config, hash, None).unwrap()).unwrap();
+    let archive = BlackChpokProcessDir::blackchpok_new();
+    let anchor = BlackChpokProcessDir::blackchpok_new();
+    let mut observer = BlackChpokPublicObserver::blackchpok_initialize(&archive.0, &anchor.0,
+        blackchpok_review_bootstrap::blackchpok_genesis(&config, hash, None).unwrap()).unwrap();
+    for node in &mut nodes {
+        let floor = node.blackchpok_request(request.clone());
+        node.blackchpok_retain(floor);
+    }
+    let asset = BlackChpokAssetId::Issued { creator: [1; 32], nonce: 0 };
+    let frames = [
+        blackchpok_frame(&actor, 0, BlackChpokOperation::CreateAsset {
+            symbol: "TEST".into(), decimals: 2, initial: 100, policy: BlackChpokSupplyPolicy::Fixed }),
+        blackchpok_frame(&actor, 1, BlackChpokOperation::Transfer { asset, recipient: [2; 32], amount: 30 }),
+    ];
+    for (height, frame) in frames.iter().enumerate() {
+        let blocks = reference.blackchpok_blocks();
+        let encoded = nodes[height].blackchpok_command(BLACKCHPOK_PROPOSE, frame);
+        let proposal = BlackChpokProposalFrame::blackchpok_decode(&encoded).unwrap();
+        let value = proposal.blackchpok_verify(blocks, 0).unwrap();
+        let mut damaged = encoded.clone();
+        *damaged.last_mut().unwrap() ^= 1;
+        for node in &mut nodes {
+            let old = node.floor.clone();
+            assert_eq!(node.blackchpok_command(BLACKCHPOK_PREVOTE, &damaged), vec![BLACKCHPOK_REJECTED]);
+            let floor = node.blackchpok_command(BLACKCHPOK_PREVOTE, &encoded);
+            node.blackchpok_retain(floor);
+            // External acknowledgment must advance before the child will sign.
+            let mut stale = vec![BLACKCHPOK_SIGN];
+            stale.extend_from_slice(&old);
+            assert_eq!(node.blackchpok_request(stale), vec![BLACKCHPOK_REJECTED]);
+        }
+        let prevotes = blackchpok_child_certificate(&nodes, blocks, BlackChpokVotePhase::Prevote, value);
+        for node in &mut nodes {
+            let floor = node.blackchpok_command(BLACKCHPOK_PRECOMMIT, &prevotes);
+            node.blackchpok_retain(floor);
+        }
+        let precommits = blackchpok_child_certificate(&nodes, blocks, BlackChpokVotePhase::Precommit, value);
+        let bundle = BlackChpokPublicBundle { round: 0, proposal: proposal.proposal,
+            prevote: &prevotes, precommit: &precommits }.blackchpok_encode().unwrap();
+        let accepted = observer.blackchpok_ingest(&bundle).unwrap();
+        assert_eq!(reference.blackchpok_accept(proposal.proposal, 0, &prevotes, &precommits).unwrap(), accepted.head);
+        let mut identity = accepted.head.height.to_be_bytes().to_vec();
+        identity.extend_from_slice(&accepted.head.block);
+        identity.extend_from_slice(&accepted.head.state);
+        identity.extend_from_slice(&accepted.record_digest);
+        for node in &mut nodes {
+            let floor = node.blackchpok_command(BLACKCHPOK_ADVANCE, &bundle);
+            node.blackchpok_retain(floor);
+            assert_eq!(&node.floor[8..8 + identity.len()], identity.as_slice());
+        }
+    }
+    assert_eq!(observer.blackchpok_identity().unwrap().head.height, 2);
+    assert_eq!(observer.blackchpok_balance(asset, [1; 32]).unwrap().unwrap().amount, 70);
+    assert_eq!(observer.blackchpok_balance(asset, [2; 32]).unwrap().unwrap().amount, 30);
+    assert_eq!(reference.blackchpok_blocks().blackchpok_ledger().blackchpok_next_nonce([1; 32]), 2);
+    for node in &mut nodes { node.blackchpok_stop(); }
+}

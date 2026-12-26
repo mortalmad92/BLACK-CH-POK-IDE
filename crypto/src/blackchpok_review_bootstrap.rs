@@ -1,0 +1,89 @@
+//! First-party material under BCCL-1.0; see LICENSE. Third-party rights are preserved.
+//! BLACKCHPOK_AI: MODULE=BLACKCHPOK-ARCHIVE-REVIEW-PROCESS; STATE=IMPLEMENTED_UNVERIFIED
+//! PURPOSE: shared bounded public genesis decoding for isolated native review tools.
+//! HANDOFF: docs/blackchpok_handoff.md
+use aws_lc_rs::digest::{digest, SHA384};
+use blackchpok_chain_core::BlackChpokLedgerLimits;
+use blackchpok_crypto::{BLACKCHPOK_ML_DSA_PUBLIC_BYTES,
+    blackchpok_consensus_quorum::{BlackChpokValidator, BlackChpokValidatorSet, BLACKCHPOK_MAX_VALIDATORS},
+    blackchpok_public_archive::BlackChpokPublicError,
+    blackchpok_review_block::BlackChpokReviewBlocks};
+
+const BLACKCHPOK_BOOTSTRAP_DOMAIN: &[u8] = b"BLACKCHPOK:ARCHIVE-REVIEW:GENESIS:v1\0";
+const BLACKCHPOK_BOOTSTRAP_PINS: usize = 64;
+const BLACKCHPOK_BOOTSTRAP_ENTRY: usize = 32 + BLACKCHPOK_ML_DSA_PUBLIC_BYTES;
+pub(crate) const BLACKCHPOK_BOOTSTRAP_MAX: usize = BLACKCHPOK_BOOTSTRAP_DOMAIN.len() + 32 + 8 + 48 + 1 + 12 + 4
+    + (BLACKCHPOK_MAX_VALIDATORS + BLACKCHPOK_BOOTSTRAP_PINS) * BLACKCHPOK_BOOTSTRAP_ENTRY;
+
+#[derive(Debug)]
+pub(crate) enum BlackChpokProcessError {
+    Arguments,
+    Input,
+    Genesis,
+    Archive,
+    Output,
+}
+
+impl From<BlackChpokPublicError> for BlackChpokProcessError {
+    fn from(_: BlackChpokPublicError) -> Self { Self::Archive }
+}
+
+fn blackchpok_take<const N: usize>(rest: &mut &[u8]) -> Result<[u8; N], BlackChpokProcessError> {
+    let (head, tail) = rest.split_at_checked(N).ok_or(BlackChpokProcessError::Genesis)?;
+    *rest = tail;
+    head.try_into().map_err(|_| BlackChpokProcessError::Genesis)
+}
+
+pub(crate) fn blackchpok_genesis(bytes: &[u8], expected: [u8; 48],
+    validator: Option<(u16, &[u8; BLACKCHPOK_ML_DSA_PUBLIC_BYTES])>)
+    -> Result<BlackChpokReviewBlocks, BlackChpokProcessError> {
+    use BlackChpokProcessError as E;
+    if bytes.len() > BLACKCHPOK_BOOTSTRAP_MAX || digest(&SHA384, bytes).as_ref() != expected.as_slice() {
+        return Err(E::Genesis);
+    }
+    let mut rest = bytes.strip_prefix(BLACKCHPOK_BOOTSTRAP_DOMAIN).ok_or(E::Genesis)?;
+    let network = blackchpok_take::<32>(&mut rest)?;
+    let epoch = u64::from_be_bytes(blackchpok_take(&mut rest)?);
+    let parent = blackchpok_take::<48>(&mut rest)?;
+    let [decimals] = blackchpok_take::<1>(&mut rest)?;
+    let limits = BlackChpokLedgerLimits {
+        assets: u32::from_be_bytes(blackchpok_take(&mut rest)?),
+        balances: u32::from_be_bytes(blackchpok_take(&mut rest)?),
+        actors: u32::from_be_bytes(blackchpok_take(&mut rest)?),
+    };
+    let members_count = u16::from_be_bytes(blackchpok_take(&mut rest)?) as usize;
+    let pins_count = u16::from_be_bytes(blackchpok_take(&mut rest)?) as usize;
+    if members_count == 0 || members_count > BLACKCHPOK_MAX_VALIDATORS
+        || pins_count == 0 || pins_count > BLACKCHPOK_BOOTSTRAP_PINS
+        || rest.len() != (members_count + pins_count) * BLACKCHPOK_BOOTSTRAP_ENTRY {
+        return Err(E::Genesis);
+    }
+    let mut members = Vec::with_capacity(members_count);
+    let mut previous = None;
+    for _ in 0..members_count {
+        let id = blackchpok_take::<32>(&mut rest)?;
+        if previous.is_some_and(|old| old >= id) { return Err(E::Genesis); }
+        previous = Some(id);
+        members.push(BlackChpokValidator { id, public: blackchpok_take(&mut rest)? });
+    }
+    let mut pins = Vec::with_capacity(pins_count);
+    previous = None;
+    for _ in 0..pins_count {
+        let id = blackchpok_take::<32>(&mut rest)?;
+        if previous.is_some_and(|old| old >= id) { return Err(E::Genesis); }
+        previous = Some(id);
+        pins.push((id, blackchpok_take::<BLACKCHPOK_ML_DSA_PUBLIC_BYTES>(&mut rest)?));
+    }
+    if !rest.is_empty() { return Err(E::Genesis); }
+    if let Some((index, public)) = validator {
+        // Review-only synthetic network. No production key loading.
+        if network != [9; 32] || members.len() != 4 || epoch != 1
+            || members.get(index as usize).is_none_or(|member| &member.public != public) {
+            return Err(E::Genesis);
+        }
+    }
+    let set = BlackChpokValidatorSet::blackchpok_new(network, epoch, &members).map_err(|_| E::Genesis)?;
+    BlackChpokReviewBlocks::blackchpok_new(network, decimals, limits, &pins, set, parent)
+        .map_err(|_| E::Genesis)
+}
+

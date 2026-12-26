@@ -22,3 +22,9 @@ blackchpok-chain-core = { path = "../chain", optional = true }
 name = "blackchpok_archive_review"
 path = "src/blackchpok_archive_review.rs"
 required-features = ["chain-admission"]
+
+# Synthetic two-block validator process; never an installed product role.
+[[bin]]
+name = "blackchpok_validator_review"
+path = "src/blackchpok_validator_review.rs"
+required-features = ["chain-admission"]

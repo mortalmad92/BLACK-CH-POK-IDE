@@ -155,3 +155,5 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 - BlackChpok Proposal Exchange (`blackchpok_proposal_exchange`, `BLACKCHPOK-PROPOSAL-EXCHANGE`): bounded versioned proposal frame and shared proposer/proof validation with the durable phase lock. Implemented-unverified; no new cryptographic primitive or production network service.
 
 - BlackChpok Archive Review Process (`blackchpok_archive_review`, `BLACKCHPOK-ARCHIVE-REVIEW-PROCESS`): feature-gated offline review executable reusing the approved local cryptographic provider and verified public archive; independent child-process testing, not an additional installed product role or production service. Implemented-unverified.
+
+- BlackChpok Validator Review Process (`blackchpok_validator_review`, `BLACKCHPOK-VALIDATOR-REVIEW-PROCESS`): synthetic native process-local ephemeral validator key and durable phase scheduler with exact local supervisor floor acknowledgments. Implemented-unverified; not a production signer, installed role, or independent freshness service.
