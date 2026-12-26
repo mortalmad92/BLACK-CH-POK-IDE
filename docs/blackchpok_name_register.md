@@ -174,3 +174,5 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 - BlackChpok Explorer Cache (`blackchpok_explorer_cache`, `BLACKCHPOK-EXPLORER-CACHE`): bounded immutable local public snapshot storage and exact independently retained SHA-384 offline read with immutable cache-domain/genesis binding; no latest selection, overwrite, fallback or live freshness. Implemented-unverified.
 
 - BlackChpok Explorer Attestation (`blackchpok_explorer_attestation`, `BLACKCHPOK-EXPLORER-ATTESTATION`): canonical externally signed public snapshot binding and independent pinned verification using existing ML-DSA-65/SHA-384; no new algorithm, consensus signing, or live freshness. Implemented-unverified.
+
+- BlackChpok Explorer Web (`blackchpok_explorer_web`, `BLACKCHPOK-EXPLORER-WEB`): bounded static bilingual review projection generated only from verified attestation and exact snapshot, no new crypto, browser trust or deployed site. Implemented-unverified.

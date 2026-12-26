@@ -142,11 +142,22 @@ fn blackchpok_run(args: &[OsString], role: BlackChpokArchiveRole) -> Result<Vec<
         return blackchpok_explorer_cache::blackchpok_read(Path::new(&args[1]), genesis, height, expected)
             .map_err(|_| E::Archive);
     }
-    if mode == "explorer-cache-read-attested" && role == BlackChpokArchiveRole::LightNode {
+    if matches!(mode, "explorer-cache-read-attested" | "explorer-web-preview") && role == BlackChpokArchiveRole::LightNode {
         use blackchpok_crypto::{BLACKCHPOK_ML_DSA_PUBLIC_BYTES, blackchpok_explorer_attestation::{
-            BlackChpokExplorerAttestation, BLACKCHPOK_EXPLORER_ATTESTATION_BYTES,
+            BlackChpokExplorerAttestation, BlackChpokExplorerLocale,
+            BLACKCHPOK_EXPLORER_ATTESTATION_BYTES, BLACKCHPOK_EXPLORER_SNAPSHOT_MAX,
         }};
-        if args.len() != 8 { return Err(E::Arguments); }
+        let locale = if mode == "explorer-web-preview" {
+            if args.len() != 9 { return Err(E::Arguments); }
+            Some(match blackchpok_text(&args[8])? {
+                "en" => BlackChpokExplorerLocale::English,
+                "uk" => BlackChpokExplorerLocale::Ukrainian,
+                _ => return Err(E::Arguments),
+            })
+        } else {
+            if args.len() != 8 { return Err(E::Arguments); }
+            None
+        };
         let genesis = blackchpok_hex(blackchpok_text(&args[2])?)?;
         let floor = BlackChpokPhaseArchiveFloor {
             height: blackchpok_number(blackchpok_text(&args[3])?)?,
@@ -161,6 +172,12 @@ fn blackchpok_run(args: &[OsString], role: BlackChpokArchiveRole) -> Result<Vec<
         let proof = blackchpok_read_file(proof_path, BLACKCHPOK_EXPLORER_ATTESTATION_BYTES)?;
         let attestation = BlackChpokExplorerAttestation::blackchpok_verify(genesis, floor, &key, pin, &proof)
             .map_err(|_| E::Archive)?;
+        if let Some(locale) = locale {
+            let path = Path::new(&args[1]);
+            if !path.is_absolute() { return Err(E::Arguments); }
+            let bytes = blackchpok_read_file(path, BLACKCHPOK_EXPLORER_SNAPSHOT_MAX)?;
+            return attestation.blackchpok_render_web_preview(&bytes, locale).map_err(|_| E::Archive);
+        }
         let bytes = blackchpok_explorer_cache::blackchpok_read(Path::new(&args[1]), genesis, floor.height,
             attestation.blackchpok_snapshot_digest()).map_err(|_| E::Archive)?;
         attestation.blackchpok_verify_snapshot(&bytes).map_err(|_| E::Archive)?;

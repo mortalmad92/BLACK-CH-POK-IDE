@@ -552,6 +552,34 @@ fn blackchpok_native_roles_export_and_independently_verify_two_blocks() {
     };
     let record = blackchpok_hex(&floor.record_digest);
     blackchpok_success(read_attested(light, "2", &record, &key_pin), &expected);
+    // Website staging needs no archive, cache lease or network connection.
+    // Supply only separately pinned public files to the native verifier.
+    let snapshot_file = proof_root.0.join("blackchpok_explorer_snapshot.json");
+    std::fs::write(&snapshot_file, expected.as_bytes()).unwrap();
+    let preview = |exe: &Path, height: &str, pin: &str, locale: &str| {
+        std::process::Command::new(exe).args(["review", "explorer-web-preview"])
+            .arg(&snapshot_file).arg(&config_hash).arg(height).arg(&record).arg(&key_file)
+            .arg(pin).arg(&proof_file).arg(locale).output().unwrap()
+    };
+    for (locale, notice) in [("en", "Historical development snapshot"), ("uk", "Історичний знімок для розробки")] {
+        let page = preview(light, "2", &key_pin, locale);
+        assert!(page.status.success() && page.stderr.is_empty());
+        assert!(page.stdout.len() <= 16 * 1024);
+        let page = std::str::from_utf8(&page.stdout).unwrap();
+        assert!(page.starts_with(&format!("<!doctype html>\n<html lang=\"{locale}\">")));
+        assert!(page.contains(notice) && page.contains(&record));
+        assert!(page.contains("777000000.00000000 CHPOK"));
+        assert!(!page.contains("<script") && !page.contains("<form"));
+    }
+    blackchpok_failure(preview(chain, "2", &key_pin, "en"), 2);
+    blackchpok_failure(preview(light, "1", &key_pin, "en"), 4);
+    blackchpok_failure(preview(light, "2", &"ff".repeat(48), "en"), 4);
+    blackchpok_failure(preview(light, "2", &key_pin, "invalid"), 2);
+    let mut corrupt_snapshot = expected.as_bytes().to_vec();
+    corrupt_snapshot[0] ^= 1;
+    std::fs::write(&snapshot_file, corrupt_snapshot).unwrap();
+    blackchpok_failure(preview(light, "2", &key_pin, "en"), 4);
+    std::fs::write(&snapshot_file, expected.as_bytes()).unwrap();
     blackchpok_failure(read_attested(chain, "2", &record, &key_pin), 2);
     blackchpok_failure(read_attested(light, "1", &record, &key_pin), 4);
     blackchpok_failure(read_attested(light, "2", &"ff".repeat(48), &key_pin), 4);
@@ -560,6 +588,7 @@ fn blackchpok_native_roles_export_and_independently_verify_two_blocks() {
     *forged.last_mut().unwrap() ^= 1;
     std::fs::write(&proof_file, forged).unwrap();
     blackchpok_failure(read_attested(light, "2", &record, &key_pin), 4);
+    blackchpok_failure(preview(light, "2", &key_pin, "en"), 4);
     std::fs::write(&proof_file, &attestation).unwrap();
     // A damaged or conflicting snapshot never becomes active or is replaced.
     let mut damaged_cache = expected.as_bytes().to_vec();

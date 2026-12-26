@@ -47,10 +47,27 @@ fn blackchpok_check_scope(genesis: &[u8;48], floor: BlackChpokPhaseArchiveFloor)
     Ok(())
 }
 
+#[path = "blackchpok_explorer_web.rs"]
+mod blackchpok_explorer_web;
+pub use blackchpok_explorer_web::{BlackChpokExplorerLocale, BLACKCHPOK_EXPLORER_WEB_MAX};
+
+struct BlackChpokExplorerProjection<'a> {
+    genesis: &'a str,
+    height: u64,
+    block: &'a str,
+    state: &'a str,
+    record: &'a str,
+    decimals: u8,
+    maximum: u128,
+    issued: u128,
+    burned: u128,
+    circulating: u128,
+}
+
 // Validate the exact existing machine-readable projection, not general JSON.
 // No duplicate keys, extra fields, executable text, floats or lossy integers.
-fn blackchpok_snapshot(genesis: &[u8;48], floor: BlackChpokPhaseArchiveFloor, bytes: &[u8])
-    -> Result<(), BlackChpokExplorerError> {
+fn blackchpok_snapshot<'a>(genesis: &[u8;48], floor: BlackChpokPhaseArchiveFloor, bytes: &'a [u8])
+    -> Result<BlackChpokExplorerProjection<'a>, BlackChpokExplorerError> {
     use BlackChpokExplorerError as E;
     blackchpok_check_scope(genesis, floor)?;
     if bytes.len() > BLACKCHPOK_EXPLORER_SNAPSHOT_MAX { return Err(E::Snapshot); }
@@ -59,15 +76,15 @@ fn blackchpok_snapshot(genesis: &[u8;48], floor: BlackChpokPhaseArchiveFloor, by
     if scope != blackchpok_hex(genesis) { return Err(E::Scope); }
     let height = blackchpok_integer(blackchpok_field(&mut input, "\"height\":", ",")?)?;
     if height != floor.height as u128 { return Err(E::Scope); }
-    for prefix in ["\"block_sha384\":\"", "\"state_sha384\":\""] {
-        let value = blackchpok_field(&mut input, prefix, "\",")?;
+    let block = blackchpok_field(&mut input, "\"block_sha384\":\"", "\",")?;
+    let state = blackchpok_field(&mut input, "\"state_sha384\":\"", "\",")?;
+    for value in [block, state] {
         if value.len() != 96 || !value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
             return Err(E::Snapshot);
         }
     }
-    if blackchpok_field(&mut input, "\"record_sha384\":\"", "\",")? != blackchpok_hex(&floor.record_digest) {
-        return Err(E::Scope);
-    }
+    let record = blackchpok_field(&mut input, "\"record_sha384\":\"", "\",")?;
+    if record != blackchpok_hex(&floor.record_digest) { return Err(E::Scope); }
     let decimals = blackchpok_integer(blackchpok_field(&mut input, "\"native\":{\"symbol\":\"CHPOK\",\"decimals\":", ",")?)?;
     let decimals = u8::try_from(decimals).map_err(|_| E::Snapshot)?;
     let maximum = blackchpok_integer(blackchpok_field(&mut input, "\"maximum_units\":\"", "\",")?)?;
@@ -78,7 +95,8 @@ fn blackchpok_snapshot(genesis: &[u8;48], floor: BlackChpokPhaseArchiveFloor, by
         || issued > maximum || issued.checked_sub(burned) != Some(circulating) {
         return Err(E::Snapshot);
     }
-    Ok(())
+    Ok(BlackChpokExplorerProjection { genesis: scope, height: floor.height, block, state, record,
+        decimals, maximum, issued, burned, circulating })
 }
 
 /// Canonical bytes for an independently authorized external signer.
@@ -132,11 +150,16 @@ impl BlackChpokExplorerAttestation {
     /// Independent consumer validation, including canonical schema and scope.
     /// No cache, native role, network or database required.
     pub fn blackchpok_verify_snapshot(&self, bytes: &[u8]) -> Result<(), BlackChpokExplorerError> {
-        blackchpok_snapshot(&self.genesis, self.floor, bytes)?;
+        self.blackchpok_verified_projection(bytes).map(|_| ())
+    }
+
+    fn blackchpok_verified_projection<'a>(&self, bytes: &'a [u8])
+        -> Result<BlackChpokExplorerProjection<'a>, BlackChpokExplorerError> {
+        let projection = blackchpok_snapshot(&self.genesis, self.floor, bytes)?;
         if digest(&SHA384, bytes).as_ref() != self.snapshot.as_slice() {
             return Err(BlackChpokExplorerError::Snapshot);
         }
-        Ok(())
+        Ok(projection)
     }
 }
 
@@ -168,6 +191,14 @@ mod blackchpok_tests {
         let verify = |bytes: &[u8]| BlackChpokExplorerAttestation::blackchpok_verify(genesis, floor, &public, pin, bytes);
         let proof = verify(&signed).unwrap();
         assert_eq!(proof.blackchpok_verify_snapshot(&snapshot), Ok(()));
+        for locale in [BlackChpokExplorerLocale::English, BlackChpokExplorerLocale::Ukrainian] {
+            let html = proof.blackchpok_render_web_preview(&snapshot, locale).unwrap();
+            let html = std::str::from_utf8(&html).unwrap();
+            assert!(html.starts_with("<!doctype html>\n<html lang="));
+            assert!(html.contains("777000000 CHPOK") && html.contains("99 CHPOK"));
+            assert!(html.contains("noindex,nofollow") && html.contains("default-src 'none'"));
+            assert!(!html.contains("<script") && !html.contains("<form") && !html.contains("http://") && !html.contains("https://"));
+        }
         assert!(BlackChpokExplorerAttestation::blackchpok_verify(genesis, floor, &public, [9;48], &signed).is_err());
         assert!(BlackChpokExplorerAttestation::blackchpok_verify([9;48], floor, &public, pin, &signed).is_err());
         assert!(BlackChpokExplorerAttestation::blackchpok_verify(genesis,
@@ -186,6 +217,7 @@ mod blackchpok_tests {
             "\"issued_units\":\"101\",\"burned_units\":\"1\",\"circulating_units\":\"100\"");
         assert!(blackchpok_explorer_message(genesis, floor, different.as_bytes()).is_ok());
         assert!(proof.blackchpok_verify_snapshot(different.as_bytes()).is_err());
+        assert!(proof.blackchpok_render_web_preview(different.as_bytes(), BlackChpokExplorerLocale::English).is_err());
     }
     #[test]
     fn blackchpok_explorer_rejects_noncanonical_projection() {
