@@ -1454,6 +1454,10 @@ mod blackchpok_tests {
     }
 
     fn blackchpok_test_review(actor: &PqdsaKeyPair, keys: &[PqdsaKeyPair]) -> BlackChpokPhaseReview {
+        BlackChpokPhaseReview::blackchpok_new(blackchpok_test_genesis(actor, keys)).unwrap()
+    }
+
+    fn blackchpok_test_genesis(actor: &PqdsaKeyPair, keys: &[PqdsaKeyPair]) -> BlackChpokReviewBlocks {
         use aws_lc_rs::signature::KeyPair;
         let network = [9;32];
         let members: Vec<_> = keys.iter().enumerate().map(|(index, key)| BlackChpokValidator {
@@ -1461,9 +1465,9 @@ mod blackchpok_tests {
         }).collect();
         let set = BlackChpokValidatorSet::blackchpok_new(network, 1, &members).unwrap();
         let limits = BlackChpokLedgerLimits { assets: 4, balances: 8, actors: 4 };
-        BlackChpokPhaseReview::blackchpok_new(BlackChpokReviewBlocks::blackchpok_new(
+        BlackChpokReviewBlocks::blackchpok_new(
             network, 8, limits, &[([1;32], actor.public_key().as_ref().try_into().unwrap())],
-            set, [7;48]).unwrap()).unwrap()
+            set, [7;48]).unwrap()
     }
 
     fn blackchpok_test_vote(context: &BlackChpokPhaseContext<'_>, value: BlackChpokPhaseValue,
@@ -1504,6 +1508,273 @@ mod blackchpok_tests {
         assert_eq!(received, [1,1]);
         assert!(!a.transport.blackchpok_wants_write(a.session));
         assert!(!b.transport.blackchpok_wants_write(b.session));
+    }
+
+    // BLACKCHPOK_AI: BOUNDARY=BLACKCHPOK-TLS-CHANNEL; STATE=IMPLEMENTED_UNVERIFIED
+    // Integrated local review testnet. Real native sockets, signed trust,
+    // independent durable signers and archives; no external listener or
+    // production identity. Proposal and certificate delivery are trusted
+    // fixture handoffs, not a new network protocol.
+    fn blackchpok_testnet_sign(key: &PqdsaKeyPair, message: &[u8])
+        -> [u8; blackchpok_crypto::BLACKCHPOK_ML_DSA_SIGNATURE_BYTES] {
+        let mut signature = [0; blackchpok_crypto::BLACKCHPOK_ML_DSA_SIGNATURE_BYTES];
+        assert_eq!(key.sign(message, &mut signature).unwrap(), signature.len());
+        signature
+    }
+
+    fn blackchpok_testnet_frame(key: &PqdsaKeyPair, nonce: u64,
+        operation: blackchpok_chain_core::BlackChpokOperation) -> Vec<u8> {
+        use blackchpok_chain_core::{BlackChpokExecutionRequest,
+            blackchpok_chain_admission::{blackchpok_review_message, blackchpok_review_envelope}};
+        let request = BlackChpokExecutionRequest { network: [9; 32], actor: [1; 32], nonce, operation };
+        let signature = blackchpok_testnet_sign(key, &blackchpok_review_message(&request).unwrap());
+        blackchpok_review_envelope(&request, &signature).unwrap()
+    }
+
+    fn blackchpok_testnet_connect(blocks: &[&BlackChpokReviewBlocks])
+        -> (Vec<BlackChpokTestHost>, Vec<Vec<BlackChpokShieldSession>>) {
+        use aws_lc_rs::signature::KeyPair;
+        use std::time::{Duration, Instant};
+        assert_eq!(blocks.len(), 3);
+        let network = [9; 32];
+        let authority = PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap();
+        let public = authority.public_key().as_ref().try_into().unwrap();
+        let identities: Vec<_> = (0..3).map(|_| blackchpok_ephemeral_identity()).collect();
+        let mut hosts = Vec::new();
+        let mut sessions = vec![Vec::new(); 3];
+        for i in 0..3 {
+            // Each distinct local peer list has its own authority scope.
+            let policy = [(i + 20) as u8; 32];
+            let mut host = BlackChpokTestHost::blackchpok_new_signed(5000, network, policy, public, 0).unwrap();
+            let entries: Vec<_> = identities.iter().enumerate().filter(|(j, _)| *j != i)
+                .map(|(j, identity)| ([(j + 10) as u8; 32], identity.1.clone())).collect();
+            let signature = blackchpok_sign_pin_fixture(&authority, policy, network, 1, &entries);
+            let turn = host.blackchpok_replace_signed_pins(network, 1, &entries, &signature).unwrap();
+            assert!(turn.handshakes.is_empty() && turn.batch.events.is_empty());
+            hosts.push(host);
+        }
+        for (i, j) in [(0usize, 1usize), (0, 2), (1, 2)] {
+            let (client_io, server_io) = blackchpok_loopback_pair();
+            let client_ticket = hosts[i].pins.as_ref().unwrap()
+                .blackchpok_lookup(network, [(j + 10) as u8; 32]).unwrap();
+            let server_ticket = hosts[j].pins.as_ref().unwrap()
+                .blackchpok_lookup(network, [(i + 10) as u8; 32]).unwrap();
+            let client = hosts[i].blackchpok_admit_pinned_handshake(client_ticket, || BlackChpokHandshakeGate::blackchpok_new(
+                rustls::Connection::Client(blackchpok_client(Some(identities[i].0.clone()), identities[j].1.clone(), false)),
+                client_io, identities[j].1.clone())).unwrap();
+            let server = hosts[j].blackchpok_admit_pinned_handshake(server_ticket, || BlackChpokHandshakeGate::blackchpok_new(
+                rustls::Connection::Server(blackchpok_server(identities[j].0.clone(), identities[i].1.clone())),
+                server_io, identities[i].1.clone())).unwrap();
+            let mut inboxes = [BlackChpokPhaseInbox::blackchpok_new(blocks[i], 0).unwrap(),
+                BlackChpokPhaseInbox::blackchpok_new(blocks[j], 0).unwrap()];
+            let mut complete = [false; 2];
+            let guard = Instant::now() + Duration::from_secs(5);
+            while !complete.iter().all(|done| *done) {
+                assert!(Instant::now() < guard, "Integrated TLS handshake deadline");
+                for (slot, node, handle) in [(0, i, client), (1, j, server)] {
+                    let turn = hosts[node].blackchpok_native_turn_full(&mut inboxes[slot],
+                        Instant::now() + Duration::from_millis(5), None).unwrap();
+                    assert!(!turn.stopped && turn.batch.expired.is_empty());
+                    assert!(turn.batch.events.iter().all(|event| !event.closed));
+                    for (observed, outcome) in turn.handshakes {
+                        assert_eq!(observed, handle);
+                        match outcome {
+                            BlackChpokHandshakeOutcome::Authenticated(session) => {
+                                assert!(!complete[slot]);
+                                complete[slot] = true;
+                                sessions[node].push(session);
+                            }
+                            other => panic!("Integrated handshake rejected: {other:?}"),
+                        }
+                    }
+                }
+            }
+        }
+        assert!(sessions.iter().all(|list| list.len() == 2));
+        assert!(hosts.iter().all(|host| host.transport.blackchpok_session_count() == 2
+            && host.handshakes.blackchpok_count() == 0));
+        (hosts, sessions)
+    }
+
+    fn blackchpok_testnet_exchange(blocks: &[&BlackChpokReviewBlocks],
+        hosts: &mut [BlackChpokTestHost], sessions: &[Vec<BlackChpokShieldSession>],
+        local: &mut [blackchpok_crypto::blackchpok_consensus_phases::BlackChpokPhaseIngress],
+        origin: std::time::Instant, phase: BlackChpokVotePhase, value: BlackChpokPhaseValue,
+        votes: &[BlackChpokCommitVote]) -> Vec<Vec<u8>> {
+        use blackchpok_crypto::blackchpok_consensus_phases::blackchpok_phase_frame;
+        use std::time::{Duration, Instant};
+        assert_eq!(votes.len(), 3);
+        let mut inboxes: Vec<_> = blocks.iter().map(|blocks|
+            BlackChpokPhaseInbox::blackchpok_new(blocks, 0).unwrap()).collect();
+        for (source, vote) in votes.iter().enumerate() {
+            assert_eq!(vote.index, source as u16);
+            let context = BlackChpokPhaseContext::blackchpok_new(blocks[source], 0, phase).unwrap();
+            let frame = blackchpok_phase_frame(&context, value, vote).unwrap();
+            // Local votes traverse the same canonical frame/signature
+            // verification, but do not need a TCP connection to self.
+            assert_eq!(local[source].blackchpok_submit(&mut inboxes[source], [77; 32], &frame,
+                u64::try_from(origin.elapsed().as_millis()).unwrap()).unwrap(),
+                BlackChpokPhaseObservation::Accepted);
+            for session in &sessions[source] {
+                hosts[source].transport.blackchpok_queue_vote(*session, &context, value, vote).unwrap();
+            }
+            let guard = Instant::now() + Duration::from_secs(5);
+            loop {
+                assert!(Instant::now() < guard, "Integrated vote delivery deadline");
+                for i in 0..3 {
+                    let turn = hosts[i].blackchpok_native_turn_full(&mut inboxes[i],
+                        Instant::now() + Duration::from_millis(2), None).unwrap();
+                    assert!(!turn.stopped && turn.handshakes.is_empty() && turn.batch.expired.is_empty());
+                    assert!(turn.batch.events.iter().all(|event| !event.closed
+                        && event.read.as_ref().is_none_or(|result| result.is_ok())
+                        && event.write.as_ref().is_none_or(|result| result.is_ok())));
+                }
+                if inboxes.iter().all(|inbox| inbox.blackchpok_count(phase, value) == source + 1)
+                    && sessions[source].iter().all(|session| !hosts[source].transport.blackchpok_wants_write(*session)) {
+                    break;
+                }
+            }
+            if source < 2 {
+                // One configured validator is offline throughout, and
+                // even two available votes must not manufacture a quorum.
+                assert!(inboxes.iter().all(|inbox| inbox.blackchpok_certificate(phase, value).is_err()));
+            }
+        }
+        let certificates: Vec<_> = inboxes.iter().map(|inbox|
+            inbox.blackchpok_certificate(phase, value).unwrap()).collect();
+        assert!(certificates.iter().all(|certificate| certificate == &certificates[0]));
+        certificates
+    }
+
+    #[test]
+    fn blackchpok_tls_integrated_testnet_two_blocks_durable_signers_and_readonly_replay() {
+        use blackchpok_chain_core::{BlackChpokAssetId, BlackChpokOperation, BlackChpokSupplyPolicy};
+        use blackchpok_crypto::{
+            blackchpok_consensus_phases::BlackChpokPhaseIngress,
+            blackchpok_storage_lease::{
+                blackchpok_phase_block_store::{BlackChpokPhaseArchiveAuthority as A,
+                    BlackChpokPhaseArchiveFloor, BlackChpokPhaseSignerAuthority as S,
+                    BlackChpokPhaseScheduler as T},
+                blackchpok_phase_lock::{BlackChpokPhaseAction as L, blackchpok_phase_proposal_message},
+            },
+        };
+        use BlackChpokVotePhase as P;
+        let actor = PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap();
+        let keys: Vec<_> = (0..4).map(|_| PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap()).collect();
+        // Each of three validators owns separate archive, archive anchor,
+        // signer anchor and a new private phase root for each parent.
+        // The fourth configured validator never signs in this scenario.
+        let roots: Vec<Vec<_>> = (0..3).map(|_| (0..6).map(|_| BlackChpokPinTestDir::blackchpok_new()).collect()).collect();
+        let mut schedulers = Vec::new();
+        for i in 0..3 {
+            let archive = A::blackchpok_initialize(&roots[i][0].0, &roots[i][1].0,
+                blackchpok_test_genesis(&actor, &keys)).unwrap();
+            let key = &keys[i];
+            let signer = S::blackchpok_initialize(archive, i as u16, &roots[i][2].0, &roots[i][3].0,
+                move |message: &[u8]| Ok(blackchpok_testnet_sign(key, message))).unwrap();
+            schedulers.push(T::blackchpok_new(signer, &roots[i][3].0).unwrap());
+        }
+        let observer_root = BlackChpokPinTestDir::blackchpok_new();
+        let observer_anchor = BlackChpokPinTestDir::blackchpok_new();
+        let mut observer = A::blackchpok_initialize(&observer_root.0, &observer_anchor.0,
+            blackchpok_test_genesis(&actor, &keys)).unwrap();
+        let (mut hosts, sessions) = {
+            let blocks: Vec<_> = schedulers.iter().map(|scheduler| scheduler.blackchpok_blocks().unwrap()).collect();
+            blackchpok_testnet_connect(&blocks)
+        };
+        let origin = std::time::Instant::now();
+        let mut local: Vec<_> = (0..3).map(|_| {
+            let limits = BlackChpokShieldLimits { sessions: 1, frame_bytes: 65_536,
+                global_burst: 32, session_burst: 16, faults: 2, fault_window_ms: 1000, cooldown_ms: 2000 };
+            let mut ingress = BlackChpokPhaseIngress::blackchpok_new(limits, 0).unwrap();
+            ingress.blackchpok_register([77; 32], 0).unwrap();
+            ingress
+        }).collect();
+        let asset = BlackChpokAssetId::Issued { creator: [1; 32], nonce: 0 };
+        let frames = [
+            blackchpok_testnet_frame(&actor, 0, BlackChpokOperation::CreateAsset {
+                symbol: "TEST".into(), decimals: 2, initial: 100, policy: BlackChpokSupplyPolicy::Fixed }),
+            blackchpok_testnet_frame(&actor, 1, BlackChpokOperation::Transfer {
+                asset, recipient: [2; 32], amount: 30 }),
+        ];
+        for (height, frame) in frames.iter().enumerate() {
+            let proposal = schedulers[0].blackchpok_blocks().unwrap().blackchpok_propose(&[frame.as_slice()]).unwrap();
+            let (proposer, value, message) = blackchpok_phase_proposal_message(
+                schedulers[0].blackchpok_blocks().unwrap(), 0, &proposal, None).unwrap();
+            assert_eq!(proposer as usize, height);
+            let proposer_signature = blackchpok_testnet_sign(&keys[proposer as usize], &message);
+            let mut votes = Vec::new();
+            for scheduler in &mut schedulers {
+                let floor = scheduler.blackchpok_floor().unwrap();
+                let receipt = scheduler.blackchpok_reserve(floor, L::PrevoteBlock {
+                    proposal: &proposal, valid_round: None, proof: &[], proposer_signature: &proposer_signature,
+                }).unwrap();
+                votes.push(scheduler.blackchpok_sign_reserved(receipt.floor).unwrap());
+            }
+            let prevotes = {
+                let blocks: Vec<_> = schedulers.iter().map(|scheduler| scheduler.blackchpok_blocks().unwrap()).collect();
+                blackchpok_testnet_exchange(&blocks, &mut hosts, &sessions, &mut local, origin, P::Prevote, value, &votes)
+            };
+            votes.clear();
+            for (i, scheduler) in schedulers.iter_mut().enumerate() {
+                let floor = scheduler.blackchpok_floor().unwrap();
+                let receipt = scheduler.blackchpok_reserve(floor, L::PrecommitBlock { proof: &prevotes[i] }).unwrap();
+                votes.push(scheduler.blackchpok_sign_reserved(receipt.floor).unwrap());
+            }
+            let precommits = {
+                let blocks: Vec<_> = schedulers.iter().map(|scheduler| scheduler.blackchpok_blocks().unwrap()).collect();
+                blackchpok_testnet_exchange(&blocks, &mut hosts, &sessions, &mut local, origin, P::Precommit, value, &votes)
+            };
+            // The observer receives no validator key or signing interface.
+            // Test fixture delivers the proposal/certificates directly;
+            // the observer must independently verify both quorums and execute.
+            let before = observer.blackchpok_identity().unwrap();
+            assert_eq!(before.head.height, height as u64);
+            let mut invalid = precommits[0].clone();
+            *invalid.last_mut().unwrap() ^= 1;
+            assert!(observer.blackchpok_publish(&proposal, 0, &prevotes[0], &invalid).is_err());
+            assert_eq!(observer.blackchpok_identity().unwrap(), before);
+            let accepted = observer.blackchpok_publish(&proposal, 0, &prevotes[0], &precommits[0]).unwrap().block.identity;
+            for (i, scheduler) in schedulers.iter_mut().enumerate() {
+                let floor = scheduler.blackchpok_floor().unwrap();
+                let receipt = scheduler.blackchpok_advance(floor, &roots[i][height + 4].0,
+                    &proposal, 0, &prevotes[i], &precommits[i]).unwrap();
+                assert_eq!(receipt.floor.archive, accepted);
+                assert_eq!(scheduler.blackchpok_blocks().unwrap().blackchpok_ledger(),
+                    observer.blackchpok_blocks().unwrap().blackchpok_ledger());
+            }
+        }
+        let final_identity = observer.blackchpok_identity().unwrap();
+        assert_eq!(final_identity.head.height, 2);
+        let ledger = observer.blackchpok_blocks().unwrap().blackchpok_ledger();
+        assert_eq!(ledger.blackchpok_balance(asset, [1; 32]), 70);
+        assert_eq!(ledger.blackchpok_balance(asset, [2; 32]), 30);
+        assert_eq!(ledger.blackchpok_next_nonce([1; 32]), 2);
+        let floors: Vec<_> = schedulers.iter().map(|scheduler| scheduler.blackchpok_floor().unwrap()).collect();
+        for host in &mut hosts {
+            let turn = host.blackchpok_stop();
+            assert!(turn.stopped && turn.batch.events.len() == 2);
+        }
+        drop(hosts);
+        drop(schedulers);
+        drop(observer);
+        // Floors are independently retained by the test harness, not
+        // inferred from local latest filenames. No real authority backend.
+        let archive_floor = BlackChpokPhaseArchiveFloor::blackchpok_from_identity(final_identity);
+        let observer = A::blackchpok_claim(&observer_root.0, &observer_anchor.0,
+            blackchpok_test_genesis(&actor, &keys), archive_floor).unwrap();
+        for i in 0..3 {
+            let archive = A::blackchpok_claim(&roots[i][0].0, &roots[i][1].0,
+                blackchpok_test_genesis(&actor, &keys), archive_floor).unwrap();
+            let key = &keys[i];
+            let signer = S::blackchpok_claim(archive, i as u16, &roots[i][2].0, &roots[i][5].0,
+                floors[i], move |message: &[u8]| Ok(blackchpok_testnet_sign(key, message))).unwrap();
+            let scheduler = T::blackchpok_new(signer, &roots[i][5].0).unwrap();
+            assert_eq!(scheduler.blackchpok_floor().unwrap(), floors[i]);
+            assert_eq!(scheduler.blackchpok_blocks().unwrap().blackchpok_ledger(),
+                observer.blackchpok_blocks().unwrap().blackchpok_ledger());
+        }
+        assert_eq!(observer.blackchpok_identity().unwrap(), final_identity);
     }
 
     #[test]
