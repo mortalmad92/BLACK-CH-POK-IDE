@@ -2319,10 +2319,12 @@ mod blackchpok_tests {
     #[test]
     fn blackchpok_tls_independent_validator_processes_finalize_two_blocks() {
         let _scenario = BLACKCHPOK_PROCESS_SCENARIO_GATE.lock().unwrap_or_else(|error| error.into_inner());
-        let mut nodes: Vec<_> = (0..3).map(BlackChpokTlsValidatorChild::blackchpok_spawn).collect();
-        let archive = BlackChpokPinTestDir::blackchpok_new();
-        let anchor = BlackChpokPinTestDir::blackchpok_new();
-        super::blackchpok_validator_scenario::blackchpok_run_scenario(&mut nodes, &archive.0, &anchor.0);
+        for protected in [false, true] {
+            let mut nodes: Vec<_> = (0..3).map(BlackChpokTlsValidatorChild::blackchpok_spawn).collect();
+            let archive = BlackChpokPinTestDir::blackchpok_new();
+            let anchor = BlackChpokPinTestDir::blackchpok_new();
+            super::blackchpok_validator_scenario::blackchpok_run_scenario(&mut nodes, &archive.0, &anchor.0, protected);
+        }
     }
 
     // BLACKCHPOK_AI: BOUNDARY=BLACKCHPOK-VALIDATOR-REVIEW-PROCESS; STATE=IMPLEMENTED_UNVERIFIED
@@ -2611,17 +2613,19 @@ mod blackchpok_tests {
 
     #[test]
     fn blackchpok_tls_direct_validator_mesh_without_vote_relay() {
-        blackchpok_test_peer_mesh(false, false);
+        blackchpok_test_peer_mesh(false, false, false);
     }
 
     #[test]
     fn blackchpok_tls_direct_mesh_preserves_finality_after_peer_loss() {
-        blackchpok_test_peer_mesh(true, false);
+        blackchpok_test_peer_mesh(true, false, false);
+        blackchpok_test_peer_mesh(true, false, true);
     }
 
     #[test]
     fn blackchpok_tls_direct_mesh_reconnects_and_exports_to_independent_archive() {
-        blackchpok_test_peer_mesh(false, true);
+        blackchpok_test_peer_mesh(false, true, false);
+        blackchpok_test_peer_mesh(false, true, true);
     }
 
     // BLACKCHPOK_AI: BOUNDARY=BLACKCHPOK-NATIVE-ROLE-ENTRY; STATE=IMPLEMENTED_UNVERIFIED
@@ -3002,7 +3006,7 @@ mod blackchpok_tests {
         }
     }
 
-    fn blackchpok_test_peer_mesh(lose_peer: bool, reconnect: bool) {
+    fn blackchpok_test_peer_mesh(lose_peer: bool, reconnect: bool, protected: bool) {
         let _scenario = BLACKCHPOK_PROCESS_SCENARIO_GATE.lock().unwrap_or_else(|error| error.into_inner());
         assert!(!(lose_peer && reconnect));
         use aws_lc_rs::{digest::{digest, SHA384}, signature::KeyPair};
@@ -3014,6 +3018,7 @@ mod blackchpok_tests {
         use blackchpok_crypto::blackchpok_storage_lease::blackchpok_phase_block_store::BlackChpokPhaseArchiveFloor;
         let mut nodes: Vec<_> = (0..3).map(|index| BlackChpokTlsValidatorChild::blackchpok_spawn_mode(index, true)).collect();
         let actor = PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap();
+        let device = protected.then(|| PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap());
         let mut directory = Vec::new();
         let mut public: Vec<[u8; BLACKCHPOK_ML_DSA_PUBLIC_BYTES]> = Vec::new();
         for node in &mut nodes {
@@ -3028,8 +3033,8 @@ mod blackchpok_tests {
         let offline = PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap();
         public.push(offline.public_key().as_ref().try_into().unwrap());
         drop(offline);
-        let config = super::blackchpok_archive_child::blackchpok_config_public(
-            actor.public_key().as_ref().try_into().unwrap(), &public);
+        let config = super::blackchpok_validator_scenario::blackchpok_scenario_config(
+            &actor, device.as_ref(), &public);
         let hash: [u8; 48] = digest(&SHA384, &config).as_ref().try_into().unwrap();
         let mut init = hash.to_vec();
         init.extend_from_slice(&config);
@@ -3081,10 +3086,11 @@ mod blackchpok_tests {
         acknowledge(&mut nodes);
         let asset = BlackChpokAssetId::Issued { creator: [1; 32], nonce: 0 };
         let frames = [
-            blackchpok_testnet_frame(&actor, 0, BlackChpokOperation::CreateAsset {
-                symbol: "TEST".into(), decimals: 2, initial: 100, policy: BlackChpokSupplyPolicy::Fixed }),
-            blackchpok_testnet_frame(&actor, 1, BlackChpokOperation::Transfer {
-                asset, recipient: [2; 32], amount: 30 }),
+            super::blackchpok_validator_scenario::blackchpok_scenario_frame(&actor, device.as_ref(), hash,
+                0, BlackChpokOperation::CreateAsset {
+                    symbol: "TEST".into(), decimals: 2, initial: 100, policy: BlackChpokSupplyPolicy::Fixed }),
+            super::blackchpok_validator_scenario::blackchpok_scenario_frame(&actor, device.as_ref(), hash,
+                1, BlackChpokOperation::Transfer { asset, recipient: [2; 32], amount: 30 }),
         ];
         for (height, frame) in frames.iter().enumerate() {
             if reconnect && height == 1 {

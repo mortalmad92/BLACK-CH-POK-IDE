@@ -313,10 +313,12 @@ impl blackchpok_validator_scenario::BlackChpokValidatorHarness for BlackChpokVal
 
 #[test]
 fn blackchpok_independent_validator_processes_finalize_two_blocks_without_key_export() {
-    let mut nodes: Vec<_> = (0..3).map(BlackChpokValidatorChild::blackchpok_spawn).collect();
-    let archive = BlackChpokProcessDir::blackchpok_new();
-    let anchor = BlackChpokProcessDir::blackchpok_new();
-    blackchpok_validator_scenario::blackchpok_run_scenario(&mut nodes, &archive.0, &anchor.0);
+    for protected in [false, true] {
+        let mut nodes: Vec<_> = (0..3).map(BlackChpokValidatorChild::blackchpok_spawn).collect();
+        let archive = BlackChpokProcessDir::blackchpok_new();
+        let anchor = BlackChpokProcessDir::blackchpok_new();
+        blackchpok_validator_scenario::blackchpok_run_scenario(&mut nodes, &archive.0, &anchor.0, protected);
+    }
 }
 
 

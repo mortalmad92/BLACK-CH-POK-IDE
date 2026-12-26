@@ -67,7 +67,15 @@ pub(crate) fn blackchpok_run_validator(index: u16, roots: &[PathBuf], io: &mut (
                 let blocks = scheduler.blackchpok_blocks().map_err(|_| ())?;
                 let state = scheduler.blackchpok_state().map_err(|_| ())?;
                 // Only a locally validated transaction becomes a proposal.
-                let proposal = blocks.blackchpok_propose(&[payload]).map_err(|_| ())?;
+                let proposal = match blocks.blackchpok_propose(&[payload]) {
+                    Ok(proposal) => proposal,
+                    Err(_) => {
+                        // Invalid wallet input must not consume the proposal
+                        // slot, reserve a vote, or terminate this review session.
+                        blackchpok_write_frame(io, &[BLACKCHPOK_REJECTED]).map_err(|_| ())?;
+                        continue;
+                    }
+                };
                 let (proposer, _, message) = blackchpok_phase_proposal_message(blocks, state.round, &proposal, None)
                     .map_err(|_| ())?;
                 if proposer != index || state.round != 0 { return Err(()); }

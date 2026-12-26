@@ -5,7 +5,8 @@
 //! HANDOFF: docs/blackchpok_handoff.md
 use aws_lc_rs::{digest::{digest, SHA384}, signature::{KeyPair, PqdsaKeyPair, ML_DSA_65_SIGNING}};
 use blackchpok_chain_core::{BlackChpokAssetId, BlackChpokExecutionRequest, BlackChpokOperation,
-    BlackChpokSupplyPolicy, blackchpok_chain_admission::{blackchpok_review_envelope, blackchpok_review_message}};
+    BlackChpokSupplyPolicy, blackchpok_chain_admission::{blackchpok_review_envelope, blackchpok_review_message,
+        blackchpok_protected_message, blackchpok_protected_envelope}};
 use blackchpok_crypto::{BLACKCHPOK_ML_DSA_PUBLIC_BYTES, BLACKCHPOK_ML_DSA_SIGNATURE_BYTES,
     blackchpok_consensus_quorum::BlackChpokCommitVote,
     blackchpok_consensus_phases::{BlackChpokPhaseContext, BlackChpokPhaseValue, BlackChpokPhaseVotes, BlackChpokVotePhase},
@@ -37,10 +38,30 @@ fn blackchpok_sign(key: &PqdsaKeyPair, message: &[u8]) -> [u8; BLACKCHPOK_ML_DSA
     assert_eq!(key.sign(message, &mut signature).unwrap(), signature.len());
     signature
 }
-fn blackchpok_frame(actor: &PqdsaKeyPair, nonce: u64, operation: BlackChpokOperation) -> Vec<u8> {
+/// Shared synthetic genesis fixture; private keys never enter the config.
+pub(crate) fn blackchpok_scenario_config(actor: &PqdsaKeyPair, device: Option<&PqdsaKeyPair>,
+    validators: &[[u8; BLACKCHPOK_ML_DSA_PUBLIC_BYTES]]) -> Vec<u8> {
+    let mut config = blackchpok_archive_child::blackchpok_config_public(&blackchpok_public(actor), validators);
+    if let Some(device) = device {
+        let domain = b"BLACKCHPOK:ARCHIVE-REVIEW:GENESIS:v1\0";
+        assert!(config.starts_with(domain));
+        config[domain.len()-2] = b'2';
+        config.extend_from_slice(&blackchpok_public(device));
+    }
+    config
+}
+
+pub(crate) fn blackchpok_scenario_frame(actor: &PqdsaKeyPair, device: Option<&PqdsaKeyPair>,
+    scope: [u8;48], nonce: u64, operation: BlackChpokOperation) -> Vec<u8> {
     let request = BlackChpokExecutionRequest { network: [9; 32], actor: [1; 32], nonce, operation };
-    let signature = blackchpok_sign(actor, &blackchpok_review_message(&request).unwrap());
-    blackchpok_review_envelope(&request, &signature).unwrap()
+    if let Some(device) = device {
+        let message = blackchpok_protected_message(scope, &request, 1).unwrap();
+        blackchpok_protected_envelope(scope, &request, 1, &blackchpok_sign(actor, &message),
+            &blackchpok_sign(device, &message)).unwrap()
+    } else {
+        let signature = blackchpok_sign(actor, &blackchpok_review_message(&request).unwrap());
+        blackchpok_review_envelope(&request, &signature).unwrap()
+    }
 }
 fn blackchpok_child_certificate(nodes: &mut [impl BlackChpokValidatorHarness], blocks: &BlackChpokReviewBlocks,
     phase: BlackChpokVotePhase, value: BlackChpokPhaseValue) -> Vec<u8> {
@@ -60,16 +81,17 @@ fn blackchpok_child_certificate(nodes: &mut [impl BlackChpokValidatorHarness], b
 }
 
 pub(crate) fn blackchpok_run_scenario(nodes: &mut [impl BlackChpokValidatorHarness],
-    archive: &std::path::Path, anchor: &std::path::Path) {
+    archive: &std::path::Path, anchor: &std::path::Path, protected: bool) {
     assert_eq!(nodes.len(), 3);
     let actor = blackchpok_key();
+    let device = protected.then(blackchpok_key);
     let mut public: Vec<[u8; BLACKCHPOK_ML_DSA_PUBLIC_BYTES]> = nodes.iter_mut()
         .map(|node| node.blackchpok_receive().try_into().unwrap()).collect();
     // Fourth member is offline; no fourth signature is produced.
     let offline = blackchpok_key();
     public.push(blackchpok_public(&offline));
     drop(offline);
-    let config = blackchpok_archive_child::blackchpok_config_public(&blackchpok_public(&actor), &public);
+    let config = blackchpok_scenario_config(&actor, device.as_ref(), &public);
     let hash: [u8; 48] = digest(&SHA384, &config).as_ref().try_into().unwrap();
     let mut request = vec![BLACKCHPOK_INIT];
     request.extend_from_slice(&hash);
@@ -83,14 +105,33 @@ pub(crate) fn blackchpok_run_scenario(nodes: &mut [impl BlackChpokValidatorHarne
         node.blackchpok_retain(floor);
     }
     let asset = BlackChpokAssetId::Issued { creator: [1; 32], nonce: 0 };
-    let frames = [
-        blackchpok_frame(&actor, 0, BlackChpokOperation::CreateAsset {
-            symbol: "TEST".into(), decimals: 2, initial: 100, policy: BlackChpokSupplyPolicy::Fixed }),
-        blackchpok_frame(&actor, 1, BlackChpokOperation::Transfer { asset, recipient: [2; 32], amount: 30 }),
+    let operations = [
+        BlackChpokOperation::CreateAsset {
+            symbol: "TEST".into(), decimals: 2, initial: 100, policy: BlackChpokSupplyPolicy::Fixed },
+        BlackChpokOperation::Transfer { asset, recipient: [2; 32], amount: 30 },
     ];
-    for (height, frame) in frames.iter().enumerate() {
+    for (height, operation) in operations.into_iter().enumerate() {
+        let frame = blackchpok_scenario_frame(&actor, device.as_ref(), hash, height as u64, operation.clone());
         let blocks = reference.blackchpok_blocks();
-        let encoded = nodes[height].blackchpok_command(BLACKCHPOK_PROPOSE, frame);
+        if let Some(device) = device.as_ref() {
+            let legacy = blackchpok_scenario_frame(&actor, None, hash, height as u64, operation.clone());
+            let mut bad = frame.clone();
+            *bad.last_mut().unwrap() ^= 1;
+            let foreign = blackchpok_scenario_frame(&actor, Some(device), [6;48], height as u64, operation.clone());
+            // Both signatures may be genuine yet for another genesis.
+            let request = BlackChpokExecutionRequest { network: [9;32], actor: [1;32],
+                nonce: height as u64, operation: operation.clone() };
+            let message = blackchpok_protected_message(hash, &request, 1).unwrap();
+            let same_key = blackchpok_protected_envelope(hash, &request, 1,
+                &blackchpok_sign(&actor, &message), &blackchpok_sign(&actor, &message)).unwrap();
+            let old = nodes[height].blackchpok_floor().to_vec();
+            for invalid in [&legacy[..], &bad[..], &foreign[..], &same_key[..]] {
+                assert_eq!(nodes[height].blackchpok_command(BLACKCHPOK_PROPOSE, invalid), vec![BLACKCHPOK_REJECTED]);
+                assert_eq!(nodes[height].blackchpok_floor(), old.as_slice());
+                assert!(blocks.blackchpok_propose(&[invalid]).is_err());
+            }
+        }
+        let encoded = nodes[height].blackchpok_command(BLACKCHPOK_PROPOSE, &frame);
         let proposal = BlackChpokProposalFrame::blackchpok_decode(&encoded).unwrap();
         let value = proposal.blackchpok_verify(blocks, 0).unwrap();
         let mut damaged = encoded.clone();
