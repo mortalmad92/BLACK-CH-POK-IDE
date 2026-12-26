@@ -129,3 +129,13 @@ BlackChpok Public Archive is the shared isolated verification boundary for futur
 ### Authenticated proposal exchange
 
 BlackChpok Proposal Exchange encodes a bounded signed proposal and optional earlier prevote certificate. The integrated review mesh sends these frames over separate mutual TLS channels; each validator verifies against its current local parent/round and then reserves through the existing durable scheduler. Fixed-header validation is not consensus authorization. Current test harness owns ephemeral connection setup and process orchestration; no live endpoints or independent executable release yet.
+
+### Independent native archive review process
+
+The feature-gated `blackchpok_archive_review` executable is an offline development verifier, not an installed fourth role or public service. It accepts only explicit commands:
+
+- `initialize CONFIG CONFIG_SHA384 ARCHIVE ANCHOR` — explicitly provision an empty review archive using trusted public genesis.
+- `ingest CONFIG CONFIG_SHA384 ARCHIVE ANCHOR HEIGHT RECORD_SHA384 BUNDLE` — exact-floor reopen, verify both phase certificates and operations, retain one successor.
+- `balance CONFIG CONFIG_SHA384 ARCHIVE ANCHOR HEIGHT RECORD_SHA384 ASSET ACCOUNT` — exact-floor reopen and read verified local balance. Asset is `native` or lowercase 32-byte creator hex followed by colon and decimal nonce; account is lowercase 32-byte hex. Digests are lowercase 48-byte hex.
+
+Build: `cargo +1.88.0 build --manifest-path crypto/Cargo.toml --locked --features chain-admission --bin blackchpok_archive_review`. Config binary v1: NUL-terminated ASCII domain BLACKCHPOK:ARCHIVE-REVIEW:GENESIS:v1, network 32 bytes, epoch BE u64, genesis parent 48 bytes, decimals u8, assets/balances/actors BE u32 each, validator and actor-pin counts BE u16 each, then separate ID-sorted entries (32-byte ID, 1952-byte raw public ML-DSA-65 key). Exact independently supplied config hash is mandatory; no private keys. Existing trusted directories and independent externally retained floor required, not extracted from local latest filenames. Successful response HEAD has height, block hash, state hash, record hash; balance response has amount, symbol, decimals, max issuance, lifetime issued, burned, mintable 0/1 or unknown. Error code 2 arguments, 3 input/genesis, 4 archive/verification, 5 output. Nonzero result does not establish whether a storage mutation occurred; reconcile independent freshness. Test harness uses synthetic keys and independent child invocations. Pending native CI; no release, live network or automatic installation.

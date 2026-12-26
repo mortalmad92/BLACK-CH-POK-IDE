@@ -16,3 +16,9 @@ chain-admission = ["dep:blackchpok-chain-core"]
 [dependencies]
 aws-lc-rs = { version = "=1.20.0", default-features = false, features = ["non-fips", "alloc"] }
 blackchpok-chain-core = { path = "../chain", optional = true }
+
+# Isolated offline review executable; not an installed product role.
+[[bin]]
+name = "blackchpok_archive_review"
+path = "src/blackchpok_archive_review.rs"
+required-features = ["chain-admission"]

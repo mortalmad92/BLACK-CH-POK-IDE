@@ -153,3 +153,5 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 - BlackChpok Public Archive (`blackchpok_public_archive`, `BLACKCHPOK-PUBLIC-ARCHIVE`): bounded canonical dual-phase proof bundle and non-signing verified archive query facade, reusing existing execution and storage. Implemented-unverified; not a new cryptographic proof, live service or claim of freshness.
 
 - BlackChpok Proposal Exchange (`blackchpok_proposal_exchange`, `BLACKCHPOK-PROPOSAL-EXCHANGE`): bounded versioned proposal frame and shared proposer/proof validation with the durable phase lock. Implemented-unverified; no new cryptographic primitive or production network service.
+
+- BlackChpok Archive Review Process (`blackchpok_archive_review`, `BLACKCHPOK-ARCHIVE-REVIEW-PROCESS`): feature-gated offline review executable reusing the approved local cryptographic provider and verified public archive; independent child-process testing, not an additional installed product role or production service. Implemented-unverified.
