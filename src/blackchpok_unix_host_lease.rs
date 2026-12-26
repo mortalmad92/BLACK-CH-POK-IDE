@@ -9,11 +9,12 @@ mod blackchpok_unix_lock;
 use std::{fs::{self, File, Metadata}, io, os::unix::fs::MetadataExt, path::Path};
 
 #[derive(Clone, Copy)]
-pub(crate) enum BlackChpokHostRole { Chain, LightNode }
+pub(crate) enum BlackChpokHostRole { Ide, Chain, LightNode }
 
 impl BlackChpokHostRole {
     fn blackchpok_name(self) -> &'static str {
         match self {
+            Self::Ide => "blackchpok_ide.lock",
             Self::Chain => "blackchpok_chain.lock",
             Self::LightNode => "blackchpok_light_node.lock",
         }
@@ -39,7 +40,7 @@ impl BlackChpokHostLease {
         #[cfg(target_os = "linux")]
         let root = Path::new("/run/blackchpok");
         #[cfg(target_os = "macos")]
-        let root = Path::new("/private/var/run/blackchpok");
+        let root = Path::new("/private/etc/blackchpok");
         // Fixed canonical system path, no environment or profile override.
         // Reject symlinks and writable/non-root-owned ancestors.
         for ancestor in root.ancestors() {

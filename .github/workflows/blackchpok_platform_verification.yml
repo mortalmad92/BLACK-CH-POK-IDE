@@ -84,11 +84,17 @@ jobs:
           set -euo pipefail
           case "$RUNNER_OS" in
             Linux) root=/run/blackchpok ;;
-            macOS) root=/private/var/run/blackchpok ;;
+            macOS) root=/private/etc/blackchpok ;;
             *) exit 1 ;;
           esac
           # Fresh hosted runner only; refuse existing paths, never replace.
+          # Record the actual ancestor ownership/modes; never chmod system ancestors.
+          case "$RUNNER_OS" in
+            Linux) ls -ld / /run ;;
+            macOS) ls -ld / /private /private/etc ;;
+          esac
           sudo -n mkdir -m 0755 "$root"
+          ls -ld "$root"
           for role in chain light_node; do
             sudo -n touch "$root/blackchpok_${role}.lock"
             sudo -n chmod 0444 "$root/blackchpok_${role}.lock"
@@ -101,10 +107,10 @@ jobs:
           cargo +1.88.0-${{ matrix.target }} test --target "${{ matrix.target }}" --manifest-path crypto/Cargo.toml --locked --features chain-admission
           cargo +1.88.0-${{ matrix.target }} test --target "${{ matrix.target }}" --manifest-path crypto/Cargo.toml --locked --release --features chain-admission
           for profile in debug release; do
-            flags=()
+            flags=(--locked)
             if [[ "$profile" == release ]]; then flags+=(--release); fi
             log="${RUNNER_TEMP}/blackchpok_native_roles_$profile.log"
-            cargo +1.88.0-${{ matrix.target }} test --target "${{ matrix.target }}" --manifest-path crypto/Cargo.toml --locked "${flags[@]}" --features chain-admission --test blackchpok_archive_process blackchpok_native_roles_export_and_independently_verify_two_blocks -- --exact --ignored --nocapture | tee "$log"
+            cargo +1.88.0-${{ matrix.target }} test --target "${{ matrix.target }}" --manifest-path crypto/Cargo.toml "${flags[@]}" --features chain-admission --test blackchpok_archive_process blackchpok_native_roles_export_and_independently_verify_two_blocks -- --exact --ignored --nocapture | tee "$log"
             grep -F 'test blackchpok_native_roles_export_and_independently_verify_two_blocks ... ok' "$log"
             grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$log"
           done
@@ -162,8 +168,32 @@ jobs:
           set -euo pipefail
           test -f Cargo.lock
           cat Cargo.lock
+      - name: Provision protected IDE role marker on isolated Unix CI host
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$RUNNER_OS" in
+            Linux) root=/run/blackchpok ;;
+            macOS) root=/private/etc/blackchpok ;;
+            *) exit 1 ;;
+          esac
+          # Record the actual ancestor ownership/modes; never chmod system ancestors.
+          case "$RUNNER_OS" in
+            Linux) ls -ld / /run ;;
+            macOS) ls -ld / /private /private/etc ;;
+          esac
+          sudo -n mkdir -m 0755 "$root"
+          ls -ld "$root"
+          sudo -n touch "$root/blackchpok_ide.lock"
+          sudo -n chmod 0444 "$root/blackchpok_ide.lock"
       - name: Compile and test current IDE shell without launching GUI
         shell: bash
         run: |
+          set -euo pipefail
           cargo +1.88.0-${{ matrix.target }} check --target "${{ matrix.target }}" --locked --all-targets
           cargo +1.88.0-${{ matrix.target }} test --target "${{ matrix.target }}" --locked --all-targets
+          log="${RUNNER_TEMP}/blackchpok_ide_host_query.log"
+          cargo +1.88.0-${{ matrix.target }} test --target "${{ matrix.target }}" --locked --test blackchpok_ide_process blackchpok_ide_process_refuses_duplicate_and_invalid_review_query -- --exact --ignored --nocapture | tee "$log"
+          grep -F 'test blackchpok_ide_process_refuses_duplicate_and_invalid_review_query ... ok' "$log"
+          grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$log"

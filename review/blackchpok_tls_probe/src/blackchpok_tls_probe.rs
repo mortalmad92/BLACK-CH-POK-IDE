@@ -31,6 +31,10 @@ mod blackchpok_validator_session;
 mod blackchpok_validator_scenario;
 
 #[cfg(test)]
+#[path = "../../../src/blackchpok_readonly_client.rs"]
+mod blackchpok_readonly_client;
+
+#[cfg(test)]
 mod blackchpok_tests {
     #![forbid(unsafe_code)]
     use std::{io::{Cursor, Read, Write}, sync::Arc};
@@ -2534,6 +2538,24 @@ mod blackchpok_tests {
             blackchpok_failure(roles.blackchpok_call(false, "head", Some(prior), &[], None), 4);
             blackchpok_success(roles.blackchpok_call(false, "head", Some(current), &[], None),
                 &blackchpok_head(accepted));
+            // The exact same std-only client module used by BlackChpok IDE
+            // queries the actual native Light Node, with no ledger dependency.
+            use super::blackchpok_readonly_client::{blackchpok_query, BlackChpokQueryError};
+            let query = vec![roles.light.clone().into_os_string(), roles.config.clone().into_os_string(),
+                roles.hash.clone().into(), roles.light_root.0.clone().into_os_string(),
+                roles.light_anchor.0.clone().into_os_string(), accepted.head.height.to_string().into(),
+                blackchpok_hex(&accepted.head.block).into(), blackchpok_hex(&accepted.head.state).into(),
+                blackchpok_hex(&accepted.record_digest).into()];
+            assert_eq!(blackchpok_query(&query).unwrap(), blackchpok_head(accepted).into_bytes());
+            let mut wrong = query.clone();
+            wrong[7] = "ff".repeat(48).into();
+            assert_eq!(blackchpok_query(&wrong), Err(BlackChpokQueryError::Scope));
+            wrong = query.clone();
+            wrong[5] = previous.head.height.to_string().into();
+            wrong[6] = blackchpok_hex(&previous.head.block).into();
+            wrong[7] = blackchpok_hex(&previous.head.state).into();
+            wrong[8] = blackchpok_hex(&previous.record_digest).into();
+            assert_eq!(blackchpok_query(&wrong), Err(BlackChpokQueryError::Role(4)));
             for (account, amount) in [([1; 32], 70u128), ([2; 32], 30u128)] {
                 let selector = format!("{}:0", blackchpok_hex(&[1; 32]));
                 let args = [std::ffi::OsString::from(selector),
@@ -2542,6 +2564,9 @@ mod blackchpok_tests {
                     + &format!("BLACKCHPOK_REVIEW_BALANCE_V1 {amount} TEST 2 100 100 0 0\n");
                 blackchpok_success(roles.blackchpok_call(false, "balance", Some(current), &args, None), &expected);
                 blackchpok_failure(roles.blackchpok_call(true, "balance", Some(current), &args, None), 2);
+                let mut request = query.clone();
+                request.extend(args);
+                assert_eq!(blackchpok_query(&request).unwrap(), expected.into_bytes());
             }
         }
     }

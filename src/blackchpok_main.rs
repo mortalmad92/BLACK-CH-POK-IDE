@@ -5,10 +5,14 @@
 //! BLACKCHPOK_AI: HANDOFF=docs/blackchpok_handoff.md
 //! Independent presentation-only starting point for the new Rust product.
 #![deny(unsafe_code)]
-// The only unsafe-code exception is the narrow Windows kernel lease adapter.
+// Narrow native host lease adapters only; other modules deny unsafe code.
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod blackchpok_host_lease;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "blackchpok_unix_host_lease.rs"]
+mod blackchpok_host_lease;
+mod blackchpok_readonly_client;
 use eframe::egui;
 mod blackchpok_visual;
 mod blackchpok_language;
@@ -229,13 +233,16 @@ impl eframe::App for BlackChpokVisualFoundation {
 }
 fn main() -> eframe::Result<()> {
     // Acquire before preferences, GUI, or future companion launches.
-    #[cfg(windows)]
+    let args: Vec<_> = std::env::args_os().skip(1).take(13).collect();
+    let query = args.first().is_some_and(|arg| arg == "--review-query");
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     let _host_lease = match blackchpok_host_lease::BlackChpokHostLease::blackchpok_claim(
         blackchpok_host_lease::BlackChpokHostRole::Ide,
     ) {
         Ok(lease) => lease,
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+        Err(error) if matches!(error.kind(), std::io::ErrorKind::AlreadyExists | std::io::ErrorKind::WouldBlock) => {
             eprintln!("BlackChpok IDE is already running.");
+            if query { std::process::exit(6); }
             return Ok(());
         }
         Err(error) => {
@@ -243,6 +250,28 @@ fn main() -> eframe::Result<()> {
             std::process::exit(1);
         }
     };
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    {
+        eprintln!("BlackChpok IDE host lease unavailable");
+        std::process::exit(1);
+    }
+    if query {
+        use std::io::Write;
+        match blackchpok_readonly_client::blackchpok_query(&args[1..]) {
+            Ok(bytes) => {
+                let mut stdout = std::io::stdout().lock();
+                if stdout.write_all(&bytes).and_then(|_| stdout.flush()).is_err() {
+                    std::process::exit(5);
+                }
+                return Ok(());
+            }
+            Err(error) => {
+                // Typed local diagnostics only; no untrusted child text.
+                eprintln!("BLACKCHPOK_IDE_REVIEW_QUERY_ERROR_V1 {error:?}");
+                std::process::exit(2);
+            }
+        }
+    }
     blackchpok_run()
 }
 

@@ -9,6 +9,7 @@ on:
       - 'src/blackchpok_unix_lock.rs'
       - 'src/blackchpok_unix_host_lease.rs'
       - 'src/blackchpok_host_lease.rs'
+      - 'src/blackchpok_readonly_client.rs'
       - '.github/workflows/blackchpok_tls_evaluation.yml'
   workflow_dispatch:
 
@@ -94,11 +95,17 @@ jobs:
           set -euo pipefail
           case "$RUNNER_OS" in
             Linux) root=/run/blackchpok ;;
-            macOS) root=/private/var/run/blackchpok ;;
+            macOS) root=/private/etc/blackchpok ;;
             *) exit 1 ;;
           esac
           # Fresh hosted runner only; refuse existing paths, never replace.
+          # Record the actual ancestor ownership/modes; never chmod system ancestors.
+          case "$RUNNER_OS" in
+            Linux) ls -ld / /run ;;
+            macOS) ls -ld / /private /private/etc ;;
+          esac
           sudo -n mkdir -m 0755 "$root"
+          ls -ld "$root"
           for role in chain light_node; do
             sudo -n touch "$root/blackchpok_${role}.lock"
             sudo -n chmod 0444 "$root/blackchpok_${role}.lock"
