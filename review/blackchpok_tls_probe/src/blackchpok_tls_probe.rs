@@ -796,6 +796,17 @@ mod blackchpok_tests {
             self.channel.as_ref().is_some_and(|(conn, _)| conn.wants_write())
         }
 
+        // Inspect the Rustls plaintext buffer without copying or reading TCP.
+        // A terminal reader state also needs local dispatch to close it.
+        fn blackchpok_has_local_read(&mut self) -> bool {
+            use std::io::ErrorKind as K;
+            self.channel.as_mut().is_some_and(|(conn, _)|
+                match conn.reader().into_first_chunk() {
+                    Ok(_) => true,
+                    Err(error) => !matches!(error.kind(), K::WouldBlock | K::Interrupted),
+                })
+        }
+
         fn blackchpok_is_closed(&self) -> bool { self.channel.is_none() }
 
         // Exactly one bounded encrypted write and one bounded encrypted
@@ -1315,6 +1326,8 @@ mod blackchpok_tests {
     // The transport owns the adapter. Never hold a wire borrow across close.
     use blackchpok_crypto::blackchpok_phase_transport::BlackChpokTransportError;
 
+    const BLACKCHPOK_TEST_HOST_SESSIONS: usize = 2;
+
     struct BlackChpokTestHost {
         transport: BlackChpokPhaseTransport<BlackChpokTestTlsAdapter>,
         wires: std::collections::BTreeMap<BlackChpokShieldSession,
@@ -1323,7 +1336,7 @@ mod blackchpok_tests {
 
     impl BlackChpokTestHost {
         fn blackchpok_new(frame_timeout_ms: u64) -> Self {
-            let limits = BlackChpokShieldLimits { sessions: 2, frame_bytes: 65_536,
+            let limits = BlackChpokShieldLimits { sessions: BLACKCHPOK_TEST_HOST_SESSIONS as _, frame_bytes: 65_536,
                 global_burst: 32, session_burst: 16, faults: 2,
                 fault_window_ms: 1000, cooldown_ms: 2000 };
             Self { transport: BlackChpokPhaseTransport::blackchpok_new(limits, frame_timeout_ms).unwrap(),
@@ -1378,26 +1391,83 @@ mod blackchpok_tests {
             Ok(expired)
         }
 
+        // BLACKCHPOK_AI: BOUNDARY=BLACKCHPOK-TLS-CHANNEL; STATE=IMPLEMENTED_UNVERIFIED
+        // Socket interest is not readiness. A future backend must register
+        // these interests, wake for local work and the earliest timer, and
+        // deliver a bounded readiness snapshot using the local session IDs.
+        fn blackchpok_wire_interests(&self) -> Vec<BlackChpokTransportReady> {
+            self.wires.iter().filter_map(|(&session, (wire, _))| {
+                let channel = wire.borrow();
+                let readable = channel.blackchpok_wants_wire_read();
+                let writable = channel.blackchpok_wants_wire_write();
+                (readable || writable).then_some(BlackChpokTransportReady {
+                    session, readable, writable,
+                })
+            }).collect()
+        }
+
+        fn blackchpok_has_local_work(&self) -> bool {
+            self.wires.iter().any(|(&session, (wire, _))| {
+                let mut channel = wire.borrow_mut();
+                channel.blackchpok_is_closed() || channel.blackchpok_has_local_read()
+                    || (self.transport.blackchpok_wants_write(session)
+                        && !channel.blackchpok_wants_wire_write())
+            })
+        }
+
+        // Existing loopback driver remains an explicit nonblocking probe.
+        // It is not a native OS readiness backend.
         fn blackchpok_step(&mut self, inbox: &mut BlackChpokPhaseInbox<'_>)
             -> Result<BlackChpokTransportBatch, BlackChpokTransportError> {
+            let ready = self.blackchpok_wire_interests();
+            self.blackchpok_step_ready(inbox, &ready)
+        }
+
+        fn blackchpok_step_ready(&mut self, inbox: &mut BlackChpokPhaseInbox<'_>,
+            ready: &[BlackChpokTransportReady])
+            -> Result<BlackChpokTransportBatch, BlackChpokTransportError> {
+            if ready.len() > 2 * BLACKCHPOK_TEST_HOST_SESSIONS {
+                return Err(BlackChpokTransportError::ReadyBatchCapacity);
+            }
             let mut expired = self.blackchpok_on_timer(std::time::Instant::now())?;
-            let mut ready = Vec::with_capacity(self.wires.len());
-            // Probe nonblocking sockets once each on loopback. Always poll
-            // buffered plaintext even if this turn received no new TCP bytes.
-            for (&session, (wire, _)) in &self.wires {
-                let mut channel = wire.borrow_mut();
-                let read = channel.blackchpok_wants_wire_read();
-                let write = channel.blackchpok_wants_wire_write();
-                if channel.blackchpok_service_wire(read, write).is_ok() {
-                    ready.push(BlackChpokTransportReady { session, readable: true,
-                        writable: self.transport.blackchpok_wants_write(session) });
+            let mut pending = std::collections::BTreeMap::new();
+            for event in ready {
+                if self.wires.contains_key(&event.session) {
+                    let flags = pending.entry(event.session).or_insert((false, false));
+                    flags.0 |= event.readable;
+                    flags.1 |= event.writable;
                 }
             }
+            // No wire I/O on an absent readiness notification. Merge
+            // duplicate notifications before spending a per-session budget.
+            for (session, (readable, writable)) in pending {
+                let mut channel = self.wires[&session].0.borrow_mut();
+                let _ = channel.blackchpok_service_wire(readable, writable);
+            }
             expired.extend(self.blackchpok_on_timer(std::time::Instant::now())?);
-            let mut batch = self.transport.blackchpok_service_ready(inbox, &ready)?;
+
+            // A buffered plaintext fragment or a local write/flush must
+            // progress even when no new OS readiness notification arrives.
+            // Conversely a queued ciphertext chunk needs writable readiness,
+            // not an immediate retry loop in the application dispatcher.
+            let application_ready: Vec<_> = self.wires.iter()
+                .filter_map(|(&session, (wire, _))| {
+                    let mut channel = wire.borrow_mut();
+                    let readable = channel.blackchpok_has_local_read();
+                    let writable = self.transport.blackchpok_wants_write(session)
+                        && !channel.blackchpok_wants_wire_write();
+                    (readable || writable).then_some(BlackChpokTransportReady {
+                        session, readable, writable,
+                    })
+                }).collect();
+            let mut batch = self.transport.blackchpok_service_ready(inbox, &application_ready)?;
             batch.expired.extend(expired);
             batch.expired.extend(self.blackchpok_on_timer(std::time::Instant::now())?);
             batch.expired.sort_unstable();
+            batch.expired.dedup();
+            for event in &mut batch.events {
+                event.closed = !self.wires.contains_key(&event.session);
+            }
             Ok(batch)
         }
     }
@@ -1501,4 +1571,102 @@ mod blackchpok_tests {
         assert_eq!(host.transport.blackchpok_session_count(), 0);
         assert_eq!(host.blackchpok_wait_at(Instant::now()).unwrap(), None);
     }
+
+    #[test]
+    fn blackchpok_tls_host_dispatches_buffered_vote_without_new_wire_readiness() {
+        use BlackChpokVotePhase as P;
+        let actor = PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap();
+        let keys = [PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap()];
+        let review = blackchpok_test_review(&actor, &keys);
+        let blocks = review.blackchpok_blocks();
+        let mut inbox = BlackChpokPhaseInbox::blackchpok_new(blocks, 0).unwrap();
+        let mut sender_inbox = BlackChpokPhaseInbox::blackchpok_new(blocks, 0).unwrap();
+        let context = BlackChpokPhaseContext::blackchpok_new(blocks, 0, P::Prevote).unwrap();
+        let value = BlackChpokPhaseValue::Nil;
+        let vote = blackchpok_test_vote(&context, value, 0, &keys[0]);
+        let mut host = BlackChpokTestHost::blackchpok_new(5000);
+        let (peer, channel) = blackchpok_channel_pair();
+        let session = host.blackchpok_attach(channel).unwrap();
+        let mut sender = BlackChpokTestEndpoint::blackchpok_new(peer);
+        sender.transport.blackchpok_queue_vote(sender.session, &context, value, &vote).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while sender.transport.blackchpok_wants_write(sender.session) {
+            assert!(std::time::Instant::now() < deadline);
+            sender.blackchpok_step(&mut sender_inbox);
+            assert!(host.blackchpok_step_ready(&mut inbox, &[]).unwrap().events.is_empty());
+            std::thread::yield_now();
+        }
+        assert_eq!(inbox.blackchpok_count(P::Prevote, value), 0);
+        assert!(!host.blackchpok_has_local_work());
+        let read = BlackChpokTransportReady { session, readable: true, writable: false };
+        assert!(host.blackchpok_wire_interests().iter()
+            .any(|interest| interest.session == session && interest.readable));
+        // The first application read consumes just one byte at a frame
+        // boundary. The rest of that TLS record remains locally runnable.
+        while !host.blackchpok_has_local_work() {
+            assert!(std::time::Instant::now() < deadline);
+            host.blackchpok_step_ready(&mut inbox, &[read, read]).unwrap();
+            std::thread::yield_now();
+        }
+        let local = host.blackchpok_step_ready(&mut inbox, &[]).unwrap();
+        assert_eq!(local.events.len(), 1);
+        assert_eq!(local.events[0].session, session);
+        assert!(matches!(local.events[0].read,
+            Some(Ok(BlackChpokTransportProgress::Pending { .. }))));
+        while inbox.blackchpok_count(P::Prevote, value) == 0 {
+            assert!(std::time::Instant::now() < deadline);
+            host.blackchpok_step_ready(&mut inbox, &[read]).unwrap();
+            std::thread::yield_now();
+        }
+        assert_eq!(inbox.blackchpok_count(P::Prevote, value), 1);
+        assert!(!host.blackchpok_has_local_work());
+    }
+
+    #[test]
+    fn blackchpok_tls_host_withholds_wire_writes_and_rejects_stale_or_oversized_events() {
+        let actor = PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap();
+        let keys = [PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap()];
+        let review = blackchpok_test_review(&actor, &keys);
+        let blocks = review.blackchpok_blocks();
+        let mut inbox = BlackChpokPhaseInbox::blackchpok_new(blocks, 0).unwrap();
+        let context = BlackChpokPhaseContext::blackchpok_new(
+            blocks, 0, BlackChpokVotePhase::Prevote).unwrap();
+        let value = BlackChpokPhaseValue::Nil;
+        let vote = blackchpok_test_vote(&context, value, 0, &keys[0]);
+        let mut host = BlackChpokTestHost::blackchpok_new(5000);
+        let (_old_peer, old_channel) = blackchpok_channel_pair();
+        let stale = host.blackchpok_attach(old_channel).unwrap();
+        assert!(host.transport.blackchpok_close(stale));
+        host.blackchpok_on_timer(std::time::Instant::now()).unwrap();
+        let (_peer, channel) = blackchpok_channel_pair();
+        let session = host.blackchpok_attach(channel).unwrap();
+        host.transport.blackchpok_queue_vote(session, &context, value, &vote).unwrap();
+        assert!(host.blackchpok_has_local_work());
+        let write = BlackChpokTransportReady { session, readable: false, writable: true };
+        assert!(matches!(host.blackchpok_step_ready(&mut inbox, &[write; 5]),
+            Err(BlackChpokTransportError::ReadyBatchCapacity)));
+        assert!(!host.wires[&session].0.borrow().blackchpok_wants_wire_write());
+        let local = host.blackchpok_step_ready(&mut inbox, &[]).unwrap();
+        assert_eq!(local.events.len(), 1);
+        assert!(local.events[0].write.is_some());
+        assert!(host.wires[&session].0.borrow().blackchpok_wants_wire_write());
+        assert!(!host.blackchpok_has_local_work());
+        let stale_write = BlackChpokTransportReady { session: stale, ..write };
+        for _ in 0..16 {
+            assert!(host.blackchpok_step_ready(&mut inbox, &[stale_write, stale_write])
+                .unwrap().events.is_empty());
+            assert!(host.wires[&session].0.borrow().blackchpok_wants_wire_write());
+        }
+        assert!(host.blackchpok_wire_interests().iter()
+            .any(|interest| interest.session == session && interest.writable));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while host.transport.blackchpok_wants_write(session) {
+            assert!(std::time::Instant::now() < deadline);
+            host.blackchpok_step_ready(&mut inbox, &[write]).unwrap();
+            std::thread::yield_now();
+        }
+        assert!(!host.wires[&session].0.borrow().blackchpok_wants_wire_write());
+        assert!(!host.blackchpok_has_local_work());
+    }
+
 }
