@@ -2548,20 +2548,46 @@ mod blackchpok_tests {
             blackchpok_child_with_prefix(&roles.light, &["review"], mode, &roles.config,
                 &roles.hash, &root.0, &anchor.0, floor, extra, None);
         blackchpok_success(call("initialize", None, &[]), &blackchpok_head(initial));
-        // The source already has block 2. Export the earlier historical
-        // range against the source's exact current head, not an old floor.
-        blackchpok_mesh_history_process_range(roles, &root.0, &anchor.0, prior, middle, target, false);
-        blackchpok_success(call("head", Some(middle), &[]), &blackchpok_head(checkpoint));
-        blackchpok_failure(call("head", Some(target), &[]), 4);
-        // Fresh authenticated connection, deliberate disconnect before any
-        // request, then exact retained-state reconciliation. No blind retry
-        // of an ambiguous storage mutation.
-        blackchpok_mesh_history_process_range(roles, &root.0, &anchor.0, middle, target, target, true);
-        blackchpok_success(call("head", Some(middle), &[]), &blackchpok_head(checkpoint));
-        blackchpok_failure(call("head", Some(target), &[]), 4);
-        blackchpok_mesh_history_process_range(roles, &root.0, &anchor.0, middle, target, target, false);
-        blackchpok_failure(call("head", Some(middle), &[]), 4);
+        use blackchpok_crypto::blackchpok_public_archive::BlackChpokSyncPlan;
+        // The independently retained observer supplies every checkpoint.
+        // The source is already at block 2; each range target may be older.
+        let checkpoints = [prior, middle, target];
+        let plan = BlackChpokSyncPlan::blackchpok_new(&checkpoints).unwrap();
+        let mut retained = prior;
+        let mut interrupted = false;
+        while let Some(range) = plan.blackchpok_next(retained).unwrap() {
+            let expected = if retained == prior { initial } else { checkpoint };
+            blackchpok_success(call("head", Some(retained), &[]), &blackchpok_head(expected));
+            blackchpok_failure(call("head", Some(range.target), &[]), 4);
+            if retained == middle && !interrupted {
+                // Deliberate pre-request disconnect, followed by exact
+                // reconciliation. Do not retry an ambiguous publication.
+                blackchpok_mesh_history_process_range(roles, &root.0, &anchor.0,
+                    range.prior, range.target, target, true);
+                blackchpok_success(call("head", Some(retained), &[]), &blackchpok_head(expected));
+                blackchpok_failure(call("head", Some(range.target), &[]), 4);
+                interrupted = true;
+            }
+            blackchpok_mesh_history_process_range(roles, &root.0, &anchor.0,
+                range.prior, range.target, target, false);
+            let expected = if range.target == middle { checkpoint } else { accepted };
+            // The actual independently opened native consumer must return
+            // all four receipt fields, not merely a successful exit status.
+            blackchpok_success(call("head", Some(range.target), &[]), &blackchpok_head(expected));
+            blackchpok_failure(call("head", Some(range.prior), &[]), 4);
+            retained = BlackChpokPhaseArchiveFloor::blackchpok_from_identity(expected);
+            plan.blackchpok_confirm(range, retained).unwrap();
+        }
+        assert!(interrupted);
+        assert_eq!(retained, target);
         blackchpok_success(call("head", Some(target), &[]), &blackchpok_head(accepted));
+        let snapshot = call("explorer-snapshot", Some(target), &[]);
+        assert!(snapshot.status.success() && snapshot.stderr.is_empty() && snapshot.stdout.len() <= 1024);
+        let snapshot = std::str::from_utf8(&snapshot.stdout).unwrap();
+        assert!(snapshot.starts_with("{\"schema\":\"blackchpok-explorer-review-v1\",\"freshness\":\"retained-only\",\"live\":false,"));
+        assert!(snapshot.contains(&format!("\"record_sha384\":\"{}\"", blackchpok_hex(&accepted.record_digest))));
+        assert!(snapshot.contains("\"height\":2,"));
+        blackchpok_failure(call("explorer-snapshot", Some(middle), &[]), 4);
         for (account, amount) in [([1;32], 70u128), ([2;32], 30u128)] {
             let args = [OsString::from(format!("{}:0", blackchpok_hex(&[1;32]))),
                 blackchpok_hex(&account).into()];

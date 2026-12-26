@@ -167,3 +167,6 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 - BlackChpok Role Session (`blackchpok_role_protocol`, `BLACKCHPOK-ROLE-SESSION`): bounded trusted local review pipe, exact full receipt per operation, finite persistent native role lifecycle. Implemented-unverified; not a remote protocol or freshness authority.
 
 - BlackChpok History Exchange (`blackchpok_history_exchange`, `BLACKCHPOK-HISTORY-EXCHANGE`): bounded one-shot authenticated review proof range exchange, exact provisioned scope and receipt binding. Implemented-unverified; uses existing TLS and frame codec, not a new cryptographic algorithm or freshness authority.
+
+- BlackChpok Sync Plan (`BlackChpokSyncPlan`, `BLACKCHPOK-SYNC-PLAN`): bounded schedule of independently provisioned exact historical checkpoints with exact resume and confirmation. Implemented-unverified; no new consensus or freshness authority.
+- BlackChpok Explorer Snapshot (`blackchpok_explorer_snapshot`, `BLACKCHPOK-EXPLORER-SNAPSHOT`): bounded native Light Node public retained-only JSON projection, exact base-unit supply strings and head identity. Implemented-unverified; no public endpoint or live authority.

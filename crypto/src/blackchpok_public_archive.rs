@@ -14,7 +14,7 @@ use crate::{
     blackchpok_review_block::{BlackChpokReviewBlocks, BLACKCHPOK_BLOCK_MAX_BYTES},
     blackchpok_storage_lease::blackchpok_phase_block_store::{
         BlackChpokPhaseArchiveAuthority, BlackChpokPhaseArchiveError,
-        BlackChpokPhaseArchiveFloor, BlackChpokPhaseBlockIdentity,
+        BlackChpokPhaseArchiveFloor, BlackChpokPhaseBlockIdentity, BLACKCHPOK_PHASE_STORE_MAX_HEIGHT,
     },
 };
 
@@ -101,6 +101,65 @@ impl<'a> BlackChpokPublicBundle<'a> {
     }
 }
 
+/// BLACKCHPOK_AI: MODULE=BLACKCHPOK-SYNC-PLAN; STATE=IMPLEMENTED_UNVERIFIED
+/// A bounded schedule of independently provisioned exact checkpoints.
+/// A plan is not a proof, freshness oracle or permission to mutate storage.
+/// The caller must reopen the actual consumer at each exact checkpoint.
+/// A failed/ambiguous publication must stop until independently reconciled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlackChpokSyncPlanError { Layout, Scope }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlackChpokSyncRange {
+    pub prior: BlackChpokPhaseArchiveFloor,
+    pub target: BlackChpokPhaseArchiveFloor,
+}
+
+pub struct BlackChpokSyncPlan<'a> {
+    checkpoints: &'a [BlackChpokPhaseArchiveFloor],
+}
+impl<'a> BlackChpokSyncPlan<'a> {
+    pub fn blackchpok_new(checkpoints: &'a [BlackChpokPhaseArchiveFloor])
+        -> Result<Self, BlackChpokSyncPlanError> {
+        use BlackChpokSyncPlanError as E;
+        // One checkpoint is a valid already-complete plan.
+        if checkpoints.is_empty() || checkpoints.len() > BLACKCHPOK_PHASE_STORE_MAX_HEIGHT as usize + 1
+            || checkpoints.iter().any(|floor| floor.height > BLACKCHPOK_PHASE_STORE_MAX_HEIGHT) {
+            return Err(E::Layout);
+        }
+        for pair in checkpoints.windows(2) {
+            let count = pair[1].height.checked_sub(pair[0].height).ok_or(E::Layout)?;
+            if count == 0 || count > BLACKCHPOK_CATCHUP_MAX_BLOCKS as u64
+                || pair[0].record_digest == pair[1].record_digest {
+                return Err(E::Layout);
+            }
+        }
+        Ok(Self { checkpoints })
+    }
+
+    /// Resume only from an exact, independently verified plan checkpoint.
+    /// Never choose a newer revision by height alone.
+    pub fn blackchpok_next(&self, retained: BlackChpokPhaseArchiveFloor)
+        -> Result<Option<BlackChpokSyncRange>, BlackChpokSyncPlanError> {
+        use BlackChpokSyncPlanError as E;
+        let index = self.checkpoints.binary_search_by_key(&retained.height, |floor| floor.height)
+            .map_err(|_| E::Scope)?;
+        if self.checkpoints[index] != retained { return Err(E::Scope); }
+        Ok(self.checkpoints.get(index + 1).copied().map(|target|
+            BlackChpokSyncRange { prior: retained, target }))
+    }
+
+    /// Do not advance a range on a success flag or an asserted height.
+    /// The actual retained receipt must equal the provisioned target.
+    pub fn blackchpok_confirm(&self, range: BlackChpokSyncRange, retained: BlackChpokPhaseArchiveFloor)
+        -> Result<(), BlackChpokSyncPlanError> {
+        if self.blackchpok_next(range.prior)? != Some(range) || range.target != retained {
+            return Err(BlackChpokSyncPlanError::Scope);
+        }
+        Ok(())
+    }
+}
+
 /// Ledger-scoped asset and account identifiers, not final public addresses.
 /// A projection is a local verified observation, not a standalone proof.
 /// Consumers must not infer current network freshness from the head alone.
@@ -177,6 +236,15 @@ impl BlackChpokPublicObserver {
         Ok(identity)
     }
 
+    /// Public native-asset metadata at the same independently retained head.
+    /// No account selector or signer state is exposed to the Explorer.
+    pub fn blackchpok_native_asset(&self) -> Result<Option<BlackChpokAsset>, BlackChpokPublicError> {
+        self.blackchpok_identity()?;
+        let ledger = self.archive.blackchpok_blocks().map_err(BlackChpokPublicError::Archive)?
+            .blackchpok_ledger();
+        Ok(ledger.blackchpok_asset(BlackChpokAssetId::Native).cloned())
+    }
+
     pub fn blackchpok_balance(&self, asset: BlackChpokAssetId, account: BlackChpokAccountId)
         -> Result<Option<BlackChpokPublicBalance>, BlackChpokPublicError> {
         let identity = self.blackchpok_identity()?;
@@ -192,6 +260,60 @@ impl BlackChpokPublicObserver {
 #[cfg(test)]
 mod blackchpok_tests {
     use super::*;
+
+    fn blackchpok_plan_floor(height: u64) -> BlackChpokPhaseArchiveFloor {
+        let mut record_digest = [0; 48];
+        record_digest[..8].copy_from_slice(&height.to_be_bytes());
+        BlackChpokPhaseArchiveFloor { height, record_digest }
+    }
+
+    #[test]
+    fn blackchpok_sync_plan_exact_resume_and_confirmation() {
+        use BlackChpokSyncPlanError as E;
+        let checkpoints = [0, 4, 8, 9, 13].map(blackchpok_plan_floor);
+        let plan = BlackChpokSyncPlan::blackchpok_new(&checkpoints).unwrap();
+        let mut floor = checkpoints[0];
+        for target in checkpoints.iter().copied().skip(1) {
+            let range = plan.blackchpok_next(floor).unwrap().unwrap();
+            assert_eq!(range, BlackChpokSyncRange { prior: floor, target });
+            assert_eq!(plan.blackchpok_confirm(range, floor), Err(E::Scope));
+            assert_eq!(plan.blackchpok_confirm(range, target), Ok(()));
+            floor = target;
+        }
+        assert_eq!(plan.blackchpok_next(floor), Ok(None));
+        assert_eq!(plan.blackchpok_next(blackchpok_plan_floor(6)), Err(E::Scope));
+        let mut wrong = checkpoints[2];
+        wrong.record_digest[47] ^= 1;
+        assert_eq!(plan.blackchpok_next(wrong), Err(E::Scope));
+        let range = plan.blackchpok_next(checkpoints[2]).unwrap().unwrap();
+        assert_eq!(range.target, checkpoints[3]);
+        assert_eq!(plan.blackchpok_confirm(range, wrong), Err(E::Scope));
+        assert_eq!(plan.blackchpok_confirm(BlackChpokSyncRange { prior: checkpoints[2],
+            target: checkpoints[4] }, checkpoints[4]), Err(E::Scope));
+    }
+
+    #[test]
+    fn blackchpok_sync_plan_refuses_invalid_layout_and_bounds() {
+        let zero = blackchpok_plan_floor(0);
+        let one = blackchpok_plan_floor(1);
+        let five = blackchpok_plan_floor(5);
+        assert!(BlackChpokSyncPlan::blackchpok_new(&[]).is_err());
+        assert!(BlackChpokSyncPlan::blackchpok_new(&[zero, zero]).is_err());
+        assert!(BlackChpokSyncPlan::blackchpok_new(&[one, zero]).is_err());
+        assert!(BlackChpokSyncPlan::blackchpok_new(&[zero, five]).is_err());
+        assert!(BlackChpokSyncPlan::blackchpok_new(&[zero,
+            BlackChpokPhaseArchiveFloor { height: 1, ..zero }]).is_err());
+        assert!(BlackChpokSyncPlan::blackchpok_new(&[blackchpok_plan_floor(
+            BLACKCHPOK_PHASE_STORE_MAX_HEIGHT + 1)]).is_err());
+        let complete = [zero];
+        assert_eq!(BlackChpokSyncPlan::blackchpok_new(&complete).unwrap().blackchpok_next(zero), Ok(None));
+        let full: Vec<_> = (0..=BLACKCHPOK_PHASE_STORE_MAX_HEIGHT).map(blackchpok_plan_floor).collect();
+        let plan = BlackChpokSyncPlan::blackchpok_new(&full).unwrap();
+        assert_eq!(plan.blackchpok_next(*full.last().unwrap()), Ok(None));
+        let mut excess = full.clone();
+        excess.push(*full.last().unwrap());
+        assert!(BlackChpokSyncPlan::blackchpok_new(&excess).is_err());
+    }
 
     #[test]
     fn blackchpok_public_bundle_exact_and_bounded() {

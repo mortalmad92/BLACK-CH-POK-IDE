@@ -474,6 +474,24 @@ fn blackchpok_native_roles_export_and_independently_verify_two_blocks() {
     blackchpok_failure(call_catchup("catch-up-stdin", Some(initial), &target,
         Some(&exported.stdout)), 4);
     blackchpok_success(call_catchup("head", Some(floor), &[], None), &blackchpok_head(current));
+    // Explorer only consumes a verified independent snapshot. No account,
+    // private key, filesystem path or live-network assertion in its schema.
+    let native = reference.blackchpok_native_asset().unwrap().unwrap();
+    let expected = format!(concat!(
+        "{{\"schema\":\"blackchpok-explorer-review-v1\",",
+        "\"freshness\":\"retained-only\",\"live\":false,",
+        "\"genesis_sha384\":\"{}\",\"height\":2,",
+        "\"block_sha384\":\"{}\",\"state_sha384\":\"{}\",\"record_sha384\":\"{}\",",
+        "\"native\":{{\"symbol\":\"CHPOK\",\"decimals\":{},\"maximum_units\":\"{}\",",
+        "\"issued_units\":\"{}\",\"burned_units\":\"{}\",\"circulating_units\":\"{}\",",
+        "\"mintable\":false}}}}\n"), config_hash, blackchpok_hex(&current.head.block),
+        blackchpok_hex(&current.head.state), blackchpok_hex(&current.record_digest),
+        native.decimals, native.maximum_issuance, native.lifetime_issued, native.burned,
+        native.blackchpok_circulating().unwrap());
+    blackchpok_success(call_light("explorer-snapshot", Some(floor), &[], None), &expected);
+    blackchpok_success(call_catchup("explorer-snapshot", Some(floor), &[], None), &expected);
+    blackchpok_failure(call_catchup("explorer-snapshot", Some(initial), &[], None), 4);
+    blackchpok_failure(call_chain("explorer-snapshot", Some(floor), &[], None), 2);
     // A damaged retained record must never be exported as accepted evidence.
     let record = chain_archive.0.join("blackchpok_review_0000000000000002.bin");
     let mut corrupt = std::fs::read(&record).unwrap();

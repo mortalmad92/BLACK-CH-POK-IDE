@@ -115,6 +115,7 @@ pub(crate) enum BlackChpokArchiveRole { Review, Chain, LightNode }
 enum BlackChpokProcessAction {
     Initialize,
     Head(BlackChpokPhaseArchiveFloor),
+    ExplorerSnapshot(BlackChpokPhaseArchiveFloor),
     Export(BlackChpokPhaseArchiveFloor),
     ExportRange(BlackChpokPhaseArchiveFloor, BlackChpokPhaseArchiveFloor, u64),
     CatchUp(BlackChpokPhaseArchiveFloor, BlackChpokPhaseArchiveFloor, Vec<Vec<u8>>),
@@ -131,6 +132,7 @@ fn blackchpok_run(args: &[OsString], role: BlackChpokArchiveRole) -> Result<Vec<
     let mode = args.first().ok_or(E::Arguments).and_then(blackchpok_text)?;
     let expected_len = match mode { "initialize" => 5, "ingest" => 8,
         "ingest-stdin" | "head" => 7,
+        "explorer-snapshot" if role == BlackChpokArchiveRole::LightNode => 7,
         "export" if role == BlackChpokArchiveRole::Chain => 7,
         "export-range" if role == BlackChpokArchiveRole::Chain => 10,
         "catch-up-stdin" if role == BlackChpokArchiveRole::LightNode => 9,
@@ -147,6 +149,7 @@ fn blackchpok_run(args: &[OsString], role: BlackChpokArchiveRole) -> Result<Vec<
     let action = match mode {
         "initialize" => BlackChpokProcessAction::Initialize,
         "head" => BlackChpokProcessAction::Head(floor()?),
+        "explorer-snapshot" => BlackChpokProcessAction::ExplorerSnapshot(floor()?),
         "export" => BlackChpokProcessAction::Export(floor()?),
         "export-range" => BlackChpokProcessAction::ExportRange(floor()?, BlackChpokPhaseArchiveFloor {
             height: blackchpok_number(blackchpok_text(&args[7])?)?,
@@ -217,6 +220,10 @@ fn blackchpok_run(args: &[OsString], role: BlackChpokArchiveRole) -> Result<Vec<
             let observer = BlackChpokPublicObserver::blackchpok_claim(archive, anchor, genesis, floor)?;
             Ok(blackchpok_head_line(observer.blackchpok_identity()?).into_bytes())
         }
+        BlackChpokProcessAction::ExplorerSnapshot(floor) => {
+            let observer = BlackChpokPublicObserver::blackchpok_claim(archive, anchor, genesis, floor)?;
+            blackchpok_explorer_snapshot(&observer, &config_digest)
+        }
         BlackChpokProcessAction::Export(floor) => {
             let observer = BlackChpokPublicObserver::blackchpok_claim(archive, anchor, genesis, floor)?;
             Ok(observer.blackchpok_export_latest()?)
@@ -245,6 +252,39 @@ fn blackchpok_run(args: &[OsString], role: BlackChpokArchiveRole) -> Result<Vec<
     }
 }
 
+
+/// BLACKCHPOK_AI: MODULE=BLACKCHPOK-EXPLORER-SNAPSHOT; STATE=IMPLEMENTED_UNVERIFIED
+/// Fixed schema and canonical public values only, not arbitrary JSON strings.
+/// All monetary values are integer-unit strings to preserve u128 precision.
+/// This is a local observation at an exact receipt, never live freshness.
+fn blackchpok_explorer_snapshot(observer: &BlackChpokPublicObserver, config_digest: &[u8;48])
+    -> Result<Vec<u8>, BlackChpokProcessError> {
+    use BlackChpokProcessError as E;
+    let identity = observer.blackchpok_identity()?;
+    let native = observer.blackchpok_native_asset()?.ok_or(E::Archive)?;
+    let circulating = native.blackchpok_circulating().map_err(|_| E::Archive)?;
+    if native.symbol != "CHPOK" || native.mintable || native.issuer.is_some()
+        || blackchpok_chain_core::blackchpok_native_cap(native.decimals).ok() != Some(native.maximum_issuance)
+        || native.lifetime_issued > native.maximum_issuance {
+        return Err(E::Archive);
+    }
+    // No escaping ambiguity: all dynamic fields are validated integer
+    // values or lowercase hex; symbol/schema/freshness are literals.
+    let json = format!(concat!(
+        "{{\"schema\":\"blackchpok-explorer-review-v1\",",
+        "\"freshness\":\"retained-only\",\"live\":false,",
+        "\"genesis_sha384\":\"{}\",\"height\":{},",
+        "\"block_sha384\":\"{}\",\"state_sha384\":\"{}\",\"record_sha384\":\"{}\",",
+        "\"native\":{{\"symbol\":\"CHPOK\",\"decimals\":{},\"maximum_units\":\"{}\",",
+        "\"issued_units\":\"{}\",\"burned_units\":\"{}\",\"circulating_units\":\"{}\",",
+        "\"mintable\":false}}}}\n"),
+        blackchpok_hex_string(config_digest), identity.head.height,
+        blackchpok_hex_string(&identity.head.block), blackchpok_hex_string(&identity.head.state),
+        blackchpok_hex_string(&identity.record_digest), native.decimals, native.maximum_issuance,
+        native.lifetime_issued, native.burned, circulating);
+    if json.len() > 1024 { return Err(E::Output); }
+    Ok(json.into_bytes())
+}
 
 fn blackchpok_balance_response(observer: &BlackChpokPublicObserver, asset: BlackChpokAssetId,
     account: BlackChpokAccountId) -> Result<Vec<u8>, BlackChpokProcessError> {
