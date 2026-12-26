@@ -119,7 +119,38 @@ jobs:
           rustup toolchain install 1.88.0 --profile minimal
           (cd "${GITHUB_WORKSPACE}/review/blackchpok_tls_probe" && bash blackchpok_probe_lock_transition.sh +1.88.0)
           cd "${RUNNER_TEMP}"
-          rustc +stable -V
-          cargo +stable install cargo-audit --version 0.23.0 --locked --no-default-features --root "${RUNNER_TEMP}/blackchpok_audit_tool"
+          rustup toolchain install 1.100.1 --profile minimal
+          rustc +1.100.1 -V
+          verifier="${GITHUB_WORKSPACE}/review/blackchpok_tls_probe/blackchpok_audit_lock.py"
+          python3 "$verifier" --self-test
+          # Exact published tool source, checked against the official registry index.
+          curl --fail --silent --show-error --location --proto '=https' --max-time 90 \
+            https://static.crates.io/crates/cargo-audit/cargo-audit-0.23.0.crate \
+            --output blackchpok_cargo_audit.crate
+          echo '956f85aedfb64db887ec38466f982fc2b1ae55de726d4a12f2fddd5b812c6446  blackchpok_cargo_audit.crate' | sha256sum --check --strict
+          tar -xzf blackchpok_cargo_audit.crate
+          cd cargo-audit-0.23.0
+          cp Cargo.lock "${RUNNER_TEMP}/blackchpok_audit_original.lock"
+          cargo +1.100.1 update -p serde --precise 1.0.230
+          cargo +1.100.1 update -p serde_derive --precise 1.0.230
+          cargo +1.100.1 update -p pin-project-lite --precise 0.2.19
+          python3 "$verifier" --before "${RUNNER_TEMP}/blackchpok_audit_original.lock" --after Cargo.lock
+          cp Cargo.lock "${RUNNER_TEMP}/blackchpok_audit_reviewed.lock"
+          cargo +1.100.1 install --path . --locked --no-default-features --root "${RUNNER_TEMP}/blackchpok_audit_tool" 2>&1 | tee "${RUNNER_TEMP}/blackchpok_audit_install.log"
+          if grep -Ei 'warning:.*(yanked|withdrawn)' "${RUNNER_TEMP}/blackchpok_audit_install.log"; then
+            echo "Audit tool installation contains a withdrawn dependency"; exit 1
+          fi
+          cmp Cargo.lock "${RUNNER_TEMP}/blackchpok_audit_reviewed.lock"
           "${RUNNER_TEMP}/blackchpok_audit_tool/bin/cargo-audit" audit --version
+          "${RUNNER_TEMP}/blackchpok_audit_tool/bin/cargo-audit" audit --file Cargo.lock --deny warnings
           "${RUNNER_TEMP}/blackchpok_audit_tool/bin/cargo-audit" audit --file "$lock" --deny warnings
+          mkdir "${RUNNER_TEMP}/blackchpok_audit_evidence"
+          cp Cargo.lock "${RUNNER_TEMP}/blackchpok_audit_evidence/Cargo.lock"
+          cp "${RUNNER_TEMP}/blackchpok_audit_original.lock" "${RUNNER_TEMP}/blackchpok_audit_evidence/blackchpok_audit_original.lock"
+      - name: Preserve reviewed audit-tool lock
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # GitHub v4.6.2
+        with:
+          name: blackchpok-audit-lock-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/blackchpok_audit_evidence/
+          if-no-files-found: error
+          retention-days: 14
