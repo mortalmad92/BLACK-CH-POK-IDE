@@ -1,0 +1,18 @@
+# First-party material under BCCL-1.0; see LICENSE. Third-party rights are preserved.
+# BLACKCHPOK_AI: MODULE=BLACKCHPOK-AUDIT-CANDIDATE; STATE=IMPLEMENTED_UNVERIFIED
+# Isolated CI-only evaluation. Never a product dependency.
+[package]
+name = "blackchpok-audit-candidate"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[dependencies]
+rustsec = { version = "=0.34.1", default-features = false }
+
+[[bin]]
+name = "blackchpok_audit_candidate"
+path = "blackchpok_audit_candidate.rs"
+
+[workspace]

@@ -56,15 +56,16 @@ jobs:
         run: |
           set -euo pipefail
           build="${RUNNER_TEMP}/blackchpok_native_abi"
-          args=()
           if [[ "${RUNNER_OS}" == Windows ]]; then
             case "${RUNNER_ARCH}" in
-              X64) args=(-A x64) ;;
-              ARM64) args=(-A ARM64) ;;
+              X64) architecture=x64 ;;
+              ARM64) architecture=ARM64 ;;
               *) exit 1 ;;
             esac
+            cmake -S blackchpok_native_abi -B "$build" -A "$architecture" -DBLACKCHPOK_EXPECT_ARCH="${RUNNER_ARCH}"
+          else
+            cmake -S blackchpok_native_abi -B "$build" -DBLACKCHPOK_EXPECT_ARCH="${RUNNER_ARCH}"
           fi
-          cmake -S blackchpok_native_abi -B "$build" "${args[@]}" -DBLACKCHPOK_EXPECT_ARCH="${RUNNER_ARCH}"
           cmake --build "$build" --config Release
           ctest --test-dir "$build" -C Release --output-on-failure --verbose
       - name: Verify retained dependency graph and record evidence
@@ -185,5 +186,94 @@ jobs:
         with:
           name: blackchpok-audit-lock-${{ github.sha }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/blackchpok_audit_evidence/
+          if-no-files-found: error
+          retention-days: 14
+
+  blackchpok_tls_audit_candidate:
+    # Parallel evaluation only. The existing strict cargo-audit job remains
+    # mandatory; this candidate cannot turn its failure into acceptance.
+    if: github.ref == 'refs/heads/RUST' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Fetch exact public source
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch --no-tags --depth=1 origin "${GITHUB_SHA}"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "${GITHUB_SHA}"
+      - name: Evaluate offline RustSec matching and exact registry checks
+        id: blackchpok_candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          source_dir="${GITHUB_WORKSPACE}/review/blackchpok_tls_probe/blackchpok_audit_candidate"
+          product_lock="${GITHUB_WORKSPACE}/review/blackchpok_tls_probe/Cargo.lock"
+          work="${RUNNER_TEMP}/blackchpok_audit_candidate"
+          evidence="${RUNNER_TEMP}/blackchpok_candidate_evidence"
+          mkdir "$work" "$evidence"
+          cp "$source_dir/Cargo.toml" "$source_dir/blackchpok_audit_candidate.rs" "$work/"
+          cd "$work"
+          rustup toolchain install 1.100.1 --profile minimal
+          python3 "$source_dir/blackchpok_registry_check.py" --self-test
+          # New isolated candidate resolution only; retain generated lock for
+          # review before any acceptance. Never change the product lock.
+          cargo +1.100.1 generate-lockfile
+          cp Cargo.lock "$evidence/Cargo.lock"
+          echo 'evidence=true' >> "$GITHUB_OUTPUT"
+          cargo +1.100.1 tree --locked --target x86_64-unknown-linux-gnu -e normal,build > "$evidence/blackchpok_candidate_tree.txt"
+          cat "$evidence/blackchpok_candidate_tree.txt"
+          if grep -E '^name = "(heapless|gix|faster-hex|quinn|quinn-proto|quinn-udp|reqwest|tame-index)"$' Cargo.lock; then
+            echo "Unwanted network-stack dependency in candidate lock"; exit 1
+          fi
+          python3 "$source_dir/blackchpok_registry_check.py" --lock Cargo.lock --local blackchpok-audit-candidate
+          python3 "$source_dir/blackchpok_registry_check.py" --lock "$product_lock" --local blackchpok-chain-core --local blackchpok-crypto --local blackchpok-tls-probe
+          # Use runner Git instead of RustSec's optional Git/HTTP stack.
+          # Fresh clone, official origin, current main, bounded commit age.
+          db="$work/advisory-db"
+          git clone --depth=1 --no-tags --single-branch --branch main https://github.com/RustSec/advisory-db.git "$db"
+          db_commit="$(git -C "$db" rev-parse HEAD)"
+          test "$db_commit" = "$(git ls-remote https://github.com/RustSec/advisory-db.git refs/heads/main | cut -f1)"
+          db_time="$(git -C "$db" show -s --format=%ct HEAD)"
+          age="$(( $(date +%s) - db_time ))"
+          test "$age" -ge 0
+          test "$age" -le 604800
+          printf '%s\n' "$db_commit" "$db_time" > "$evidence/blackchpok_advisory_db_revision.txt"
+          cargo +1.100.1 build --locked --offline --release
+          scanner="$work/target/release/blackchpok_audit_candidate"
+          # Real advisory regression: exact historical affected versions.
+          cat > "$work/blackchpok_positive.lock" <<'LOCK'
+          version = 4
+          [[package]]
+          name = "heapless"
+          version = "0.8.0"
+          source = "registry+https://github.com/rust-lang/crates.io-index"
+          checksum = "0bfb9eb618601c89945a70e254898da93b13be0388091d42117462b265bb3fad"
+          [[package]]
+          name = "serde_json"
+          version = "1.0.151"
+          source = "registry+https://github.com/rust-lang/crates.io-index"
+          checksum = "c841b55ecdae098c80dcae9cf767f6f8a0c2cdb3416bbef72181df4d0fe73f14"
+          LOCK
+          status=0
+          "$scanner" "$db" "$work/blackchpok_positive.lock" > "$evidence/blackchpok_positive_report.txt" || status=$?
+          test "$status" -eq 1
+          cat "$evidence/blackchpok_positive_report.txt"
+          grep -F 'informational RUSTSEC-2026-0574 heapless 0.8.0' "$evidence/blackchpok_positive_report.txt"
+          grep -F 'vulnerability RUSTSEC-2026-0650 serde_json 1.0.151' "$evidence/blackchpok_positive_report.txt"
+          # Never proceed to candidate product report if its own lock fails.
+          "$scanner" "$db" Cargo.lock | tee "$evidence/blackchpok_candidate_self_report.txt"
+          "$scanner" "$db" "$product_lock" | tee "$evidence/blackchpok_candidate_product_report.txt"
+          cmp Cargo.lock "$evidence/Cargo.lock"
+          git -C "${GITHUB_WORKSPACE}" diff --exit-code -- review/blackchpok_tls_probe/Cargo.lock
+      - name: Preserve candidate evaluation evidence
+        if: always() && steps.blackchpok_candidate.outputs.evidence == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # GitHub v4.6.2
+        with:
+          name: blackchpok-audit-candidate-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/blackchpok_candidate_evidence/
           if-no-files-found: error
           retention-days: 14
