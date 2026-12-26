@@ -152,6 +152,12 @@ jobs:
           cargo +1.100.1 update -p serde --precise 1.0.230
           cargo +1.100.1 update -p serde_derive --precise 1.0.230
           cargo +1.100.1 update -p pin-project-lite --precise 0.2.19
+          cargo +1.100.1 update -p quinn-proto --precise 0.11.19
+          cargo +1.100.1 update -p quinn-udp --precise 0.5.16
+          cargo +1.100.1 update -p serde_json --precise 1.0.157
+          cargo +1.100.1 update -p form_urlencoded --precise 1.2.3
+          cargo +1.100.1 update -p url --precise 2.5.9
+          cargo +1.100.1 update -p rustix --precise 1.1.6
           python3 "$verifier" --before "${RUNNER_TEMP}/blackchpok_audit_original.lock" --after Cargo.lock
           cp Cargo.lock "${RUNNER_TEMP}/blackchpok_audit_reviewed.lock"
           cargo +1.100.1 install --path . --locked --no-default-features --root "${RUNNER_TEMP}/blackchpok_audit_tool" 2>&1 | tee "${RUNNER_TEMP}/blackchpok_audit_install.log"
