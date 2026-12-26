@@ -2364,6 +2364,11 @@ mod blackchpok_tests {
         };
         let prior = floor("BLACKCHPOK_HISTORY_CHILD_PRIOR_HEIGHT", "BLACKCHPOK_HISTORY_CHILD_PRIOR_DIGEST");
         let target = floor("BLACKCHPOK_HISTORY_CHILD_TARGET_HEIGHT", "BLACKCHPOK_HISTORY_CHILD_TARGET_DIGEST");
+        let source_head = floor("BLACKCHPOK_HISTORY_CHILD_HEAD_HEIGHT", "BLACKCHPOK_HISTORY_CHILD_HEAD_DIGEST");
+        assert!(source_head.height >= target.height);
+        let interrupt = match std::env::var("BLACKCHPOK_HISTORY_CHILD_INTERRUPT").unwrap().as_str() {
+            "0" => false, "1" => true, _ => panic!("Invalid interruption fixture"),
+        };
         let request = BlackChpokHistoryRequest::blackchpok_new(decode(&hash), prior, target).unwrap();
         let deadline = Instant::now() + Duration::from_secs(90);
         let (key, pin) = blackchpok_ephemeral_identity();
@@ -2409,12 +2414,33 @@ mod blackchpok_tests {
         let gate = BlackChpokHandshakeGate::blackchpok_new(conn, stream, peer).unwrap();
         let mut channel = BlackChpokReviewTlsIo::blackchpok_new(gate);
         channel.deadline = deadline;
+        // The client can finish its local handshake before the server has
+        // processed ClientFinished. Wait for the authenticated server's
+        // readiness exactly as in the independent validator mesh. Do not
+        // loosen the gate's rejection of coalesced application plaintext.
+        if source {
+            channel.write_all(&[1]).unwrap();
+            channel.flush().unwrap();
+        } else {
+            let mut ready = [0; 1];
+            channel.read_exact(&mut ready).unwrap();
+            assert_eq!(ready, [1]);
+        }
+        if interrupt {
+            // Deliberate disconnect before the request: no export/import
+            // can have started. Reconciliation must still check the floor.
+            if source {
+                let mut unexpected = [0; 1];
+                assert!(channel.read_exact(&mut unexpected).is_err());
+            }
+            return;
+        }
         if source {
             let range = [OsString::from(prior.height.to_string()), blackchpok_hex(&prior.record_digest).into(),
                 target.height.to_string().into()];
             request.blackchpok_serve(&mut channel, || {
                 let result = blackchpok_child_with_prefix(&executable, &["review"], "export-range",
-                    &config, &hash, &archive, &anchor, Some(target), &range, None);
+                    &config, &hash, &archive, &anchor, Some(source_head), &range, None);
                 if !result.status.success() || !result.stderr.is_empty() {
                     return Err(std::io::ErrorKind::InvalidData.into());
                 }
@@ -2438,22 +2464,17 @@ mod blackchpok_tests {
         }
     }
 
-    fn blackchpok_mesh_history_processes(roles: &BlackChpokMeshRolePair,
-        initial: blackchpok_crypto::blackchpok_storage_lease::blackchpok_phase_block_store::BlackChpokPhaseBlockIdentity,
-        accepted: blackchpok_crypto::blackchpok_storage_lease::blackchpok_phase_block_store::BlackChpokPhaseBlockIdentity) {
-        use super::blackchpok_archive_child::{blackchpok_child_with_prefix, blackchpok_head, blackchpok_hex, blackchpok_success};
-        use blackchpok_crypto::blackchpok_storage_lease::blackchpok_phase_block_store::BlackChpokPhaseArchiveFloor;
-        use std::{ffi::OsString, path::Path, process::{Command, Stdio}, time::{Duration, Instant}};
-        let prior = BlackChpokPhaseArchiveFloor::blackchpok_from_identity(initial);
-        let target = BlackChpokPhaseArchiveFloor::blackchpok_from_identity(accepted);
+    fn blackchpok_mesh_history_process_range(roles: &BlackChpokMeshRolePair,
+        root: &std::path::Path, anchor: &std::path::Path,
+        prior: blackchpok_crypto::blackchpok_storage_lease::blackchpok_phase_block_store::BlackChpokPhaseArchiveFloor,
+        target: blackchpok_crypto::blackchpok_storage_lease::blackchpok_phase_block_store::BlackChpokPhaseArchiveFloor,
+        source_head: blackchpok_crypto::blackchpok_storage_lease::blackchpok_phase_block_store::BlackChpokPhaseArchiveFloor,
+        interrupt: bool) {
+        use super::blackchpok_archive_child::blackchpok_hex;
+        use std::{path::Path, process::{Command, Stdio}, time::{Duration, Instant}};
+        assert!(source_head.height >= target.height);
         let source_control = BlackChpokPinTestDir::blackchpok_new();
         let consumer_control = BlackChpokPinTestDir::blackchpok_new();
-        let root = BlackChpokPinTestDir::blackchpok_new();
-        let anchor = BlackChpokPinTestDir::blackchpok_new();
-        let call = |mode: &str, floor, extra: &[OsString]|
-            blackchpok_child_with_prefix(&roles.light, &["review"], mode, &roles.config,
-                &roles.hash, &root.0, &anchor.0, floor, extra, None);
-        blackchpok_success(call("initialize", None, &[]), &blackchpok_head(initial));
         let spawn = |role: &str, control: &Path, executable: &Path, archive: &Path, anchor: &Path| {
             BlackChpokHistoryChild(Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "blackchpok_tests::blackchpok_tls_validator_child_entry", "--ignored", "--nocapture"])
@@ -2468,10 +2489,13 @@ mod blackchpok_tests {
                 .env("BLACKCHPOK_HISTORY_CHILD_PRIOR_DIGEST", blackchpok_hex(&prior.record_digest))
                 .env("BLACKCHPOK_HISTORY_CHILD_TARGET_HEIGHT", target.height.to_string())
                 .env("BLACKCHPOK_HISTORY_CHILD_TARGET_DIGEST", blackchpok_hex(&target.record_digest))
+                .env("BLACKCHPOK_HISTORY_CHILD_HEAD_HEIGHT", source_head.height.to_string())
+                .env("BLACKCHPOK_HISTORY_CHILD_HEAD_DIGEST", blackchpok_hex(&source_head.record_digest))
+                .env("BLACKCHPOK_HISTORY_CHILD_INTERRUPT", if interrupt { "1" } else { "0" })
                 .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::inherit()).spawn().unwrap())
         };
         let mut source = spawn("source", &source_control.0, &roles.chain, &roles.chain_root.0, &roles.chain_anchor.0);
-        let mut consumer = spawn("consumer", &consumer_control.0, &roles.light, &root.0, &anchor.0);
+        let mut consumer = spawn("consumer", &consumer_control.0, &roles.light, root, anchor);
         let deadline = Instant::now() + Duration::from_secs(15);
         let source_pin = source_control.0.join("blackchpok_history_pin");
         let consumer_pin = consumer_control.0.join("blackchpok_history_pin");
@@ -2506,6 +2530,37 @@ mod blackchpok_tests {
             assert!(Instant::now() < deadline, "Independent history process deadline");
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    fn blackchpok_mesh_history_processes(roles: &BlackChpokMeshRolePair,
+        initial: blackchpok_crypto::blackchpok_storage_lease::blackchpok_phase_block_store::BlackChpokPhaseBlockIdentity,
+        checkpoint: blackchpok_crypto::blackchpok_storage_lease::blackchpok_phase_block_store::BlackChpokPhaseBlockIdentity,
+        accepted: blackchpok_crypto::blackchpok_storage_lease::blackchpok_phase_block_store::BlackChpokPhaseBlockIdentity) {
+        use super::blackchpok_archive_child::{blackchpok_child_with_prefix, blackchpok_head, blackchpok_hex, blackchpok_success, blackchpok_failure};
+        use blackchpok_crypto::blackchpok_storage_lease::blackchpok_phase_block_store::BlackChpokPhaseArchiveFloor;
+        use std::ffi::OsString;
+        let prior = BlackChpokPhaseArchiveFloor::blackchpok_from_identity(initial);
+        let middle = BlackChpokPhaseArchiveFloor::blackchpok_from_identity(checkpoint);
+        let target = BlackChpokPhaseArchiveFloor::blackchpok_from_identity(accepted);
+        let root = BlackChpokPinTestDir::blackchpok_new();
+        let anchor = BlackChpokPinTestDir::blackchpok_new();
+        let call = |mode: &str, floor, extra: &[OsString]|
+            blackchpok_child_with_prefix(&roles.light, &["review"], mode, &roles.config,
+                &roles.hash, &root.0, &anchor.0, floor, extra, None);
+        blackchpok_success(call("initialize", None, &[]), &blackchpok_head(initial));
+        // The source already has block 2. Export the earlier historical
+        // range against the source's exact current head, not an old floor.
+        blackchpok_mesh_history_process_range(roles, &root.0, &anchor.0, prior, middle, target, false);
+        blackchpok_success(call("head", Some(middle), &[]), &blackchpok_head(checkpoint));
+        blackchpok_failure(call("head", Some(target), &[]), 4);
+        // Fresh authenticated connection, deliberate disconnect before any
+        // request, then exact retained-state reconciliation. No blind retry
+        // of an ambiguous storage mutation.
+        blackchpok_mesh_history_process_range(roles, &root.0, &anchor.0, middle, target, target, true);
+        blackchpok_success(call("head", Some(middle), &[]), &blackchpok_head(checkpoint));
+        blackchpok_failure(call("head", Some(target), &[]), 4);
+        blackchpok_mesh_history_process_range(roles, &root.0, &anchor.0, middle, target, target, false);
+        blackchpok_failure(call("head", Some(middle), &[]), 4);
         blackchpok_success(call("head", Some(target), &[]), &blackchpok_head(accepted));
         for (account, amount) in [([1;32], 70u128), ([2;32], 30u128)] {
             let args = [OsString::from(format!("{}:0", blackchpok_hex(&[1;32]))),
@@ -2779,7 +2834,7 @@ mod blackchpok_tests {
             assert!(nodes.iter_mut().all(|node| node.child.try_wait().unwrap().is_some()));
             let (bytes, previous, accepted) = deferred.expect("Deferred final proof");
             blackchpok_mesh_history_catchup(&roles, hash, initial_identity, accepted);
-            blackchpok_mesh_history_processes(&roles, initial_identity, accepted);
+            blackchpok_mesh_history_processes(&roles, initial_identity, previous, accepted);
             let prior = BlackChpokPhaseArchiveFloor::blackchpok_from_identity(previous);
             let current = BlackChpokPhaseArchiveFloor::blackchpok_from_identity(accepted);
             // Reopen Chain without any running validators, and check that
