@@ -1816,7 +1816,7 @@ mod blackchpok_tests {
         io.set_nodelay(true).unwrap();
         io.set_nonblocking(true).unwrap();
         let gate = BlackChpokHandshakeGate::blackchpok_new(
-            rustls::Connection::Client(blackchpok_client(Some(key), parent_pin.clone(), false)),
+            rustls::Connection::Client(blackchpok_client(Some(key.clone()), parent_pin.clone(), false)),
             io, parent_pin).unwrap();
         let mut channel = BlackChpokReviewTlsIo::blackchpok_new(gate);
         // Wait for supervisor's authenticated readiness before sending
@@ -1825,7 +1825,11 @@ mod blackchpok_tests {
         channel.read_exact(&mut ready).unwrap();
         assert_eq!(ready, [1]);
         let roots: Vec<_> = (0..6).map(|n| root.join(format!("blackchpok_store_{n}"))).collect();
-        super::blackchpok_validator_session::blackchpok_run_validator(index, &roots, &mut channel).unwrap();
+        if std::env::var_os("BLACKCHPOK_TLS_CHILD_MESH").as_deref() == Some(std::ffi::OsStr::new("1")) {
+            blackchpok_run_peer_mesh(index as usize, &roots, key, pin, &mut channel);
+        } else {
+            super::blackchpok_validator_session::blackchpok_run_validator(index, &roots, &mut channel).unwrap();
+        }
     }
 
     struct BlackChpokTlsValidatorChild {
@@ -1843,6 +1847,9 @@ mod blackchpok_tests {
     }
     impl BlackChpokTlsValidatorChild {
         fn blackchpok_spawn(index: usize) -> Self {
+            Self::blackchpok_spawn_mode(index, false)
+        }
+        fn blackchpok_spawn_mode(index: usize, mesh: bool) -> Self {
             use std::{net::{Ipv4Addr, TcpListener}, process::{Command, Stdio}, time::{Duration, Instant}};
             let root = BlackChpokPinTestDir::blackchpok_new();
             for n in 0..6 {
@@ -1864,6 +1871,7 @@ mod blackchpok_tests {
                 .env("BLACKCHPOK_TLS_CHILD_ROOT", &root.0)
                 .env("BLACKCHPOK_TLS_CHILD_INDEX", index.to_string())
                 .env("BLACKCHPOK_TLS_CHILD_PORT", port.to_string())
+                .env("BLACKCHPOK_TLS_CHILD_MESH", if mesh { "1" } else { "0" })
                 .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::inherit()).spawn().unwrap();
             // Install cleanup before any fallible handshake or provisioning.
             let mut owner = Self { child, channel: None, floor: Vec::new(), root };
@@ -1944,6 +1952,289 @@ mod blackchpok_tests {
         let archive = BlackChpokPinTestDir::blackchpok_new();
         let anchor = BlackChpokPinTestDir::blackchpok_new();
         super::blackchpok_validator_scenario::blackchpok_run_scenario(&mut nodes, &archive.0, &anchor.0);
+    }
+
+    // BLACKCHPOK_AI: BOUNDARY=BLACKCHPOK-VALIDATOR-REVIEW-PROCESS; STATE=IMPLEMENTED_UNVERIFIED
+    // Direct data plane, isolated synthetic membership. The trusted fixture
+    // still provisions peer pins/genesis and acknowledges durable floors.
+    // It does not relay proposals, votes, or quorum certificates.
+    fn blackchpok_mesh_write(io: &mut BlackChpokReviewTlsIo, bytes: &[u8]) {
+        super::blackchpok_validator_protocol::blackchpok_write_frame(io, bytes).unwrap();
+    }
+    fn blackchpok_mesh_read(io: &mut BlackChpokReviewTlsIo) -> Vec<u8> {
+        super::blackchpok_validator_protocol::blackchpok_read_frame(io).unwrap()
+    }
+
+    fn blackchpok_mesh_ack(io: &mut BlackChpokReviewTlsIo,
+        floor: blackchpok_crypto::blackchpok_storage_lease::blackchpok_phase_block_store::BlackChpokPhaseSignerFloor) {
+        let bytes = super::blackchpok_validator_protocol::blackchpok_floor_bytes(floor);
+        blackchpok_mesh_write(io, &bytes);
+        assert_eq!(blackchpok_mesh_read(io), bytes, "External floor acknowledgment required");
+    }
+
+    fn blackchpok_mesh_channels(index: usize, listener: std::net::TcpListener,
+        key: Arc<CertifiedKey>, pin: &[u8], directory: &[u8])
+        -> Vec<Option<BlackChpokReviewTlsIo>> {
+        use std::{net::{Ipv4Addr, SocketAddr, TcpStream}, time::{Duration, Instant}};
+        let mut rest = directory;
+        let mut endpoints = Vec::new();
+        for _ in 0..3 {
+            assert!(rest.len() >= 4);
+            let port = u16::from_be_bytes(rest[..2].try_into().unwrap());
+            let len = u16::from_be_bytes(rest[2..4].try_into().unwrap()) as usize;
+            rest = &rest[4..];
+            assert!(port != 0 && len > 0 && len <= BLACKCHPOK_PEER_PIN_BYTES && rest.len() >= len);
+            endpoints.push((port, rest[..len].to_vec()));
+            rest = &rest[len..];
+        }
+        assert!(rest.is_empty());
+        assert_eq!(endpoints[index].0, listener.local_addr().unwrap().port());
+        assert_eq!(endpoints[index].1, pin);
+        for i in 0..3 {
+            for j in 0..i {
+                assert_ne!(endpoints[i].0, endpoints[j].0);
+                assert_ne!(endpoints[i].1, endpoints[j].1);
+            }
+        }
+        let mut channels: Vec<Option<BlackChpokReviewTlsIo>> = (0..3).map(|_| None).collect();
+        let deadline = Instant::now() + Duration::from_secs(15);
+        // Deterministic pair order avoids cyclic connect/accept waits.
+        for (a, b) in [(0, 1), (0, 2), (1, 2)] {
+            if index != a && index != b { continue; }
+            let peer = if index == a { b } else { a };
+            let peer_pin = endpoints[peer].1.clone();
+            let io = if index == a {
+                TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, endpoints[peer].0)),
+                    Duration::from_secs(3)).unwrap()
+            } else {
+                loop {
+                    assert!(Instant::now() < deadline, "Peer accept deadline");
+                    match listener.accept() {
+                        Ok((io, remote)) => { assert!(remote.ip().is_loopback()); break io; }
+                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock =>
+                            std::thread::sleep(Duration::from_millis(1)),
+                        Err(error) => panic!("Peer accept: {error}"),
+                    }
+                }
+            };
+            io.set_nodelay(true).unwrap();
+            io.set_nonblocking(true).unwrap();
+            let conn = if index == a {
+                rustls::Connection::Client(blackchpok_client(Some(key.clone()), peer_pin.clone(), false))
+            } else {
+                rustls::Connection::Server(blackchpok_server(key.clone(), peer_pin.clone()))
+            };
+            let gate = BlackChpokHandshakeGate::blackchpok_new(conn, io, peer_pin).unwrap();
+            let mut channel = BlackChpokReviewTlsIo::blackchpok_new(gate);
+            if index == a {
+                assert_eq!(blackchpok_mesh_read(&mut channel), [1]);
+            } else {
+                blackchpok_mesh_write(&mut channel, &[1]);
+            }
+            channels[peer] = Some(channel);
+        }
+        assert_eq!(channels.iter().filter(|channel| channel.is_some()).count(), 2);
+        channels
+    }
+
+    fn blackchpok_mesh_broadcast(index: usize, source: usize, channels: &mut [Option<BlackChpokReviewTlsIo>],
+        payload: Option<&[u8]>) -> Vec<u8> {
+        if index == source {
+            let bytes = payload.expect("Local broadcast");
+            for channel in channels.iter_mut().flatten() { blackchpok_mesh_write(channel, bytes); }
+            bytes.to_vec()
+        } else {
+            assert!(payload.is_none());
+            blackchpok_mesh_read(channels[source].as_mut().unwrap())
+        }
+    }
+
+    fn blackchpok_mesh_certificate(index: usize, channels: &mut [Option<BlackChpokReviewTlsIo>],
+        blocks: &BlackChpokReviewBlocks, phase: BlackChpokVotePhase, value: BlackChpokPhaseValue,
+        local: &BlackChpokCommitVote) -> Vec<u8> {
+        use blackchpok_crypto::{BLACKCHPOK_ML_DSA_SIGNATURE_BYTES,
+            blackchpok_consensus_phases::BlackChpokPhaseVotes};
+        assert_eq!(local.index as usize, index);
+        let mut encoded = local.index.to_be_bytes().to_vec();
+        encoded.extend_from_slice(&local.signature);
+        let mut votes = BlackChpokPhaseVotes::blackchpok_new(BlackChpokPhaseContext::blackchpok_new(blocks, 0, phase).unwrap());
+        for source in 0..3 {
+            let bytes = blackchpok_mesh_broadcast(index, source, channels,
+                (source == index).then_some(encoded.as_slice()));
+            assert_eq!(bytes.len(), 2 + BLACKCHPOK_ML_DSA_SIGNATURE_BYTES);
+            let observed = u16::from_be_bytes(bytes[..2].try_into().unwrap());
+            assert_eq!(observed as usize, source);
+            let vote = BlackChpokCommitVote { index: observed, signature: bytes[2..].try_into().unwrap() };
+            // Exercise the actual verification path against a corrupted vote
+            // before accepting the exact received signature.
+            let mut invalid = vote.signature;
+            invalid[0] ^= 1;
+            assert!(votes.blackchpok_submit(value, BlackChpokCommitVote { index: observed, signature: invalid }).is_err());
+            votes.blackchpok_submit(value, vote).unwrap();
+            if source < 2 { assert!(votes.blackchpok_certificate(value).is_err()); }
+        }
+        votes.blackchpok_certificate(value).unwrap()
+    }
+
+    fn blackchpok_run_peer_mesh(index: usize, roots: &[std::path::PathBuf],
+        transport_key: Arc<CertifiedKey>, transport_pin: Vec<u8>, control: &mut BlackChpokReviewTlsIo) {
+        use aws_lc_rs::signature::KeyPair;
+        use blackchpok_crypto::{BLACKCHPOK_ML_DSA_PUBLIC_BYTES,
+            blackchpok_proposal_exchange::BlackChpokProposalFrame,
+            blackchpok_public_archive::BlackChpokPublicBundle,
+            blackchpok_storage_lease::{
+                blackchpok_phase_block_store::{BlackChpokPhaseArchiveAuthority as A,
+                    BlackChpokPhaseSignerAuthority as S, BlackChpokPhaseScheduler as T},
+                blackchpok_phase_lock::{BlackChpokPhaseAction as L, blackchpok_phase_proposal_message},
+            }};
+        use BlackChpokVotePhase as P;
+        let key = Rc::new(PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap());
+        let public: [u8; BLACKCHPOK_ML_DSA_PUBLIC_BYTES] = key.public_key().as_ref().try_into().unwrap();
+        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let mut hello = listener.local_addr().unwrap().port().to_be_bytes().to_vec();
+        hello.extend_from_slice(&public);
+        blackchpok_mesh_write(control, &hello);
+        let config = blackchpok_mesh_read(control);
+        assert!(config.len() > 48);
+        let hash = config[..48].try_into().unwrap();
+        let blocks = super::blackchpok_review_bootstrap::blackchpok_genesis(&config[48..], hash,
+            Some((index as u16, &public))).unwrap();
+        let directory = blackchpok_mesh_read(control);
+        let mut peers = blackchpok_mesh_channels(index, listener, transport_key, &transport_pin, &directory);
+        let archive = A::blackchpok_initialize(&roots[0], &roots[1], blocks).unwrap();
+        let vote_key = Rc::clone(&key);
+        let signer = S::blackchpok_initialize(archive, index as u16, &roots[2], &roots[3],
+            move |message: &[u8]| Ok(blackchpok_testnet_sign(&vote_key, message))).unwrap();
+        let mut scheduler = T::blackchpok_new(signer, &roots[3]).unwrap();
+        blackchpok_mesh_ack(control, scheduler.blackchpok_floor().unwrap());
+        for height in 0..2 {
+            // Supervisor supplies only a signed transaction to its designated
+            // proposer; other nodes receive a one-byte round start signal.
+            let input = blackchpok_mesh_read(control);
+            let local = if index == height {
+                let blocks = scheduler.blackchpok_blocks().unwrap();
+                let proposal = blocks.blackchpok_propose(&[input.as_slice()]).unwrap();
+                let (proposer, _, message) = blackchpok_phase_proposal_message(blocks, 0, &proposal, None).unwrap();
+                assert_eq!(proposer as usize, index);
+                let signature = blackchpok_testnet_sign(&key, &message);
+                Some(BlackChpokProposalFrame { round: 0, valid_round: None, proposal: &proposal,
+                    proof: &[], proposer_signature: &signature }.blackchpok_encode().unwrap())
+            } else {
+                assert_eq!(input, [1]);
+                None
+            };
+            let encoded = blackchpok_mesh_broadcast(index, height, &mut peers, local.as_deref());
+            let decoded = BlackChpokProposalFrame::blackchpok_decode(&encoded).unwrap();
+            let value = decoded.blackchpok_verify(scheduler.blackchpok_blocks().unwrap(), 0).unwrap();
+            let floor = scheduler.blackchpok_floor().unwrap();
+            let receipt = scheduler.blackchpok_reserve(floor, L::PrevoteBlock {
+                proposal: decoded.proposal, valid_round: decoded.valid_round, proof: decoded.proof,
+                proposer_signature: decoded.proposer_signature,
+            }).unwrap();
+            blackchpok_mesh_ack(control, receipt.floor);
+            let local_vote = scheduler.blackchpok_sign_reserved(receipt.floor).unwrap();
+            let prevote = blackchpok_mesh_certificate(index, &mut peers,
+                scheduler.blackchpok_blocks().unwrap(), P::Prevote, value, &local_vote);
+            let receipt = scheduler.blackchpok_reserve(receipt.floor, L::PrecommitBlock { proof: &prevote }).unwrap();
+            blackchpok_mesh_ack(control, receipt.floor);
+            let local_vote = scheduler.blackchpok_sign_reserved(receipt.floor).unwrap();
+            let precommit = blackchpok_mesh_certificate(index, &mut peers,
+                scheduler.blackchpok_blocks().unwrap(), P::Precommit, value, &local_vote);
+            let bundle = BlackChpokPublicBundle { round: 0, proposal: decoded.proposal,
+                prevote: &prevote, precommit: &precommit }.blackchpok_encode().unwrap();
+            let accepted = scheduler.blackchpok_advance(receipt.floor, &roots[height + 4],
+                decoded.proposal, 0, &prevote, &precommit).unwrap();
+            blackchpok_mesh_ack(control, accepted.floor);
+            // Evidence is exported only after the node has independently
+            // assembled both certificates and retained the block.
+            blackchpok_mesh_write(control, &bundle);
+        }
+        assert_eq!(blackchpok_mesh_read(control), [7]);
+        blackchpok_mesh_write(control, &[7]);
+    }
+
+    #[test]
+    fn blackchpok_tls_direct_validator_mesh_without_vote_relay() {
+        use aws_lc_rs::{digest::{digest, SHA384}, signature::KeyPair};
+        use blackchpok_chain_core::{BlackChpokAssetId, BlackChpokOperation, BlackChpokSupplyPolicy};
+        use blackchpok_crypto::{BLACKCHPOK_ML_DSA_PUBLIC_BYTES, blackchpok_public_archive::BlackChpokPublicObserver};
+        use super::blackchpok_validator_scenario::BlackChpokValidatorHarness;
+        let mut nodes: Vec<_> = (0..3).map(|index| BlackChpokTlsValidatorChild::blackchpok_spawn_mode(index, true)).collect();
+        let actor = PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap();
+        let mut directory = Vec::new();
+        let mut public: Vec<[u8; BLACKCHPOK_ML_DSA_PUBLIC_BYTES]> = Vec::new();
+        for node in &mut nodes {
+            let hello = node.blackchpok_receive();
+            assert_eq!(hello.len(), 2 + BLACKCHPOK_ML_DSA_PUBLIC_BYTES);
+            let pin = blackchpok_review_pin(&node.root.0.join("child.spki"));
+            directory.extend_from_slice(&hello[..2]);
+            directory.extend_from_slice(&(pin.len() as u16).to_be_bytes());
+            directory.extend_from_slice(&pin);
+            public.push(hello[2..].try_into().unwrap());
+        }
+        let offline = PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap();
+        public.push(offline.public_key().as_ref().try_into().unwrap());
+        drop(offline);
+        let config = super::blackchpok_archive_child::blackchpok_config_public(
+            actor.public_key().as_ref().try_into().unwrap(), &public);
+        let hash: [u8; 48] = digest(&SHA384, &config).as_ref().try_into().unwrap();
+        let mut init = hash.to_vec();
+        init.extend_from_slice(&config);
+        for node in &mut nodes {
+            let control = node.channel.as_mut().unwrap();
+            blackchpok_mesh_write(control, &init);
+            blackchpok_mesh_write(control, &directory);
+        }
+        let archive = BlackChpokPinTestDir::blackchpok_new();
+        let anchor = BlackChpokPinTestDir::blackchpok_new();
+        let mut observer = BlackChpokPublicObserver::blackchpok_initialize(&archive.0, &anchor.0,
+            super::blackchpok_review_bootstrap::blackchpok_genesis(&config, hash, None).unwrap()).unwrap();
+        let acknowledge = |nodes: &mut [BlackChpokTlsValidatorChild]| {
+            for node in nodes {
+                let floor = node.blackchpok_receive();
+                node.blackchpok_retain(floor.clone());
+                blackchpok_mesh_write(node.channel.as_mut().unwrap(), &floor);
+            }
+        };
+        acknowledge(&mut nodes);
+        let asset = BlackChpokAssetId::Issued { creator: [1; 32], nonce: 0 };
+        let frames = [
+            blackchpok_testnet_frame(&actor, 0, BlackChpokOperation::CreateAsset {
+                symbol: "TEST".into(), decimals: 2, initial: 100, policy: BlackChpokSupplyPolicy::Fixed }),
+            blackchpok_testnet_frame(&actor, 1, BlackChpokOperation::Transfer {
+                asset, recipient: [2; 32], amount: 30 }),
+        ];
+        for (height, frame) in frames.iter().enumerate() {
+            for (index, node) in nodes.iter_mut().enumerate() {
+                blackchpok_mesh_write(node.channel.as_mut().unwrap(), if index == height { frame.as_slice() } else { &[1] });
+            }
+            // Only durable floor receipts and acknowledgments travel on the
+            // control plane while consensus data flows directly between peers.
+            for _ in 0..3 { acknowledge(&mut nodes); }
+            let bundles: Vec<_> = nodes.iter_mut().map(|node| node.blackchpok_receive()).collect();
+            assert!(bundles.iter().all(|bundle| bundle == &bundles[0]));
+            let accepted = observer.blackchpok_ingest(&bundles[0]).unwrap();
+            assert_eq!(accepted.head.height, height as u64 + 1);
+            let mut identity = accepted.head.height.to_be_bytes().to_vec();
+            identity.extend_from_slice(&accepted.head.block);
+            identity.extend_from_slice(&accepted.head.state);
+            identity.extend_from_slice(&accepted.record_digest);
+            for node in &nodes { assert_eq!(&node.floor[8..8 + identity.len()], identity.as_slice()); }
+        }
+        assert_eq!(observer.blackchpok_balance(asset, [1; 32]).unwrap().unwrap().amount, 70);
+        assert_eq!(observer.blackchpok_balance(asset, [2; 32]).unwrap().unwrap().amount, 30);
+        for node in &mut nodes { blackchpok_mesh_write(node.channel.as_mut().unwrap(), &[7]); }
+        for node in &mut nodes {
+            assert_eq!(node.blackchpok_receive(), [7]);
+            node.channel.take();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                if let Some(status) = node.child.try_wait().unwrap() { assert!(status.success()); break; }
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
     }
 
     #[test]

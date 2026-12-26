@@ -151,3 +151,7 @@ Use `ingest-stdin CONFIG CONFIG_SHA384 ARCHIVE ANCHOR HEIGHT RECORD_SHA384` with
 ### Independent validator TLS sockets
 
 The isolated TLS matrix additionally runs `blackchpok_tls_independent_validator_processes_finalize_two_blocks`. Three native child invocations of the same test executable own separate TLS sockets, ephemeral transport/signing identities and private phase/archive roots; the parent supplies exact public pins through private fixture paths and orchestrates the same bounded two-block scenario as the independent pipe test. Only loopback and trusted supervisor commands are supported; the ignored child entry is not a standalone product or public listener. No autonomous peer mesh, persistent signer key or production acceptance. New CI pending.
+
+### Direct validator peer data plane
+
+The isolated test `blackchpok_tls_direct_validator_mesh_without_vote_relay` starts three independent native TLS child processes with a direct two-peer connection per process. A trusted fixture supplies exact public pins, public genesis, signed transactions and floor acknowledgments; proposals and votes travel directly between validators, which independently construct both quorum certificates and retain blocks. The fixture compares their final evidence through a non-signing observer. Fixed synthetic round-zero scheduling, loopback only, temporary keys; no autonomous Internet discovery, persistent key or production role. Native CI pending.
