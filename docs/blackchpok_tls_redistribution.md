@@ -1,0 +1,52 @@
+# BlackChpok TLS redistribution evidence
+
+State: engineering notice mapping reviewed against exact collected bytes; legal and release acceptance remain open. This is not a license grant, legal opinion, or permission to distribute. Third-party materials retain their own licenses and are not relicensed under BCCL-1.0.
+
+## Evidence identity
+
+- Source revision: `3576e95a149e2ea526332eb79a778ca1447183c1`.
+- Actual TLS CI run 51983894801, audit job 160726425036.
+- Notice artifact [17926645054](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/51983894801/artifacts/17926645054), expires 2027-01-09; regenerate with the pinned workflow if expired.
+- ZIP SHA-256: `bf2c679f0e0ce5ab6df660937e12596fbbe872524fe341c3b3b8d9e611f2d7a2`, 3,303,460 bytes, matches GitHub API metadata.
+- Cargo.lock SHA-256: `ecae2c9accb17c69f8aca586cc0f8a8525dfcc3af62cec613388481dfddb60cc`.
+- Inventory SHA-256: `ad754b4d5c6dbf223b2274ce6fc2dd854b23a70ea9ca9b2c0493353e76897540`, 214,090 bytes.
+- Independently checked all 870 inventoried file lengths and hashes without extraction, 17,421,288 bytes; 872 unique ZIP entries including inventory and lock; 33 registry packages, no missing notice candidates or skipped symlinks.
+- CI now checks this exact inventory fingerprint after uploading the internally verified bundle. Drift fails closed; inspect and explicitly review changed inputs before replacing the fingerprint. The ZIP itself need not be byte-identical because archive metadata may vary. This is an evidence-change gate, not legal acceptance.
+
+## Exact package mapping
+
+Paths below are relative to each original `packages/<name>-<version>/` directory in the verified archive. All original Cargo.toml files and collected candidates are retained in the evidence archive. Proposed alternatives below concern only the declared OR expression for the named crate; they do not override nested or file-specific notices. No source-specific copyright statements are discarded.
+
+| Exact package(s) | Proposed license basis | Retain original notice candidates |
+|---|---|---|
+| aws-lc-rs 1.20.0 | ISC and ISC alternative, subject to file-specific terms | LICENSE |
+| aws-lc-sys 0.48.0 | All conjunctive requirements; no blanket single-license selection | LICENSE, aws-lc/LICENSE, all nested candidates |
+| cc 1.16.0; cfg-if 1.0.5; cmake 0.1.58; find-msvc-tools 0.1.18 | MIT alternative | LICENSE-MIT, LICENSE-APACHE |
+| getrandom 0.2.17; getrandom 0.4.4; jobserver 0.1.36; libc 0.2.192 | MIT alternative | LICENSE-MIT, LICENSE-APACHE |
+| once_cell 1.21.4; pkg-config 0.3.34; shlex 2.0.1; zeroize 1.9.2; rustls-pki-types 1.16.0 | MIT alternative | LICENSE-MIT, LICENSE-APACHE |
+| dunce 1.0.5 | CC0-1.0 alternative | LICENSE (actual CC0 text) |
+| r-efi 7.2.0 | MIT alternative | AUTHORS (contains MIT permission text and alternative licensing statements; verify original copyright attribution) |
+| ring 0.17.14 | Apache-2.0 AND ISC; inactive in prior six-target TLS feature checks, nevertheless in full lock/evidence | LICENSE, LICENSE-BoringSSL, LICENSE-other-bits, nested once_cell and fiat notices/source candidates |
+| rustls 0.23.49 | MIT alternative | LICENSE-MIT, LICENSE-APACHE, LICENSE-ISC |
+| rustls-webpki 0.103.17 | ISC | LICENSE |
+| subtle 2.6.1 | BSD-3-Clause | LICENSE |
+| untrusted 0.9.0 | ISC | LICENSE.txt |
+| wasi 0.11.1+wasi-snapshot-preview1 | MIT alternative | LICENSE-MIT, LICENSE-APACHE, LICENSE-Apache-2.0_WITH_LLVM-exception |
+| windows-sys 0.52.0; windows-targets 0.52.6 | MIT alternative | license-mit, license-apache-2.0 |
+| windows_aarch64_gnullvm 0.52.6; windows_aarch64_msvc 0.52.6; windows_i686_gnu 0.52.6; windows_i686_gnullvm 0.52.6; windows_i686_msvc 0.52.6; windows_x86_64_gnu 0.52.6; windows_x86_64_gnullvm 0.52.6; windows_x86_64_msvc 0.52.6 | MIT alternative | license-mit, license-apache-2.0 |
+
+### Bundled native source
+
+The aws-lc-sys manifest contains conjunctive ISC, Apache-2.0, MIT, BSD-3-Clause and alternative clauses. Its actual top-level LICENSE identifies AWS-LC, BoringSSL, OpenSSL and other incorporated sources with their separate terms. Preserve both original LICENSE files, plus the 733 candidates under aws-lc/third_party/s2n-bignum, 20 under aws-lc/third_party/jitterentropy and 9 under aws-lc/third_party/fiat (765 candidates including Cargo.toml and both LICENSE files). These are candidate files, not 762 separate licenses; some are code collected by the directory rule. Do not distribute the candidate archive as a substitute for a reviewed binary notice bundle. The exact compiled native source list and inline attributions must be reconciled with build outputs and any applicable upstream NOTICE/patent conditions.
+
+## Remaining acceptance checklist
+
+- [x] Exact retained lock, manifest expressions, candidate path mapping and file-integrity evidence.
+- [x] Engineering review of declared alternatives and bundled-source notice boundaries.
+- [ ] Derive actual compiled/linked and source redistribution scope from each final release artifact, including native AWS-LC object provenance and target-specific runtime libraries; distinguish build-only, inactive and distributed code.
+- [ ] Inspect relevant source headers and upstream notices outside filename-based collection; resolve missing copyright and file-specific exceptions, including all bundled native sources.
+- [ ] Obtain independent legal/redistribution review of selected alternatives and final notices, including Apache NOTICE/patent provisions where applicable; no implication that BCCL replaces third-party conditions.
+- [ ] Construct and verify exact release notice bundle for the actual shipped artifacts, preserve original text and attribution; test packaging on every mandatory target.
+- [ ] Complete independent FFI review, current six-target native acceptance and owner-authorized release gates.
+
+The 62-package auditor is CI tooling, not linked to the TLS probe or intended product. If ever redistributed, review its own lock and license scope separately. No production integration, installation, publication of binaries, or live activation is authorized by this record.
