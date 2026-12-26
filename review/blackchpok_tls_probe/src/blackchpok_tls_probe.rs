@@ -1366,12 +1366,21 @@ mod blackchpok_tests {
         AttachFailed(BlackChpokTransportError),
     }
 
+    #[derive(Debug)]
     #[must_use = "Inspect the stop state, handshake outcomes, transport batch and wake notification"]
     struct BlackChpokNativeTurn {
         stopped: bool,
         batch: BlackChpokTransportBatch,
         notified: bool,
         handshakes: Vec<(u64, BlackChpokHandshakeOutcome)>,
+    }
+
+    // A fatal turn is not a successful dispatch. Preserve the root cause
+    // and the known lifecycle outcomes; never imply rollback or remote receipt.
+    #[derive(Debug)]
+    struct BlackChpokNativeFailure {
+        cause: BlackChpokTransportError,
+        outcome: BlackChpokNativeTurn,
     }
 
     struct BlackChpokTestHost {
@@ -1509,7 +1518,7 @@ mod blackchpok_tests {
         fn blackchpok_native_turn_full(&mut self, inbox: &mut BlackChpokPhaseInbox<'_>,
             caller_deadline: std::time::Instant,
             wake: Option<&mut super::blackchpok_native_readiness::BlackChpokWakeReceiver>)
-            -> Result<BlackChpokNativeTurn, BlackChpokTransportError> {
+            -> Result<BlackChpokNativeTurn, BlackChpokNativeFailure> {
             self.blackchpok_native_turn_with_backend(inbox, caller_deadline, wake,
                 super::blackchpok_native_readiness::blackchpok_wait)
         }
@@ -1522,14 +1531,40 @@ mod blackchpok_tests {
             wake: Option<&mut super::blackchpok_native_readiness::BlackChpokWakeReceiver>,
             wait: impl FnOnce(&[super::blackchpok_native_readiness::BlackChpokSocketInterest<'_>],
                 std::time::Instant) -> std::io::Result<Vec<super::blackchpok_native_readiness::BlackChpokSocketReady>>,
-        ) -> Result<BlackChpokNativeTurn, BlackChpokTransportError> {
-            let result = self.blackchpok_native_turn_inner(inbox, caller_deadline, wake, wait);
-            if result.is_err() {
-                // Preserve the original fatal error; cleanup is mandatory.
-                // A typed failure report is a separate owner API concern.
-                let _ = self.blackchpok_stop();
+        ) -> Result<BlackChpokNativeTurn, BlackChpokNativeFailure> {
+            use blackchpok_crypto::blackchpok_phase_transport::BlackChpokTransportEvent;
+            let original_sessions: Vec<_> = self.wires.keys().copied().collect();
+            let mut outcome = BlackChpokNativeTurn { stopped: false, notified: false,
+                handshakes: Vec::new(), batch: BlackChpokTransportBatch {
+                    events: Vec::new(), expired: Vec::new(),
+                } };
+            let result = self.blackchpok_native_turn_inner(inbox, caller_deadline, wake, wait, &mut outcome);
+            if outcome.stopped || result.is_err() {
+                let cleanup = self.blackchpok_stop();
+                outcome.stopped = true;
+                outcome.handshakes.extend(cleanup.handshakes);
+                // Every original session is now terminal, even if a lower
+                // layer closed it before returning an error. Keep known
+                // expiry/progress; otherwise report closure without guessing
+                // whether any read/write completed.
+                let closed = original_sessions.into_iter()
+                    .chain(cleanup.batch.events.into_iter().map(|event| event.session));
+                for session in closed {
+                    if let Some(event) = outcome.batch.events.iter_mut().find(|event| event.session == session) {
+                        event.closed = true;
+                    } else if !outcome.batch.expired.contains(&session) {
+                        outcome.batch.events.push(BlackChpokTransportEvent {
+                            session, read: None, write: None, closed: true,
+                        });
+                    }
+                }
             }
-            result
+            outcome.batch.expired.sort_unstable();
+            outcome.batch.expired.dedup();
+            match result {
+                Ok(()) => Ok(outcome),
+                Err(cause) => Err(BlackChpokNativeFailure { cause, outcome }),
+            }
         }
 
         fn blackchpok_native_turn_inner(
@@ -1538,7 +1573,8 @@ mod blackchpok_tests {
             mut wake: Option<&mut super::blackchpok_native_readiness::BlackChpokWakeReceiver>,
             wait: impl FnOnce(&[super::blackchpok_native_readiness::BlackChpokSocketInterest<'_>],
                 std::time::Instant) -> std::io::Result<Vec<super::blackchpok_native_readiness::BlackChpokSocketReady>>,
-        ) -> Result<BlackChpokNativeTurn, BlackChpokTransportError> {
+            outcome: &mut BlackChpokNativeTurn,
+        ) -> Result<(), BlackChpokTransportError> {
             use super::blackchpok_native_readiness::BlackChpokSocketInterest;
             use blackchpok_crypto::blackchpok_phase_transport::BlackChpokTransportEvent;
             use std::{io::ErrorKind, time::Instant};
@@ -1552,12 +1588,13 @@ mod blackchpok_tests {
                 }
             };
             if self.stopped || stop_requested(wake.as_deref())? {
-                return Ok(self.blackchpok_stop());
+                outcome.stopped = true;
+                return Ok(());
             }
-            let mut expired = self.blackchpok_on_timer(Instant::now())?;
+            outcome.batch.expired.extend(self.blackchpok_on_timer(Instant::now())?);
             let now = Instant::now();
-            let mut handshakes: Vec<_> = self.handshakes.blackchpok_expire_at(now).into_iter()
-                .map(|handle| (handle, BlackChpokHandshakeOutcome::Expired)).collect();
+            outcome.handshakes.extend(self.handshakes.blackchpok_expire_at(now).into_iter()
+                .map(|handle| (handle, BlackChpokHandshakeOutcome::Expired)));
             let mut deadline = caller_deadline;
             if let Some(next) = self.handshakes.blackchpok_next_deadline() {
                 deadline = deadline.min(next);
@@ -1567,7 +1604,7 @@ mod blackchpok_tests {
             }
             // Already collected lifecycle outcomes must be delivered now,
             // even if another live but idle socket could block this turn.
-            if !expired.is_empty() || !handshakes.is_empty() || self.blackchpok_has_local_work()
+            if !outcome.batch.expired.is_empty() || !outcome.handshakes.is_empty() || self.blackchpok_has_local_work()
                 || (self.wires.is_empty() && self.handshakes.blackchpok_count() == 0 && wake.is_none()) {
                 deadline = now.min(deadline);
             }
@@ -1628,10 +1665,8 @@ mod blackchpok_tests {
             // A request during an already executing bounded turn is
             // observed at the next turn boundary.
             if stop_requested(wake.as_deref())? {
-                let mut stopped = self.blackchpok_stop();
-                stopped.batch.expired.extend(expired);
-                stopped.handshakes.extend(handshakes);
-                return Ok(stopped);
+                outcome.stopped = true;
+                return Ok(());
             }
             // Never retry indefinitely inside a turn. On interruption,
             // dispatch local work and timers; other backend failures are
@@ -1643,19 +1678,17 @@ mod blackchpok_tests {
             };
             // The snapshot's borrows have ended. Expire again before
             // accepting any returned events, even if the OS woke late.
-            expired.extend(self.blackchpok_on_timer(Instant::now())?);
-            handshakes.extend(self.handshakes.blackchpok_expire().into_iter()
+            outcome.batch.expired.extend(self.blackchpok_on_timer(Instant::now())?);
+            outcome.handshakes.extend(self.handshakes.blackchpok_expire().into_iter()
                 .map(|handle| (handle, BlackChpokHandshakeOutcome::Expired)));
             let mut ready = Vec::with_capacity(observed.len());
             let mut pending_ready = Vec::new();
-            let mut terminal = Vec::new();
-            let mut notified = false;
             for event in observed {
                 if event.index == wake_index {
                     let receiver = wake.as_deref_mut().ok_or(E::Io(ErrorKind::InvalidData))?;
                     if event.terminal { return Err(E::Io(ErrorKind::BrokenPipe)); }
                     if event.readable {
-                        notified = receiver.blackchpok_consume().map_err(|error| E::Io(error.kind()))?;
+                        outcome.notified = receiver.blackchpok_consume().map_err(|error| E::Io(error.kind()))?;
                     }
                     continue;
                 }
@@ -1672,37 +1705,31 @@ mod blackchpok_tests {
                     // Conservative review policy: never dispatch buffered
                     // plaintext on a terminal socket, even if readable.
                     self.transport.blackchpok_close(interest.session);
-                    terminal.push(interest.session);
+                    outcome.batch.events.push(BlackChpokTransportEvent { session: interest.session,
+                        read: None, write: None, closed: true });
                 } else {
                     ready.push(BlackChpokTransportReady { session: interest.session,
                         readable: event.readable, writable: event.writable });
                 }
             }
-            let mut batch = self.blackchpok_step_ready(inbox, &ready)?;
-            batch.expired.extend(expired);
-            batch.expired.sort_unstable();
-            batch.expired.dedup();
-            for session in terminal {
-                batch.events.push(BlackChpokTransportEvent { session,
-                    read: None, write: None, closed: true });
-            }
+            self.blackchpok_step_ready_into(inbox, &ready, &mut outcome.batch)?;
             // Service established traffic first. Any newly authenticated
             // channel starts application dispatch on the next turn.
             for (handle, event) in pending_ready {
                 // Established work and earlier handshakes may have consumed
                 // the remaining time since the native readiness snapshot.
-                handshakes.extend(self.handshakes.blackchpok_expire().into_iter()
+                outcome.handshakes.extend(self.handshakes.blackchpok_expire().into_iter()
                     .map(|id| (id, BlackChpokHandshakeOutcome::Expired)));
                 if !self.handshakes.gates.contains_key(&handle) { continue; }
                 if event.terminal {
                     self.handshakes.blackchpok_cancel(handle);
-                    handshakes.push((handle, BlackChpokHandshakeOutcome::Closed));
+                    outcome.handshakes.push((handle, BlackChpokHandshakeOutcome::Closed));
                     continue;
                 }
                 match self.handshakes.blackchpok_step_ready(handle, event.readable, event.writable) {
                     Ok(false) => {}
                     Ok(true) => {
-                        let outcome = match self.handshakes.blackchpok_take_channel(handle) {
+                        let handshake_outcome = match self.handshakes.blackchpok_take_channel(handle) {
                             Ok(channel) => match self.blackchpok_attach(channel) {
                                 Ok(session) => BlackChpokHandshakeOutcome::Authenticated(session),
                                 Err(error) => BlackChpokHandshakeOutcome::AttachFailed(error),
@@ -1711,16 +1738,16 @@ mod blackchpok_tests {
                                 BlackChpokHandshakeOutcome::Expired,
                             Err(error) => BlackChpokHandshakeOutcome::Rejected(error),
                         };
-                        handshakes.push((handle, outcome));
+                        outcome.handshakes.push((handle, handshake_outcome));
                     }
                     Err(BlackChpokHandshakePoolError::Gate(BlackChpokHandshakeError::Timeout)) =>
-                        handshakes.push((handle, BlackChpokHandshakeOutcome::Expired)),
-                    Err(error) => handshakes.push((handle, BlackChpokHandshakeOutcome::Rejected(error))),
+                        outcome.handshakes.push((handle, BlackChpokHandshakeOutcome::Expired)),
+                    Err(error) => outcome.handshakes.push((handle, BlackChpokHandshakeOutcome::Rejected(error))),
                 }
             }
-            handshakes.extend(self.handshakes.blackchpok_expire().into_iter()
+            outcome.handshakes.extend(self.handshakes.blackchpok_expire().into_iter()
                 .map(|handle| (handle, BlackChpokHandshakeOutcome::Expired)));
-            Ok(BlackChpokNativeTurn { stopped: false, batch, notified, handshakes })
+            Ok(())
         }
 
         // Existing loopback driver remains an explicit nonblocking probe.
@@ -1734,13 +1761,21 @@ mod blackchpok_tests {
         fn blackchpok_step_ready(&mut self, inbox: &mut BlackChpokPhaseInbox<'_>,
             ready: &[BlackChpokTransportReady])
             -> Result<BlackChpokTransportBatch, BlackChpokTransportError> {
+            let mut batch = BlackChpokTransportBatch { expired: Vec::new(), events: Vec::new() };
+            self.blackchpok_step_ready_into(inbox, ready, &mut batch)?;
+            Ok(batch)
+        }
+
+        fn blackchpok_step_ready_into(&mut self, inbox: &mut BlackChpokPhaseInbox<'_>,
+            ready: &[BlackChpokTransportReady], batch: &mut BlackChpokTransportBatch)
+            -> Result<(), BlackChpokTransportError> {
             if self.stopped {
                 return Err(BlackChpokTransportError::Io(std::io::ErrorKind::BrokenPipe));
             }
             if ready.len() > 2 * BLACKCHPOK_TEST_HOST_SESSIONS {
                 return Err(BlackChpokTransportError::ReadyBatchCapacity);
             }
-            let mut expired = self.blackchpok_on_timer(std::time::Instant::now())?;
+            batch.expired.extend(self.blackchpok_on_timer(std::time::Instant::now())?);
             let mut pending = std::collections::BTreeMap::new();
             for event in ready {
                 if self.wires.contains_key(&event.session) {
@@ -1755,7 +1790,7 @@ mod blackchpok_tests {
                 let mut channel = self.wires[&session].0.borrow_mut();
                 let _ = channel.blackchpok_service_wire(readable, writable);
             }
-            expired.extend(self.blackchpok_on_timer(std::time::Instant::now())?);
+            batch.expired.extend(self.blackchpok_on_timer(std::time::Instant::now())?);
 
             // A buffered plaintext fragment or a local write/flush must
             // progress even when no new OS readiness notification arrives.
@@ -1771,15 +1806,16 @@ mod blackchpok_tests {
                         session, readable, writable,
                     })
                 }).collect();
-            let mut batch = self.transport.blackchpok_service_ready(inbox, &application_ready)?;
-            batch.expired.extend(expired);
+            let observed = self.transport.blackchpok_service_ready(inbox, &application_ready)?;
+            batch.expired.extend(observed.expired);
+            batch.events.extend(observed.events);
             batch.expired.extend(self.blackchpok_on_timer(std::time::Instant::now())?);
             batch.expired.sort_unstable();
             batch.expired.dedup();
             for event in &mut batch.events {
                 event.closed = !self.wires.contains_key(&event.session);
             }
-            Ok(batch)
+            Ok(())
         }
     }
 
@@ -2506,6 +2542,58 @@ mod blackchpok_tests {
     }
 
     #[test]
+    fn blackchpok_tls_native_fatal_wait_preserves_expired_and_closed_outcomes() {
+        use std::{io::ErrorKind as K, time::{Duration, Instant}};
+        let actor = PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap();
+        let keys = [PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap()];
+        let review = blackchpok_test_review(&actor, &keys);
+        let mut inbox = BlackChpokPhaseInbox::blackchpok_new(review.blackchpok_blocks(), 0).unwrap();
+        let mut host = BlackChpokTestHost::blackchpok_new(5000);
+        let (_peer_a, channel_a) = blackchpok_channel_pair();
+        let (_peer_b, channel_b) = blackchpok_channel_pair();
+        let expired_session = host.blackchpok_attach(channel_a).unwrap();
+        let live_session = host.blackchpok_attach(channel_b).unwrap();
+        let expired_wire = host.wires[&expired_session].0.clone();
+        let live_wire = host.wires[&live_session].0.clone();
+        let (_, pin) = blackchpok_ephemeral_identity();
+        let (key_a, _) = blackchpok_ephemeral_identity();
+        let (key_b, _) = blackchpok_ephemeral_identity();
+        let (_silent_a, socket_a) = blackchpok_loopback_pair();
+        let (_silent_b, socket_b) = blackchpok_loopback_pair();
+        let expired_gate = host.blackchpok_admit_handshake(|| BlackChpokHandshakeGate::blackchpok_new(
+            rustls::Connection::Server(blackchpok_server(key_a, pin.clone())), socket_a, pin.clone())).unwrap();
+        let live_gate = host.blackchpok_admit_handshake(|| BlackChpokHandshakeGate::blackchpok_new(
+            rustls::Connection::Server(blackchpok_server(key_b, pin.clone())), socket_b, pin.clone())).unwrap();
+        let now = Instant::now();
+        host.wires.get_mut(&expired_session).unwrap().1 = now;
+        host.handshakes.gates.get_mut(&expired_gate).unwrap().deadline = now;
+        let failure = host.blackchpok_native_turn_with_backend(&mut inbox,
+            now + Duration::from_secs(3), None, |interests, deadline| {
+                assert_eq!(interests.len(), 2);
+                assert!(deadline <= Instant::now());
+                Err(K::Other.into())
+            }).unwrap_err();
+        assert_eq!(failure.cause, BlackChpokTransportError::Io(K::Other));
+        let turn = failure.outcome;
+        assert!(turn.stopped && !turn.notified);
+        assert_eq!(turn.batch.expired, vec![expired_session]);
+        assert_eq!(turn.batch.events.len(), 1);
+        assert_eq!(turn.batch.events[0].session, live_session);
+        assert!(turn.batch.events[0].closed);
+        assert!(turn.batch.events[0].read.is_none() && turn.batch.events[0].write.is_none());
+        assert_eq!(turn.handshakes.len(), 2);
+        assert!(turn.handshakes.contains(&(expired_gate, BlackChpokHandshakeOutcome::Expired)));
+        assert!(turn.handshakes.contains(&(live_gate, BlackChpokHandshakeOutcome::Stopped)));
+        assert!(expired_wire.borrow().blackchpok_is_closed() && live_wire.borrow().blackchpok_is_closed());
+        assert!(host.wires.is_empty());
+        assert_eq!(host.transport.blackchpok_session_count(), 0);
+        assert_eq!(host.handshakes.blackchpok_count(), 0);
+        let again = host.blackchpok_native_turn_full(&mut inbox, Instant::now(), None).unwrap();
+        assert!(again.stopped && !again.notified && again.handshakes.is_empty());
+        assert!(again.batch.events.is_empty() && again.batch.expired.is_empty());
+    }
+
+    #[test]
     fn blackchpok_tls_native_stop_wakes_and_closes_pending_and_established_sessions() {
         use super::blackchpok_native_readiness::blackchpok_wake_pair;
         use std::time::{Duration, Instant};
@@ -2639,7 +2727,15 @@ mod blackchpok_tests {
                         _ => vec![valid; interests.len() + 1],
                     })
                 });
-            assert!(matches!(result, Err(BlackChpokTransportError::Io(K::InvalidData))));
+            let failure = result.unwrap_err();
+            assert_eq!(failure.cause, BlackChpokTransportError::Io(K::InvalidData));
+            assert!(failure.outcome.stopped && !failure.outcome.notified);
+            assert_eq!(failure.outcome.batch.events.len(), 1);
+            assert_eq!(failure.outcome.batch.events[0].session, session);
+            assert!(failure.outcome.batch.events[0].closed);
+            assert!(failure.outcome.batch.events[0].read.is_none() && failure.outcome.batch.events[0].write.is_none());
+            assert_eq!(failure.outcome.handshakes.len(), 1);
+            assert_eq!(failure.outcome.handshakes[0].1, BlackChpokHandshakeOutcome::Stopped);
             assert!(host.stopped && host.wires.is_empty());
             assert!(wire.borrow().blackchpok_is_closed());
             assert_eq!(host.transport.blackchpok_session_count(), 0);
@@ -2673,8 +2769,15 @@ mod blackchpok_tests {
         assert!(!turn.stopped);
         assert_eq!(host.transport.blackchpok_session_count(), 1);
         assert_eq!(host.handshakes.blackchpok_count(), 1);
-        assert!(matches!(host.blackchpok_native_turn_with_backend(&mut inbox, guard, None,
-            |_, _| Err(K::Other.into())), Err(BlackChpokTransportError::Io(K::Other))));
+        let failure = host.blackchpok_native_turn_with_backend(&mut inbox, guard, None,
+            |_, _| Err(K::Other.into())).unwrap_err();
+        assert_eq!(failure.cause, BlackChpokTransportError::Io(K::Other));
+        assert!(failure.outcome.stopped && !failure.outcome.notified);
+        assert_eq!(failure.outcome.batch.events.len(), 1);
+        assert_eq!(failure.outcome.batch.events[0].session, session);
+        assert!(failure.outcome.batch.events[0].closed);
+        assert_eq!(failure.outcome.handshakes.len(), 1);
+        assert_eq!(failure.outcome.handshakes[0].1, BlackChpokHandshakeOutcome::Stopped);
         assert!(host.stopped && host.wires.is_empty());
         assert!(wire.borrow().blackchpok_is_closed());
         assert_eq!(host.transport.blackchpok_session_count(), 0);
