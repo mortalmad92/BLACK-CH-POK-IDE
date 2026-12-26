@@ -3,17 +3,19 @@
 //! PURPOSE: shared bounded public genesis decoding for isolated native review tools.
 //! HANDOFF: docs/blackchpok_handoff.md
 use aws_lc_rs::digest::{digest, SHA384};
-use blackchpok_chain_core::BlackChpokLedgerLimits;
+use blackchpok_chain_core::{BlackChpokLedgerLimits, blackchpok_chain_admission::BlackChpokApprovalPin};
 use blackchpok_crypto::{BLACKCHPOK_ML_DSA_PUBLIC_BYTES,
     blackchpok_consensus_quorum::{BlackChpokValidator, BlackChpokValidatorSet, BLACKCHPOK_MAX_VALIDATORS},
     blackchpok_public_archive::BlackChpokPublicError,
     blackchpok_review_block::BlackChpokReviewBlocks};
 
 const BLACKCHPOK_BOOTSTRAP_DOMAIN: &[u8] = b"BLACKCHPOK:ARCHIVE-REVIEW:GENESIS:v1\0";
+const BLACKCHPOK_BOOTSTRAP_PROTECTED_DOMAIN: &[u8] = b"BLACKCHPOK:ARCHIVE-REVIEW:GENESIS:v2\0";
 const BLACKCHPOK_BOOTSTRAP_PINS: usize = 64;
 const BLACKCHPOK_BOOTSTRAP_ENTRY: usize = 32 + BLACKCHPOK_ML_DSA_PUBLIC_BYTES;
 pub(crate) const BLACKCHPOK_BOOTSTRAP_MAX: usize = BLACKCHPOK_BOOTSTRAP_DOMAIN.len() + 32 + 8 + 48 + 1 + 12 + 4
-    + (BLACKCHPOK_MAX_VALIDATORS + BLACKCHPOK_BOOTSTRAP_PINS) * BLACKCHPOK_BOOTSTRAP_ENTRY;
+    + (BLACKCHPOK_MAX_VALIDATORS + BLACKCHPOK_BOOTSTRAP_PINS) * BLACKCHPOK_BOOTSTRAP_ENTRY
+    + BLACKCHPOK_BOOTSTRAP_PINS * BLACKCHPOK_ML_DSA_PUBLIC_BYTES;
 
 #[derive(Debug)]
 pub(crate) enum BlackChpokProcessError {
@@ -53,7 +55,9 @@ fn blackchpok_genesis_checked(bytes: &[u8], expected: [u8; 48],
     if bytes.len() > BLACKCHPOK_BOOTSTRAP_MAX || digest(&SHA384, bytes).as_ref() != expected.as_slice() {
         return Err(E::Genesis);
     }
-    let mut rest = bytes.strip_prefix(BLACKCHPOK_BOOTSTRAP_DOMAIN).ok_or(E::Genesis)?;
+    let protected = bytes.starts_with(BLACKCHPOK_BOOTSTRAP_PROTECTED_DOMAIN);
+    let mut rest = bytes.strip_prefix(if protected { BLACKCHPOK_BOOTSTRAP_PROTECTED_DOMAIN }
+        else { BLACKCHPOK_BOOTSTRAP_DOMAIN }).ok_or(E::Genesis)?;
     let network = blackchpok_take::<32>(&mut rest)?;
     let epoch = u64::from_be_bytes(blackchpok_take(&mut rest)?);
     let parent = blackchpok_take::<48>(&mut rest)?;
@@ -67,7 +71,8 @@ fn blackchpok_genesis_checked(bytes: &[u8], expected: [u8; 48],
     let pins_count = u16::from_be_bytes(blackchpok_take(&mut rest)?) as usize;
     if members_count == 0 || members_count > BLACKCHPOK_MAX_VALIDATORS
         || pins_count == 0 || pins_count > BLACKCHPOK_BOOTSTRAP_PINS
-        || rest.len() != (members_count + pins_count) * BLACKCHPOK_BOOTSTRAP_ENTRY {
+        || rest.len() != (members_count + pins_count) * BLACKCHPOK_BOOTSTRAP_ENTRY
+            + if protected { pins_count * BLACKCHPOK_ML_DSA_PUBLIC_BYTES } else { 0 } {
         return Err(E::Genesis);
     }
     let mut members = Vec::with_capacity(members_count);
@@ -79,12 +84,20 @@ fn blackchpok_genesis_checked(bytes: &[u8], expected: [u8; 48],
         members.push(BlackChpokValidator { id, public: blackchpok_take(&mut rest)? });
     }
     let mut pins = Vec::with_capacity(pins_count);
+    let mut protected_pins = Vec::with_capacity(pins_count);
     previous = None;
     for _ in 0..pins_count {
         let id = blackchpok_take::<32>(&mut rest)?;
         if previous.is_some_and(|old| old >= id) { return Err(E::Genesis); }
         previous = Some(id);
-        pins.push((id, blackchpok_take::<BLACKCHPOK_ML_DSA_PUBLIC_BYTES>(&mut rest)?));
+        let primary = blackchpok_take::<BLACKCHPOK_ML_DSA_PUBLIC_BYTES>(&mut rest)?;
+        if protected {
+            let approval = blackchpok_take::<BLACKCHPOK_ML_DSA_PUBLIC_BYTES>(&mut rest)?;
+            if members.iter().any(|member| member.public == primary || member.public == approval) {
+                return Err(E::Genesis);
+            }
+            protected_pins.push(BlackChpokApprovalPin { actor: id, epoch: 1, primary, approval });
+        } else { pins.push((id, primary)); }
     }
     if !rest.is_empty() { return Err(E::Genesis); }
     if (synthetic || validator.is_some()) && (network != [9; 32] || members.len() != 4 || epoch != 1) {
@@ -97,7 +110,12 @@ fn blackchpok_genesis_checked(bytes: &[u8], expected: [u8; 48],
         }
     }
     let set = BlackChpokValidatorSet::blackchpok_new(network, epoch, &members).map_err(|_| E::Genesis)?;
-    BlackChpokReviewBlocks::blackchpok_new(network, decimals, limits, &pins, set, parent)
-        .map_err(|_| E::Genesis)
+    if protected {
+        BlackChpokReviewBlocks::blackchpok_new_protected(network, decimals, limits, expected, &protected_pins, set, parent)
+            .map_err(|_| E::Genesis)
+    } else {
+        BlackChpokReviewBlocks::blackchpok_new(network, decimals, limits, &pins, set, parent)
+            .map_err(|_| E::Genesis)
+    }
 }
 

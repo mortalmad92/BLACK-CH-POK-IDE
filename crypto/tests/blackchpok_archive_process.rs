@@ -342,16 +342,40 @@ fn blackchpok_native_roles_export_and_independently_verify_two_blocks() {
     let light_archive = BlackChpokProcessDir::blackchpok_new();
     let light_anchor = BlackChpokProcessDir::blackchpok_new();
     let actor = blackchpok_key();
+    let device = blackchpok_key();
     let keys: Vec<_> = (0..4).map(|_| blackchpok_key()).collect();
     let config = root.0.join("public_genesis.bin");
-    let bytes = blackchpok_config(&actor, &keys);
-    let config_hash = blackchpok_hex(digest(&SHA384, &bytes).as_ref());
+    use blackchpok_chain_core::blackchpok_chain_admission::{BlackChpokApprovalPin,
+        blackchpok_protected_message, blackchpok_protected_envelope};
+    let mut bytes = blackchpok_config(&actor, &keys);
+    let domain = b"BLACKCHPOK:ARCHIVE-REVIEW:GENESIS:v1\0";
+    assert!(bytes.starts_with(domain));
+    bytes[domain.len()-2] = b'2';
+    bytes.extend_from_slice(&blackchpok_public(&device));
+    let scope: [u8;48] = digest(&SHA384, &bytes).as_ref().try_into().unwrap();
+    let config_hash = blackchpok_hex(&scope);
     std::fs::write(&config, &bytes).unwrap();
-    let mut review = BlackChpokPhaseReview::blackchpok_new(blackchpok_genesis(&actor, &keys)).unwrap();
+    let make = || {
+        let members: Vec<_> = keys.iter().enumerate().map(|(i, key)| BlackChpokValidator {
+            id: [(i+1) as u8;32], public: blackchpok_public(key),
+        }).collect();
+        BlackChpokReviewBlocks::blackchpok_new_protected([9;32], 8,
+            BlackChpokLedgerLimits { assets: 4, balances: 8, actors: 4 }, scope,
+            &[BlackChpokApprovalPin { actor: [1;32], epoch: 1, primary: blackchpok_public(&actor),
+                approval: blackchpok_public(&device) }],
+            BlackChpokValidatorSet::blackchpok_new([9;32], 1, &members).unwrap(), [7;48]).unwrap()
+    };
+    let protected_frame = |nonce, operation| {
+        let request = BlackChpokExecutionRequest { network: [9;32], actor: [1;32], nonce, operation };
+        let message = blackchpok_protected_message(scope, &request, 1).unwrap();
+        blackchpok_protected_envelope(scope, &request, 1, &blackchpok_sign(&actor, &message),
+            &blackchpok_sign(&device, &message)).unwrap()
+    };
+    let mut review = BlackChpokPhaseReview::blackchpok_new(make()).unwrap();
     let reference_root = BlackChpokProcessDir::blackchpok_new();
     let reference_anchor = BlackChpokProcessDir::blackchpok_new();
     let mut reference = BlackChpokPublicObserver::blackchpok_initialize(&reference_root.0,
-        &reference_anchor.0, blackchpok_genesis(&actor, &keys)).unwrap();
+        &reference_anchor.0, make()).unwrap();
     let call_chain = |mode: &str, floor, extra: &[OsString], input: Option<&[u8]>|
         blackchpok_child_with_prefix(chain, &["review"], mode, &config, &config_hash,
             &chain_archive.0, &chain_anchor.0, floor, extra, input);
@@ -379,7 +403,7 @@ fn blackchpok_native_roles_export_and_independently_verify_two_blocks() {
     blackchpok_failure(output, 2);
     let wrong_config = root.0.join("other_network.bin");
     let mut wrong = bytes.clone();
-    let offset = b"BLACKCHPOK:ARCHIVE-REVIEW:GENESIS:v1\0".len();
+    let offset = domain.len();
     wrong[offset] ^= 1;
     std::fs::write(&wrong_config, &wrong).unwrap();
     let wrong_root = BlackChpokProcessDir::blackchpok_new();
@@ -391,9 +415,9 @@ fn blackchpok_native_roles_export_and_independently_verify_two_blocks() {
 
     let asset = BlackChpokAssetId::Issued { creator: [1;32], nonce: 0 };
     let frames = [
-        blackchpok_frame(&actor, 0, BlackChpokOperation::CreateAsset { symbol: "TEST".into(),
+        protected_frame(0, BlackChpokOperation::CreateAsset { symbol: "TEST".into(),
             decimals: 2, initial: 100, policy: BlackChpokSupplyPolicy::Fixed }),
-        blackchpok_frame(&actor, 1, BlackChpokOperation::Transfer { asset, recipient: [2;32], amount: 30 }),
+        protected_frame(1, BlackChpokOperation::Transfer { asset, recipient: [2;32], amount: 30 }),
     ];
     let mut current = first;
     let mut proofs = Vec::new();
@@ -406,6 +430,19 @@ fn blackchpok_native_roles_export_and_independently_verify_two_blocks() {
         let bundle = BlackChpokPublicBundle { round: 0, proposal: &proposal, prevote: &prevote,
             precommit: &precommit }.blackchpok_encode().unwrap();
         let prior = BlackChpokPhaseArchiveFloor::blackchpok_from_identity(current);
+        // Independently quorum-signed but invalid transaction: neither
+        // native process may publish it, even when the validator quorum agrees.
+        let mut forged = proposal.clone();
+        *forged.last_mut().unwrap() ^= 1;
+        let forged_value = BlackChpokPhaseValue::Block(digest(&SHA384, &forged).as_ref().try_into().unwrap());
+        let pv = blackchpok_certificate(blocks, &keys, BlackChpokVotePhase::Prevote, forged_value);
+        let pc = blackchpok_certificate(blocks, &keys, BlackChpokVotePhase::Precommit, forged_value);
+        let bad = BlackChpokPublicBundle { round: 0, proposal: &forged, prevote: &pv,
+            precommit: &pc }.blackchpok_encode().unwrap();
+        blackchpok_failure(call_chain("ingest-stdin", Some(prior), &[], Some(&bad)), 4);
+        blackchpok_failure(call_light("ingest-stdin", Some(prior), &[], Some(&bad)), 4);
+        blackchpok_success(call_chain("head", Some(prior), &[], None), &blackchpok_head(current));
+        blackchpok_success(call_light("head", Some(prior), &[], None), &blackchpok_head(current));
         current = reference.blackchpok_ingest(&bundle).unwrap();
         assert_eq!(review.blackchpok_accept(&proposal, 0, &prevote, &precommit).unwrap(), current.head);
         blackchpok_success(call_chain("ingest-stdin", Some(prior), &[], Some(&bundle)), &blackchpok_head(current));

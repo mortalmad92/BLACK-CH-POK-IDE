@@ -21,3 +21,7 @@ Actual synthetic ML-DSA-65 message verified using local OpenSSL, 15/15 checks. [
 ## Shared provider adapter
 
 Owner-approved [BlackChpok Crypto](blackchpok_crypto.md) now implements the review verifier trait as an isolated optional adapter. Upstream opaque rejection fails closed as RejectedOrUnavailable; no false peer-fault classification. Actual real-provider tests pending CI. Existing 40 Chain tests passed prior Windows/Linux runs; no live admission.
+
+## Protected genesis v2 native archive integration (2026-12-27)
+
+Extend the protected admission profile with the independently pinned exact genesis configuration SHA-384 in its signed preimage and protected state digest; protected message domain now BLACKCHPOK:CHAIN:DUAL-ML-DSA-65:REVIEW:v2 NUL, scope48, policy epoch8, body length2, canonical operation body, two raw ML-DSA-65 signatures over the full prefix. Legacy protected review v1 preimages are not accepted; historical single-signature review is unchanged and not protected wallet admission. Native synthetic archive genesis v2 encodes two distinct raw keys per actor, fixed epoch 1, rejects wallet/validator key reuse. Both phase certificates and every operation are independently rechecked on native Chain and Light Node ingestion/replay, including catch-up. Keep original aggregate block byte cap to avoid widening archive/transport bounds; per-frame bound depends on profile. No fees/expiration, actual issuance, dynamic enrollment, recovery, cabinet or QR activation. New tests authored; CI pending.
