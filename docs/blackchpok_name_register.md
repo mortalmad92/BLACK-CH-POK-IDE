@@ -182,3 +182,5 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 - BlackChpok Discovery Exchange (`BlackChpokDiscoveryExchange`, `BLACKCHPOK-DISCOVERY-EXCHANGE`): bounded source-isolated authenticated role-hint exchange with fixed independent pin policy and fair source selection. Implemented-unverified; no endpoint publication, DHT or new cryptographic primitive.
 
 - BlackChpok Endpoint Offer (`BlackChpokEndpointScope`, `BlackChpokEndpointChallenge`, `BlackChpokEndpointGrant`, `BLACKCHPOK-ENDPOINT-OFFER`): signed recipient-specific short-lived one-use literal loopback dial authorization, encrypted in transit by existing mutually pinned TLS; no new primitive, public endpoint record or production authority. Implemented-unverified.
+
+- BlackChpok Owner Route Approval (`BlackChpokOwnerRouteApproval`, `BLACKCHPOK-OWNER-ROUTE-APPROVAL`): exact dual-signature authorization of a managed route at independently provisioned policy revision; uses existing ML-DSA-65, not a consensus or wallet authority. Implemented-unverified.

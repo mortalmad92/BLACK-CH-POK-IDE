@@ -235,3 +235,9 @@ BlackChpok Discovery Exchange accepts small signed role-hint batches only from i
 ### Direct endpoint bootstrap (isolated review)
 
 Recipient-specific signed offers travel only over the existing pinned PQ TLS review channel, bind a fresh challenge and the exact independently provisioned destination key, and authorize one bounded loopback dial. The direct bootstrap test refuses an unavailable contact and connects to the next approved route without website or GitHub. No WAN connection, DNS, public endpoint publication, DHT or OS registration is provided. The site and its automatic Cloudflare deployment remain untouched. Native CI pending.
+
+### Owner-managed address review
+
+New dynamically offered managed routes require an exact dual-signature BlackChpok Owner Route Approval at dial, bound to network, role, endpoint, transport/discovery pins and independently supplied policy revision. Fixture uses ephemeral synthetic keys, not actual owner credentials. QR authenticator enrollment and owner cabinet UI are not yet implemented; TOTP is local step-up, not a portable signature. Existing independently provisioned configured seeds remain available. The discovered review route now carries actual historical export and independently validated Light Node catch-up. No website or production activation.
+
+The discovered history test also requires an authenticated PEX hint before requesting the address offer. Existing independent native consumer verification remains mandatory.

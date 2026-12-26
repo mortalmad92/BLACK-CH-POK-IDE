@@ -417,8 +417,65 @@ impl BlackChpokEndpointChallenge {
         let signature = wire[BLACKCHPOK_ENDPOINT_MESSAGE_BYTES..].try_into().map_err(|_| E::Layout)?;
         blackchpok_verify_mldsa65(public, &wire[..BLACKCHPOK_ENDPOINT_MESSAGE_BYTES], signature)
             .map_err(|_| E::Signature)?;
-        Ok(BlackChpokEndpointGrant { endpoint, transport: self.scope.transport,
+        Ok(BlackChpokEndpointGrant { endpoint, network: self.scope.network, publisher: self.scope.publisher,
+            role: self.scope.role, transport: self.scope.transport,
             accepted: now, expires: self.created + BLACKCHPOK_ENDPOINT_TTL })
+    }
+}
+
+// BLACKCHPOK_AI: MODULE=BLACKCHPOK-OWNER-ROUTE-APPROVAL; STATE=IMPLEMENTED_UNVERIFIED
+// Administrative route authorization only. No validator, wallet or finality power.
+const BLACKCHPOK_OWNER_ROUTE_DOMAIN: &[u8] = b"BLACKCHPOK:OWNER:ROUTE-APPROVAL:v1\0";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct BlackChpokOwnerRoute {
+    pub network: [u8;48],
+    pub transport: [u8;48],
+    pub publisher: [u8;48],
+    pub role: BlackChpokDiscoveryRole,
+    pub endpoint: std::net::SocketAddr,
+    pub revision: u64,
+}
+
+/// Both independently enrolled credentials sign these exact bytes. The
+/// revision is supplied from independent retained policy, never the offer.
+/// This local review format must not be broadcast or stored in plaintext.
+pub fn blackchpok_owner_route_message(route: BlackChpokOwnerRoute) -> Result<Vec<u8>, BlackChpokDiscoveryError> {
+    use BlackChpokDiscoveryError as E;
+    if [route.network, route.transport, route.publisher].contains(&[0;48])
+        || route.transport == route.publisher || route.revision == 0 { return Err(E::Scope); }
+    let mut bytes = BLACKCHPOK_OWNER_ROUTE_DOMAIN.to_vec();
+    for pin in [route.network, route.transport, route.publisher] { bytes.extend_from_slice(&pin); }
+    bytes.push(route.role.blackchpok_code());
+    bytes.extend_from_slice(&blackchpok_endpoint_bytes(route.endpoint)?);
+    bytes.extend_from_slice(&route.revision.to_be_bytes());
+    Ok(bytes)
+}
+
+pub struct BlackChpokOwnerRouteApproval {
+    route: BlackChpokOwnerRoute,
+}
+impl BlackChpokOwnerRouteApproval {
+    /// Both key pins and the current policy revision MUST be supplied from
+    /// independent trusted local provisioning. No enrollment from packets.
+    /// Standard TOTP is a separate local cabinet step-up, not this signature.
+    pub fn blackchpok_verify(route: BlackChpokOwnerRoute, revision: u64,
+        owner: &[u8;BLACKCHPOK_ML_DSA_PUBLIC_BYTES], owner_pin: [u8;48],
+        device: &[u8;BLACKCHPOK_ML_DSA_PUBLIC_BYTES], device_pin: [u8;48],
+        owner_signature: &[u8;BLACKCHPOK_ML_DSA_SIGNATURE_BYTES],
+        device_signature: &[u8;BLACKCHPOK_ML_DSA_SIGNATURE_BYTES])
+        -> Result<Self, BlackChpokDiscoveryError> {
+        use BlackChpokDiscoveryError as E;
+        if revision != route.revision { return Err(E::Replay); }
+        if owner_pin == device_pin || owner_pin == [0;48] || device_pin == [0;48]
+            || [route.transport, route.publisher].contains(&owner_pin)
+            || [route.transport, route.publisher].contains(&device_pin)
+            || digest(&SHA384, owner).as_ref() != owner_pin.as_slice()
+            || digest(&SHA384, device).as_ref() != device_pin.as_slice() { return Err(E::Authority); }
+        let message = blackchpok_owner_route_message(route)?;
+        blackchpok_verify_mldsa65(owner, &message, owner_signature).map_err(|_| E::Signature)?;
+        blackchpok_verify_mldsa65(device, &message, device_signature).map_err(|_| E::Signature)?;
+        Ok(Self { route })
     }
 }
 
@@ -426,17 +483,26 @@ impl BlackChpokEndpointChallenge {
 /// No Debug/Clone implementation, serialization or persistent address list.
 pub struct BlackChpokEndpointGrant {
     endpoint: std::net::SocketAddr,
+    network: [u8;48],
+    publisher: [u8;48],
+    role: BlackChpokDiscoveryRole,
     transport: [u8;48],
     accepted: u64,
     expires: u64,
 }
 impl BlackChpokEndpointGrant {
-    pub fn blackchpok_take(self, now: u64, transport: [u8;48])
+    pub fn blackchpok_take(self, now: u64, transport: [u8;48], revision: u64,
+        approval: &BlackChpokOwnerRouteApproval)
         -> Result<std::net::SocketAddr, BlackChpokDiscoveryError> {
         use BlackChpokDiscoveryError as E;
         if now < self.accepted { return Err(E::Clock); }
         if now >= self.expires { return Err(E::Expired); }
         if transport != self.transport { return Err(E::Authority); }
+        if revision != approval.route.revision { return Err(E::Replay); }
+        if approval.route != (BlackChpokOwnerRoute { network: self.network, transport,
+            publisher: self.publisher, role: self.role, endpoint: self.endpoint, revision }) {
+            return Err(E::Authority);
+        }
         Ok(self.endpoint)
     }
 }
@@ -603,6 +669,47 @@ mod blackchpok_tests {
         assert_eq!(exchange.blackchpok_receive(60, sources[0], &extra), Err(E::Budget));
     }
 
+    fn blackchpok_test_route_approval(scope: BlackChpokEndpointScope, endpoint: std::net::SocketAddr)
+        -> BlackChpokOwnerRouteApproval {
+        let owner = blackchpok_key();
+        let device = blackchpok_key();
+        let route = BlackChpokOwnerRoute { network: scope.network, transport: scope.transport,
+            publisher: scope.publisher, role: scope.role, endpoint, revision: 1 };
+        let message = blackchpok_owner_route_message(route).unwrap();
+        BlackChpokOwnerRouteApproval::blackchpok_verify(route, 1, &blackchpok_public(&owner),
+            blackchpok_pin(&owner), &blackchpok_public(&device), blackchpok_pin(&device),
+            &blackchpok_sign(&owner, &message), &blackchpok_sign(&device, &message)).unwrap()
+    }
+
+    #[test]
+    fn blackchpok_owner_route_requires_two_exact_independent_signatures() {
+        use BlackChpokDiscoveryError as E;
+        let owner = blackchpok_key();
+        let device = blackchpok_key();
+        let route = BlackChpokOwnerRoute { network: [1;48], transport: [2;48], publisher: [3;48],
+            role: BlackChpokDiscoveryRole::Chain, endpoint: "127.0.0.1:1234".parse().unwrap(), revision: 7 };
+        let message = blackchpok_owner_route_message(route).unwrap();
+        let os = blackchpok_sign(&owner, &message);
+        let ds = blackchpok_sign(&device, &message);
+        let verify = |route, revision, signature: &[u8;BLACKCHPOK_ML_DSA_SIGNATURE_BYTES]|
+            BlackChpokOwnerRouteApproval::blackchpok_verify(route, revision, &blackchpok_public(&owner),
+                blackchpok_pin(&owner), &blackchpok_public(&device), blackchpok_pin(&device), &os, signature);
+        assert!(verify(route, 7, &ds).is_ok());
+        assert!(matches!(verify(route, 8, &ds), Err(E::Replay)));
+        assert!(matches!(verify(route, 7, &os), Err(E::Signature)));
+        assert!(matches!(verify(BlackChpokOwnerRoute { endpoint: "127.0.0.1:1235".parse().unwrap(),
+            ..route }, 7, &ds), Err(E::Signature)));
+        assert!(matches!(verify(BlackChpokOwnerRoute { network: [9;48], ..route }, 7, &ds), Err(E::Signature)));
+        assert!(matches!(verify(BlackChpokOwnerRoute { transport: [9;48], ..route }, 7, &ds), Err(E::Signature)));
+        assert!(matches!(verify(BlackChpokOwnerRoute { publisher: [9;48], ..route }, 7, &ds), Err(E::Signature)));
+        assert!(matches!(verify(BlackChpokOwnerRoute { role: BlackChpokDiscoveryRole::LightNode, ..route }, 7, &ds), Err(E::Signature)));
+        assert!(matches!(verify(BlackChpokOwnerRoute { revision: 8, ..route }, 8, &ds), Err(E::Signature)));
+        assert!(matches!(BlackChpokOwnerRouteApproval::blackchpok_verify(route, 7, &blackchpok_public(&owner),
+            blackchpok_pin(&owner), &blackchpok_public(&device), [8;48], &os, &ds), Err(E::Authority)));
+        assert!(matches!(BlackChpokOwnerRouteApproval::blackchpok_verify(route, 7, &blackchpok_public(&owner),
+            blackchpok_pin(&owner), &blackchpok_public(&owner), blackchpok_pin(&owner), &os, &os), Err(E::Authority)));
+    }
+
     #[test]
     fn blackchpok_endpoint_exact_recipient_challenge_and_transport() {
         use BlackChpokDiscoveryError as E;
@@ -612,15 +719,19 @@ mod blackchpok_tests {
             publisher: blackchpok_pin(&key), role: BlackChpokDiscoveryRole::LightNode, challenge: [4;32] };
         for endpoint in ["127.0.0.1:1234", "[::1]:1234"] {
             let endpoint = endpoint.parse().unwrap();
+            let approval = blackchpok_test_route_approval(scope, endpoint);
             let mut wire = blackchpok_endpoint_message(scope, 101, endpoint).unwrap();
             let signature = blackchpok_sign(&key, &wire);
             wire.extend_from_slice(&signature);
             let accept = |scope, now, bytes: &[u8]| BlackChpokEndpointChallenge::blackchpok_new(scope, 100)
                 .unwrap().blackchpok_accept(now, &public, bytes);
-            assert_eq!(accept(scope, 101, &wire).unwrap().blackchpok_take(102, scope.transport), Ok(endpoint));
-            assert_eq!(accept(scope, 101, &wire).unwrap().blackchpok_take(130, scope.transport), Err(E::Expired));
-            assert_eq!(accept(scope, 101, &wire).unwrap().blackchpok_take(102, [9;48]), Err(E::Authority));
-            assert_eq!(accept(scope, 101, &wire).unwrap().blackchpok_take(100, scope.transport), Err(E::Clock));
+            assert_eq!(accept(scope, 101, &wire).unwrap().blackchpok_take(102, scope.transport, 1, &approval), Ok(endpoint));
+            assert_eq!(accept(scope, 101, &wire).unwrap().blackchpok_take(130, scope.transport, 1, &approval), Err(E::Expired));
+            assert_eq!(accept(scope, 101, &wire).unwrap().blackchpok_take(102, [9;48], 1, &approval), Err(E::Authority));
+            assert_eq!(accept(scope, 101, &wire).unwrap().blackchpok_take(100, scope.transport, 1, &approval), Err(E::Clock));
+            assert_eq!(accept(scope, 101, &wire).unwrap().blackchpok_take(102, scope.transport, 2, &approval), Err(E::Replay));
+            let other = blackchpok_test_route_approval(scope, "127.0.0.1:4321".parse().unwrap());
+            assert_eq!(accept(scope, 101, &wire).unwrap().blackchpok_take(102, scope.transport, 1, &other), Err(E::Authority));
             for changed in [
                 BlackChpokEndpointScope { recipient: [9;48], ..scope },
                 BlackChpokEndpointScope { challenge: [9;32], ..scope },

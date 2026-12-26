@@ -1416,12 +1416,13 @@ mod blackchpok_tests {
 
     enum BlackChpokBootstrapRoute {
         Configured(std::net::SocketAddr),
-        Offered(blackchpok_crypto::blackchpok_discovery_hint::BlackChpokEndpointGrant),
+        Offered(blackchpok_crypto::blackchpok_discovery_hint::BlackChpokEndpointGrant,
+            blackchpok_crypto::blackchpok_discovery_hint::BlackChpokOwnerRouteApproval),
     }
 
     fn blackchpok_bootstrap_connect(key: Arc<CertifiedKey>,
         contacts: Vec<(BlackChpokBootstrapRoute, Vec<u8>)>, deadline: std::time::Instant,
-        now: impl Fn() -> u64) -> std::io::Result<(usize, BlackChpokReviewTlsIo)> {
+        now: impl Fn() -> u64, policy_revision: u64) -> std::io::Result<(usize, BlackChpokReviewTlsIo)> {
         use std::{io::ErrorKind as K, net::SocketAddr, time::{Duration, Instant}};
         use BlackChpokBootstrapRoute as R;
         let canonical = |addr: &SocketAddr| addr.ip().is_loopback() && addr.port() != 0
@@ -1444,12 +1445,12 @@ mod blackchpok_tests {
             let attempt = (Instant::now() + remaining.min(Duration::from_secs(5))).min(deadline);
             let address = match route {
                 R::Configured(addr) => addr,
-                R::Offered(grant) => {
+                R::Offered(grant, approval) => {
                     // Consume the exact destination capability immediately
                     // before this actual dial, not when building the list.
                     let target = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA384, &pin)
                         .as_ref().try_into().expect("SHA-384 length");
-                    grant.blackchpok_take(now(), target).map_err(|_| K::PermissionDenied)?
+                    grant.blackchpok_take(now(), target, policy_revision, &approval).map_err(|_| K::PermissionDenied)?
                 }
             };
             if !canonical(&address) || attempted.contains(&address) { return Err(K::InvalidInput.into()); }
@@ -1494,12 +1495,16 @@ mod blackchpok_tests {
         }
     }
 
-    #[test]
-    fn blackchpok_tls_recipient_offer_direct_bootstrap_without_site() {
+    fn blackchpok_discovered_exchange<T>(network: [u8;48], role: blackchpok_crypto::blackchpok_discovery_hint::BlackChpokDiscoveryRole,
+        serve: impl FnOnce(&mut BlackChpokReviewTlsIo) + Send,
+        fetch: impl FnOnce(&mut BlackChpokReviewTlsIo) -> T) -> T {
         use aws_lc_rs::{digest::{digest, SHA384}, rand::{SecureRandom, SystemRandom}, signature::KeyPair};
         use blackchpok_crypto::blackchpok_discovery_hint::{
-            BlackChpokEndpointChallenge, BlackChpokEndpointScope, BlackChpokDiscoveryRole,
+            BlackChpokEndpointChallenge, BlackChpokEndpointScope, BlackChpokOwnerRoute,
+            BlackChpokOwnerRouteApproval, blackchpok_owner_route_message,
             blackchpok_endpoint_message, BLACKCHPOK_ENDPOINT_WIRE_BYTES,
+            blackchpok_discovery_message, blackchpok_exchange_encode, BlackChpokDiscoveryExchange,
+            BlackChpokDiscoveryTarget,
         };
         use std::{net::{Ipv4Addr, TcpListener}, time::{Instant, Duration}};
         let (consumer_key, consumer_pin) = blackchpok_ephemeral_identity();
@@ -1514,24 +1519,38 @@ mod blackchpok_tests {
         let failed = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let target_addr = target.local_addr().unwrap();
         let failed_addr = failed.local_addr().unwrap();
+        let source_identity = hash(&source_pin);
         let (client, server, _) = blackchpok_channel_pair_with_keys(
             consumer_key.clone(), consumer_pin.clone(), source_key, source_pin);
+        let authenticated_source = hash(client.channel.as_ref().unwrap().0.peer_certificates().unwrap()[0].as_ref());
+        assert_eq!(authenticated_source, source_identity);
         let recipient = hash(server.channel.as_ref().unwrap().0.peer_certificates().unwrap()[0].as_ref());
         assert_eq!(recipient, hash(&consumer_pin));
         let mut nonce = [0;32];
         SystemRandom::new().fill(&mut nonce).unwrap();
-        let scope = BlackChpokEndpointScope { network: [7;48], recipient,
+        let scope = BlackChpokEndpointScope { network, recipient,
             transport: hash(&target_pin), publisher: hash(&public),
-            role: BlackChpokDiscoveryRole::LightNode, challenge: nonce };
+            role, challenge: nonce };
         let origin = Instant::now();
         let now = || 100 + origin.elapsed().as_secs();
         let challenge = BlackChpokEndpointChallenge::blackchpok_new(scope, now()).unwrap();
-        let deadline = origin + Duration::from_secs(20);
+        let deadline = origin + Duration::from_secs(45);
         let mut client = BlackChpokReviewTlsIo { channel: client, deadline };
         let mut server = BlackChpokReviewTlsIo { channel: server, deadline };
+        let mut hint = blackchpok_discovery_message(network, scope.publisher, role, now()).unwrap();
+        let signature = blackchpok_testnet_sign(&publisher, &hint);
+        hint.extend_from_slice(&signature);
+        let batch = blackchpok_exchange_encode(network, &[(&public, &hint)]).unwrap();
+        // Fixed single-record fixture. Never allocate from a peer-declared length.
+        let mut received_batch = vec![0;batch.len()];
+        let mut exchange = BlackChpokDiscoveryExchange::blackchpok_new(network, &[source_identity],
+            &[BlackChpokDiscoveryTarget { pin: scope.publisher, role }], now()).unwrap();
+        assert_eq!(exchange.blackchpok_next_source(now()), Ok(Some(source_identity)));
         let mut offer = vec![0;BLACKCHPOK_ENDPOINT_WIRE_BYTES];
         std::thread::scope(|threads| {
             let relay = threads.spawn(move || {
+                server.write_all(&batch).unwrap();
+                server.flush().unwrap();
                 let mut received = [0;32];
                 server.read_exact(&mut received).unwrap();
                 let mut wire = blackchpok_endpoint_message(BlackChpokEndpointScope { challenge: received, ..scope },
@@ -1541,6 +1560,12 @@ mod blackchpok_tests {
                 server.write_all(&wire).unwrap();
                 server.flush().unwrap();
             });
+            client.read_exact(&mut received_batch).unwrap();
+            let outcomes = exchange.blackchpok_receive(now(), authenticated_source, &received_batch).unwrap();
+            assert_eq!(outcomes.len(), 1);
+            let admitted = outcomes[0].unwrap();
+            assert_eq!(exchange.blackchpok_candidates(now(), role).unwrap(), vec![admitted]);
+            // No address offer is requested before the pinned PEX hint passes.
             client.write_all(&nonce).unwrap();
             client.flush().unwrap();
             client.read_exact(&mut offer).unwrap();
@@ -1548,15 +1573,29 @@ mod blackchpok_tests {
         });
         let grant = challenge.blackchpok_accept(now(), &public, &offer).unwrap();
         drop(client);
+        // Synthetic independent owner and approval device only. In a real
+        // cabinet both signatures come from separately enrolled credentials.
+        let owner = PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap();
+        let device = PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap();
+        let owner_public: [u8;blackchpok_crypto::BLACKCHPOK_ML_DSA_PUBLIC_BYTES] =
+            owner.public_key().as_ref().try_into().unwrap();
+        let device_public: [u8;blackchpok_crypto::BLACKCHPOK_ML_DSA_PUBLIC_BYTES] =
+            device.public_key().as_ref().try_into().unwrap();
+        let route = BlackChpokOwnerRoute { network, transport: scope.transport, publisher: scope.publisher,
+            role, endpoint: target_addr, revision: 1 };
+        let message = blackchpok_owner_route_message(route).unwrap();
+        let approval = BlackChpokOwnerRouteApproval::blackchpok_verify(route, 1,
+            &owner_public, hash(&owner_public), &device_public, hash(&device_public),
+            &blackchpok_testnet_sign(&owner, &message), &blackchpok_testnet_sign(&device, &message)).unwrap();
         // First approved route deliberately disconnects during handshake;
         // the next route is the one-use signed offer for the exact target pin.
         use BlackChpokBootstrapRoute as R;
-        assert!(matches!(blackchpok_bootstrap_connect(consumer_key.clone(), Vec::new(), deadline, now),
+        assert!(matches!(blackchpok_bootstrap_connect(consumer_key.clone(), Vec::new(), deadline, now, 1),
             Err(error) if error.kind() == std::io::ErrorKind::InvalidInput));
         assert!(matches!(blackchpok_bootstrap_connect(consumer_key.clone(),
-            vec![(R::Configured("192.0.2.1:1234".parse().unwrap()), failed_pin.clone())], deadline, now),
+            vec![(R::Configured("192.0.2.1:1234".parse().unwrap()), failed_pin.clone())], deadline, now, 1),
             Err(error) if error.kind() == std::io::ErrorKind::InvalidInput));
-        let contacts = vec![(R::Configured(failed_addr), failed_pin), (R::Offered(grant), target_pin.clone())];
+        let contacts = vec![(R::Configured(failed_addr), failed_pin), (R::Offered(grant, approval), target_pin.clone())];
         std::thread::scope(|threads| {
             let unavailable = threads.spawn(move || {
                 drop(blackchpok_bootstrap_accept(&failed, deadline).unwrap());
@@ -1569,22 +1608,35 @@ mod blackchpok_tests {
                 let mut channel = blackchpok_bootstrap_gate(gate, deadline).unwrap();
                 channel.write_all(&[1]).unwrap();
                 channel.flush().unwrap();
-                let mut request = [0;4];
-                channel.read_exact(&mut request).unwrap();
-                assert_eq!(&request, b"head");
-                channel.write_all(b"okay").unwrap();
-                channel.flush().unwrap();
+                serve(&mut channel);
             });
-            let (index, mut channel) = blackchpok_bootstrap_connect(consumer_key, contacts, deadline, now).unwrap();
+            let (index, mut channel) = blackchpok_bootstrap_connect(consumer_key, contacts, deadline, now, 1).unwrap();
             assert_eq!(index, 1);
+            let result = fetch(&mut channel);
+            drop(channel);
+            unavailable.join().unwrap();
+            source.join().unwrap();
+            result
+        })
+    }
+
+    #[test]
+    fn blackchpok_tls_recipient_offer_direct_bootstrap_without_site() {
+        use blackchpok_crypto::blackchpok_discovery_hint::BlackChpokDiscoveryRole as R;
+        let result = blackchpok_discovered_exchange([7;48], R::LightNode, |channel| {
+            let mut request = [0;4];
+            channel.read_exact(&mut request).unwrap();
+            assert_eq!(&request, b"head");
+            channel.write_all(b"okay").unwrap();
+            channel.flush().unwrap();
+        }, |channel| {
             channel.write_all(b"head").unwrap();
             channel.flush().unwrap();
             let mut result = [0;4];
             channel.read_exact(&mut result).unwrap();
-            assert_eq!(&result, b"okay");
-            unavailable.join().unwrap();
-            source.join().unwrap();
+            result
         });
+        assert_eq!(&result, b"okay");
     }
 
     #[test]
@@ -2892,30 +2944,23 @@ mod blackchpok_tests {
         use super::blackchpok_archive_child::{blackchpok_child_with_prefix, blackchpok_head, blackchpok_hex,
             blackchpok_success, blackchpok_failure};
         use blackchpok_crypto::blackchpok_storage_lease::blackchpok_phase_block_store::BlackChpokPhaseArchiveFloor;
-        use std::{ffi::OsString, time::{Duration, Instant}};
+        use std::ffi::OsString;
+        use blackchpok_crypto::blackchpok_discovery_hint::BlackChpokDiscoveryRole as R;
         let prior = BlackChpokPhaseArchiveFloor::blackchpok_from_identity(initial);
         let target = BlackChpokPhaseArchiveFloor::blackchpok_from_identity(accepted);
         let range = [OsString::from(prior.height.to_string()), blackchpok_hex(&prior.record_digest).into(),
             target.height.to_string().into()];
         let request = BlackChpokHistoryRequest::blackchpok_new(hash, prior, target).unwrap();
-        let (client, server) = blackchpok_channel_pair();
-        let deadline = Instant::now() + Duration::from_secs(45);
-        let mut client = BlackChpokReviewTlsIo { channel: client, deadline };
-        let mut server = BlackChpokReviewTlsIo { channel: server, deadline };
-        let received = std::thread::scope(|scope| {
-            let source = scope.spawn(move || request.blackchpok_serve(&mut server, || {
+        let received = blackchpok_discovered_exchange(hash, R::Chain, |server| {
+            request.blackchpok_serve(server, || {
                 let output = roles.blackchpok_call(true, "export-range", Some(target), &range, None);
                 if !output.status.success() || !output.stderr.is_empty() {
                     return Err(std::io::ErrorKind::InvalidData.into());
                 }
                 Ok(output.stdout)
-            }));
-            let request = BlackChpokHistoryRequest::blackchpok_new(hash, prior, target).unwrap();
-            let result = request.blackchpok_fetch(&mut client);
-            drop(client);
-            source.join().unwrap().unwrap();
-            result.unwrap()
-        });
+            }).unwrap();
+        }, |client| BlackChpokHistoryRequest::blackchpok_new(hash, prior, target).unwrap()
+            .blackchpok_fetch(client).unwrap());
         // This Light Node missed the entire two-block history. It cannot
         // derive the target from the same peer; use the retained test receipt.
         let root = BlackChpokPinTestDir::blackchpok_new();
