@@ -1,0 +1,228 @@
+//! First-party material under BCCL-1.0; see LICENSE. Third-party rights preserved.
+//! BLACKCHPOK_AI: MODULE=BLACKCHPOK-ADAPTIVE-ARCHIVE; STATE=IMPLEMENTED_UNVERIFIED
+//! PURPOSE: immutable bounded multi-block archive segments with independently retained heads.
+//! INVARIANT: exact canonical bundles, no rewriting accepted segments, no implicit latest.
+//! BOUNDARY: protected local root, trusted external retention and shared resource gate;
+//! auxiliary archive, not the authoritative consensus store or USB migration format.
+//! HANDOFF: docs/blackchpok_handoff.md
+#![forbid(unsafe_code)]
+
+use std::{io,path::Path};
+use aws_lc_rs::digest::{digest,SHA384};
+use blackchpok_chain_core::{
+    blackchpok_chain_replay::BLACKCHPOK_REPLAY_MAX_BYTES,
+    blackchpok_checkpoint_store::{blackchpok_store_candidate,blackchpok_read_candidate_bounded,
+        blackchpok_resync_candidate,BlackChpokCheckpointError,BlackChpokCheckpointSync}};
+use super::{BlackChpokStorageLease,BlackChpokRevisionError,blackchpok_candidate_count,
+    blackchpok_phase_block_store::{BlackChpokPhaseArchiveFloor,BLACKCHPOK_PHASE_STORE_MAX_HEIGHT}};
+use crate::{blackchpok_public_archive::{BlackChpokPublicObserver,BlackChpokPublicBundle,
+    BlackChpokPublicError,BLACKCHPOK_PUBLIC_MAX_BYTES},
+    blackchpok_resource_gate::{BlackChpokResourceGate,BlackChpokResourceLane,BlackChpokResourceError}};
+
+const BLACKCHPOK_SEGMENT_DOMAIN:&[u8]=b"BLACKCHPOK:ADAPTIVE:SEGMENT:v1\0";
+const BLACKCHPOK_SEGMENT_GENESIS:&[u8]=b"BLACKCHPOK:ADAPTIVE:GENESIS:v1\0";
+const BLACKCHPOK_SEGMENT_HEADER:usize=BLACKCHPOK_SEGMENT_DOMAIN.len()+48+48+56+56+1;
+pub const BLACKCHPOK_SEGMENT_MAX_BLOCKS:usize=4;
+// Remain within the existing checkpoint adapter's absolute capacity.
+pub const BLACKCHPOK_SEGMENT_MAX_BYTES:usize=if BLACKCHPOK_REPLAY_MAX_BYTES<8*1024*1024{
+    BLACKCHPOK_REPLAY_MAX_BYTES
+}else{8*1024*1024};
+const BLACKCHPOK_SEGMENT_WORK_BYTES:usize=3*BLACKCHPOK_SEGMENT_MAX_BYTES
+    +BLACKCHPOK_SEGMENT_MAX_BLOCKS*BLACKCHPOK_PUBLIC_MAX_BYTES;
+
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum BlackChpokAdaptiveError{
+    Scope,Layout,Budget,Conflict,Poisoned,Retention,Io(io::ErrorKind),
+    Directory(BlackChpokRevisionError),Storage(BlackChpokCheckpointError),
+    Archive(BlackChpokPublicError),Resources(BlackChpokResourceError),
+}
+use BlackChpokAdaptiveError as E;
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct BlackChpokAdaptiveHead{
+    pub revision:u64,pub floor:BlackChpokPhaseArchiveFloor,pub digest:[u8;48],
+}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct BlackChpokAdaptiveReceipt{
+    pub head:BlackChpokAdaptiveHead,pub bytes:u64,pub sync:BlackChpokCheckpointSync,
+}
+struct BlackChpokSegmentIndex{
+    prior:BlackChpokAdaptiveHead,next:BlackChpokAdaptiveHead,
+}
+pub struct BlackChpokAdaptiveArchive{
+    lease:BlackChpokStorageLease,genesis:BlackChpokPhaseArchiveFloor,head:BlackChpokAdaptiveHead,
+    index:Vec<BlackChpokSegmentIndex>,used:u64,budget:u64,poisoned:bool,
+}
+fn blackchpok_segment_hash(bytes:&[u8])->[u8;48]{
+    digest(&SHA384,bytes).as_ref().try_into().expect("SHA-384 width")
+}
+fn blackchpok_segment_initial(genesis:BlackChpokPhaseArchiveFloor)->Result<BlackChpokAdaptiveHead,E>{
+    if genesis.height!=0||genesis.record_digest==[0;48]{return Err(E::Scope);}
+    let mut bytes=BLACKCHPOK_SEGMENT_GENESIS.to_vec();bytes.extend_from_slice(&genesis.record_digest);
+    Ok(BlackChpokAdaptiveHead{revision:0,floor:genesis,digest:blackchpok_segment_hash(&bytes)})
+}
+fn blackchpok_segment_put_floor(bytes:&mut Vec<u8>,floor:BlackChpokPhaseArchiveFloor){
+    bytes.extend_from_slice(&floor.height.to_be_bytes());bytes.extend_from_slice(&floor.record_digest);
+}
+fn blackchpok_segment_take<'a>(bytes:&mut &'a [u8],n:usize)->Result<&'a [u8],E>{
+    if n>bytes.len(){return Err(E::Layout);}
+    let (part,rest)=bytes.split_at(n);*bytes=rest;Ok(part)
+}
+fn blackchpok_segment_floor(bytes:&mut &[u8])->Result<BlackChpokPhaseArchiveFloor,E>{
+    Ok(BlackChpokPhaseArchiveFloor{
+        height:u64::from_be_bytes(blackchpok_segment_take(bytes,8)?.try_into().map_err(|_|E::Layout)?),
+        record_digest:blackchpok_segment_take(bytes,48)?.try_into().map_err(|_|E::Layout)?,
+    })
+}
+fn blackchpok_segment_count(prior:BlackChpokPhaseArchiveFloor,target:BlackChpokPhaseArchiveFloor)
+    ->Result<usize,E>{
+    let count=target.height.checked_sub(prior.height).ok_or(E::Scope)?;
+    if count==0||count>BLACKCHPOK_SEGMENT_MAX_BLOCKS as u64
+        ||target.height>BLACKCHPOK_PHASE_STORE_MAX_HEIGHT||target.record_digest==[0;48]{return Err(E::Scope);}
+    Ok(count as usize)
+}
+fn blackchpok_segment_encode(genesis:BlackChpokPhaseArchiveFloor,prior:BlackChpokAdaptiveHead,
+    target:BlackChpokPhaseArchiveFloor,bundles:&[Vec<u8>])->Result<Vec<u8>,E>{
+    let count=blackchpok_segment_count(prior.floor,target)?;
+    if bundles.len()!=count{return Err(E::Layout);}
+    let mut size=BLACKCHPOK_SEGMENT_HEADER;
+    for bundle in bundles{
+        if bundle.is_empty()||bundle.len()>BLACKCHPOK_PUBLIC_MAX_BYTES{return Err(E::Layout);}
+        size=size.checked_add(4+bundle.len()).ok_or(E::Budget)?;
+    }
+    if size>BLACKCHPOK_SEGMENT_MAX_BYTES{return Err(E::Budget);}
+    let mut bytes=Vec::new();bytes.try_reserve_exact(size).map_err(|_|E::Budget)?;
+    bytes.extend_from_slice(BLACKCHPOK_SEGMENT_DOMAIN);
+    bytes.extend_from_slice(&genesis.record_digest);bytes.extend_from_slice(&prior.digest);
+    blackchpok_segment_put_floor(&mut bytes,prior.floor);blackchpok_segment_put_floor(&mut bytes,target);
+    bytes.push(count as u8);
+    for bundle in bundles{
+        bytes.extend_from_slice(&(bundle.len() as u32).to_be_bytes());bytes.extend_from_slice(bundle);
+    }
+    Ok(bytes)
+}
+fn blackchpok_segment_decode<'a>(genesis:BlackChpokPhaseArchiveFloor,prior:BlackChpokAdaptiveHead,
+    bytes:&'a [u8])->Result<(BlackChpokAdaptiveHead,Vec<&'a [u8]>),E>{
+    if bytes.len()>BLACKCHPOK_SEGMENT_MAX_BYTES{return Err(E::Budget);}
+    let mut rest=bytes;
+    if blackchpok_segment_take(&mut rest,BLACKCHPOK_SEGMENT_DOMAIN.len())?!=BLACKCHPOK_SEGMENT_DOMAIN
+        ||blackchpok_segment_take(&mut rest,48)?!=genesis.record_digest
+        ||blackchpok_segment_take(&mut rest,48)?!=prior.digest
+        ||blackchpok_segment_floor(&mut rest)?!=prior.floor{return Err(E::Scope);}
+    let target=blackchpok_segment_floor(&mut rest)?;
+    let count=blackchpok_segment_count(prior.floor,target)?;
+    if usize::from(blackchpok_segment_take(&mut rest,1)?[0])!=count{return Err(E::Layout);}
+    let mut bundles=Vec::with_capacity(count);
+    for _ in 0..count{
+        let size=u32::from_be_bytes(blackchpok_segment_take(&mut rest,4)?.try_into().map_err(|_|E::Layout)?) as usize;
+        if size==0||size>BLACKCHPOK_PUBLIC_MAX_BYTES{return Err(E::Layout);}
+        let bundle=blackchpok_segment_take(&mut rest,size)?;
+        BlackChpokPublicBundle::blackchpok_decode(bundle).map_err(E::Archive)?;
+        bundles.push(bundle);
+    }
+    if !rest.is_empty(){return Err(E::Layout);}
+    let revision=prior.revision.checked_add(1).ok_or(E::Budget)?;
+    Ok((BlackChpokAdaptiveHead{revision,floor:target,digest:blackchpok_segment_hash(bytes)},bundles))
+}
+impl BlackChpokAdaptiveArchive{
+    /// Explicit provisioning. The external authority retains initial head;
+    /// an empty directory is never automatically treated as a new archive.
+    pub fn blackchpok_initialize(root:&Path,genesis:BlackChpokPhaseArchiveFloor,budget:u64,
+        consent:bool,retain:impl FnOnce(BlackChpokAdaptiveHead)->Result<(),()>)->Result<Self,E>{
+        if !consent{return Err(E::Scope);}
+        if budget<BLACKCHPOK_SEGMENT_HEADER as u64{return Err(E::Budget);}
+        let head=blackchpok_segment_initial(genesis)?;
+        let lease=BlackChpokStorageLease::blackchpok_claim(root).map_err(|e|E::Io(e.kind()))?;
+        if blackchpok_candidate_count(&lease.root,BLACKCHPOK_PHASE_STORE_MAX_HEIGHT).map_err(E::Directory)?!=0{
+            return Err(E::Conflict);
+        }
+        retain(head).map_err(|_|E::Retention)?;
+        Ok(Self{lease,genesis,head,index:Vec::new(),used:0,budget,poisoned:false})
+    }
+    /// Full structural and digest-chain verification against the exact
+    /// externally retained head. This is not consensus replay. Never trust
+    /// the last filename, never accept an unretained suffix automatically.
+    pub fn blackchpok_open(root:&Path,genesis:BlackChpokPhaseArchiveFloor,budget:u64,
+        expected:BlackChpokAdaptiveHead,gate:&BlackChpokResourceGate)->Result<Self,E>{
+        if budget<BLACKCHPOK_SEGMENT_HEADER as u64||expected.revision>BLACKCHPOK_PHASE_STORE_MAX_HEIGHT{
+            return Err(E::Budget);
+        }
+        let reservation=gate.blackchpok_reserve(BlackChpokResourceLane::Optional,BLACKCHPOK_SEGMENT_WORK_BYTES)
+            .map_err(E::Resources)?;
+        std::fs::symlink_metadata(root.join(super::BLACKCHPOK_LEASE_NAME)).map_err(|e|E::Io(e.kind()))?;
+        let lease=BlackChpokStorageLease::blackchpok_claim(root).map_err(|e|E::Io(e.kind()))?;
+        let count=blackchpok_candidate_count(&lease.root,BLACKCHPOK_PHASE_STORE_MAX_HEIGHT).map_err(E::Directory)?;
+        if count!=expected.revision{return Err(E::Conflict);}
+        let mut head=blackchpok_segment_initial(genesis)?;let mut used=0u64;let mut index=Vec::new();
+        index.try_reserve_exact(count as usize).map_err(|_|E::Budget)?;
+        for revision in 1..=count{
+            reservation.blackchpok_check().map_err(E::Resources)?;
+            let bytes=blackchpok_read_candidate_bounded(&lease.root,revision,BLACKCHPOK_SEGMENT_MAX_BYTES).map_err(E::Storage)?;
+            used=used.checked_add(bytes.len() as u64).ok_or(E::Budget)?;
+            if used>budget{return Err(E::Budget);}
+            let (next,_)=blackchpok_segment_decode(genesis,head,&bytes)?;
+            if next.revision!=revision{return Err(E::Layout);}
+            index.push(BlackChpokSegmentIndex{prior:head,next});head=next;
+        }
+        if head!=expected{return Err(E::Conflict);}
+        reservation.blackchpok_check().map_err(E::Resources)?;
+        Ok(Self{lease,genesis,head,index,used,budget,poisoned:false})
+    }
+    pub fn blackchpok_head(&self)->Result<BlackChpokAdaptiveHead,E>{
+        if self.poisoned{Err(E::Poisoned)}else{Ok(self.head)}
+    }
+    pub fn blackchpok_used_bytes(&self)->Result<u64,E>{self.blackchpok_head()?;Ok(self.used)}
+    /// Append one sealed segment from the independently verified source.
+    /// No preallocation, no rewriting previous bytes. Caller supplies a
+    /// fresh available-byte observation; logical budget excludes FS overhead.
+    pub fn blackchpok_append(&mut self,source:&BlackChpokPublicObserver,target:BlackChpokPhaseArchiveFloor,
+        gate:&BlackChpokResourceGate,available:u64,retain:impl FnOnce(BlackChpokAdaptiveHead)->Result<(),()>)
+        ->Result<BlackChpokAdaptiveReceipt,E>{
+        let prior=self.blackchpok_head()?;
+        blackchpok_segment_count(prior.floor,target)?;
+        let reservation=gate.blackchpok_reserve(BlackChpokResourceLane::Optional,BLACKCHPOK_SEGMENT_WORK_BYTES)
+            .map_err(E::Resources)?;
+        if source.blackchpok_floor_at(0).map_err(E::Archive)?!=self.genesis
+            ||source.blackchpok_floor_at(prior.floor.height).map_err(E::Archive)?!=prior.floor
+            ||source.blackchpok_floor_at(target.height).map_err(E::Archive)?!=target{return Err(E::Scope);}
+        if blackchpok_candidate_count(&self.lease.root,BLACKCHPOK_PHASE_STORE_MAX_HEIGHT).map_err(E::Directory)?!=prior.revision{
+            return Err(E::Conflict);
+        }
+        let bundles=source.blackchpok_export_range(prior.floor,target.height).map_err(E::Archive)?;
+        let bytes=blackchpok_segment_encode(self.genesis,prior,target,&bundles)?;
+        let (next,_)=blackchpok_segment_decode(self.genesis,prior,&bytes)?;
+        let size=bytes.len() as u64;let used=self.used.checked_add(size).ok_or(E::Budget)?;
+        if used>self.budget||size>available{return Err(E::Budget);}
+        self.index.try_reserve(1).map_err(|_|E::Budget)?;
+        reservation.blackchpok_check().map_err(E::Resources)?;
+        self.poisoned=true;
+        blackchpok_store_candidate(&self.lease.root,next.revision,&bytes).map_err(E::Storage)?;
+        let sync=blackchpok_resync_candidate(&self.lease.root,next.revision,&bytes).map_err(E::Storage)?;
+        reservation.blackchpok_check().map_err(E::Resources)?;
+        retain(next).map_err(|_|E::Retention)?;
+        self.index.push(BlackChpokSegmentIndex{prior,next});self.head=next;self.used=used;self.poisoned=false;
+        Ok(BlackChpokAdaptiveReceipt{head:next,bytes:size,sync})
+    }
+    /// Recheck the exact indexed segment before independent consensus
+    /// replay into a separately provisioned staging observer. Partial
+    /// catch-up retains only the verified prefix; never supply live state.
+    pub fn blackchpok_restore(&self,revision:u64,staging:&mut BlackChpokPublicObserver,
+        gate:&BlackChpokResourceGate)->Result<BlackChpokPhaseArchiveFloor,E>{
+        self.blackchpok_head()?;
+        let index=usize::try_from(revision.checked_sub(1).ok_or(E::Scope)?).map_err(|_|E::Scope)?;
+        let entry=self.index.get(index).ok_or(E::Scope)?;
+        let reservation=gate.blackchpok_reserve(BlackChpokResourceLane::Optional,BLACKCHPOK_SEGMENT_WORK_BYTES)
+            .map_err(E::Resources)?;
+        if staging.blackchpok_floor_at(0).map_err(E::Archive)?!=self.genesis
+            ||BlackChpokPhaseArchiveFloor::blackchpok_from_identity(staging.blackchpok_identity().map_err(E::Archive)?)!=entry.prior.floor{
+            return Err(E::Scope);
+        }
+        let bytes=blackchpok_read_candidate_bounded(&self.lease.root,revision,BLACKCHPOK_SEGMENT_MAX_BYTES).map_err(E::Storage)?;
+        let (next,bundles)=blackchpok_segment_decode(self.genesis,entry.prior,&bytes)?;
+        if next!=entry.next{return Err(E::Conflict);}
+        let bundles:Vec<Vec<u8>>=bundles.into_iter().map(|b|b.to_vec()).collect();
+        reservation.blackchpok_check().map_err(E::Resources)?;
+        staging.blackchpok_catch_up(next.floor,&bundles).map_err(E::Archive)?;
+        reservation.blackchpok_check().map_err(E::Resources)?;
+        Ok(next.floor)
+    }
+}

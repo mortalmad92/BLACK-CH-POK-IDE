@@ -215,8 +215,23 @@ impl BlackChpokDeviceService{
                     return Err(E::Scope);
                 }
                 let mut session=grant.blackchpok_attach()?;
-                let mut prior=blackchpok_service_floor(request.status.progress);
-                let floor=session.blackchpok_sync_retained(source,request.status.progress,target,gate,||Ok(available),
+                // A fresh signed sync can reconcile one exact existing
+                // suffix, but only inside its approved target range.
+                if source.blackchpok_floor_at(target.height).map_err(E::Archive)?!=target{return Err(E::Scope);}
+                let mut start=request.status.progress;
+                let mut prior=blackchpok_service_floor(start);
+                if session.backend.blackchpok_count()?==start.height+2{
+                    let next=source.blackchpok_floor_at(start.height+1).map_err(E::Archive)?;
+                    let receipt=session.blackchpok_recover_next(source,start,next,gate,|receipt|{
+                        progress.blackchpok_compare_and_set(&scope,prior,blackchpok_service_floor(receipt.floor)).map_err(|_|())
+                    })?;
+                    start=receipt.floor;prior=blackchpok_service_floor(start);
+                }
+                if start==target{
+                    session.blackchpok_disconnect();
+                    return Ok(BlackChpokDeviceOutcome::Synced(target));
+                }
+                let floor=session.blackchpok_sync_retained(source,start,target,gate,||Ok(available),
                     |receipt|{
                         let next=blackchpok_service_floor(receipt.floor);
                         progress.blackchpok_compare_and_set(&scope,prior,next).map_err(|_|())?;

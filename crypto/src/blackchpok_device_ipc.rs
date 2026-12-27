@@ -75,3 +75,17 @@ mod blackchpok_tests{
         assert!(blackchpok_read_device_challenge(&mut &wire[..3]).is_err());
     }
 }
+
+
+/// Two anonymous OS pipes with opposite directions; endpoints are owned,
+/// not named/listening sockets. The trusted host must pass the cabinet end
+/// only to its approved signer. No automatic signature or process launch.
+pub struct BlackChpokDevicePipeEnd{
+    pub input:std::io::PipeReader,pub output:std::io::PipeWriter,
+}
+pub fn blackchpok_device_pipe_pair()->Result<(BlackChpokDevicePipeEnd,BlackChpokDevicePipeEnd),BlackChpokDeviceError>{
+    let (a_read,a_write)=std::io::pipe().map_err(|e|BlackChpokDeviceError::Io(e.kind()))?;
+    let (b_read,b_write)=std::io::pipe().map_err(|e|BlackChpokDeviceError::Io(e.kind()))?;
+    Ok((BlackChpokDevicePipeEnd{input:a_read,output:b_write},
+        BlackChpokDevicePipeEnd{input:b_read,output:a_write}))
+}

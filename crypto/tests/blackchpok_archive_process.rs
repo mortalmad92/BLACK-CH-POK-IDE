@@ -320,7 +320,7 @@ fn blackchpok_independent_archive_process_verifies_two_blocks_and_restarts() {
     assert_eq!(std::fs::read(&suffix).unwrap(),torn);
     // Only the test fixture may replace the damaged candidate.
     std::fs::write(&suffix,&exact).unwrap();
-    let message=service.blackchpok_prepare(DeviceOp::Recover(first),Some(&service_media.0),None).unwrap();
+    let message=service.blackchpok_prepare(DeviceOp::Sync(first),Some(&service_media.0),None).unwrap();
     assert_eq!(service.blackchpok_execute(&blackchpok_sign(&operator,&message),Some(&reference),&quota,0).unwrap(),
         DeviceResult::Synced(first));
     assert_eq!(std::fs::read(&suffix).unwrap(),exact);
@@ -354,6 +354,22 @@ fn blackchpok_independent_archive_process_verifies_two_blocks_and_restarts() {
     assert_eq!(service.blackchpok_exchange(DeviceOp::Sync(floor),Some(&service_media.0),None,
         &mut input,&mut output,Some(&reference),&quota,32*1024*1024).unwrap(),DeviceResult::Synced(floor));
     let copied=service.blackchpok_status().unwrap();
+    // Actual OS anonymous pipe exchange using a separate test worker.
+    // No production signer or device access.
+    use blackchpok_crypto::blackchpok_storage_lease::blackchpok_device_manager::blackchpok_device_service::blackchpok_device_ipc::blackchpok_device_pipe_pair;
+    let (mut host,mut cabinet)=blackchpok_device_pipe_pair().unwrap();
+    let pipe_signature=blackchpok_sign(&operator,b"fixture");
+    std::thread::scope(|scope|{
+        let worker=scope.spawn(move||{
+            blackchpok_read_device_challenge(&mut cabinet.input).unwrap();
+            blackchpok_write_device_signature(&mut cabinet.output,&pipe_signature).unwrap();
+        });
+        // Incorrect signature must be rejected, even over a real pipe.
+        assert_eq!(service.blackchpok_exchange(DeviceOp::Revoke,None,None,&mut host.input,&mut host.output,None,&quota,0),
+            Err(BlackChpokDeviceError::Denied));
+        worker.join().unwrap();
+    });
+    assert_eq!(service.blackchpok_status().unwrap(),copied);
     assert_eq!(copied.progress,floor);
     drop(service);
     assert!(BlackChpokDeviceService::blackchpok_open(roots,service_binding(),blackchpok_public(&actor),copied).is_err());
@@ -381,6 +397,42 @@ fn blackchpok_independent_archive_process_verifies_two_blocks_and_restarts() {
     assert!(session.blackchpok_prepare_eject().is_err());
     assert!(uncertain.0.join("blackchpok_review_0000000000000002.bin").exists());
     assert!(!uncertain.0.join("blackchpok_review_0000000000000003.bin").exists());
+    // Independent auxiliary archive: two certified blocks in one sealed
+    // file, exact retained head, read-only staged consensus replay.
+    use blackchpok_crypto::blackchpok_storage_lease::blackchpok_adaptive_archive::{
+        BlackChpokAdaptiveArchive,BlackChpokAdaptiveError};
+    let segments=BlackChpokProcessDir::blackchpok_new();
+    let mut segment_floor=None;
+    let mut adaptive=BlackChpokAdaptiveArchive::blackchpok_initialize(&segments.0,initial_floor,
+        32*1024*1024,true,|head|{segment_floor=Some(head);Ok(())}).unwrap();
+    let initial_segment=segment_floor.unwrap();
+    assert_eq!(adaptive.blackchpok_used_bytes().unwrap(),0);
+    assert_eq!(adaptive.blackchpok_append(&reference,floor,&quota,0,|_|Ok(())),Err(BlackChpokAdaptiveError::Budget));
+    let receipt=adaptive.blackchpok_append(&reference,floor,&quota,32*1024*1024,
+        |head|{segment_floor=Some(head);Ok(())}).unwrap();
+    assert_eq!(receipt.head.revision,1);
+    assert_eq!(receipt.head.floor,floor);
+    assert_eq!(std::fs::read_dir(&segments.0).unwrap().count(),2);
+    assert_eq!(adaptive.blackchpok_used_bytes().unwrap(),receipt.bytes);
+    drop(adaptive);
+    assert!(BlackChpokAdaptiveArchive::blackchpok_open(&segments.0,initial_floor,32*1024*1024,
+        initial_segment,&quota).is_err());
+    let adaptive=BlackChpokAdaptiveArchive::blackchpok_open(&segments.0,initial_floor,32*1024*1024,
+        segment_floor.unwrap(),&quota).unwrap();
+    let segment_stage=BlackChpokProcessDir::blackchpok_new();
+    let segment_anchor=BlackChpokProcessDir::blackchpok_new();
+    let mut offline=BlackChpokPublicObserver::blackchpok_initialize(&segment_stage.0,&segment_anchor.0,
+        blackchpok_genesis(&actor,&keys)).unwrap();
+    let segment_path=segments.0.join("blackchpok_review_0000000000000001.bin");
+    let original_segment=std::fs::read(&segment_path).unwrap();
+    let mut damaged=original_segment.clone();*damaged.last_mut().unwrap()^=1;
+    std::fs::write(&segment_path,&damaged).unwrap();
+    assert!(adaptive.blackchpok_restore(1,&mut offline,&quota).is_err());
+    assert_eq!(offline.blackchpok_identity().unwrap().head.height,0);
+    // Test-owned fixture only; production never overwrites.
+    std::fs::write(&segment_path,&original_segment).unwrap();
+    assert_eq!(adaptive.blackchpok_restore(1,&mut offline,&quota).unwrap(),floor);
+    assert_eq!(offline.blackchpok_balance(asset,[2;32]).unwrap().unwrap().amount,30);
     let selector = format!("{}:0", blackchpok_hex(&[1; 32]));
     for (account, balance) in [([1; 32], 70u128), ([2; 32], 30u128)] {
         let args = [OsString::from(&selector), OsString::from(blackchpok_hex(&account))];
