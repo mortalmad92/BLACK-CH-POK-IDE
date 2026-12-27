@@ -53,3 +53,10 @@ blackchpok_explorer_circulating=Circulating
 blackchpok_explorer_identity=Snapshot identity
 blackchpok_explorer_genesis=Public genesis digest
 blackchpok_explorer_html_boundary=The native generator verified the independently pinned attestation before rendering. This HTML is not itself signed or verified by the browser. No live freshness claim.
+
+blackchpok_device_title=BlackChpok Device Manager
+blackchpok_device_observation_only=Read-only USB detection. A detected volume is not an enrolled archive or wallet authorization.
+blackchpok_device_scan=Detect USB volumes
+blackchpok_device_none=No supported USB volumes detected.
+blackchpok_device_free=Available
+blackchpok_device_unavailable=USB observation unavailable or refused.

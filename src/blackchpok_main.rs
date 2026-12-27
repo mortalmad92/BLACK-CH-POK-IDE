@@ -14,6 +14,7 @@ mod blackchpok_host_lease;
 mod blackchpok_host_lease;
 mod blackchpok_readonly_client;
 mod blackchpok_review_cabinet;
+mod blackchpok_native_media;
 use blackchpok_review_cabinet::BlackChpokReviewCabinet;
 use eframe::egui;
 mod blackchpok_visual;

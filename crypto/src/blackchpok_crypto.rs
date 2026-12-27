@@ -6,6 +6,7 @@
 //! HANDOFF: docs/blackchpok_handoff.md
 #![deny(unsafe_code)]
 // Single scoped native file-lock exception in shared src/blackchpok_unix_lock.rs.
+// Additional scoped read-only Windows storage API boundary in shared native media.
 // All other first-party unsafe code remains denied.
 
 use aws_lc_rs::signature::{UnparsedPublicKey, ML_DSA_65};
@@ -60,6 +61,9 @@ pub mod blackchpok_discovery_hint;
 pub mod blackchpok_code_mesh;
 pub mod blackchpok_chunk_fabric;
 pub mod blackchpok_resource_gate;
+#[cfg(feature = "chain-admission")]
+#[path = "../../src/blackchpok_native_media.rs"]
+pub mod blackchpok_native_media;
 
 #[cfg(feature = "chain-admission")]
 pub mod blackchpok_review_block;

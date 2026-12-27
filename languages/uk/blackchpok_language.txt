@@ -53,3 +53,10 @@ blackchpok_explorer_circulating=В обігу
 blackchpok_explorer_identity=Ідентифікатори знімка
 blackchpok_explorer_genesis=Хеш публічного генезису
 blackchpok_explorer_html_boundary=Нативний генератор перевірив незалежно закріплену атестацію перед формуванням сторінки. Сам HTML не підписаний і не перевіряється браузером. Актуальність мережі не підтверджена.
+
+blackchpok_device_title=BlackChpok Device Manager
+blackchpok_device_observation_only=Виявлення USB лише для читання. Знайдений том не є прив'язаним архівом або дозволом гаманця.
+blackchpok_device_scan=Знайти USB-томи
+blackchpok_device_none=Підтримуваних USB-томів не знайдено.
+blackchpok_device_free=Доступно
+blackchpok_device_unavailable=Спостереження USB недоступне або відхилено.

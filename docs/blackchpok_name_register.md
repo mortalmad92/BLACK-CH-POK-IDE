@@ -232,3 +232,5 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 
 - BlackChpok Public Media (`blackchpok_public_media.rs`): separate bounded create-only public archive file backend, no private-store permissions relaxation; implemented-unverified, no physical FAT/exFAT or mount identity claim.
 - BlackChpok Device Registry (`BlackChpokDeviceRegistry`, `BlackChpokDeviceBinding`, `BLACKCHPOK:DEVICE:REGISTRY:v1`, `BLACKCHPOK:DEVICE:BINDING:v1`): local exact retained grant/revocation records and opaque salted scope; implemented-unverified, external authenticated policy and independent head required.
+
+- BlackChpok Native Media (`blackchpok_native_media.rs`, `BlackChpokNativeVolume`, `BlackChpokNativeRemoval`): conservative USB mount/capacity observations, ordinary Unix unmount and explicit Windows system-removal handoff; implemented-unverified, not hardware identity or physical acceptance.

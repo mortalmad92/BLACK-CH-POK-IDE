@@ -82,11 +82,13 @@ pub(crate) struct BlackChpokReviewCabinet {
     args: Option<Vec<OsString>>,
     result: Option<Result<BlackChpokSnapshot, E>>,
     job: Option<BlackChpokJob>,
+    media_scan: Option<mpsc::Receiver<std::io::Result<Vec<crate::blackchpok_native_media::BlackChpokNativeVolume>>>>,
+    media_result: Option<std::io::Result<Vec<crate::blackchpok_native_media::BlackChpokNativeVolume>>>,
 }
 impl BlackChpokReviewCabinet {
     pub(crate) fn blackchpok_new(args: Option<Vec<OsString>>) -> Result<Self, E> {
         if let Some(args) = &args { blackchpok_validate_query(args)?; }
-        Ok(Self { args, result: None, job: None })
+        Ok(Self { args, ..Self::default() })
     }
     fn blackchpok_start(&mut self, ctx: &egui::Context) {
         if let Some(job) = &mut self.job {
@@ -132,6 +134,43 @@ impl BlackChpokReviewCabinet {
     pub(crate) fn blackchpok_show(&mut self, ui: &mut egui::Ui, language: &BlackChpokLanguage) {
         let tr = |key: &str| language.blackchpok_text(key);
         ui.label(tr("blackchpok_review_notice"));
+        ui.collapsing(tr("blackchpok_device_title"), |ui| {
+            ui.label(tr("blackchpok_device_observation_only"));
+            if ui.add_enabled(self.media_scan.is_none(),egui::Button::new(tr("blackchpok_device_scan"))).clicked(){
+                self.media_result=None;
+                let (send,receive)=mpsc::sync_channel(1);
+                let ctx=ui.ctx().clone();
+                match std::thread::Builder::new().name("blackchpok_media_scan".into()).spawn(move||{
+                    let _=send.send(crate::blackchpok_native_media::blackchpok_scan());
+                    ctx.request_repaint();
+                }){
+                    Ok(_)=>self.media_scan=Some(receive),
+                    Err(error)=>self.media_result=Some(Err(error)),
+                }
+            }
+            let received=self.media_scan.as_ref().map(|r|r.try_recv());
+            match received{
+                Some(Ok(result))=>{self.media_scan=None;self.media_result=Some(result);}
+                Some(Err(mpsc::TryRecvError::Disconnected))=>{
+                    self.media_scan=None;self.media_result=Some(Err(std::io::ErrorKind::Other.into()));
+                }
+                _=>{}
+            }
+            if self.media_scan.is_some(){ui.spinner();}
+            if let Some(result)=&self.media_result{
+                match result{
+                    Ok(volumes) if volumes.is_empty()=>{ui.label(tr("blackchpok_device_none"));}
+                    Ok(volumes)=>for v in volumes{
+                        ui.horizontal_wrapped(|ui|{
+                            ui.label(v.blackchpok_mount().display().to_string());
+                            ui.label(format!("{}: {} MiB",tr("blackchpok_device_free"),v.blackchpok_available()/1_048_576));
+                        });
+                    },
+                    Err(_)=>{ui.label(tr("blackchpok_device_unavailable"));}
+                }
+            }
+        });
+        ui.separator();
         if self.args.is_none() { ui.label(tr("blackchpok_review_unconfigured")); return; }
         ui.horizontal_wrapped(|ui| {
             if ui.add_enabled(self.job.as_ref().is_none_or(|job| !job.busy), egui::Button::new(tr("blackchpok_review_refresh"))).clicked() {

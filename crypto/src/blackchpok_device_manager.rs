@@ -8,6 +8,7 @@
 
 use std::{fs,io,path::{Path,PathBuf}};
 use aws_lc_rs::digest::{digest,SHA384};
+use crate::blackchpok_native_media::{BlackChpokNativeVolume,BlackChpokNativeRemoval};
 use super::blackchpok_public_media::BlackChpokPublicMedia;
 use blackchpok_chain_core::{BlackChpokAccountId,BlackChpokAssetId,
     blackchpok_checkpoint_store::{blackchpok_store_candidate,blackchpok_read_candidate_bounded,
@@ -35,7 +36,7 @@ pub enum BlackChpokDeviceError {
 /// selector is held only in local memory and never written to the export.
 pub struct BlackChpokDeviceGrant {
     root:PathBuf,id:[u8;48],genesis:[u8;48],account:BlackChpokAccountId,
-    budget:u64,active:bool,public_media:bool,
+    budget:u64,active:bool,public_media:bool,native:Option<BlackChpokNativeVolume>,
 }
 impl BlackChpokDeviceGrant {
     pub fn blackchpok_approve(root:&Path,id:[u8;48],genesis:BlackChpokPhaseArchiveFloor,
@@ -48,7 +49,12 @@ impl BlackChpokDeviceGrant {
         }
         if budget<BLACKCHPOK_DEVICE_MARKER_BYTES as u64{return Err(E::Budget);}
         let root=blackchpok_checked_root(root).map_err(|e|E::Io(e.kind()))?;
-        Ok(Self{root,id,genesis:genesis.record_digest,account,budget,active:true,public_media:false})
+        Ok(Self{root,id,genesis:genesis.record_digest,account,budget,active:true,public_media:false,native:None})
+    }
+    fn blackchpok_available(&self,provided:u64)->Result<u64,BlackChpokDeviceError>{
+        if let Some(volume)=&self.native{
+            Ok(provided.min(volume.blackchpok_refresh(&self.root).map_err(|e|BlackChpokDeviceError::Io(e.kind()))?.blackchpok_available()))
+        }else{Ok(provided)}
     }
     fn blackchpok_marker(&self)->Vec<u8>{
         let mut bytes=BLACKCHPOK_DEVICE_DOMAIN.to_vec();
@@ -139,7 +145,7 @@ impl<'a> BlackChpokDeviceSession<'a>{
         ->Result<Self,BlackChpokDeviceError>{
         use BlackChpokDeviceError as E;
         if !grant.active{return Err(E::Denied);}
-        if available<BLACKCHPOK_DEVICE_MARKER_BYTES as u64{return Err(E::Budget);}
+        if grant.blackchpok_available(available)?<BLACKCHPOK_DEVICE_MARKER_BYTES as u64{return Err(E::Budget);}
         let backend=BlackChpokDeviceBackend::blackchpok_open(grant,true)?;
         if backend.blackchpok_count()?!=0{return Err(E::Conflict);}
         let marker=grant.blackchpok_marker();
@@ -157,6 +163,7 @@ impl<'a> BlackChpokDeviceSession<'a>{
         use BlackChpokDeviceError as E;
         if self.poisoned{return Err(E::Poisoned);}
         if !self.grant.active{return Err(E::Denied);}
+        self.grant.blackchpok_available(u64::MAX)?;
         self.backend.blackchpok_check(&self.grant.root)?;
         let marker=self.backend.blackchpok_read(1,BLACKCHPOK_DEVICE_MARKER_BYTES)?;
         if marker!=self.grant.blackchpok_marker(){return Err(E::Scope);}
@@ -208,7 +215,7 @@ impl<'a> BlackChpokDeviceSession<'a>{
         let bytes=bundles.pop().ok_or(E::Layout)?;
         if !bundles.is_empty(){return Err(E::Layout);}
         let size=bytes.len() as u64;
-        if size>available||used.checked_add(size).ok_or(E::Budget)?>self.grant.budget{return Err(E::Budget);}
+        if size>self.grant.blackchpok_available(available)?||used.checked_add(size).ok_or(E::Budget)?>self.grant.budget{return Err(E::Budget);}
         self.blackchpok_check()?;
         reservation.blackchpok_check().map_err(E::Resources)?;
         // A write can become uncertain even if the OS reports an error.
@@ -261,6 +268,15 @@ impl<'a> BlackChpokDeviceSession<'a>{
         self.blackchpok_check()?;
         self.blackchpok_used(self.backend.blackchpok_count()?)?;
         Ok(())
+    }
+    /// Native unmount requires a current observed USB volume and explicit
+    /// consent. Release all archive handles before the OS request.
+    pub fn blackchpok_unmount(self,consent:bool)->Result<BlackChpokNativeRemoval,BlackChpokDeviceError>{
+        use BlackChpokDeviceError as E;
+        if !consent{return Err(E::Denied);}
+        let volume=self.grant.native.clone().ok_or(E::Denied)?;
+        self.blackchpok_prepare_eject()?;
+        volume.blackchpok_unmount(true).map_err(|e|E::Io(e.kind()))
     }
     /// Session-local revocation. Registered grants additionally require
     /// durable registry revocation after this session has been released.
@@ -383,7 +399,18 @@ impl BlackChpokDeviceRegistry{
         let root=media.blackchpok_root().to_path_buf();
         if root.starts_with(&self.lease.root)||self.lease.root.starts_with(&root){return Err(E::Scope);}
         let grant=BlackChpokDeviceGrant{root,id:binding.id,genesis:binding.genesis.record_digest,
-            account:binding.account,budget:binding.budget,active:true,public_media:true};
+            account:binding.account,budget:binding.budget,active:true,public_media:true,native:None};
         Ok(BlackChpokRegisteredGrant{_registry:self,grant})
+    }
+    /// Native cabinet entry: exact independently retained registry and
+    /// explicit selection of a freshly observed USB volume. The lower-level
+    /// public archive review API remains for synthetic fixtures.
+    pub fn blackchpok_select_native<'a>(&'a mut self,root:&Path,binding:&BlackChpokDeviceBinding,
+        volume:&BlackChpokNativeVolume,consent:bool)->Result<BlackChpokRegisteredGrant<'a>,BlackChpokDeviceError>{
+        if !consent{return Err(BlackChpokDeviceError::Denied);}
+        let observed=volume.blackchpok_refresh(root).map_err(|e|BlackChpokDeviceError::Io(e.kind()))?;
+        let mut grant=self.blackchpok_select(root,binding,true)?;
+        grant.grant.native=Some(observed);
+        Ok(grant)
     }
 }
