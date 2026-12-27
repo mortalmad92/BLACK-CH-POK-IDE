@@ -93,3 +93,7 @@ Review block: re-read pinned STABLE blackchpok_ide/consensus_rehearsal.py exact 
 Vote lock: re-read pinned STABLE tests/test_operation_journal.py interrupted claims and no blind reissue; reuse current block validation, native lease and create-only checkpoint store. See docs/blackchpok_vote_lock.md.
 
 Consensus rounds: pinned historical consensus_rehearsal.py scoped canonical message and opening-state invariants; current quorum, block and vote lock reused. See docs/blackchpok_consensus_rounds.md.
+
+## Distributed compute inheritance review — 2026-12-27
+
+See [pinned distributed compute source inventory and integration contract](blackchpok_distributed_compute.md). Actual historical GPU layer planner, resource observations, verified weight chunks, owner-first admission, CodeMesh task/consent/transfer/evidence contracts, escrow simulator, NEUROMESH and native agent/context/runtime excerpts reviewed. All 765 STABLE blobs inventoried against main's 736; main contains no unique path missing from STABLE. Port useful tested algorithms and negative regressions, not obsolete runtime, cap, keys, transport or genesis. Old source availability is not acceptance.

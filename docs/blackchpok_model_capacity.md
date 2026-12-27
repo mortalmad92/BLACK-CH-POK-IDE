@@ -44,3 +44,7 @@ See [autonomous agent architecture](blackchpok_agent_architecture.md) for first-
 ## Compact AI systems and unified memory
 
 Apply the existing measured resource admission to NVIDIA RTX Spark (Windows ARM64), DGX Spark (Linux ARM64), Apple Silicon, Jetson and other shared-memory systems; count shared physical memory once, respect driver allocation limits, OS/Chain/Light Node headroom, thermal and power pressure. CUDA/ROCm/HIP/Vulkan/Metal/NPU paths are separate capability and verification gates, not assumed from a supported CPU target. No new backend, dependency or performance claim. See [platform coverage](blackchpok_platforms.md).
+
+## Multi-host residency
+
+Extend local capacity admission using the actual STABLE contiguous-layer planner and its regression cases in [distributed compute](blackchpok_distributed_compute.md). Separate preview from real reservations, include model/backend identity, per-layer weights/KV and measured scratch/link budgets, owner-first and expiry; do not equate aggregate VRAM with feasible or fast inference. No fixed historical device count as product policy or new runtime dependency.

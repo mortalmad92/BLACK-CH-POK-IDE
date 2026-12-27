@@ -71,3 +71,7 @@ After Chain/Light Node priorities: independently test model loader and tokenizer
 - [BlackChpok Exact Edit](blackchpok_exact_edit.md) is the default scoped editing and incremental new-file authoring contract for Tools/Guardian/Context. Historical first-party concept; reuse validated code rather than duplicate. Expand evidence when semantic correctness requires it.
 
 [BlackChpok Mobile](blackchpok_mobile.md) is an optional scoped remote client. PC retains the authoritative chat/task state and mutation boundary, and disconnected phone does not halt approved PC work. No mobile runtime or shell exposure assumed.
+
+## Distributed agent and GPU integration
+
+The [distributed compute inheritance contract](blackchpok_distributed_compute.md) preserves the historical CodeMesh and Distributed GPU Fabric goals: independent agent DAG tasks, low-latency layer placement for a single model, exact result acceptance, owner-first resource gates and protected off-chain data. Reuse prior algorithms and tests; keep local-only functional without Chain. Never send confidential context or derived tensors to ordinary untrusted remote executors; encrypted transport alone does not guarantee execution privacy. No implicit cloud fallback.

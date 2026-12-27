@@ -74,3 +74,7 @@ The owner approved active resource-aware Light Node discovery and optional websi
 Owner extended Discovery participation to Chain networking, standalone IDE and future mobile clients as well as Light Nodes. Reuse the same portable core, optional local service sharing and independent fallback. Discovery is off-chain, consented and resource-bounded. See the canonical [Discovery contract](blackchpok_discovery.md).
 
 Internet-only discovery expansion approved by owner: bounded Internet channels and separate reachability/privacy transport candidates, no local radio/LAN discovery. See the canonical [Discovery matrix](blackchpok_discovery.md#internet-only-discovery-channels--owner-decision-2026-12-24). Do not treat free protocols as a guarantee of free hosted infrastructure. No new simulations or implementation claimed.
+
+## Compute traffic and historical inheritance
+
+See [distributed compute contract](blackchpok_distributed_compute.md) for the separately scoped agent/weight/activation plane and economic settlement boundary. Preserve independent traffic priority and consent; no model shards or private prompts in chain dissemination, no LAN discovery import, no untrusted provider confidentiality claim.
