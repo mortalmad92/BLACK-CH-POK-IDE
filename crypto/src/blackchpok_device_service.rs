@@ -1,0 +1,234 @@
+//! First-party material under BCCL-1.0; see LICENSE. Third-party rights preserved.
+//! BLACKCHPOK_AI: MODULE=BLACKCHPOK-DEVICE-SERVICE; STATE=IMPLEMENTED_UNVERIFIED
+//! PURPOSE: exact signed local device operations and independent retained copy progress.
+//! INVARIANT: one-use challenge, pinned operator, exact scope, revocation before new grants.
+//! BOUNDARY: trusted provisioner, externally pinned authority and recovery floors;
+//! no network listener, wallet signing, OS credential service or physical independence claim.
+//! HANDOFF: docs/blackchpok_handoff.md
+#![forbid(unsafe_code)]
+
+use super::*;
+use crate::{blackchpok_verify_mldsa65,BLACKCHPOK_ML_DSA_PUBLIC_BYTES,BLACKCHPOK_ML_DSA_SIGNATURE_BYTES};
+use aws_lc_rs::rand::{SecureRandom,SystemRandom};
+use super::super::{blackchpok_recovery_anchor_store::BlackChpokRecoveryAnchorStore,
+    blackchpok_recovery_journal::{BlackChpokRecoveryJournalHead,BLACKCHPOK_RECOVERY_JOURNAL_MAX}};
+use std::time::{Duration,Instant};
+
+const BLACKCHPOK_DEVICE_SERVICE_DOMAIN:&[u8]=b"BLACKCHPOK:DEVICE:SERVICE:v1\0";
+const BLACKCHPOK_DEVICE_CHALLENGE_LIFETIME:Duration=Duration::from_secs(120);
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum BlackChpokDeviceOperation{
+    Enroll,Sync(BlackChpokPhaseArchiveFloor),Revoke,Eject,
+}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct BlackChpokDeviceStatus{
+    pub registry:BlackChpokDeviceRegistryHead,pub progress:BlackChpokPhaseArchiveFloor,
+}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum BlackChpokDeviceOutcome{
+    Enrolled,Synced(BlackChpokPhaseArchiveFloor),Revoked(BlackChpokDeviceRegistryHead),
+    Removal(BlackChpokNativeRemoval),
+}
+struct BlackChpokPendingDevice{
+    operation:BlackChpokDeviceOperation,root:Option<PathBuf>,volume:Option<BlackChpokNativeVolume>,
+    status:BlackChpokDeviceStatus,message:Vec<u8>,issued:Instant,
+}
+/// Local service core. The trusted host provisions the three separate
+/// protected roots and pins the approval key independently of the USB and
+/// cabinet inputs. The approval key must not be a spending/validator key.
+/// A mutable service borrow serializes all operations. Do not expose the
+/// lower-level review APIs to untrusted clients.
+pub struct BlackChpokDeviceService{
+    registry:BlackChpokDeviceRegistry,binding:BlackChpokDeviceBinding,
+    policy:BlackChpokRecoveryAnchorStore,progress:BlackChpokRecoveryAnchorStore,
+    policy_scope:[u8;48],progress_scope:[u8;48],
+    authority:[u8;BLACKCHPOK_ML_DSA_PUBLIC_BYTES],pending:Option<BlackChpokPendingDevice>,
+}
+fn blackchpok_service_digest(domain:u8,binding:[u8;48],authority:&[u8;BLACKCHPOK_ML_DSA_PUBLIC_BYTES])->[u8;48]{
+    let mut bytes=BLACKCHPOK_DEVICE_SERVICE_DOMAIN.to_vec();
+    bytes.push(domain);bytes.extend_from_slice(&binding);bytes.extend_from_slice(authority);
+    digest(&SHA384,&bytes).as_ref().try_into().expect("SHA-384 width")
+}
+fn blackchpok_service_roots(roots:[&Path;3])->Result<[PathBuf;3],BlackChpokDeviceError>{
+    use BlackChpokDeviceError as E;
+    let [a,b,c]=roots;
+    let roots=[a,b,c].map(|p|blackchpok_checked_root(p).map_err(|e|E::Io(e.kind())));
+    let [a,b,c]=roots;let result=[a?,b?,c?];
+    for i in 0..3{for j in i+1..3{
+        if result[i].starts_with(&result[j])||result[j].starts_with(&result[i]){return Err(E::Scope);}
+    }}
+    Ok(result)
+}
+fn blackchpok_service_registry(head:BlackChpokDeviceRegistryHead)->BlackChpokRecoveryJournalHead{
+    BlackChpokRecoveryJournalHead{revision:head.revision,digest:head.digest}
+}
+fn blackchpok_service_floor(floor:BlackChpokPhaseArchiveFloor)->BlackChpokRecoveryJournalHead{
+    BlackChpokRecoveryJournalHead{revision:floor.height,digest:floor.record_digest}
+}
+fn blackchpok_service_anchor_error(_:super::super::blackchpok_recovery_anchor_store::BlackChpokAnchorStoreError)->BlackChpokDeviceError{
+    BlackChpokDeviceError::Conflict
+}
+impl BlackChpokDeviceService{
+    /// Explicit trusted setup only. A partial provisioning failure is not
+    /// repaired by reinitialization or overwriting any existing root.
+    pub fn blackchpok_initialize(roots:[&Path;3],binding:BlackChpokDeviceBinding,
+        authority:[u8;BLACKCHPOK_ML_DSA_PUBLIC_BYTES],consent:bool)->Result<Self,BlackChpokDeviceError>{
+        use BlackChpokDeviceError as E;
+        if !consent||authority==[0;BLACKCHPOK_ML_DSA_PUBLIC_BYTES]{return Err(E::Denied);}
+        let [registry_root,policy_root,progress_root]=blackchpok_service_roots(roots)?;
+        let scoped=binding.blackchpok_digest()?;
+        let policy_scope=blackchpok_service_digest(1,scoped,&authority);
+        let progress_scope=blackchpok_service_digest(2,scoped,&authority);
+        let initial=BlackChpokRecoveryJournalHead{revision:0,digest:blackchpok_service_digest(3,scoped,&authority)};
+        let mut policy=BlackChpokRecoveryAnchorStore::blackchpok_initialize_scoped(&policy_root,policy_scope,initial)
+            .map_err(blackchpok_service_anchor_error)?;
+        let progress=BlackChpokRecoveryAnchorStore::blackchpok_initialize_scoped(&progress_root,progress_scope,
+            blackchpok_service_floor(binding.genesis)).map_err(blackchpok_service_anchor_error)?;
+        let registry=BlackChpokDeviceRegistry::blackchpok_initialize(&registry_root,&binding,true,
+            |head|policy.blackchpok_compare_and_set(&policy_scope,initial,blackchpok_service_registry(head)).map_err(|_|()))?;
+        Ok(Self{registry,binding,policy,progress,policy_scope,progress_scope,authority,pending:None})
+    }
+    /// Reopen against independently retained exact status, never infer the
+    /// current permission from removable media or a cabinet checkbox.
+    /// Trusted authority roots may contain a complete newer retained head.
+    pub fn blackchpok_open(roots:[&Path;3],binding:BlackChpokDeviceBinding,
+        authority:[u8;BLACKCHPOK_ML_DSA_PUBLIC_BYTES],expected:BlackChpokDeviceStatus)
+        ->Result<Self,BlackChpokDeviceError>{
+        use BlackChpokDeviceError as E;
+        if authority==[0;BLACKCHPOK_ML_DSA_PUBLIC_BYTES]||!(1..=2).contains(&expected.registry.revision){
+            return Err(E::Denied);
+        }
+        let [registry_root,policy_root,progress_root]=blackchpok_service_roots(roots)?;
+        let scoped=binding.blackchpok_digest()?;
+        let policy_scope=blackchpok_service_digest(1,scoped,&authority);
+        let progress_scope=blackchpok_service_digest(2,scoped,&authority);
+        let initial=BlackChpokRecoveryJournalHead{revision:0,digest:blackchpok_service_digest(3,scoped,&authority)};
+        let policy=BlackChpokRecoveryAnchorStore::blackchpok_claim_scoped(&policy_root,policy_scope,initial,
+            blackchpok_service_registry(expected.registry)).map_err(blackchpok_service_anchor_error)?;
+        let progress=BlackChpokRecoveryAnchorStore::blackchpok_claim_scoped(&progress_root,progress_scope,
+            blackchpok_service_floor(binding.genesis),blackchpok_service_floor(expected.progress))
+            .map_err(blackchpok_service_anchor_error)?;
+        let retained=policy.blackchpok_head(&policy_scope).map_err(blackchpok_service_anchor_error)?;
+        let registry=BlackChpokDeviceRegistry::blackchpok_open(&registry_root,&binding,
+            BlackChpokDeviceRegistryHead{revision:retained.revision,digest:retained.digest})?;
+        Ok(Self{registry,binding,policy,progress,policy_scope,progress_scope,authority,pending:None})
+    }
+    pub fn blackchpok_status(&self)->Result<BlackChpokDeviceStatus,BlackChpokDeviceError>{
+        use BlackChpokDeviceError as E;
+        let registry=self.registry.blackchpok_head()?;
+        if self.policy.blackchpok_head(&self.policy_scope).map_err(blackchpok_service_anchor_error)?
+            !=blackchpok_service_registry(registry){return Err(E::Conflict);}
+        let progress=self.progress.blackchpok_head(&self.progress_scope).map_err(blackchpok_service_anchor_error)?;
+        Ok(BlackChpokDeviceStatus{registry,progress:BlackChpokPhaseArchiveFloor{height:progress.revision,record_digest:progress.digest}})
+    }
+    /// Prepare one exact request for external approval. A new preparation
+    /// invalidates the previous challenge. The UI must show the operation,
+    /// selected path, budget and target before obtaining the signature.
+    /// Without a native observation this is only a trusted review fixture;
+    /// an authenticated role must use the native entry for actual USB.
+    pub fn blackchpok_prepare(&mut self,operation:BlackChpokDeviceOperation,root:Option<&Path>,
+        volume:Option<&BlackChpokNativeVolume>)->Result<Vec<u8>,BlackChpokDeviceError>{
+        use BlackChpokDeviceError as E;
+        self.pending=None;
+        let status=self.blackchpok_status()?;
+        if status.registry.revision!=1{return Err(E::Denied);}
+        let (root,volume)=if operation==BlackChpokDeviceOperation::Revoke{
+            if root.is_some()||volume.is_some(){return Err(E::Scope);}
+            (None,None)
+        }else{
+            let media=BlackChpokPublicMedia::blackchpok_open(root.ok_or(E::Scope)?)?;
+            let root=media.blackchpok_root().to_path_buf();
+            for protected in [&self.registry.lease.root,self.policy.blackchpok_root(),self.progress.blackchpok_root()]{
+                if root.starts_with(protected)||protected.starts_with(&root){return Err(E::Scope);}
+            }
+            let volume=volume.map(|v|v.blackchpok_refresh(&root).map_err(|e|E::Io(e.kind()))).transpose()?;
+            if operation==BlackChpokDeviceOperation::Eject&&volume.is_none(){return Err(E::Denied);}
+            (Some(root),volume)
+        };
+        if operation==BlackChpokDeviceOperation::Enroll&&status.progress!=self.binding.genesis{return Err(E::Conflict);}
+        if let BlackChpokDeviceOperation::Sync(target)=operation{
+            let n=target.height.checked_sub(status.progress.height).ok_or(E::Scope)?;
+            if !(1..=4).contains(&n)||target.height>BLACKCHPOK_PHASE_STORE_MAX_HEIGHT
+                ||target.height>BLACKCHPOK_RECOVERY_JOURNAL_MAX||target.record_digest==[0;48]{return Err(E::Scope);}
+        }
+        let mut nonce=[0;48];
+        SystemRandom::new().fill(&mut nonce).map_err(|_|E::Denied)?;
+        if nonce==[0;48]{return Err(E::Denied);}
+        let mut message=BLACKCHPOK_DEVICE_SERVICE_DOMAIN.to_vec();
+        message.extend_from_slice(&self.policy_scope);message.extend_from_slice(&nonce);
+        message.extend_from_slice(&status.registry.revision.to_be_bytes());message.extend_from_slice(&status.registry.digest);
+        message.extend_from_slice(&status.progress.height.to_be_bytes());message.extend_from_slice(&status.progress.record_digest);
+        let (code,target)=match operation{
+            BlackChpokDeviceOperation::Enroll=>(1,None),BlackChpokDeviceOperation::Sync(f)=>(2,Some(f)),
+            BlackChpokDeviceOperation::Revoke=>(3,None),BlackChpokDeviceOperation::Eject=>(4,None),
+        };
+        message.push(code);message.push(u8::from(volume.is_some()));
+        if let Some(f)=target{message.extend_from_slice(&f.height.to_be_bytes());message.extend_from_slice(&f.record_digest);}
+        let path=root.as_ref().map(|p|p.as_os_str().as_encoded_bytes()).unwrap_or(&[]);
+        if path.len()>4096{return Err(E::Scope);}
+        message.extend_from_slice(&(path.len() as u32).to_be_bytes());message.extend_from_slice(path);
+        self.pending=Some(BlackChpokPendingDevice{operation,root,volume,status,message:message.clone(),issued:Instant::now()});
+        Ok(message)
+    }
+    pub fn blackchpok_cancel(&mut self){self.pending=None;}
+    /// Single attempt, including bad signature or failed execution. No
+    /// arbitrary command bytes accepted from client. The exact pending
+    /// target and path are selected before signing and never substituted.
+    pub fn blackchpok_execute(&mut self,signature:&[u8;BLACKCHPOK_ML_DSA_SIGNATURE_BYTES],
+        source:Option<&BlackChpokPublicObserver>,gate:&BlackChpokResourceGate,available:u64)
+        ->Result<BlackChpokDeviceOutcome,BlackChpokDeviceError>{
+        use BlackChpokDeviceError as E;
+        let request=self.pending.take().ok_or(E::Denied)?;
+        if request.issued.elapsed()>=BLACKCHPOK_DEVICE_CHALLENGE_LIFETIME
+            ||self.blackchpok_status()?!=request.status||request.status.registry.revision!=1{
+            return Err(E::Denied);
+        }
+        blackchpok_verify_mldsa65(&self.authority,&request.message,signature).map_err(|_|E::Denied)?;
+        if request.operation==BlackChpokDeviceOperation::Revoke{
+            let prior=blackchpok_service_registry(request.status.registry);
+            let policy=&mut self.policy;let scope=self.policy_scope;
+            let revoked=self.registry.blackchpok_revoke(|head|
+                policy.blackchpok_compare_and_set(&scope,prior,blackchpok_service_registry(head)).map_err(|_|()))?;
+            return Ok(BlackChpokDeviceOutcome::Revoked(revoked));
+        }
+        let root=request.root.ok_or(E::Scope)?;
+        if BlackChpokPublicMedia::blackchpok_open(&root)?.blackchpok_root()!=root{return Err(E::Scope);}
+        let progress=&mut self.progress;let scope=self.progress_scope;
+        let mut grant=match &request.volume{
+            Some(volume)=>self.registry.blackchpok_select_native(&root,&self.binding,volume,true)?,
+            None=>self.registry.blackchpok_select(&root,&self.binding,true)?,
+        };
+        match request.operation{
+            BlackChpokDeviceOperation::Enroll=>{
+                let reservation=gate.blackchpok_reserve(BlackChpokResourceLane::Optional,BLACKCHPOK_DEVICE_MARKER_BYTES).map_err(E::Resources)?;
+                reservation.blackchpok_check().map_err(E::Resources)?;
+                let session=grant.blackchpok_enroll(available)?;
+                session.blackchpok_disconnect();
+                reservation.blackchpok_check().map_err(E::Resources)?;
+                Ok(BlackChpokDeviceOutcome::Enrolled)
+            }
+            BlackChpokDeviceOperation::Sync(target)=>{
+                let source=source.ok_or(E::Scope)?;
+                if source.blackchpok_floor_at(request.status.progress.height).map_err(E::Archive)?!=request.status.progress{
+                    return Err(E::Scope);
+                }
+                let mut session=grant.blackchpok_attach()?;
+                let mut prior=blackchpok_service_floor(request.status.progress);
+                let floor=session.blackchpok_sync_retained(source,request.status.progress,target,gate,||Ok(available),
+                    |receipt|{
+                        let next=blackchpok_service_floor(receipt.floor);
+                        progress.blackchpok_compare_and_set(&scope,prior,next).map_err(|_|())?;
+                        prior=next;Ok(())
+                    })?;
+                session.blackchpok_disconnect();
+                Ok(BlackChpokDeviceOutcome::Synced(floor))
+            }
+            BlackChpokDeviceOperation::Eject=>{
+                let session=grant.blackchpok_attach()?;
+                let result=session.blackchpok_unmount(true)?;
+                Ok(BlackChpokDeviceOutcome::Removal(result))
+            }
+            BlackChpokDeviceOperation::Revoke=>Err(E::Denied),
+        }
+    }
+}

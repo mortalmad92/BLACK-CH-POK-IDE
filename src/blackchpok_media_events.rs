@@ -104,46 +104,70 @@ mod blackchpok_platform{
 mod blackchpok_platform{
     #![deny(unsafe_op_in_unsafe_fn)]
     use super::*;
-    use std::{fs::File,os::fd::{AsRawFd,FromRawFd,OwnedFd}};
-    #[repr(C)]
-    #[derive(Clone,Copy)]
-    struct BlackChpokKevent{ident:usize,filter:i16,flags:u16,fflags:u32,data:isize,udata:*mut std::ffi::c_void}
-    #[repr(C)]
-    struct BlackChpokTimespec{sec:i64,nsec:i64}
+    use std::{ffi::c_void,sync::atomic::{AtomicBool,Ordering}};
+    static BLACKCHPOK_WATCH_OWNED:AtomicBool=AtomicBool::new(false);
+    static BLACKCHPOK_CHANGED:AtomicBool=AtomicBool::new(false);
+    type BlackChpokSession=*mut c_void;
+    type BlackChpokRef=*const c_void;
+    type BlackChpokContext=*mut c_void;
+    type BlackChpokDiskCallback=extern "C" fn(BlackChpokRef,BlackChpokContext);
+    type BlackChpokDescriptionCallback=extern "C" fn(BlackChpokRef,BlackChpokRef,BlackChpokContext);
+    #[link(name="DiskArbitration",kind="framework")]
     extern "C"{
-        fn kqueue()->i32;
-        fn kevent(kq:i32,changes:*const BlackChpokKevent,nchanges:i32,events:*mut BlackChpokKevent,
-            nevents:i32,timeout:*const BlackChpokTimespec)->i32;
+        fn DASessionCreate(allocator:BlackChpokRef)->BlackChpokSession;
+        fn DASessionSetDispatchQueue(session:BlackChpokSession,queue:*mut c_void);
+        fn DARegisterDiskAppearedCallback(session:BlackChpokSession,matching:BlackChpokRef,
+            callback:BlackChpokDiskCallback,context:BlackChpokContext);
+        fn DARegisterDiskDisappearedCallback(session:BlackChpokSession,matching:BlackChpokRef,
+            callback:BlackChpokDiskCallback,context:BlackChpokContext);
+        fn DARegisterDiskDescriptionChangedCallback(session:BlackChpokSession,matching:BlackChpokRef,
+            watch:BlackChpokRef,callback:BlackChpokDescriptionCallback,context:BlackChpokContext);
     }
-    pub(crate) struct BlackChpokMediaEvents{queue:OwnedFd,_directory:File}
+    #[link(name="CoreFoundation",kind="framework")]
+    extern "C"{fn CFRelease(object:BlackChpokRef);}
+    extern "C"{fn dispatch_get_global_queue(identifier:isize,flags:usize)->*mut c_void;}
+    extern "C" fn blackchpok_disk_changed(_:BlackChpokRef,_:BlackChpokContext){
+        BLACKCHPOK_CHANGED.store(true,Ordering::Release);
+    }
+    extern "C" fn blackchpok_description_changed(_:BlackChpokRef,_:BlackChpokRef,_:BlackChpokContext){
+        BLACKCHPOK_CHANGED.store(true,Ordering::Release);
+    }
+    pub(crate) struct BlackChpokMediaEvents{session:BlackChpokSession}
     impl BlackChpokMediaEvents{
         pub(crate) fn blackchpok_open()->io::Result<Self>{
-            let directory=File::open("/Volumes")?;
-            // SAFETY: no inputs; kqueue returns a new owned descriptor.
-            let fd=unsafe{kqueue()};
-            if fd<0{return Err(io::Error::last_os_error());}
-            // SAFETY: successful fresh descriptor, exactly one owner.
-            let queue=unsafe{OwnedFd::from_raw_fd(fd)};
-            let change=BlackChpokKevent{ident:directory.as_raw_fd() as usize,filter:-4,flags:0x21,
-                fflags:0x63,data:0,udata:std::ptr::null_mut()};
-            let timeout=BlackChpokTimespec{sec:0,nsec:0};
-            // SAFETY: documented 64-bit Darwin kevent layout, one initialized
-            // change, no output, zero timeout. Directory stays open.
-            if unsafe{kevent(queue.as_raw_fd(),&change,1,std::ptr::null_mut(),0,&timeout)}<0{
-                return Err(io::Error::last_os_error());
+            if BLACKCHPOK_WATCH_OWNED.swap(true,Ordering::AcqRel){return Err(io::ErrorKind::AlreadyExists.into());}
+            // SAFETY: default allocator, newly owned session. The global
+            // dispatch queue is borrowed for process lifetime; no release.
+            let session=unsafe{DASessionCreate(std::ptr::null())};
+            let queue=unsafe{dispatch_get_global_queue(0,0)};
+            if session.is_null()||queue.is_null(){
+                if !session.is_null(){unsafe{CFRelease(session.cast_const());}}
+                BLACKCHPOK_WATCH_OWNED.store(false,Ordering::Release);
+                return Err(io::ErrorKind::Other.into());
             }
-            Ok(Self{queue,_directory:directory})
+            BLACKCHPOK_CHANGED.store(false,Ordering::Release);
+            // SAFETY: live session, process-lifetime callbacks and null
+            // context; notification only, no approval/claim/eject callback.
+            unsafe{
+                DARegisterDiskAppearedCallback(session,std::ptr::null(),blackchpok_disk_changed,std::ptr::null_mut());
+                DARegisterDiskDisappearedCallback(session,std::ptr::null(),blackchpok_disk_changed,std::ptr::null_mut());
+                DARegisterDiskDescriptionChangedCallback(session,std::ptr::null(),std::ptr::null(),
+                    blackchpok_description_changed,std::ptr::null_mut());
+                DASessionSetDispatchQueue(session,queue);
+            }
+            Ok(Self{session})
         }
         pub(crate) fn blackchpok_take(&mut self)->io::Result<bool>{
-            let mut event=BlackChpokKevent{ident:0,filter:0,flags:0,fflags:0,data:0,udata:std::ptr::null_mut()};
-            let timeout=BlackChpokTimespec{sec:0,nsec:0};
-            // SAFETY: live queue, one initialized writable event, no changes.
-            let rc=unsafe{kevent(self.queue.as_raw_fd(),std::ptr::null(),0,&mut event,1,&timeout)};
-            if rc<0{return Err(io::Error::last_os_error());}
-            if rc==0{return Ok(false);}
-            if event.flags&0xc000!=0||event.fflags&0x61!=0{return Err(io::ErrorKind::Other.into());}
-            // Directory mutation is only a hint, not a USB-specific event.
-            Ok(true)
+            Ok(BLACKCHPOK_CHANGED.swap(false,Ordering::AcqRel))
+        }
+    }
+    impl Drop for BlackChpokMediaEvents{
+        fn drop(&mut self){
+            // SAFETY: owned live session, unschedule before release.
+            // In-flight callbacks use only static atomics; a late hint
+            // cannot authorize any action or dereference freed state.
+            unsafe{DASessionSetDispatchQueue(self.session,std::ptr::null_mut());CFRelease(self.session.cast_const());}
+            BLACKCHPOK_WATCH_OWNED.store(false,Ordering::Release);
         }
     }
 }

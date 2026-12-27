@@ -3,7 +3,7 @@
 //! PURPOSE: explicit portable public-history enrollment, incremental copy and staged replay.
 //! INVARIANT: immutable exact records; no account credentials, consensus or spending authority.
 //! BOUNDARY: explicitly selected local root, trusted cabinet policy and capacity observation;
-//! no physical USB identity, mount watcher, OS eject or private export.
+//! no physical USB identity or private export; native eject remains a separate OS request.
 //! HANDOFF: docs/blackchpok_handoff.md
 
 use std::{fs,io,path::{Path,PathBuf}};
@@ -438,3 +438,6 @@ impl BlackChpokDeviceRegistry{
         Ok(grant)
     }
 }
+
+#[path = "blackchpok_device_service.rs"]
+pub mod blackchpok_device_service;

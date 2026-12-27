@@ -286,6 +286,48 @@ fn blackchpok_independent_archive_process_verifies_two_blocks_and_restarts() {
     let mut registry=BlackChpokDeviceRegistry::blackchpok_open(&registry_root.0,&binding,revoked).unwrap();
     assert!(registry.blackchpok_select(&portable.0,&binding,true).is_err());
     assert_eq!(std::fs::read_dir(&portable.0).unwrap().count(),3);
+    // Independent operator key and protected policy/progress anchors.
+    use blackchpok_crypto::blackchpok_storage_lease::blackchpok_device_manager::blackchpok_device_service::{
+        BlackChpokDeviceService,BlackChpokDeviceOperation as DeviceOp,BlackChpokDeviceOutcome as DeviceResult};
+    let service_root=BlackChpokProcessDir::blackchpok_new();
+    let policy_root=BlackChpokProcessDir::blackchpok_new();
+    let progress_root=BlackChpokProcessDir::blackchpok_new();
+    let service_media=BlackChpokProcessDir::blackchpok_new();
+    let operator=blackchpok_key();
+    let service_binding=||BlackChpokDeviceBinding{id:[41;48],genesis:initial_floor,account:[2;32],
+        budget:32*1024*1024,salt:[42;48]};
+    let roots=[service_root.0.as_path(),policy_root.0.as_path(),progress_root.0.as_path()];
+    let mut service=BlackChpokDeviceService::blackchpok_initialize(roots,service_binding(),blackchpok_public(&operator),true).unwrap();
+    let original=service.blackchpok_status().unwrap();
+    assert_eq!(original.progress,initial_floor);
+    assert!(service.blackchpok_prepare(DeviceOp::Enroll,Some(&policy_root.0),None).is_err());
+    let message=service.blackchpok_prepare(DeviceOp::Enroll,Some(&service_media.0),None).unwrap();
+    let valid=blackchpok_sign(&operator,&message);
+    assert_eq!(service.blackchpok_execute(&blackchpok_sign(&actor,&message),None,&quota,32*1024*1024),Err(BlackChpokDeviceError::Denied));
+    assert_eq!(service.blackchpok_execute(&valid,None,&quota,32*1024*1024),Err(BlackChpokDeviceError::Denied));
+    assert_eq!(std::fs::read_dir(&service_media.0).unwrap().count(),0);
+    let message=service.blackchpok_prepare(DeviceOp::Enroll,Some(&service_media.0),None).unwrap();
+    assert_eq!(service.blackchpok_execute(&blackchpok_sign(&operator,&message),None,&quota,32*1024*1024).unwrap(),DeviceResult::Enrolled);
+    let message=service.blackchpok_prepare(DeviceOp::Sync(floor),Some(&service_media.0),None).unwrap();
+    assert_eq!(service.blackchpok_execute(&blackchpok_sign(&operator,&message),Some(&reference),&quota,32*1024*1024).unwrap(),
+        DeviceResult::Synced(floor));
+    let copied=service.blackchpok_status().unwrap();
+    assert_eq!(copied.progress,floor);
+    drop(service);
+    assert!(BlackChpokDeviceService::blackchpok_open(roots,service_binding(),blackchpok_public(&actor),copied).is_err());
+    let mut service=BlackChpokDeviceService::blackchpok_open(roots,service_binding(),blackchpok_public(&operator),original).unwrap();
+    assert_eq!(service.blackchpok_status().unwrap(),copied);
+    let pending=service.blackchpok_prepare(DeviceOp::Revoke,None,None).unwrap();
+    service.blackchpok_cancel();
+    assert_eq!(service.blackchpok_execute(&blackchpok_sign(&operator,&pending),None,&quota,0),Err(BlackChpokDeviceError::Denied));
+    let pending=service.blackchpok_prepare(DeviceOp::Revoke,None,None).unwrap();
+    assert!(matches!(service.blackchpok_execute(&blackchpok_sign(&operator,&pending),None,&quota,0).unwrap(),DeviceResult::Revoked(_)));
+    let revoked_service=service.blackchpok_status().unwrap();
+    drop(service);
+    let mut service=BlackChpokDeviceService::blackchpok_open(roots,service_binding(),blackchpok_public(&operator),copied).unwrap();
+    assert_eq!(service.blackchpok_status().unwrap(),revoked_service);
+    assert!(service.blackchpok_prepare(DeviceOp::Enroll,Some(&service_media.0),None).is_err());
+    assert_eq!(std::fs::read_dir(&service_media.0).unwrap().count(),3);
     let uncertain=BlackChpokProcessDir::blackchpok_new();
     let mut uncertain_grant=BlackChpokDeviceGrant::blackchpok_approve(&uncertain.0,[31;48],initial_floor,
         [1;32],32*1024*1024,true).unwrap();

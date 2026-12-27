@@ -47,6 +47,7 @@ impl BlackChpokResourceGate {
     pub fn blackchpok_configure_optional(&self,enabled:bool)->Result<(),BlackChpokResourceError>{
         use BlackChpokResourceError as E;
         let mut s=self.state.lock().map_err(|_|E::Poisoned)?;
+        if enabled && s.priority.slots!=0{return Err(E::Disabled);}
         if s.enabled!=enabled {
             s.enabled=false;
             s.generation=s.generation.checked_add(1).ok_or(E::Poisoned)?;
@@ -129,6 +130,7 @@ mod blackchpok_tests{
         assert_eq!(a.blackchpok_check(),Err(E::Stopped));
         assert_eq!(b.blackchpok_check(),Err(E::Stopped));
         assert!(priority.blackchpok_check().is_ok());
+        assert_eq!(gate.blackchpok_configure_optional(true),Err(E::Disabled));
         assert_eq!(gate.blackchpok_snapshot().unwrap().optional.bytes,60);
         drop(priority);
         assert!(matches!(gate.blackchpok_reserve(L::Optional,1),Err(E::Disabled)));

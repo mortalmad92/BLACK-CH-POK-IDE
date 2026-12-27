@@ -236,3 +236,5 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 - BlackChpok Native Media (`blackchpok_native_media.rs`, `BlackChpokNativeVolume`, `BlackChpokNativeRemoval`): conservative USB mount/capacity observations, ordinary Unix unmount and explicit Windows system-removal handoff; implemented-unverified, not hardware identity or physical acceptance.
 
 - BlackChpok Media Events (`blackchpok_media_events.rs`, `BlackChpokMediaEvents`): opt-in OS volume-change hints, coalesced read-only discovery; no authorization or physical media identity. Implemented-unverified.
+
+- BlackChpok Device Service (`blackchpok_device_service.rs`, `BlackChpokDeviceService`, `BlackChpokDeviceStatus`, `BLACKCHPOK:DEVICE:SERVICE:v1`): local signed one-use device operation and separately anchored registry/progress service core; implemented-unverified, no authenticated IPC or wallet authority.
