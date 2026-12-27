@@ -1691,15 +1691,22 @@ mod blackchpok_tests {
     #[test]
     fn blackchpok_tls_channel_bidirectional_short_io_preserves_exact_bytes() {
         use std::io::ErrorKind as K;
+        // Do not spin against concurrent multi-process crypto/archive fixtures
+        // on shared CI runners. Keep exact byte/short-write assertions and
+        // production handshake, frame and channel deadlines unchanged.
+        let _scenario = BLACKCHPOK_PROCESS_SCENARIO_GATE.lock().unwrap_or_else(|error| error.into_inner());
         let (mut client, mut server) = blackchpok_channel_pair();
         let a: Vec<u8> = (0..8193).map(|i| (i % 251) as u8).collect();
         let b: Vec<u8> = (0..7199).map(|i| (i % 239) as u8).collect();
         let (mut sent_a, mut sent_b) = (0, 0);
         let (mut got_a, mut got_b) = (Vec::new(), Vec::new());
         let mut scratch = [0u8; 257];
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         for _ in 0..10_000 {
-            assert!(std::time::Instant::now() < deadline);
+            assert!(std::time::Instant::now() < deadline,
+                "Bidirectional fixture deadline: sent {sent_a}/{} {sent_b}/{}, received {}/{} {}/{}",
+                a.len(), b.len(), got_a.len(), a.len(), got_b.len(), b.len());
+            let before = (sent_a, sent_b, got_a.len(), got_b.len());
             for (channel, bytes, sent) in [
                 (&mut client, a.as_slice(), &mut sent_a),
                 (&mut server, b.as_slice(), &mut sent_b),
@@ -1707,7 +1714,7 @@ mod blackchpok_tests {
                 if *sent < bytes.len() {
                     match channel.write(&bytes[*sent..]) {
                         Ok(n) => { assert!(n > 0 && n <= BLACKCHPOK_TLS_CHANNEL_STEP); *sent += n; }
-                        Err(error) if error.kind() == K::WouldBlock => {}
+                        Err(error) if matches!(error.kind(), K::WouldBlock | K::Interrupted) => {}
                         Err(error) => panic!("Unexpected plaintext write error: {:?}", error.kind()),
                     }
                 }
@@ -1721,14 +1728,16 @@ mod blackchpok_tests {
             ] {
                 match channel.read(&mut scratch) {
                     Ok(n) => { assert!(n > 0); received.extend_from_slice(&scratch[..n]); }
-                    Err(error) if error.kind() == K::WouldBlock => {}
+                    Err(error) if matches!(error.kind(), K::WouldBlock | K::Interrupted) => {}
                     Err(error) => panic!("Unexpected plaintext read error: {:?}", error.kind()),
                 }
                 assert!(received.len() <= expected);
             }
             if got_a.len() == a.len() && got_b.len() == b.len()
                 && client.flush().is_ok() && server.flush().is_ok() { break; }
-            std::thread::yield_now();
+            if before == (sent_a, sent_b, got_a.len(), got_b.len()) {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
         }
         assert_eq!(sent_a, a.len());
         assert_eq!(sent_b, b.len());
@@ -2651,15 +2660,21 @@ mod blackchpok_tests {
     // exact durable floor acknowledgments, never validator private keys.
     #[test]
     fn blackchpok_tls_direct_mesh_rotates_wallet_factors_and_replays_native_roles() {
-        blackchpok_test_protected_mesh(false);
+        blackchpok_test_protected_mesh(false,false);
     }
 
     #[test]
     fn blackchpok_tls_direct_mesh_treasury_policy_and_recovery() {
-        blackchpok_test_protected_mesh(true);
+        blackchpok_test_protected_mesh(true,false);
     }
 
-    fn blackchpok_test_protected_mesh(treasury_mode: bool) {
+    #[test]
+    fn blackchpok_tls_direct_mesh_economic_governance_and_native_replay() {
+        blackchpok_test_protected_mesh(true,true);
+    }
+
+    fn blackchpok_test_protected_mesh(treasury_mode: bool, governed: bool) {
+        assert!(!governed || treasury_mode);
         let _scenario = BLACKCHPOK_PROCESS_SCENARIO_GATE.lock().unwrap_or_else(|error| error.into_inner());
         use aws_lc_rs::{digest::{digest, SHA384}, signature::KeyPair};
         use blackchpok_chain_core::{blackchpok_native_cap, BlackChpokAssetId, BlackChpokOperation, BlackChpokSupplyPolicy,
@@ -2669,7 +2684,8 @@ mod blackchpok_tests {
             blackchpok_storage_lease::blackchpok_phase_block_store::BlackChpokPhaseArchiveFloor};
         use super::blackchpok_validator_scenario::{BlackChpokValidatorHarness,
             blackchpok_scenario_recoverable_config, blackchpok_scenario_protected_epoch,
-            blackchpok_scenario_protected_actor, blackchpok_scenario_recovery};
+            blackchpok_scenario_protected_actor, blackchpok_scenario_recovery,
+            blackchpok_scenario_treasury_config,blackchpok_scenario_economic};
         use super::blackchpok_archive_child::{blackchpok_failure, blackchpok_head, blackchpok_hex, blackchpok_success};
         let mut nodes: Vec<_> = (0..4).map(|index| BlackChpokTlsValidatorChild::blackchpok_spawn_config(index, true, true)).collect();
         let key = || PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap();
@@ -2695,33 +2711,10 @@ mod blackchpok_tests {
             directory.extend_from_slice(&pin);
             public.push(hello[8..].try_into().unwrap());
         }
-        let mut config = blackchpok_scenario_recoverable_config(&primary, &approval, &offline, &public);
-        if let (Some(treasury), Some(member)) = (&treasury_keys, &member_keys) {
-            let domain = b"BLACKCHPOK:ARCHIVE-REVIEW:GENESIS:v3\0";
-            assert!(config.starts_with(domain));
-            config[domain.len()-2] = b'4';
-            let offset = domain.len() + 32 + 8 + 48 + 1 + 12 + 4;
-            config[offset-2..offset].copy_from_slice(&3u16.to_be_bytes());
-            let mut policy = Vec::new();
-            policy.extend_from_slice(&[1;32]);
-            policy.extend_from_slice(&[2;32]);
-            policy.extend_from_slice(&115u128.to_be_bytes());
-            policy.extend_from_slice(&500u128.to_be_bytes());
-            policy.extend_from_slice(&100u128.to_be_bytes());
-            policy.extend_from_slice(&7u64.to_be_bytes());
-            policy.extend_from_slice(&3u16.to_be_bytes());
-            for (actor, units) in [([1;32],10u128), ([2;32],100), ([3;32],5)] {
-                policy.extend_from_slice(&actor);
-                policy.extend_from_slice(&units.to_be_bytes());
-            }
-            drop(config.splice(offset+8..offset+8, policy));
-            for (actor, keys) in [([2;32],treasury), ([3;32],member)] {
-                config.extend_from_slice(&actor);
-                config.extend_from_slice(&public_key(&keys.0));
-                config.extend_from_slice(&public_key(&keys.1));
-                config.extend_from_slice(&public_key(&keys.2));
-            }
-        }
+        let config = if let (Some(treasury),Some(member)) = (&treasury_keys,&member_keys) {
+            blackchpok_scenario_treasury_config((&primary,&approval,&offline),
+                (&treasury.0,&treasury.1,&treasury.2),(&member.0,&member.1,&member.2),&public,governed)
+        } else { blackchpok_scenario_recoverable_config(&primary,&approval,&offline,&public) };
         let scope: [u8;48] = digest(&SHA384, &config).as_ref().try_into().unwrap();
         let mut init = scope.to_vec();
         init.extend_from_slice(&config);
@@ -2750,7 +2743,12 @@ mod blackchpok_tests {
         let intent = |action, epoch, nonce, height, replacement| BlackChpokRecoveryIntent {
             scope, network: [9;32], actor: [1;32], epoch, nonce, height, action, replacement,
         };
-        let (frames, invalids, expected, metadata) = if let Some(treasury) = &treasury_keys {
+        let (frames, invalids, expected, metadata) = if governed {
+            let treasury = treasury_keys.as_ref().unwrap();
+            let fixture = blackchpok_scenario_economic(scope,(&primary,&approval),(&treasury.0,&treasury.1));
+            (fixture.frames,fixture.invalids.into_iter().map(|bad| bad.into_iter().next()).collect(),
+                fixture.expected,format!("CHPOK 8 {} {} {} 0",blackchpok_native_cap(8).unwrap(),fixture.issued,fixture.burned))
+        } else if let Some(treasury) = &treasury_keys {
             let mint = |recipient, amount| BlackChpokOperation::Mint { asset, recipient, amount };
             let transfer = |recipient, amount| BlackChpokOperation::Transfer { asset, recipient, amount };
             let burn = |amount| BlackChpokOperation::Burn { asset, amount };
@@ -2813,6 +2811,7 @@ mod blackchpok_tests {
             ];
             (frames, invalids, vec![([1;32],80u128),([2;32],20)], String::from("TEST 2 100 100 0 0"))
         };
+        let (issued,burned) = if governed { (180u128,5u128) } else { (215,20) };
         assert_eq!(frames.len(),9);
         assert_eq!(invalids.len(),frames.len());
         let mut history = Vec::new();
@@ -2870,9 +2869,9 @@ mod blackchpok_tests {
             }
             if treasury_mode {
                 let native = restored.blackchpok_native_asset().unwrap().unwrap();
-                assert_eq!(native.lifetime_issued, 215);
-                assert_eq!(native.burned, 20);
-                assert_eq!(native.blackchpok_circulating().unwrap(), 195);
+                assert_eq!(native.lifetime_issued, issued);
+                assert_eq!(native.burned, burned);
+                assert_eq!(native.blackchpok_circulating().unwrap(), issued-burned);
             }
         }
         // Run native consumers only after validator exit: no in-process
@@ -2899,6 +2898,13 @@ mod blackchpok_tests {
                 blackchpok_hex(&final_identity.record_digest).into()];
             assert_eq!(super::blackchpok_readonly_client::blackchpok_query(&query).unwrap(),
                 blackchpok_head(final_identity).into_bytes());
+            if governed {
+                let expected_policy = blackchpok_head(final_identity)
+                    + &format!("BLACKCHPOK_REVIEW_ECONOMIC_V1 3 {} {} 115 200 30 12 30\nBLACKCHPOK_REVIEW_ECONOMIC_PENDING_V1 none\n",
+                        blackchpok_hex(&[1;32]),blackchpok_hex(&[2;32]));
+                blackchpok_success(roles.blackchpok_call(false,"economic-policy",Some(floor),&[],None),&expected_policy);
+                blackchpok_failure(roles.blackchpok_call(true,"economic-policy",Some(floor),&[],None),2);
+            }
             if treasury_mode {
                 // Exact local public projection, explicitly retained-only.
                 // Nothing is published or connected to the website.
@@ -2910,11 +2916,11 @@ mod blackchpok_tests {
                     "\"genesis_sha384\":\"{}\",\"height\":9,",
                     "\"block_sha384\":\"{}\",\"state_sha384\":\"{}\",\"record_sha384\":\"{}\",",
                     "\"native\":{{\"symbol\":\"CHPOK\",\"decimals\":8,\"maximum_units\":\"{}\",",
-                    "\"issued_units\":\"215\",\"burned_units\":\"20\",\"circulating_units\":\"195\",",
+                    "\"issued_units\":\"{}\",\"burned_units\":\"{}\",\"circulating_units\":\"{}\",",
                     "\"mintable\":false}}}}\n"),
                     blackchpok_hex(&scope), blackchpok_hex(&final_identity.head.block),
                     blackchpok_hex(&final_identity.head.state), blackchpok_hex(&final_identity.record_digest),
-                    blackchpok_native_cap(8).unwrap());
+                    blackchpok_native_cap(8).unwrap(),issued,burned,issued-burned);
                 assert_eq!(snapshot.stdout, expected_json.into_bytes());
                 blackchpok_failure(roles.blackchpok_call(true, "explorer-snapshot", Some(floor), &[], None), 2);
             }

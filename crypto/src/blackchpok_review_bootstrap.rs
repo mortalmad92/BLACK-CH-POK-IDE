@@ -14,6 +14,7 @@ const BLACKCHPOK_BOOTSTRAP_DOMAIN: &[u8] = b"BLACKCHPOK:ARCHIVE-REVIEW:GENESIS:v
 const BLACKCHPOK_BOOTSTRAP_PROTECTED_DOMAIN: &[u8] = b"BLACKCHPOK:ARCHIVE-REVIEW:GENESIS:v2\0";
 const BLACKCHPOK_BOOTSTRAP_RECOVERABLE_DOMAIN: &[u8] = b"BLACKCHPOK:ARCHIVE-REVIEW:GENESIS:v3\0";
 const BLACKCHPOK_BOOTSTRAP_TREASURY_DOMAIN: &[u8] = b"BLACKCHPOK:ARCHIVE-REVIEW:GENESIS:v4\0";
+const BLACKCHPOK_BOOTSTRAP_GOVERNED_DOMAIN: &[u8] = b"BLACKCHPOK:ARCHIVE-REVIEW:GENESIS:v5\0";
 const BLACKCHPOK_BOOTSTRAP_PINS: usize = 64;
 const BLACKCHPOK_BOOTSTRAP_ENTRY: usize = 32 + BLACKCHPOK_ML_DSA_PUBLIC_BYTES;
 pub(crate) const BLACKCHPOK_BOOTSTRAP_MAX: usize = BLACKCHPOK_BOOTSTRAP_DOMAIN.len() + 32 + 8 + 48 + 1 + 12 + 4
@@ -59,10 +60,12 @@ fn blackchpok_genesis_checked(bytes: &[u8], expected: [u8; 48],
     if bytes.len() > BLACKCHPOK_BOOTSTRAP_MAX || digest(&SHA384, bytes).as_ref() != expected.as_slice() {
         return Err(E::Genesis);
     }
-    let treasury = bytes.starts_with(BLACKCHPOK_BOOTSTRAP_TREASURY_DOMAIN);
+    let governed = bytes.starts_with(BLACKCHPOK_BOOTSTRAP_GOVERNED_DOMAIN);
+    let treasury = governed || bytes.starts_with(BLACKCHPOK_BOOTSTRAP_TREASURY_DOMAIN);
     let recoverable = treasury || bytes.starts_with(BLACKCHPOK_BOOTSTRAP_RECOVERABLE_DOMAIN);
     let protected = recoverable || bytes.starts_with(BLACKCHPOK_BOOTSTRAP_PROTECTED_DOMAIN);
-    let mut rest = bytes.strip_prefix(if treasury { BLACKCHPOK_BOOTSTRAP_TREASURY_DOMAIN }
+    let mut rest = bytes.strip_prefix(if governed { BLACKCHPOK_BOOTSTRAP_GOVERNED_DOMAIN }
+        else if treasury { BLACKCHPOK_BOOTSTRAP_TREASURY_DOMAIN }
         else if recoverable { BLACKCHPOK_BOOTSTRAP_RECOVERABLE_DOMAIN }
         else if protected { BLACKCHPOK_BOOTSTRAP_PROTECTED_DOMAIN }
         else { BLACKCHPOK_BOOTSTRAP_DOMAIN }).ok_or(E::Genesis)?;
@@ -149,8 +152,13 @@ fn blackchpok_genesis_checked(bytes: &[u8], expected: [u8; 48],
     }
     let set = BlackChpokValidatorSet::blackchpok_new(network, epoch, &members).map_err(|_| E::Genesis)?;
     if let Some(policy) = policy {
-        BlackChpokReviewBlocks::blackchpok_new_treasury(network, decimals, limits, expected,
-            &recovery_pins, delay, policy, &allocations, set, parent).map_err(|_| E::Genesis)
+        if governed {
+            BlackChpokReviewBlocks::blackchpok_new_governed_treasury(network, decimals, limits, expected,
+                &recovery_pins, delay, policy, &allocations, set, parent)
+        } else {
+            BlackChpokReviewBlocks::blackchpok_new_treasury(network, decimals, limits, expected,
+                &recovery_pins, delay, policy, &allocations, set, parent)
+        }.map_err(|_| E::Genesis)
     } else if recoverable {
         BlackChpokReviewBlocks::blackchpok_new_recoverable(network, decimals, limits, expected,
             &recovery_pins, delay, set, parent).map_err(|_| E::Genesis)

@@ -7,7 +7,8 @@
 //! HANDOFF: docs/blackchpok_handoff.md
 
 use std::path::Path;
-use blackchpok_chain_core::{BlackChpokAccountId, BlackChpokAssetId, BlackChpokAsset};
+use blackchpok_chain_core::{BlackChpokAccountId, BlackChpokAssetId, BlackChpokAsset,
+    blackchpok_chain_admission::BlackChpokEconomicReview};
 use crate::{
     blackchpok_consensus_phases::BLACKCHPOK_PHASE_CERTIFICATE_MAX_BYTES,
     blackchpok_consensus_rounds::BLACKCHPOK_MAX_REVIEW_ROUND,
@@ -243,6 +244,13 @@ impl BlackChpokPublicObserver {
         let ledger = self.archive.blackchpok_blocks().map_err(BlackChpokPublicError::Archive)?
             .blackchpok_ledger();
         Ok(ledger.blackchpok_asset(BlackChpokAssetId::Native).cloned())
+    }
+
+    /// Read-only policy view at the independently retained archive floor.
+    pub fn blackchpok_economic_review(&self) -> Result<Option<BlackChpokEconomicReview>, BlackChpokPublicError> {
+        self.blackchpok_identity()?;
+        Ok(self.archive.blackchpok_blocks().map_err(BlackChpokPublicError::Archive)?
+            .blackchpok_economic_review())
     }
 
     pub fn blackchpok_balance(&self, asset: BlackChpokAssetId, account: BlackChpokAccountId)

@@ -117,6 +117,7 @@ pub(crate) enum BlackChpokArchiveRole { Review, Chain, LightNode }
 enum BlackChpokProcessAction {
     Initialize,
     Head(BlackChpokPhaseArchiveFloor),
+    EconomicPolicy(BlackChpokPhaseArchiveFloor),
     ExplorerSnapshot(BlackChpokPhaseArchiveFloor),
     ExplorerAttestationMessage(BlackChpokPhaseArchiveFloor),
     ExplorerCachePublish(BlackChpokPhaseArchiveFloor),
@@ -185,6 +186,7 @@ fn blackchpok_run(args: &[OsString], role: BlackChpokArchiveRole) -> Result<Vec<
     }
     let expected_len = match mode { "initialize" => 5, "ingest" => 8,
         "ingest-stdin" | "head" => 7,
+        "economic-policy" if role != BlackChpokArchiveRole::Chain => 7,
         "explorer-snapshot" | "explorer-attestation-message" if role == BlackChpokArchiveRole::LightNode => 7,
         "explorer-cache-publish" if role == BlackChpokArchiveRole::LightNode => 8,
         "export" if role == BlackChpokArchiveRole::Chain => 7,
@@ -203,6 +205,7 @@ fn blackchpok_run(args: &[OsString], role: BlackChpokArchiveRole) -> Result<Vec<
     let action = match mode {
         "initialize" => BlackChpokProcessAction::Initialize,
         "head" => BlackChpokProcessAction::Head(floor()?),
+        "economic-policy" => BlackChpokProcessAction::EconomicPolicy(floor()?),
         "explorer-snapshot" => BlackChpokProcessAction::ExplorerSnapshot(floor()?),
         "explorer-attestation-message" => BlackChpokProcessAction::ExplorerAttestationMessage(floor()?),
         "explorer-cache-publish" => BlackChpokProcessAction::ExplorerCachePublish(floor()?),
@@ -275,6 +278,22 @@ fn blackchpok_run(args: &[OsString], role: BlackChpokArchiveRole) -> Result<Vec<
         BlackChpokProcessAction::Head(floor) => {
             let observer = BlackChpokPublicObserver::blackchpok_claim(archive, anchor, genesis, floor)?;
             Ok(blackchpok_head_line(observer.blackchpok_identity()?).into_bytes())
+        }
+        BlackChpokProcessAction::EconomicPolicy(floor) => {
+            let observer = BlackChpokPublicObserver::blackchpok_claim(archive, anchor, genesis, floor)?;
+            let mut response = blackchpok_head_line(observer.blackchpok_identity()?);
+            let policy = observer.blackchpok_economic_review()?.ok_or(E::Archive)?;
+            response.push_str(&format!("BLACKCHPOK_REVIEW_ECONOMIC_V1 {} {} {} {} {} {} {} {}\n",
+                policy.revision, blackchpok_hex_string(&policy.policy.owner),
+                blackchpok_hex_string(&policy.policy.treasury), policy.policy.genesis_units,
+                policy.policy.lifetime_budget, policy.policy.block_budget,
+                policy.policy.valid_through, policy.block_issued));
+            match policy.pending {
+                Some(p) => response.push_str(&format!("BLACKCHPOK_REVIEW_ECONOMIC_PENDING_V1 {} {} {} {}\n",
+                    p.activation,p.lifetime_budget,p.block_budget,p.valid_through)),
+                None => response.push_str("BLACKCHPOK_REVIEW_ECONOMIC_PENDING_V1 none\n"),
+            }
+            Ok(response.into_bytes())
         }
         BlackChpokProcessAction::ExplorerSnapshot(floor) => {
             let observer = BlackChpokPublicObserver::blackchpok_claim(archive, anchor, genesis, floor)?;

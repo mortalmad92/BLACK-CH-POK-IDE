@@ -65,6 +65,120 @@ pub(crate) fn blackchpok_scenario_recoverable_config(actor: &PqdsaKeyPair, devic
     config
 }
 
+/// Shared canonical v4/v5 synthetic fixture; exactly the previous v4 values.
+pub(crate) fn blackchpok_scenario_treasury_config(
+    owner: (&PqdsaKeyPair,&PqdsaKeyPair,&PqdsaKeyPair),
+    treasury: (&PqdsaKeyPair,&PqdsaKeyPair,&PqdsaKeyPair),
+    member: (&PqdsaKeyPair,&PqdsaKeyPair,&PqdsaKeyPair),
+    validators: &[[u8;BLACKCHPOK_ML_DSA_PUBLIC_BYTES]], governed: bool,
+) -> Vec<u8> {
+    let mut config = blackchpok_scenario_recoverable_config(owner.0,owner.1,owner.2,validators);
+    let domain = b"BLACKCHPOK:ARCHIVE-REVIEW:GENESIS:v3\0";
+    assert!(config.starts_with(domain));
+    config[domain.len()-2] = if governed { b'5' } else { b'4' };
+    let offset = domain.len() + 32 + 8 + 48 + 1 + 12 + 4;
+    config[offset-2..offset].copy_from_slice(&3u16.to_be_bytes());
+    let mut policy = Vec::new();
+    policy.extend_from_slice(&[1;32]);
+    policy.extend_from_slice(&[2;32]);
+    policy.extend_from_slice(&115u128.to_be_bytes());
+    policy.extend_from_slice(&500u128.to_be_bytes());
+    policy.extend_from_slice(&100u128.to_be_bytes());
+    policy.extend_from_slice(&7u64.to_be_bytes());
+    policy.extend_from_slice(&3u16.to_be_bytes());
+    for (actor,units) in [([1;32],10u128),([2;32],100),([3;32],5)] {
+        policy.extend_from_slice(&actor);
+        policy.extend_from_slice(&units.to_be_bytes());
+    }
+    drop(config.splice(offset+8..offset+8,policy));
+    for (actor,keys) in [([2;32],treasury),([3;32],member)] {
+        config.extend_from_slice(&actor);
+        config.extend_from_slice(&blackchpok_public(keys.0));
+        config.extend_from_slice(&blackchpok_public(keys.1));
+        config.extend_from_slice(&blackchpok_public(keys.2));
+    }
+    config
+}
+
+pub(crate) struct BlackChpokEconomicScenario {
+    pub frames: Vec<Vec<u8>>,
+    pub invalids: Vec<Vec<Vec<u8>>>,
+    pub expected: Vec<([u8;32],u128)>,
+    pub issued: u128,
+    pub burned: u128,
+}
+
+pub(crate) fn blackchpok_scenario_economic(scope: [u8;48],
+    owner: (&PqdsaKeyPair,&PqdsaKeyPair), treasury: (&PqdsaKeyPair,&PqdsaKeyPair))
+    -> BlackChpokEconomicScenario {
+    use blackchpok_chain_core::blackchpok_chain_admission::{
+        BlackChpokEconomicAction as A, BlackChpokEconomicIntent,
+        blackchpok_economic_message, blackchpok_economic_envelope,
+        blackchpok_governed_mint_message, blackchpok_governed_mint_envelope,
+    };
+    let asset = BlackChpokAssetId::Native;
+    let mint = |p: &PqdsaKeyPair,a: &PqdsaKeyPair,nonce,revision,expires,recipient,amount| {
+        let request = BlackChpokExecutionRequest { network:[9;32],actor:[1;32],nonce,
+            operation:BlackChpokOperation::Mint { asset,recipient,amount } };
+        let message = blackchpok_governed_mint_message(scope,&request,1,revision,expires).unwrap();
+        blackchpok_governed_mint_envelope(scope,&request,1,revision,expires,
+            &blackchpok_sign(p,&message),&blackchpok_sign(a,&message)).unwrap()
+    };
+    let owner_mint = |nonce,revision,expires,recipient,amount| mint(owner.0,owner.1,nonce,revision,expires,recipient,amount);
+    let policy = |nonce,revision,height,activation,action,lifetime_budget,block_budget,valid_through| BlackChpokEconomicIntent {
+        scope,network:[9;32],actor:[1;32],epoch:1,nonce,revision,height,activation,action,
+        lifetime_budget,block_budget,valid_through,
+    };
+    let signed = |p: &PqdsaKeyPair,a: &PqdsaKeyPair,intent: &BlackChpokEconomicIntent| {
+        let message = blackchpok_economic_message(intent).unwrap();
+        blackchpok_economic_envelope(intent,&blackchpok_sign(p,&message),&blackchpok_sign(a,&message)).unwrap()
+    };
+    let signed_owner = |intent: &BlackChpokEconomicIntent| signed(owner.0,owner.1,intent);
+    let lower = policy(0,1,2,4,A::Propose,150,25,9);
+    let raise = policy(3,2,5,7,A::Propose,200,30,12);
+    let cancel = BlackChpokEconomicIntent { nonce:4,height:6,action:A::Cancel,..raise };
+    let retry = policy(5,2,7,9,A::Propose,200,30,12);
+    let legacy = blackchpok_scenario_protected_actor(owner.0,owner.1,scope,[1;32],1,1,
+        BlackChpokOperation::Mint { asset,recipient:[1;32],amount:20 });
+    let mut tampered = owner_mint(7,3,12,[3;32],30);
+    *tampered.last_mut().unwrap() ^= 1;
+    let frames = vec![
+        blackchpok_scenario_protected_actor(treasury.0,treasury.1,scope,[2;32],1,0,
+            BlackChpokOperation::Transfer { asset,recipient:[1;32],amount:20 }),
+        signed_owner(&lower),
+        owner_mint(1,1,7,[1;32],20),
+        owner_mint(2,2,9,[2;32],15),
+        signed_owner(&raise),
+        signed_owner(&cancel),
+        signed_owner(&retry),
+        blackchpok_scenario_protected_actor(owner.0,owner.1,scope,[1;32],1,6,
+            BlackChpokOperation::Burn { asset,amount:5 }),
+        owner_mint(7,3,12,[3;32],30),
+    ];
+    let invalids = vec![
+        vec![owner_mint(0,1,7,[1;32],1)],
+        vec![signed_owner(&BlackChpokEconomicIntent { lifetime_budget:blackchpok_chain_core::blackchpok_native_cap(8).unwrap()+1,..lower }),
+            signed(owner.0,owner.0,&lower),
+            signed(treasury.0,treasury.1,&BlackChpokEconomicIntent { actor:[2;32],nonce:1,..lower }),
+            signed_owner(&BlackChpokEconomicIntent { scope:[8;48],..lower }),
+            signed_owner(&BlackChpokEconomicIntent { activation:3,..lower }),
+            signed_owner(&BlackChpokEconomicIntent { lifetime_budget:114,..lower })],
+        vec![owner_mint(1,1,7,[1;32],36),legacy,frames[1].clone(),
+            signed_owner(&policy(1,1,3,5,A::Propose,200,30,12))],
+        vec![owner_mint(2,1,7,[2;32],15),owner_mint(2,2,3,[2;32],15),
+            owner_mint(2,2,9,[2;32],26)],
+        vec![signed_owner(&BlackChpokEconomicIntent { revision:1,..raise })],
+        vec![signed_owner(&BlackChpokEconomicIntent { lifetime_budget:201,..cancel }),
+            signed(owner.0,owner.0,&cancel)],
+        vec![frames[5].clone(),owner_mint(5,3,9,[1;32],1)],
+        vec![owner_mint(6,2,9,[1;32],1)],
+        vec![owner_mint(7,2,9,[3;32],30),owner_mint(7,3,8,[3;32],30),
+            owner_mint(7,3,13,[3;32],30),owner_mint(7,3,12,[3;32],31),tampered],
+    ];
+    BlackChpokEconomicScenario { frames,invalids,expected:vec![([1;32],45),([2;32],95),([3;32],35)],
+        issued:180,burned:5 }
+}
+
 pub(crate) fn blackchpok_scenario_protected_epoch(actor: &PqdsaKeyPair, device: &PqdsaKeyPair,
     scope: [u8;48], epoch: u64, nonce: u64, operation: BlackChpokOperation) -> Vec<u8> {
     blackchpok_scenario_protected_actor(actor, device, scope, [1;32], epoch, nonce, operation)

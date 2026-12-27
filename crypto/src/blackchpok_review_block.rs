@@ -10,7 +10,7 @@ use aws_lc_rs::digest::{Context, digest, SHA384};
 use blackchpok_chain_core::{
     BlackChpokAccountId, BlackChpokLedger, BlackChpokLedgerError, BlackChpokLedgerLimits, BlackChpokNetworkId,
     blackchpok_chain_admission::{BlackChpokReviewAdmission, BlackChpokAdmissionError,
-        BLACKCHPOK_SIGNED_REVIEW_MAX_BYTES, BlackChpokApprovalPin, BlackChpokRecoveryPin, BlackChpokTreasuryPolicy},
+        BLACKCHPOK_SIGNED_REVIEW_MAX_BYTES, BlackChpokApprovalPin, BlackChpokRecoveryPin, BlackChpokTreasuryPolicy, BlackChpokEconomicReview},
 };
 use crate::{
     blackchpok_chain_crypto::BlackChpokMldsa65Verifier,
@@ -155,6 +155,22 @@ impl BlackChpokReviewBlocks {
         delay: u64, policy: BlackChpokTreasuryPolicy, allocations: &[(BlackChpokAccountId, u128)],
         set: BlackChpokValidatorSet, genesis_parent: [u8;48])
         -> Result<Self, BlackChpokBlockError> {
+        Self::blackchpok_new_treasury_mode(network,decimals,limits,scope,policies,delay,policy,allocations,set,genesis_parent,false)
+    }
+
+    pub fn blackchpok_new_governed_treasury(network: BlackChpokNetworkId, decimals: u8,
+        limits: BlackChpokLedgerLimits, scope: [u8;48], policies: &[BlackChpokRecoveryPin],
+        delay: u64, policy: BlackChpokTreasuryPolicy, allocations: &[(BlackChpokAccountId, u128)],
+        set: BlackChpokValidatorSet, genesis_parent: [u8;48])
+        -> Result<Self, BlackChpokBlockError> {
+        Self::blackchpok_new_treasury_mode(network,decimals,limits,scope,policies,delay,policy,allocations,set,genesis_parent,true)
+    }
+
+    fn blackchpok_new_treasury_mode(network: BlackChpokNetworkId, decimals: u8,
+        limits: BlackChpokLedgerLimits, scope: [u8;48], policies: &[BlackChpokRecoveryPin],
+        delay: u64, policy: BlackChpokTreasuryPolicy, allocations: &[(BlackChpokAccountId, u128)],
+        set: BlackChpokValidatorSet, genesis_parent: [u8;48], governed: bool)
+        -> Result<Self, BlackChpokBlockError> {
         use BlackChpokBlockError as E;
         if set.blackchpok_network() != network || genesis_parent == [0;48] { return Err(E::Scope); }
         if limits.assets > BLACKCHPOK_BLOCK_MAX_ASSETS || limits.balances > BLACKCHPOK_BLOCK_MAX_BALANCES
@@ -165,11 +181,20 @@ impl BlackChpokReviewBlocks {
         for index in 0..set.blackchpok_member_count() {
             reserved.push(set.blackchpok_member(index as u16).map_err(E::Quorum)?.public);
         }
-        let admission = BlackChpokReviewAdmission::blackchpok_new_treasury(network, decimals, limits,
-            scope, policies, delay, &reserved, policy, allocations, BlackChpokMldsa65Verifier).map_err(E::Admission)?;
+        let admission = if governed {
+            BlackChpokReviewAdmission::blackchpok_new_governed_treasury(network, decimals, limits,
+                scope, policies, delay, &reserved, policy, allocations, BlackChpokMldsa65Verifier)
+        } else {
+            BlackChpokReviewAdmission::blackchpok_new_treasury(network, decimals, limits,
+                scope, policies, delay, &reserved, policy, allocations, BlackChpokMldsa65Verifier)
+        }.map_err(E::Admission)?;
         let state = blackchpok_state(&admission)?;
         let genesis = BlackChpokBlockHead { height: 0, block: genesis_parent, state };
         Ok(Self { network, set, admission, genesis, head: genesis })
+    }
+
+    pub fn blackchpok_economic_review(&self) -> Option<BlackChpokEconomicReview> {
+        self.admission.blackchpok_economic_review()
     }
 
     pub fn blackchpok_head(&self) -> BlackChpokBlockHead { self.head }

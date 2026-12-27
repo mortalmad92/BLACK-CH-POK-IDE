@@ -208,6 +208,123 @@ fn blackchpok_independent_archive_process_verifies_two_blocks_and_restarts() {
 /// Synthetic v3 public config, genuine independent signatures, both phase
 /// certificates and fresh process reconstruction at every retained height.
 
+
+#[test]
+fn blackchpok_economic_governance_delayed_quorum_and_native_replay() {
+    use blackchpok_validator_scenario::{blackchpok_scenario_treasury_config,blackchpok_scenario_economic};
+    let root = BlackChpokProcessDir::blackchpok_new();
+    let archive = BlackChpokProcessDir::blackchpok_new();
+    let anchor = BlackChpokProcessDir::blackchpok_new();
+    let ref_archive = BlackChpokProcessDir::blackchpok_new();
+    let ref_anchor = BlackChpokProcessDir::blackchpok_new();
+    let owner = (blackchpok_key(),blackchpok_key(),blackchpok_key());
+    let treasury = (blackchpok_key(),blackchpok_key(),blackchpok_key());
+    let member = (blackchpok_key(),blackchpok_key(),blackchpok_key());
+    let keys: Vec<_> = (0..4).map(|_| blackchpok_key()).collect();
+    let public: Vec<_> = keys.iter().map(blackchpok_public).collect();
+    let config = blackchpok_scenario_treasury_config((&owner.0,&owner.1,&owner.2),
+        (&treasury.0,&treasury.1,&treasury.2),(&member.0,&member.1,&member.2),&public,true);
+    let scope: [u8;48] = digest(&SHA384,&config).as_ref().try_into().unwrap();
+    let path = root.0.join("blackchpok_governed_genesis.bin");
+    std::fs::write(&path,&config).unwrap();
+    let hash = blackchpok_hex(&scope);
+    let make = || blackchpok_review_bootstrap::blackchpok_genesis(&config,scope,None).unwrap();
+    let mut review = BlackChpokPhaseReview::blackchpok_new(make()).unwrap();
+    let mut observer = BlackChpokPublicObserver::blackchpok_initialize(&ref_archive.0,&ref_anchor.0,make()).unwrap();
+    let mut current = observer.blackchpok_identity().unwrap();
+    blackchpok_success(blackchpok_child("initialize",&path,&hash,&archive.0,&anchor.0,None,&[]),&blackchpok_head(current));
+    let mut prior = BlackChpokPhaseArchiveFloor::blackchpok_from_identity(current);
+    let fixture = blackchpok_scenario_economic(scope,(&owner.0,&owner.1),(&treasury.0,&treasury.1));
+    let initial = review.blackchpok_blocks().blackchpok_economic_review().unwrap();
+    assert_eq!(initial.revision,1);
+    assert_eq!(initial.policy.lifetime_budget,500);
+    assert!(initial.pending.is_none());
+    // A v4 genesis cannot install the new record type, even when the
+    // proposal is signed against its own exact config digest.
+    let old = blackchpok_scenario_treasury_config((&owner.0,&owner.1,&owner.2),
+        (&treasury.0,&treasury.1,&treasury.2),(&member.0,&member.1,&member.2),&public,false);
+    let old_scope: [u8;48] = digest(&SHA384,&old).as_ref().try_into().unwrap();
+    let mut old_review = BlackChpokPhaseReview::blackchpok_new(
+        blackchpok_review_bootstrap::blackchpok_genesis(&old,old_scope,None).unwrap()).unwrap();
+    let first = old_review.blackchpok_blocks().blackchpok_propose(&[]).unwrap();
+    let value = BlackChpokPhaseValue::Block(old_review.blackchpok_blocks().blackchpok_validate(&first,0).unwrap().block);
+    let p = blackchpok_certificate(old_review.blackchpok_blocks(),&keys,BlackChpokVotePhase::Prevote,value);
+    let c = blackchpok_certificate(old_review.blackchpok_blocks(),&keys,BlackChpokVotePhase::Precommit,value);
+    old_review.blackchpok_accept(&first,0,&p,&c).unwrap();
+    let old_fixture = blackchpok_scenario_economic(old_scope,(&owner.0,&owner.1),(&treasury.0,&treasury.1));
+    assert!(old_review.blackchpok_blocks().blackchpok_economic_review().is_none());
+    assert!(old_review.blackchpok_blocks().blackchpok_propose(&[&old_fixture.frames[1]]).is_err());
+    assert!(old_review.blackchpok_blocks().blackchpok_propose(&[&old_fixture.invalids[0][0]]).is_err());
+    let expected_revision = [1,1,1,2,2,2,2,2,3];
+    let expected_pending = [None,Some(4),Some(4),None,Some(7),None,Some(9),Some(9),None];
+    for (index,frame) in fixture.frames.iter().enumerate() {
+        let blocks = review.blackchpok_blocks();
+        let before = blocks.blackchpok_head();
+        let policy_before = blocks.blackchpok_economic_review().unwrap();
+        for invalid in &fixture.invalids[index] {
+            assert!(blocks.blackchpok_propose(&[invalid]).is_err(),"invalid record at height {}",index+1);
+        }
+        let proposal = blocks.blackchpok_propose(&[frame]).unwrap();
+        assert_eq!(blocks.blackchpok_head(),before);
+        assert_eq!(blocks.blackchpok_economic_review().unwrap(),policy_before);
+        let value = BlackChpokPhaseValue::Block(blocks.blackchpok_validate(&proposal,0).unwrap().block);
+        let prevote = blackchpok_certificate(blocks,&keys,BlackChpokVotePhase::Prevote,value);
+        let precommit = blackchpok_certificate(blocks,&keys,BlackChpokVotePhase::Precommit,value);
+        // A single phase, corrupted certificate or truncated quorum cannot
+        // activate the policy or alter the retained archive.
+        assert!(review.blackchpok_accept(&proposal,0,&prevote,&prevote).is_err());
+        let mut damaged = precommit.clone();
+        *damaged.last_mut().unwrap() ^= 1;
+        assert!(review.blackchpok_accept(&proposal,0,&prevote,&damaged).is_err());
+        assert!(review.blackchpok_accept(&proposal,0,&prevote,&precommit[..precommit.len()-1]).is_err());
+        assert_eq!(review.blackchpok_blocks().blackchpok_economic_review().unwrap(),policy_before);
+        let bundle = BlackChpokPublicBundle { round:0,proposal:&proposal,prevote:&prevote,precommit:&precommit }
+            .blackchpok_encode().unwrap();
+        let mut wrong_bundle = bundle.clone();
+        *wrong_bundle.last_mut().unwrap() ^= 1;
+        blackchpok_failure(blackchpok_pipe(&path,&hash,&archive.0,&anchor.0,prior,&wrong_bundle),4);
+        blackchpok_success(blackchpok_child("head",&path,&hash,&archive.0,&anchor.0,Some(prior),&[]),&blackchpok_head(current));
+        current = observer.blackchpok_ingest(&bundle).unwrap();
+        assert_eq!(review.blackchpok_accept(&proposal,0,&prevote,&precommit).unwrap(),current.head);
+        blackchpok_success(blackchpok_pipe(&path,&hash,&archive.0,&anchor.0,prior,&bundle),&blackchpok_head(current));
+        prior = BlackChpokPhaseArchiveFloor::blackchpok_from_identity(current);
+        let policy = review.blackchpok_blocks().blackchpok_economic_review().unwrap();
+        assert_eq!(policy.revision,expected_revision[index]);
+        assert_eq!(policy.pending.map(|p| p.activation),expected_pending[index]);
+        assert_eq!(policy.policy.lifetime_budget,if index<3 {500} else if index<8 {150} else {200});
+        assert_eq!(policy.policy.owner,[1;32]);
+        assert_eq!(policy.policy.treasury,[2;32]);
+        assert_eq!(policy.policy.genesis_units,115);
+        assert_eq!(observer.blackchpok_economic_review().unwrap(),Some(policy));
+        let mut expected = blackchpok_head(current)+&format!("BLACKCHPOK_REVIEW_ECONOMIC_V1 {} {} {} 115 {} {} {} {}\n",
+            expected_revision[index],blackchpok_hex(&[1;32]),blackchpok_hex(&[2;32]),
+            if index<3 {500} else if index<8 {150} else {200},
+            if index<3 {100} else if index<8 {25} else {30},
+            if index<3 {7} else if index<8 {9} else {12},
+            [0,0,20,15,0,0,0,0,30][index]);
+        match expected_pending[index] {
+            Some(4) => expected.push_str("BLACKCHPOK_REVIEW_ECONOMIC_PENDING_V1 4 150 25 9\n"),
+            Some(activation) => expected.push_str(&format!("BLACKCHPOK_REVIEW_ECONOMIC_PENDING_V1 {activation} 200 30 12\n")),
+            None => expected.push_str("BLACKCHPOK_REVIEW_ECONOMIC_PENDING_V1 none\n"),
+        }
+        blackchpok_success(blackchpok_child("economic-policy",&path,&hash,&archive.0,&anchor.0,Some(prior),&[]),&expected);
+    }
+    let ledger = review.blackchpok_blocks().blackchpok_ledger();
+    let native = ledger.blackchpok_asset(BlackChpokAssetId::Native).unwrap();
+    assert_eq!(native.lifetime_issued,fixture.issued);
+    assert_eq!(native.burned,fixture.burned);
+    assert_eq!(ledger.blackchpok_next_nonce([1;32]),8);
+    assert_eq!(ledger.blackchpok_next_nonce([2;32]),1);
+    ledger.blackchpok_audit().unwrap();
+    for (actor,amount) in fixture.expected {
+        assert_eq!(observer.blackchpok_balance(BlackChpokAssetId::Native,actor).unwrap().unwrap().amount,amount);
+        let args = [OsString::from("native"),OsString::from(blackchpok_hex(&actor))];
+        let expected = blackchpok_head(current)+&format!("BLACKCHPOK_REVIEW_BALANCE_V1 {amount} CHPOK 8 {} {} {} 0\n",
+            native.maximum_issuance,fixture.issued,fixture.burned);
+        blackchpok_success(blackchpok_child("balance",&path,&hash,&archive.0,&anchor.0,Some(prior),&args),&expected);
+    }
+}
+
 #[test]
 fn blackchpok_treasury_policy_native_cap_and_certified_archive_replay() {
     use blackchpok_chain_core::{blackchpok_native_cap, blackchpok_chain_admission::{

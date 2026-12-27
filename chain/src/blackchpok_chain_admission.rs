@@ -336,6 +336,141 @@ struct BlackChpokTreasuryReview {
     block_issued: u128,
 }
 
+// BLACKCHPOK_AI: BOUNDARY=BLACKCHPOK-ECONOMIC-GOVERNANCE; isolated v5 only.
+// All policy proposals and cancellation records are owner dual-signed and
+// become effective only in the existing phase-certified block lifecycle.
+pub const BLACKCHPOK_ECONOMIC_DOMAIN: &[u8] = b"BLACKCHPOK:CHAIN:ECONOMIC-POLICY:v1\0";
+pub const BLACKCHPOK_GOVERNED_MINT_DOMAIN: &[u8] = b"BLACKCHPOK:CHAIN:GOVERNED-MINT:v1\0";
+const BLACKCHPOK_ECONOMIC_MESSAGE_BYTES: usize = BLACKCHPOK_ECONOMIC_DOMAIN.len()
+    + 48 + 32 + 32 + 8 * 5 + 1 + 16 * 2 + 8;
+const BLACKCHPOK_ECONOMIC_FRAME_BYTES: usize = BLACKCHPOK_ECONOMIC_MESSAGE_BYTES + 2 * BLACKCHPOK_ML_DSA_SIGNATURE_BYTES;
+const BLACKCHPOK_GOVERNED_MINT_PREFIX: usize = BLACKCHPOK_GOVERNED_MINT_DOMAIN.len() + 16;
+const BLACKCHPOK_ECONOMIC_DELAY: u64 = 2;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlackChpokEconomicAction { Propose, Cancel }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlackChpokEconomicIntent {
+    pub scope: [u8;48],
+    pub network: BlackChpokNetworkId,
+    pub actor: BlackChpokAccountId,
+    pub epoch: u64,
+    pub nonce: u64,
+    pub revision: u64,
+    pub height: u64,
+    pub activation: u64,
+    pub action: BlackChpokEconomicAction,
+    pub lifetime_budget: u128,
+    pub block_budget: u128,
+    pub valid_through: u64,
+}
+
+pub fn blackchpok_economic_message(intent: &BlackChpokEconomicIntent)
+    -> Result<Vec<u8>, BlackChpokAdmissionError> {
+    use BlackChpokAdmissionError as E;
+    if intent.scope == [0;48] || intent.network == [0;32] || intent.actor == [0;32]
+        || intent.epoch == 0 || intent.revision == 0 || intent.height == 0
+        || intent.activation <= intent.height || intent.valid_through < intent.activation
+        || intent.lifetime_budget == 0 || intent.block_budget == 0
+        || intent.block_budget > intent.lifetime_budget { return Err(E::InvalidEnvelope); }
+    let mut bytes = BLACKCHPOK_ECONOMIC_DOMAIN.to_vec();
+    bytes.extend_from_slice(&intent.scope);
+    bytes.extend_from_slice(&intent.network);
+    bytes.extend_from_slice(&intent.actor);
+    for value in [intent.epoch,intent.nonce,intent.revision,intent.height,intent.activation] {
+        bytes.extend_from_slice(&value.to_be_bytes());
+    }
+    bytes.push(match intent.action { BlackChpokEconomicAction::Propose => 1, BlackChpokEconomicAction::Cancel => 2 });
+    bytes.extend_from_slice(&intent.lifetime_budget.to_be_bytes());
+    bytes.extend_from_slice(&intent.block_budget.to_be_bytes());
+    bytes.extend_from_slice(&intent.valid_through.to_be_bytes());
+    Ok(bytes)
+}
+
+pub fn blackchpok_economic_envelope(intent: &BlackChpokEconomicIntent,
+    primary: &[u8;BLACKCHPOK_ML_DSA_SIGNATURE_BYTES], approval: &[u8;BLACKCHPOK_ML_DSA_SIGNATURE_BYTES])
+    -> Result<Vec<u8>, BlackChpokAdmissionError> {
+    let mut bytes = blackchpok_economic_message(intent)?;
+    bytes.extend_from_slice(primary);
+    bytes.extend_from_slice(approval);
+    Ok(bytes)
+}
+
+fn blackchpok_parse_economic(bytes: &[u8]) -> Result<BlackChpokEconomicIntent, BlackChpokAdmissionError> {
+    use BlackChpokAdmissionError as E;
+    if bytes.len() != BLACKCHPOK_ECONOMIC_FRAME_BYTES { return Err(E::InvalidEnvelope); }
+    let mut rest = bytes.strip_prefix(BLACKCHPOK_ECONOMIC_DOMAIN).ok_or(E::InvalidEnvelope)?;
+    let intent = BlackChpokEconomicIntent {
+        scope: blackchpok_recovery_take(&mut rest)?,
+        network: blackchpok_recovery_take(&mut rest)?,
+        actor: blackchpok_recovery_take(&mut rest)?,
+        epoch: u64::from_be_bytes(blackchpok_recovery_take(&mut rest)?),
+        nonce: u64::from_be_bytes(blackchpok_recovery_take(&mut rest)?),
+        revision: u64::from_be_bytes(blackchpok_recovery_take(&mut rest)?),
+        height: u64::from_be_bytes(blackchpok_recovery_take(&mut rest)?),
+        activation: u64::from_be_bytes(blackchpok_recovery_take(&mut rest)?),
+        action: match blackchpok_recovery_take::<1>(&mut rest)?[0] {
+            1 => BlackChpokEconomicAction::Propose, 2 => BlackChpokEconomicAction::Cancel,
+            _ => return Err(E::InvalidEnvelope),
+        },
+        lifetime_budget: u128::from_be_bytes(blackchpok_recovery_take(&mut rest)?),
+        block_budget: u128::from_be_bytes(blackchpok_recovery_take(&mut rest)?),
+        valid_through: u64::from_be_bytes(blackchpok_recovery_take(&mut rest)?),
+    };
+    if rest.len() != 2 * BLACKCHPOK_ML_DSA_SIGNATURE_BYTES
+        || blackchpok_economic_message(&intent)?.as_slice() != &bytes[..BLACKCHPOK_ECONOMIC_MESSAGE_BYTES] {
+        return Err(E::InvalidEnvelope);
+    }
+    Ok(intent)
+}
+
+/// Policy revision and expiry are covered by BOTH independent signatures,
+/// not appended as unsigned metadata to the historical protected envelope.
+pub fn blackchpok_governed_mint_message(scope: [u8;48], request: &BlackChpokExecutionRequest,
+    epoch: u64, revision: u64, expires: u64) -> Result<Vec<u8>, BlackChpokAdmissionError> {
+    use BlackChpokAdmissionError as E;
+    if revision == 0 || expires == 0 || !matches!(&request.operation,
+        BlackChpokOperation::Mint { asset: BlackChpokAssetId::Native, .. }) { return Err(E::InvalidEnvelope); }
+    let mut bytes = BLACKCHPOK_GOVERNED_MINT_DOMAIN.to_vec();
+    bytes.extend_from_slice(&revision.to_be_bytes());
+    bytes.extend_from_slice(&expires.to_be_bytes());
+    bytes.extend_from_slice(&blackchpok_protected_message(scope, request, epoch)?);
+    Ok(bytes)
+}
+
+pub fn blackchpok_governed_mint_envelope(scope: [u8;48], request: &BlackChpokExecutionRequest,
+    epoch: u64, revision: u64, expires: u64,
+    primary: &[u8;BLACKCHPOK_ML_DSA_SIGNATURE_BYTES], approval: &[u8;BLACKCHPOK_ML_DSA_SIGNATURE_BYTES])
+    -> Result<Vec<u8>, BlackChpokAdmissionError> {
+    let mut bytes = blackchpok_governed_mint_message(scope, request, epoch, revision, expires)?;
+    bytes.extend_from_slice(primary);
+    bytes.extend_from_slice(approval);
+    Ok(bytes)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlackChpokEconomicPending {
+    pub activation: u64,
+    pub lifetime_budget: u128,
+    pub block_budget: u128,
+    pub valid_through: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlackChpokEconomicReview {
+    pub revision: u64,
+    pub policy: BlackChpokTreasuryPolicy,
+    pub pending: Option<BlackChpokEconomicPending>,
+    pub block_issued: u128,
+}
+
+#[derive(Clone, Copy)]
+struct BlackChpokGovernanceReview {
+    revision: u64,
+    pending: Option<BlackChpokEconomicPending>,
+}
+
 pub struct BlackChpokReviewAdmission<V: BlackChpokReviewVerifier> {
     ledger: BlackChpokLedger,
     network: BlackChpokNetworkId,
@@ -346,6 +481,7 @@ pub struct BlackChpokReviewAdmission<V: BlackChpokReviewVerifier> {
     protected_scope: [u8;48],
     recovery: Option<BlackChpokWalletRecovery>,
     treasury: Option<BlackChpokTreasuryReview>,
+    governance: Option<BlackChpokGovernanceReview>,
 }
 
 impl<V: BlackChpokReviewVerifier> BlackChpokReviewAdmission<V> {
@@ -371,7 +507,7 @@ impl<V: BlackChpokReviewVerifier> BlackChpokReviewAdmission<V> {
                 return Err(E::InvalidPins);
             }
         }
-        Ok(Self { ledger, network, pins: by_actor, verifier, approvals: None, protected_scope: [0;48], recovery: None, treasury: None })
+        Ok(Self { ledger, network, pins: by_actor, verifier, approvals: None, protected_scope: [0;48], recovery: None, treasury: None, governance: None })
     }
 
     /// BLACKCHPOK_AI: BOUNDARY=BLACKCHPOK-PROTECTED-ADMISSION; STATE=IMPLEMENTED_UNVERIFIED
@@ -463,10 +599,32 @@ impl<V: BlackChpokReviewVerifier> BlackChpokReviewAdmission<V> {
         Ok(state)
     }
 
+    /// Separate genesis mode, never an in-place switch on a retained v4 chain.
+    pub fn blackchpok_new_governed_treasury(
+        network: BlackChpokNetworkId, decimals: u8, limits: BlackChpokLedgerLimits,
+        scope: [u8;48], policies: &[BlackChpokRecoveryPin], delay: u64,
+        reserved: &[BlackChpokWalletKey], policy: BlackChpokTreasuryPolicy,
+        allocations: &[(BlackChpokAccountId,u128)], verifier: V,
+    ) -> Result<Self, BlackChpokAdmissionError> {
+        let mut state = Self::blackchpok_new_treasury(network,decimals,limits,scope,policies,
+            delay,reserved,policy,allocations,verifier)?;
+        state.governance = Some(BlackChpokGovernanceReview { revision: 1, pending: None });
+        Ok(state)
+    }
+
+    pub fn blackchpok_economic_review(&self) -> Option<BlackChpokEconomicReview> {
+        let governance = self.governance?;
+        let treasury = self.treasury?;
+        Some(BlackChpokEconomicReview { revision: governance.revision, policy: treasury.policy,
+            pending: governance.pending, block_issued: treasury.block_issued })
+    }
+
     pub fn blackchpok_is_recoverable(&self) -> bool { self.recovery.is_some() }
 
     pub fn blackchpok_max_frame(&self) -> usize {
-        if self.recovery.is_some() { BLACKCHPOK_RECOVERY_FRAME_MAX.max(BLACKCHPOK_PROTECTED_REVIEW_MAX_BYTES) }
+        if self.governance.is_some() { BLACKCHPOK_RECOVERY_FRAME_MAX.max(BLACKCHPOK_ECONOMIC_FRAME_BYTES)
+            .max(BLACKCHPOK_GOVERNED_MINT_PREFIX + BLACKCHPOK_PROTECTED_REVIEW_MAX_BYTES) }
+        else if self.recovery.is_some() { BLACKCHPOK_RECOVERY_FRAME_MAX.max(BLACKCHPOK_PROTECTED_REVIEW_MAX_BYTES) }
         else if self.approvals.is_some() { BLACKCHPOK_PROTECTED_REVIEW_MAX_BYTES }
         else { BLACKCHPOK_SIGNED_REVIEW_MAX_BYTES }
     }
@@ -479,6 +637,26 @@ impl<V: BlackChpokReviewVerifier> BlackChpokReviewAdmission<V> {
         use BlackChpokAdmissionError as E;
         let Some(recovery) = self.recovery.as_mut() else { return Ok(()); };
         if recovery.height.checked_add(1) != Some(height) { return Err(E::RecoveryHeight); }
+        // Preflight policy activation before any wallet or ledger mutation.
+        let mut economic_due = None;
+        if let Some(governance) = self.governance {
+            let treasury = self.treasury.ok_or(E::InvalidPins)?;
+            if let Some(pending) = governance.pending {
+                if pending.activation < height { return Err(E::RecoveryHeight); }
+                if pending.activation == height {
+                    let revision = governance.revision.checked_add(1).ok_or(E::InvalidPolicyEpoch)?;
+                    let issued = self.ledger.blackchpok_asset(BlackChpokAssetId::Native)
+                        .ok_or(E::Ledger(BlackChpokLedgerError::Invariant))?.lifetime_issued;
+                    if issued > pending.lifetime_budget || pending.valid_through < height {
+                        return Err(E::Ledger(BlackChpokLedgerError::Invariant));
+                    }
+                    economic_due = Some((revision, BlackChpokTreasuryPolicy {
+                        lifetime_budget: pending.lifetime_budget, block_budget: pending.block_budget,
+                        valid_through: pending.valid_through, ..treasury.policy
+                    }));
+                }
+            }
+        }
         let approvals = self.approvals.as_mut().ok_or(E::InvalidPins)?;
         let mut due = Vec::new();
         for (&actor, change) in &recovery.pending {
@@ -505,23 +683,108 @@ impl<V: BlackChpokReviewVerifier> BlackChpokReviewAdmission<V> {
             recovery.pending.remove(&actor);
         }
         recovery.height = height;
-        if let Some(treasury) = self.treasury.as_mut() { treasury.block_issued = 0; }
+        if let Some(treasury) = self.treasury.as_mut() {
+            treasury.block_issued = 0;
+            if let (Some((revision, policy)), Some(governance)) = (economic_due, self.governance.as_mut()) {
+                treasury.policy = policy;
+                governance.revision = revision;
+                governance.pending = None;
+            }
+        }
         Ok(())
     }
 
     /// Review-only height-aware block record execution. A recoverable state
     /// cannot be fed into the historical flat submission or WAL interfaces.
     pub fn blackchpok_submit_block_frame(&mut self, bytes: &[u8]) -> Result<(), BlackChpokAdmissionError> {
+        use BlackChpokAdmissionError as E;
         if let Some(recovery) = &self.recovery {
             if recovery.height == 0 { return Err(BlackChpokAdmissionError::RecoveryHeight); }
             if bytes.starts_with(BLACKCHPOK_RECOVERY_DOMAIN) {
                 return self.blackchpok_apply_recovery(bytes);
             }
+            if bytes.starts_with(BLACKCHPOK_ECONOMIC_DOMAIN) {
+                return self.blackchpok_apply_economic(bytes);
+            }
+            if let Some(rest) = bytes.strip_prefix(BLACKCHPOK_GOVERNED_MINT_DOMAIN) {
+                let governance = self.governance.ok_or(E::InvalidEnvelope)?;
+                let treasury = self.treasury.ok_or(E::InvalidPins)?;
+                let mut rest = rest;
+                let revision = u64::from_be_bytes(blackchpok_recovery_take(&mut rest)?);
+                let expires = u64::from_be_bytes(blackchpok_recovery_take(&mut rest)?);
+                if revision != governance.revision { return Err(E::InvalidPolicyEpoch); }
+                if expires < recovery.height || expires > treasury.policy.valid_through {
+                    return Err(E::InvalidEnvelope);
+                }
+                let request = self.blackchpok_verified_protected_request(bytes, BLACKCHPOK_GOVERNED_MINT_PREFIX)?;
+                if !matches!(&request.operation, BlackChpokOperation::Mint { asset: BlackChpokAssetId::Native, .. }) {
+                    return Err(E::InvalidEnvelope);
+                }
+                return self.blackchpok_apply_treasury_review(&request);
+            }
             let request = self.blackchpok_verified_request(bytes)?;
+            if self.governance.is_some() && matches!(&request.operation,
+                BlackChpokOperation::Mint { asset: BlackChpokAssetId::Native, .. }) {
+                return Err(E::InvalidEnvelope);
+            }
             if self.treasury.is_some() { return self.blackchpok_apply_treasury_review(&request); }
             return self.ledger.blackchpok_apply(&request).map(|_| ()).map_err(BlackChpokAdmissionError::Ledger);
         }
         self.blackchpok_submit(bytes).map(|_| ())
+    }
+
+    fn blackchpok_apply_economic(&mut self, bytes: &[u8]) -> Result<(), BlackChpokAdmissionError> {
+        use BlackChpokAdmissionError as E;
+        use BlackChpokLedgerError as L;
+        let intent = blackchpok_parse_economic(bytes)?;
+        let treasury = self.treasury.ok_or(E::InvalidEnvelope)?;
+        let governance = self.governance.as_mut().ok_or(E::InvalidEnvelope)?;
+        let recovery = self.recovery.as_ref().ok_or(E::InvalidPins)?;
+        if intent.scope != self.protected_scope || intent.network != self.network
+            || intent.actor != treasury.policy.owner { return Err(E::InvalidEnvelope); }
+        if intent.height != recovery.height || intent.height < 2 { return Err(E::RecoveryHeight); }
+        if intent.revision != governance.revision { return Err(E::InvalidPolicyEpoch); }
+        if recovery.pending.contains_key(&intent.actor) { return Err(E::RecoveryPending); }
+        let primary = self.pins.get(&intent.actor).ok_or(E::UnknownActor)?;
+        let (epoch, approval) = self.approvals.as_ref().ok_or(E::InvalidPins)?
+            .get(&intent.actor).ok_or(E::UnknownActor)?;
+        if intent.epoch != *epoch { return Err(E::InvalidPolicyEpoch); }
+        if intent.nonce != self.ledger.blackchpok_next_nonce(intent.actor) {
+            return Err(E::Ledger(L::InvalidNonce));
+        }
+        let next_nonce = intent.nonce.checked_add(1).ok_or(E::Ledger(L::Overflow))?;
+        if !self.ledger.nonces.contains_key(&intent.actor) && self.ledger.nonces.len() >= self.ledger.limits.actors as usize {
+            return Err(E::Ledger(L::Capacity));
+        }
+        let pending = BlackChpokEconomicPending { activation: intent.activation,
+            lifetime_budget: intent.lifetime_budget, block_budget: intent.block_budget,
+            valid_through: intent.valid_through };
+        let next = match intent.action {
+            BlackChpokEconomicAction::Propose => {
+                if governance.pending.is_some() || intent.height.checked_add(BLACKCHPOK_ECONOMIC_DELAY) != Some(intent.activation) {
+                    return Err(E::InvalidEnvelope);
+                }
+                governance.revision.checked_add(1).ok_or(E::InvalidPolicyEpoch)?;
+                let native = self.ledger.blackchpok_asset(BlackChpokAssetId::Native).ok_or(E::Ledger(L::Invariant))?;
+                if pending.lifetime_budget < native.lifetime_issued || pending.lifetime_budget > native.maximum_issuance {
+                    return Err(E::Ledger(L::SupplyCap));
+                }
+                Some(pending)
+            }
+            BlackChpokEconomicAction::Cancel => {
+                if governance.pending != Some(pending) { return Err(E::InvalidEnvelope); }
+                None
+            }
+        };
+        let (message, signatures) = bytes.split_at(BLACKCHPOK_ECONOMIC_MESSAGE_BYTES);
+        let (first, second) = signatures.split_at(BLACKCHPOK_ML_DSA_SIGNATURE_BYTES);
+        self.verifier.blackchpok_verify(primary, message, first.try_into().map_err(|_| E::InvalidEnvelope)?)
+            .map_err(E::Verification)?;
+        self.verifier.blackchpok_verify(approval, message, second.try_into().map_err(|_| E::InvalidEnvelope)?)
+            .map_err(E::Verification)?;
+        governance.pending = next;
+        self.ledger.nonces.insert(intent.actor, next_nonce);
+        Ok(())
     }
 
     fn blackchpok_apply_treasury_review(&mut self, request: &BlackChpokExecutionRequest)
@@ -541,7 +804,12 @@ impl<V: BlackChpokReviewVerifier> BlackChpokReviewAdmission<V> {
                 let issued = self.ledger.blackchpok_asset(BlackChpokAssetId::Native).ok_or(E::Ledger(L::Invariant))?.lifetime_issued;
                 let next = issued.checked_add(*amount).ok_or(E::Ledger(L::Overflow))?;
                 let block = state.block_issued.checked_add(*amount).ok_or(E::Ledger(L::Overflow))?;
-                if next > state.policy.lifetime_budget || block > state.policy.block_budget {
+                // A scheduled reduction cannot become impossible because
+                // issuance between proposal finalization and activation
+                // consumes its future headroom. Ordinary grants/burns continue.
+                let ceiling = self.governance.and_then(|g| g.pending)
+                    .map_or(state.policy.lifetime_budget, |p| p.lifetime_budget.min(state.policy.lifetime_budget));
+                if next > ceiling || block > state.policy.block_budget {
                     return Err(E::Ledger(L::SupplyCap));
                 }
                 self.ledger.blackchpok_apply_native_review(request).map_err(E::Ledger)?;
@@ -646,7 +914,7 @@ impl<V: BlackChpokReviewVerifier> BlackChpokReviewAdmission<V> {
             },
             network: self.network, pins: self.pins.clone(), verifier: self.verifier.clone(),
             approvals: self.approvals.clone(), protected_scope: self.protected_scope,
-            recovery: self.recovery.clone(), treasury: self.treasury,
+            recovery: self.recovery.clone(), treasury: self.treasury, governance: self.governance,
         }
     }
 
@@ -673,10 +941,40 @@ impl<V: BlackChpokReviewVerifier> BlackChpokReviewAdmission<V> {
                 return Err(BlackChpokLedgerError::Invariant);
             }
         }
+        if let Some(governance) = self.governance {
+            let treasury = self.treasury.ok_or(BlackChpokLedgerError::Invariant)?;
+            let recovery = self.recovery.as_ref().ok_or(BlackChpokLedgerError::Invariant)?;
+            let native = ledger.blackchpok_asset(BlackChpokAssetId::Native).ok_or(BlackChpokLedgerError::Invariant)?;
+            if governance.revision == 0 || treasury.policy.lifetime_budget > native.maximum_issuance
+                || treasury.policy.block_budget == 0 || treasury.policy.block_budget > treasury.policy.lifetime_budget {
+                return Err(BlackChpokLedgerError::Invariant);
+            }
+            if let Some(pending) = governance.pending {
+                if pending.activation <= recovery.height || pending.valid_through < pending.activation
+                    || pending.lifetime_budget < native.lifetime_issued || pending.lifetime_budget > native.maximum_issuance
+                    || pending.block_budget == 0 || pending.block_budget > pending.lifetime_budget {
+                    return Err(BlackChpokLedgerError::Invariant);
+                }
+            }
+        }
         if let Some(recovery) = &self.recovery {
             if let Some(treasury) = self.treasury {
-                visit(b"BLACKCHPOK:CHAIN:TREASURY-REVIEW-STATE:v4\0");
-                visit(&self.protected_scope);
+                if let Some(governance) = self.governance {
+                    visit(b"BLACKCHPOK:CHAIN:GOVERNED-TREASURY-REVIEW-STATE:v5\0");
+                    visit(&self.protected_scope);
+                    visit(&governance.revision.to_be_bytes());
+                    visit(&BLACKCHPOK_ECONOMIC_DELAY.to_be_bytes());
+                    if let Some(pending) = governance.pending {
+                        visit(&[1]);
+                        visit(&pending.activation.to_be_bytes());
+                        visit(&pending.lifetime_budget.to_be_bytes());
+                        visit(&pending.block_budget.to_be_bytes());
+                        visit(&pending.valid_through.to_be_bytes());
+                    } else { visit(&[0]); }
+                } else {
+                    visit(b"BLACKCHPOK:CHAIN:TREASURY-REVIEW-STATE:v4\0");
+                    visit(&self.protected_scope);
+                }
                 let policy = treasury.policy;
                 visit(&policy.owner);
                 visit(&policy.treasury);
@@ -759,19 +1057,21 @@ impl<V: BlackChpokReviewVerifier> BlackChpokReviewAdmission<V> {
         result.map_err(BlackChpokGuardedAdmissionError::Admission)
     }
 
-    fn blackchpok_verified_request(&self, bytes: &[u8])
+    fn blackchpok_verified_protected_request(&self, bytes: &[u8], prefix: usize)
         -> Result<BlackChpokExecutionRequest, BlackChpokAdmissionError> {
         use BlackChpokAdmissionError as E;
-        if let Some(approvals) = &self.approvals {
-            if bytes.len() > BLACKCHPOK_PROTECTED_REVIEW_MAX_BYTES { return Err(E::TooLarge); }
-            let rest = bytes.strip_prefix(BLACKCHPOK_PROTECTED_REVIEW_DOMAIN).ok_or(E::InvalidEnvelope)?;
+        let approvals = self.approvals.as_ref().ok_or(E::InvalidEnvelope)?;
+        let protected = bytes.get(prefix..).ok_or(E::InvalidEnvelope)?;
+        {
+            if protected.len() > BLACKCHPOK_PROTECTED_REVIEW_MAX_BYTES { return Err(E::TooLarge); }
+            let rest = protected.strip_prefix(BLACKCHPOK_PROTECTED_REVIEW_DOMAIN).ok_or(E::InvalidEnvelope)?;
             if rest.get(..48) != Some(self.protected_scope.as_slice()) { return Err(E::InvalidEnvelope); }
             let epoch = u64::from_be_bytes(rest.get(48..56).ok_or(E::InvalidEnvelope)?
                 .try_into().map_err(|_| E::InvalidEnvelope)?);
             let length = u16::from_be_bytes(rest.get(56..58).ok_or(E::InvalidEnvelope)?
                 .try_into().map_err(|_| E::InvalidEnvelope)?) as usize;
             if length == 0 || length > BLACKCHPOK_REVIEW_MAX_BYTES { return Err(E::InvalidEnvelope); }
-            let message_end = BLACKCHPOK_PROTECTED_REVIEW_DOMAIN.len() + 58 + length;
+            let message_end = prefix + BLACKCHPOK_PROTECTED_REVIEW_DOMAIN.len() + 58 + length;
             if bytes.len() != message_end + 2 * BLACKCHPOK_ML_DSA_SIGNATURE_BYTES {
                 return Err(E::InvalidEnvelope);
             }
@@ -792,7 +1092,15 @@ impl<V: BlackChpokReviewVerifier> BlackChpokReviewAdmission<V> {
                 .map_err(E::Verification)?;
             self.verifier.blackchpok_verify(approval, message, second.try_into().map_err(|_| E::InvalidEnvelope)?)
                 .map_err(E::Verification)?;
-            return Ok(request);
+            Ok(request)
+        }
+    }
+
+    fn blackchpok_verified_request(&self, bytes: &[u8])
+        -> Result<BlackChpokExecutionRequest, BlackChpokAdmissionError> {
+        use BlackChpokAdmissionError as E;
+        if self.approvals.is_some() {
+            return self.blackchpok_verified_protected_request(bytes, 0);
         }
         let parsed = blackchpok_parse_review(bytes)?;
         let request = &parsed.request;
