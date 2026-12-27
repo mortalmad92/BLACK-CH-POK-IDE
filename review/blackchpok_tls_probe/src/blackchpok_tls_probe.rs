@@ -2651,16 +2651,25 @@ mod blackchpok_tests {
     // exact durable floor acknowledgments, never validator private keys.
     #[test]
     fn blackchpok_tls_direct_mesh_rotates_wallet_factors_and_replays_native_roles() {
+        blackchpok_test_protected_mesh(false);
+    }
+
+    #[test]
+    fn blackchpok_tls_direct_mesh_treasury_policy_and_recovery() {
+        blackchpok_test_protected_mesh(true);
+    }
+
+    fn blackchpok_test_protected_mesh(treasury_mode: bool) {
         let _scenario = BLACKCHPOK_PROCESS_SCENARIO_GATE.lock().unwrap_or_else(|error| error.into_inner());
         use aws_lc_rs::{digest::{digest, SHA384}, signature::KeyPair};
-        use blackchpok_chain_core::{BlackChpokAssetId, BlackChpokOperation, BlackChpokSupplyPolicy,
+        use blackchpok_chain_core::{blackchpok_native_cap, BlackChpokAssetId, BlackChpokOperation, BlackChpokSupplyPolicy,
             blackchpok_chain_admission::{BlackChpokRecoveryAction as A, BlackChpokRecoveryIntent}};
         use blackchpok_crypto::{BLACKCHPOK_ML_DSA_PUBLIC_BYTES,
             blackchpok_public_archive::BlackChpokPublicObserver,
             blackchpok_storage_lease::blackchpok_phase_block_store::BlackChpokPhaseArchiveFloor};
         use super::blackchpok_validator_scenario::{BlackChpokValidatorHarness,
             blackchpok_scenario_recoverable_config, blackchpok_scenario_protected_epoch,
-            blackchpok_scenario_recovery};
+            blackchpok_scenario_protected_actor, blackchpok_scenario_recovery};
         use super::blackchpok_archive_child::{blackchpok_failure, blackchpok_head, blackchpok_hex, blackchpok_success};
         let mut nodes: Vec<_> = (0..4).map(|index| BlackChpokTlsValidatorChild::blackchpok_spawn_config(index, true, true)).collect();
         let key = || PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap();
@@ -2670,6 +2679,8 @@ mod blackchpok_tests {
         let new_primary = key();
         let new_approval = key();
         let new_offline = key();
+        let treasury_keys = treasury_mode.then(|| (key(), key(), key()));
+        let member_keys = treasury_mode.then(|| (key(), key(), key()));
         let public_key = |key: &PqdsaKeyPair| -> [u8;BLACKCHPOK_ML_DSA_PUBLIC_BYTES] {
             key.public_key().as_ref().try_into().unwrap()
         };
@@ -2684,7 +2695,33 @@ mod blackchpok_tests {
             directory.extend_from_slice(&pin);
             public.push(hello[8..].try_into().unwrap());
         }
-        let config = blackchpok_scenario_recoverable_config(&primary, &approval, &offline, &public);
+        let mut config = blackchpok_scenario_recoverable_config(&primary, &approval, &offline, &public);
+        if let (Some(treasury), Some(member)) = (&treasury_keys, &member_keys) {
+            let domain = b"BLACKCHPOK:ARCHIVE-REVIEW:GENESIS:v3\0";
+            assert!(config.starts_with(domain));
+            config[domain.len()-2] = b'4';
+            let offset = domain.len() + 32 + 8 + 48 + 1 + 12 + 4;
+            config[offset-2..offset].copy_from_slice(&3u16.to_be_bytes());
+            let mut policy = Vec::new();
+            policy.extend_from_slice(&[1;32]);
+            policy.extend_from_slice(&[2;32]);
+            policy.extend_from_slice(&115u128.to_be_bytes());
+            policy.extend_from_slice(&500u128.to_be_bytes());
+            policy.extend_from_slice(&100u128.to_be_bytes());
+            policy.extend_from_slice(&7u64.to_be_bytes());
+            policy.extend_from_slice(&3u16.to_be_bytes());
+            for (actor, units) in [([1;32],10u128), ([2;32],100), ([3;32],5)] {
+                policy.extend_from_slice(&actor);
+                policy.extend_from_slice(&units.to_be_bytes());
+            }
+            drop(config.splice(offset+8..offset+8, policy));
+            for (actor, keys) in [([2;32],treasury), ([3;32],member)] {
+                config.extend_from_slice(&actor);
+                config.extend_from_slice(&public_key(&keys.0));
+                config.extend_from_slice(&public_key(&keys.1));
+                config.extend_from_slice(&public_key(&keys.2));
+            }
+        }
         let scope: [u8;48] = digest(&SHA384, &config).as_ref().try_into().unwrap();
         let mut init = scope.to_vec();
         init.extend_from_slice(&config);
@@ -2705,35 +2742,84 @@ mod blackchpok_tests {
             }
         };
         acknowledge(&mut nodes);
-        let asset = BlackChpokAssetId::Issued { creator: [1;32], nonce: 0 };
-        let transfer = || BlackChpokOperation::Transfer { asset, recipient: [2;32], amount: 10 };
+        let asset = if treasury_mode { BlackChpokAssetId::Native }
+            else { BlackChpokAssetId::Issued { creator: [1;32], nonce: 0 } };
         let spend = |p: &PqdsaKeyPair, a: &PqdsaKeyPair, epoch, nonce, op| {
             blackchpok_scenario_protected_epoch(p, a, scope, epoch, nonce, op)
         };
         let intent = |action, epoch, nonce, height, replacement| BlackChpokRecoveryIntent {
             scope, network: [9;32], actor: [1;32], epoch, nonce, height, action, replacement,
         };
-        let create = spend(&primary, &approval, 1, 0, BlackChpokOperation::CreateAsset {
-            symbol: "TEST".into(), decimals: 2, initial: 100, policy: BlackChpokSupplyPolicy::Fixed });
-        let replace_primary = intent(A::ReplacePrimary, 1, 1, 2, public_key(&new_primary));
-        let replace_offline = intent(A::ReplaceOffline, 2, 3, 5, public_key(&new_offline));
-        let replace_approval = intent(A::ReplaceApproval, 3, 4, 7, public_key(&new_approval));
-        let frames = [
-            create,
-            blackchpok_scenario_recovery(&replace_primary, &[&approval, &offline, &new_primary]),
-            vec![0],
-            spend(&new_primary, &approval, 2, 2, transfer()),
-            blackchpok_scenario_recovery(&replace_offline, &[&new_primary, &approval, &new_offline]),
-            vec![0],
-            blackchpok_scenario_recovery(&replace_approval, &[&new_primary, &new_offline, &new_approval]),
-            vec![0],
-            spend(&new_primary, &new_approval, 4, 5, transfer()),
-        ];
+        let (frames, invalids, expected, metadata) = if let Some(treasury) = &treasury_keys {
+            let mint = |recipient, amount| BlackChpokOperation::Mint { asset, recipient, amount };
+            let transfer = |recipient, amount| BlackChpokOperation::Transfer { asset, recipient, amount };
+            let burn = |amount| BlackChpokOperation::Burn { asset, amount };
+            let treasury_spend = |nonce, op| blackchpok_scenario_protected_actor(
+                &treasury.0, &treasury.1, scope, [2;32], 1, nonce, op);
+            let recovery = intent(A::ReplacePrimary, 1, 1, 3, public_key(&new_primary));
+            let frames = vec![
+                treasury_spend(0, transfer([1;32],20)),
+                spend(&primary,&approval,1,0,mint([1;32],50)),
+                blackchpok_scenario_recovery(&recovery, &[&approval,&offline,&new_primary]),
+                treasury_spend(1, transfer([1;32],10)),
+                spend(&new_primary,&approval,2,2,mint([2;32],30)),
+                spend(&new_primary,&approval,2,3,burn(15)),
+                spend(&new_primary,&approval,2,4,mint([3;32],20)),
+                spend(&new_primary,&approval,2,5,transfer([3;32],5)),
+                treasury_spend(2,burn(5)),
+            ];
+            let invalids = vec![
+                Some(spend(&primary,&approval,1,0,mint([1;32],1))),
+                Some(spend(&primary,&approval,1,0,mint([1;32],101))),
+                Some(blackchpok_scenario_recovery(&recovery,&[&primary,&offline,&new_primary])),
+                Some(spend(&primary,&approval,1,2,mint([1;32],1))),
+                Some(spend(&primary,&approval,2,2,mint([2;32],30))),
+                Some(spend(&new_primary,&approval,2,3,burn(91))),
+                Some(treasury_spend(2,mint([2;32],1))),
+                // Expiry is independently tested with 285 unused policy
+                // units, a current epoch/nonce, and both valid signatures.
+                Some(spend(&new_primary,&approval,2,5,mint([3;32],1))),
+                Some(treasury_spend(2,burn(101))),
+            ];
+            (frames, invalids, vec![([1;32],70u128),([2;32],95),([3;32],30)],
+                format!("CHPOK 8 {} 215 20 0",blackchpok_native_cap(8).unwrap()))
+        } else {
+            let transfer = || BlackChpokOperation::Transfer { asset, recipient: [2;32], amount: 10 };
+            let create = spend(&primary, &approval, 1, 0, BlackChpokOperation::CreateAsset {
+                symbol: "TEST".into(), decimals: 2, initial: 100, policy: BlackChpokSupplyPolicy::Fixed });
+            let replace_primary = intent(A::ReplacePrimary, 1, 1, 2, public_key(&new_primary));
+            let replace_offline = intent(A::ReplaceOffline, 2, 3, 5, public_key(&new_offline));
+            let replace_approval = intent(A::ReplaceApproval, 3, 4, 7, public_key(&new_approval));
+            let frames = vec![
+                create,
+                blackchpok_scenario_recovery(&replace_primary, &[&approval, &offline, &new_primary]),
+                vec![0],
+                spend(&new_primary, &approval, 2, 2, transfer()),
+                blackchpok_scenario_recovery(&replace_offline, &[&new_primary, &approval, &new_offline]),
+                vec![0],
+                blackchpok_scenario_recovery(&replace_approval, &[&new_primary, &new_offline, &new_approval]),
+                vec![0],
+                spend(&new_primary, &new_approval, 4, 5, transfer()),
+            ];
+            let invalids = vec![None,
+                Some(blackchpok_scenario_recovery(&replace_primary, &[&primary, &offline, &new_primary])),
+                Some(spend(&primary, &approval, 1, 2, transfer())),
+                Some(spend(&primary, &approval, 2, 2, transfer())),
+                Some(blackchpok_scenario_recovery(&replace_offline, &[&new_primary, &offline, &new_offline])),
+                None,
+                Some(blackchpok_scenario_recovery(&replace_approval, &[&new_primary, &offline, &new_approval])),
+                Some(spend(&new_primary, &approval, 3, 5, transfer())),
+                Some(spend(&new_primary, &approval, 4, 5, transfer())),
+            ];
+            (frames, invalids, vec![([1;32],80u128),([2;32],20)], String::from("TEST 2 100 100 0 0"))
+        };
+        assert_eq!(frames.len(),9);
+        assert_eq!(invalids.len(),frames.len());
         let mut history = Vec::new();
         for (height, frame) in frames.iter().enumerate() {
             // Break and re-establish all six peer channels during a pending
             // recovery. Retained reservations/committed floors must not move.
-            if height == 2 {
+            if height == (if treasury_mode { 3 } else { 2 }) {
                 let floors: Vec<_> = nodes.iter().map(|node| node.floor.clone()).collect();
                 for node in &mut nodes { blackchpok_mesh_write(node.channel.as_mut().unwrap(), &[8]); }
                 for node in &mut nodes { assert_eq!(node.blackchpok_receive(), [8]); }
@@ -2741,22 +2827,12 @@ mod blackchpok_tests {
                 for node in &mut nodes { assert_eq!(node.blackchpok_receive(), [9]); }
                 assert!(nodes.iter().zip(&floors).all(|(node, floor)| &node.floor == floor));
             }
-            let invalid = match height {
-                1 => Some(blackchpok_scenario_recovery(&replace_primary, &[&primary, &offline, &new_primary])),
-                2 => Some(spend(&primary, &approval, 1, 2, transfer())),
-                3 => Some(spend(&primary, &approval, 2, 2, transfer())),
-                4 => Some(blackchpok_scenario_recovery(&replace_offline, &[&new_primary, &offline, &new_offline])),
-                6 => Some(blackchpok_scenario_recovery(&replace_approval, &[&new_primary, &offline, &new_approval])),
-                7 => Some(spend(&new_primary, &approval, 3, 5, transfer())),
-                8 => Some(spend(&new_primary, &approval, 4, 5, transfer())),
-                _ => None,
-            };
             let proposer = height % 4;
             // The proposer rejects bad signatures/frozen spends before
             // broadcasting. Then the same slot accepts the exact valid record.
-            if let Some(invalid) = invalid {
+            if let Some(invalid) = &invalids[height] {
                 let before = nodes[proposer].floor.clone();
-                blackchpok_mesh_write(nodes[proposer].channel.as_mut().unwrap(), &invalid);
+                blackchpok_mesh_write(nodes[proposer].channel.as_mut().unwrap(), invalid);
                 assert_eq!(nodes[proposer].blackchpok_receive(), [super::blackchpok_validator_protocol::BLACKCHPOK_REJECTED]);
                 assert_eq!(nodes[proposer].floor, before);
             }
@@ -2789,8 +2865,15 @@ mod blackchpok_tests {
                 &node.root.0.join("blackchpok_store_0"), &node.root.0.join("blackchpok_store_1"),
                 genesis(), floor).unwrap();
             assert_eq!(restored.blackchpok_identity().unwrap(), final_identity);
-            assert_eq!(restored.blackchpok_balance(asset, [1;32]).unwrap().unwrap().amount, 80);
-            assert_eq!(restored.blackchpok_balance(asset, [2;32]).unwrap().unwrap().amount, 20);
+            for &(actor, amount) in &expected {
+                assert_eq!(restored.blackchpok_balance(asset, actor).unwrap().unwrap().amount, amount);
+            }
+            if treasury_mode {
+                let native = restored.blackchpok_native_asset().unwrap().unwrap();
+                assert_eq!(native.lifetime_issued, 215);
+                assert_eq!(native.burned, 20);
+                assert_eq!(native.blackchpok_circulating().unwrap(), 195);
+            }
         }
         // Run native consumers only after validator exit: no in-process
         // authority or access to private signer roots is necessary.
@@ -2816,12 +2899,35 @@ mod blackchpok_tests {
                 blackchpok_hex(&final_identity.record_digest).into()];
             assert_eq!(super::blackchpok_readonly_client::blackchpok_query(&query).unwrap(),
                 blackchpok_head(final_identity).into_bytes());
-            for (account, amount) in [([1;32],80u128), ([2;32],20u128)] {
-                let args = [std::ffi::OsString::from(format!("{}:0", blackchpok_hex(&[1;32]))),
-                    std::ffi::OsString::from(blackchpok_hex(&account))];
-                let expected = blackchpok_head(final_identity)
-                    + &format!("BLACKCHPOK_REVIEW_BALANCE_V1 {amount} TEST 2 100 100 0 0\n");
-                blackchpok_success(roles.blackchpok_call(false, "balance", Some(floor), &args, None), &expected);
+            if treasury_mode {
+                // Exact local public projection, explicitly retained-only.
+                // Nothing is published or connected to the website.
+                let snapshot = roles.blackchpok_call(false, "explorer-snapshot", Some(floor), &[], None);
+                assert!(snapshot.status.success() && snapshot.stderr.is_empty());
+                let expected_json = format!(concat!(
+                    "{{\"schema\":\"blackchpok-explorer-review-v1\",",
+                    "\"freshness\":\"retained-only\",\"live\":false,",
+                    "\"genesis_sha384\":\"{}\",\"height\":9,",
+                    "\"block_sha384\":\"{}\",\"state_sha384\":\"{}\",\"record_sha384\":\"{}\",",
+                    "\"native\":{{\"symbol\":\"CHPOK\",\"decimals\":8,\"maximum_units\":\"{}\",",
+                    "\"issued_units\":\"215\",\"burned_units\":\"20\",\"circulating_units\":\"195\",",
+                    "\"mintable\":false}}}}\n"),
+                    blackchpok_hex(&scope), blackchpok_hex(&final_identity.head.block),
+                    blackchpok_hex(&final_identity.head.state), blackchpok_hex(&final_identity.record_digest),
+                    blackchpok_native_cap(8).unwrap());
+                assert_eq!(snapshot.stdout, expected_json.into_bytes());
+                blackchpok_failure(roles.blackchpok_call(true, "explorer-snapshot", Some(floor), &[], None), 2);
+            }
+            for &(account, amount) in &expected {
+                let selector = if treasury_mode { String::from("native") }
+                    else { format!("{}:0", blackchpok_hex(&[1;32])) };
+                let args = [std::ffi::OsString::from(selector), std::ffi::OsString::from(blackchpok_hex(&account))];
+                let response = blackchpok_head(final_identity)
+                    + &format!("BLACKCHPOK_REVIEW_BALANCE_V1 {amount} {metadata}\n");
+                blackchpok_success(roles.blackchpok_call(false, "balance", Some(floor), &args, None), &response);
+                let mut request = query.clone();
+                request.extend(args);
+                assert_eq!(super::blackchpok_readonly_client::blackchpok_query(&request).unwrap(), response.into_bytes());
             }
         }
     }

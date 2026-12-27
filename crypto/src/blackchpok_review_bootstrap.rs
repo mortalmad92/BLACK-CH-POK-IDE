@@ -4,7 +4,7 @@
 //! HANDOFF: docs/blackchpok_handoff.md
 use aws_lc_rs::digest::{digest, SHA384};
 use blackchpok_chain_core::{BlackChpokLedgerLimits,
-    blackchpok_chain_admission::{BlackChpokApprovalPin, BlackChpokRecoveryPin}};
+    blackchpok_chain_admission::{BlackChpokApprovalPin, BlackChpokRecoveryPin, BlackChpokTreasuryPolicy}};
 use blackchpok_crypto::{BLACKCHPOK_ML_DSA_PUBLIC_BYTES,
     blackchpok_consensus_quorum::{BlackChpokValidator, BlackChpokValidatorSet, BLACKCHPOK_MAX_VALIDATORS},
     blackchpok_public_archive::BlackChpokPublicError,
@@ -13,11 +13,13 @@ use blackchpok_crypto::{BLACKCHPOK_ML_DSA_PUBLIC_BYTES,
 const BLACKCHPOK_BOOTSTRAP_DOMAIN: &[u8] = b"BLACKCHPOK:ARCHIVE-REVIEW:GENESIS:v1\0";
 const BLACKCHPOK_BOOTSTRAP_PROTECTED_DOMAIN: &[u8] = b"BLACKCHPOK:ARCHIVE-REVIEW:GENESIS:v2\0";
 const BLACKCHPOK_BOOTSTRAP_RECOVERABLE_DOMAIN: &[u8] = b"BLACKCHPOK:ARCHIVE-REVIEW:GENESIS:v3\0";
+const BLACKCHPOK_BOOTSTRAP_TREASURY_DOMAIN: &[u8] = b"BLACKCHPOK:ARCHIVE-REVIEW:GENESIS:v4\0";
 const BLACKCHPOK_BOOTSTRAP_PINS: usize = 64;
 const BLACKCHPOK_BOOTSTRAP_ENTRY: usize = 32 + BLACKCHPOK_ML_DSA_PUBLIC_BYTES;
 pub(crate) const BLACKCHPOK_BOOTSTRAP_MAX: usize = BLACKCHPOK_BOOTSTRAP_DOMAIN.len() + 32 + 8 + 48 + 1 + 12 + 4
     + (BLACKCHPOK_MAX_VALIDATORS + BLACKCHPOK_BOOTSTRAP_PINS) * BLACKCHPOK_BOOTSTRAP_ENTRY
-    + 8 + 2 * BLACKCHPOK_BOOTSTRAP_PINS * BLACKCHPOK_ML_DSA_PUBLIC_BYTES;
+    + 8 + 120 + 2 + 48 * BLACKCHPOK_BOOTSTRAP_PINS
+    + 2 * BLACKCHPOK_BOOTSTRAP_PINS * BLACKCHPOK_ML_DSA_PUBLIC_BYTES;
 
 #[derive(Debug)]
 pub(crate) enum BlackChpokProcessError {
@@ -57,9 +59,11 @@ fn blackchpok_genesis_checked(bytes: &[u8], expected: [u8; 48],
     if bytes.len() > BLACKCHPOK_BOOTSTRAP_MAX || digest(&SHA384, bytes).as_ref() != expected.as_slice() {
         return Err(E::Genesis);
     }
-    let recoverable = bytes.starts_with(BLACKCHPOK_BOOTSTRAP_RECOVERABLE_DOMAIN);
+    let treasury = bytes.starts_with(BLACKCHPOK_BOOTSTRAP_TREASURY_DOMAIN);
+    let recoverable = treasury || bytes.starts_with(BLACKCHPOK_BOOTSTRAP_RECOVERABLE_DOMAIN);
     let protected = recoverable || bytes.starts_with(BLACKCHPOK_BOOTSTRAP_PROTECTED_DOMAIN);
-    let mut rest = bytes.strip_prefix(if recoverable { BLACKCHPOK_BOOTSTRAP_RECOVERABLE_DOMAIN }
+    let mut rest = bytes.strip_prefix(if treasury { BLACKCHPOK_BOOTSTRAP_TREASURY_DOMAIN }
+        else if recoverable { BLACKCHPOK_BOOTSTRAP_RECOVERABLE_DOMAIN }
         else if protected { BLACKCHPOK_BOOTSTRAP_PROTECTED_DOMAIN }
         else { BLACKCHPOK_BOOTSTRAP_DOMAIN }).ok_or(E::Genesis)?;
     let network = blackchpok_take::<32>(&mut rest)?;
@@ -75,6 +79,30 @@ fn blackchpok_genesis_checked(bytes: &[u8], expected: [u8; 48],
     let pins_count = u16::from_be_bytes(blackchpok_take(&mut rest)?) as usize;
     let extra_keys = if recoverable { 2 } else if protected { 1 } else { 0 };
     let delay = if recoverable { u64::from_be_bytes(blackchpok_take(&mut rest)?) } else { 0 };
+    let policy = if treasury { Some(BlackChpokTreasuryPolicy {
+        owner: blackchpok_take(&mut rest)?,
+        treasury: blackchpok_take(&mut rest)?,
+        genesis_units: u128::from_be_bytes(blackchpok_take(&mut rest)?),
+        lifetime_budget: u128::from_be_bytes(blackchpok_take(&mut rest)?),
+        block_budget: u128::from_be_bytes(blackchpok_take(&mut rest)?),
+        valid_through: u64::from_be_bytes(blackchpok_take(&mut rest)?),
+    }) } else { None };
+    let mut allocations = Vec::new();
+    if treasury {
+        let count = u16::from_be_bytes(blackchpok_take(&mut rest)?) as usize;
+        if count > BLACKCHPOK_BOOTSTRAP_PINS || count > pins_count { return Err(E::Genesis); }
+        allocations.reserve(count);
+        let mut previous = None;
+        for _ in 0..count {
+            let actor: [u8;32] = blackchpok_take(&mut rest)?;
+            let units = u128::from_be_bytes(blackchpok_take(&mut rest)?);
+            if actor == [0;32] || units == 0 || previous.is_some_and(|old| old >= actor) {
+                return Err(E::Genesis);
+            }
+            allocations.push((actor, units));
+            previous = Some(actor);
+        }
+    }
     if members_count == 0 || members_count > BLACKCHPOK_MAX_VALIDATORS
         || pins_count == 0 || pins_count > BLACKCHPOK_BOOTSTRAP_PINS
         || rest.len() != (members_count + pins_count) * BLACKCHPOK_BOOTSTRAP_ENTRY
@@ -120,7 +148,10 @@ fn blackchpok_genesis_checked(bytes: &[u8], expected: [u8; 48],
         }
     }
     let set = BlackChpokValidatorSet::blackchpok_new(network, epoch, &members).map_err(|_| E::Genesis)?;
-    if recoverable {
+    if let Some(policy) = policy {
+        BlackChpokReviewBlocks::blackchpok_new_treasury(network, decimals, limits, expected,
+            &recovery_pins, delay, policy, &allocations, set, parent).map_err(|_| E::Genesis)
+    } else if recoverable {
         BlackChpokReviewBlocks::blackchpok_new_recoverable(network, decimals, limits, expected,
             &recovery_pins, delay, set, parent).map_err(|_| E::Genesis)
     } else if protected {

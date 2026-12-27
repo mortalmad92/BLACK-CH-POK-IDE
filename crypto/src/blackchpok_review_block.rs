@@ -3,14 +3,14 @@
 //! PURPOSE: bounded canonical block evaluation and quorum-bound isolated accounting.
 //! INVARIANT: rejected block cannot change the current candidate ledger or head.
 //! BOUNDARY: review-only, volatile, fixed trusted membership and explicit genesis;
-//! no signing, finality, network, durable publication or native issuance authority.
+//! no signing, live finality, network or production native issuance authority.
 //! HANDOFF: docs/blackchpok_handoff.md
 
 use aws_lc_rs::digest::{Context, digest, SHA384};
 use blackchpok_chain_core::{
-    BlackChpokLedger, BlackChpokLedgerError, BlackChpokLedgerLimits, BlackChpokNetworkId,
+    BlackChpokAccountId, BlackChpokLedger, BlackChpokLedgerError, BlackChpokLedgerLimits, BlackChpokNetworkId,
     blackchpok_chain_admission::{BlackChpokReviewAdmission, BlackChpokAdmissionError,
-        BLACKCHPOK_SIGNED_REVIEW_MAX_BYTES, BlackChpokApprovalPin, BlackChpokRecoveryPin},
+        BLACKCHPOK_SIGNED_REVIEW_MAX_BYTES, BlackChpokApprovalPin, BlackChpokRecoveryPin, BlackChpokTreasuryPolicy},
 };
 use crate::{
     blackchpok_chain_crypto::BlackChpokMldsa65Verifier,
@@ -145,6 +145,28 @@ impl BlackChpokReviewBlocks {
         }
         let admission = BlackChpokReviewAdmission::blackchpok_new_recoverable(network, decimals, limits,
             scope, policies, delay, &reserved, BlackChpokMldsa65Verifier).map_err(E::Admission)?;
+        let state = blackchpok_state(&admission)?;
+        let genesis = BlackChpokBlockHead { height: 0, block: genesis_parent, state };
+        Ok(Self { network, set, admission, genesis, head: genesis })
+    }
+
+    pub fn blackchpok_new_treasury(network: BlackChpokNetworkId, decimals: u8,
+        limits: BlackChpokLedgerLimits, scope: [u8;48], policies: &[BlackChpokRecoveryPin],
+        delay: u64, policy: BlackChpokTreasuryPolicy, allocations: &[(BlackChpokAccountId, u128)],
+        set: BlackChpokValidatorSet, genesis_parent: [u8;48])
+        -> Result<Self, BlackChpokBlockError> {
+        use BlackChpokBlockError as E;
+        if set.blackchpok_network() != network || genesis_parent == [0;48] { return Err(E::Scope); }
+        if limits.assets > BLACKCHPOK_BLOCK_MAX_ASSETS || limits.balances > BLACKCHPOK_BLOCK_MAX_BALANCES
+            || limits.actors > BLACKCHPOK_BLOCK_MAX_ACTORS || policies.len() > BLACKCHPOK_BLOCK_MAX_ACTORS as usize {
+            return Err(E::Capacity);
+        }
+        let mut reserved = Vec::with_capacity(set.blackchpok_member_count());
+        for index in 0..set.blackchpok_member_count() {
+            reserved.push(set.blackchpok_member(index as u16).map_err(E::Quorum)?.public);
+        }
+        let admission = BlackChpokReviewAdmission::blackchpok_new_treasury(network, decimals, limits,
+            scope, policies, delay, &reserved, policy, allocations, BlackChpokMldsa65Verifier).map_err(E::Admission)?;
         let state = blackchpok_state(&admission)?;
         let genesis = BlackChpokBlockHead { height: 0, block: genesis_parent, state };
         Ok(Self { network, set, admission, genesis, head: genesis })

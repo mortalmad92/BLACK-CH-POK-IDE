@@ -1,7 +1,7 @@
 //! First-party material under BCCL-1.0; see LICENSE. Third-party rights are preserved.
 //! BLACKCHPOK_AI: MODULE=BLACKCHPOK-CHAIN-CORE; STATE=IMPLEMENTED_UNVERIFIED
 //! PURPOSE: deterministic, bounded, in-memory multi-asset accounting.
-//! INVARIANT: rejected operations leave state unchanged; native issuance stays locked.
+//! INVARIANT: rejected operations leave state unchanged; native issuance is locked except within explicitly provisioned synthetic block review.
 //! BOUNDARY: trusted execution input only, not signature verification or consensus.
 //! HANDOFF: docs/blackchpok_handoff.md
 
@@ -138,6 +138,7 @@ pub struct BlackChpokLedger {
     assets: BTreeMap<BlackChpokAssetId, BlackChpokAsset>,
     balances: BTreeMap<BlackChpokBalanceKey, u128>,
     nonces: BTreeMap<BlackChpokAccountId, u64>,
+    native_review: bool,
 }
 
 pub fn blackchpok_native_cap(decimals: u8) -> Result<u128, BlackChpokLedgerError> {
@@ -168,7 +169,7 @@ impl BlackChpokLedger {
         };
         let mut assets = BTreeMap::new();
         assets.insert(BlackChpokAssetId::Native, native);
-        Ok(Self { network, limits, assets, balances: BTreeMap::new(), nonces: BTreeMap::new() })
+        Ok(Self { network, limits, assets, balances: BTreeMap::new(), nonces: BTreeMap::new(), native_review: false })
     }
 
     pub fn blackchpok_asset(&self, asset: BlackChpokAssetId) -> Option<&BlackChpokAsset> {
@@ -200,7 +201,7 @@ impl BlackChpokLedger {
         let value = self.blackchpok_balance(asset, account).checked_sub(amount).ok_or(E::InsufficientBalance)?;
         Ok(BlackChpokBalanceChange { key: (asset, account), value })
     }
-    fn blackchpok_prepare(&self, request: &BlackChpokExecutionRequest) -> Result<BlackChpokChanges, BlackChpokLedgerError> {
+    fn blackchpok_prepare(&self, request: &BlackChpokExecutionRequest, native_authorized: bool) -> Result<BlackChpokChanges, BlackChpokLedgerError> {
         use BlackChpokLedgerError as E;
         use BlackChpokOperation as O;
         let actor = request.actor;
@@ -225,6 +226,9 @@ impl BlackChpokLedger {
                 Ok(BlackChpokChanges { asset, record: Some(record), balances: [credit, None] })
             }
             O::Transfer { asset, recipient, amount } => {
+                if *asset == BlackChpokAssetId::Native && self.native_review && !native_authorized {
+                    return Err(E::NativeSupplyLocked);
+                }
                 self.blackchpok_record(*asset)?;
                 if actor == *recipient { return Err(E::SameAccount); }
                 let debit = self.blackchpok_debit(*asset, actor, *amount)?;
@@ -232,15 +236,18 @@ impl BlackChpokLedger {
                 Ok(BlackChpokChanges { asset: *asset, record: None, balances: [Some(debit), Some(credit)] })
             }
             O::Mint { asset, recipient, amount } => {
-                if *asset == BlackChpokAssetId::Native { return Err(E::NativeSupplyLocked); }
+                let native = *asset == BlackChpokAssetId::Native;
+                if native && !(self.native_review && native_authorized) { return Err(E::NativeSupplyLocked); }
                 let mut record = self.blackchpok_record(*asset)?.clone();
-                if !record.mintable || record.issuer != Some(actor) { return Err(E::MintForbidden); }
+                if !native && (!record.mintable || record.issuer != Some(actor)) { return Err(E::MintForbidden); }
                 record.blackchpok_issue(*amount)?;
                 let credit = self.blackchpok_credit(*asset, *recipient, *amount)?;
                 Ok(BlackChpokChanges { asset: *asset, record: Some(record), balances: [Some(credit), None] })
             }
             O::Burn { asset, amount } => {
-                if *asset == BlackChpokAssetId::Native { return Err(E::NativeSupplyLocked); }
+                if *asset == BlackChpokAssetId::Native && !(self.native_review && native_authorized) {
+                    return Err(E::NativeSupplyLocked);
+                }
                 let mut record = self.blackchpok_record(*asset)?.clone();
                 let debit = self.blackchpok_debit(*asset, actor, *amount)?;
                 record.blackchpok_record_burn(*amount)?;
@@ -250,7 +257,7 @@ impl BlackChpokLedger {
     }
 
     /// Prepare every logical change before a trusted persistence hook.
-    fn blackchpok_plan(&self, request: &BlackChpokExecutionRequest)
+    fn blackchpok_plan(&self, request: &BlackChpokExecutionRequest, native_authorized: bool)
         -> Result<(BlackChpokChanges, u64), BlackChpokLedgerError>
     {
         use BlackChpokLedgerError as E;
@@ -261,7 +268,7 @@ impl BlackChpokLedger {
         if !self.nonces.contains_key(&request.actor) && self.nonces.len() >= self.limits.actors as usize {
             return Err(E::Capacity);
         }
-        let changes = self.blackchpok_prepare(request)?;
+        let changes = self.blackchpok_prepare(request, native_authorized)?;
         let mut projected = self.balances.len();
         // Count deletions before additions so a full-balance transfer can
         // replace one existing entry without exceeding the configured limit.
@@ -285,7 +292,50 @@ impl BlackChpokLedger {
     pub fn blackchpok_apply(&mut self, request: &BlackChpokExecutionRequest)
         -> Result<BlackChpokExecutionReceipt, BlackChpokLedgerError>
     {
-        let (changes, next_nonce) = self.blackchpok_plan(request)?;
+        let (changes, next_nonce) = self.blackchpok_plan(request, false)?;
+        Ok(self.blackchpok_commit(request.actor, changes, next_nonce))
+    }
+
+    // BLACKCHPOK_AI: BOUNDARY=BLACKCHPOK-TREASURY-TOKENOMICS; only the
+    // protected block admission descendant may provision or authorize this
+    // synthetic ledger. Public unsigned apply and WAL remain locked.
+    fn blackchpok_initialize_native_review(&mut self, allocations: &[(BlackChpokAccountId, u128)],
+        expected: u128) -> Result<(), BlackChpokLedgerError> {
+        use BlackChpokLedgerError as E;
+        if self.native_review || !self.balances.is_empty() || !self.nonces.is_empty()
+            || self.assets.len() != 1 { return Err(E::Invariant); }
+        if allocations.len() > self.limits.balances as usize || allocations.len() > self.limits.actors as usize {
+            return Err(E::Capacity);
+        }
+        let mut native = self.blackchpok_record(BlackChpokAssetId::Native)?.clone();
+        let mut previous = None;
+        for &(actor, units) in allocations {
+            if !blackchpok_valid_account(&actor) || previous.is_some_and(|old| old >= actor) {
+                return Err(E::InvalidAccount);
+            }
+            native.blackchpok_issue(units)?;
+            previous = Some(actor);
+        }
+        if native.lifetime_issued != expected { return Err(E::InvalidSupply); }
+        // All entries validated before any mutation.
+        for &(actor, units) in allocations {
+            self.balances.insert((BlackChpokAssetId::Native, actor), units);
+        }
+        self.assets.insert(BlackChpokAssetId::Native, native);
+        self.native_review = true;
+        Ok(())
+    }
+
+    fn blackchpok_apply_native_review(&mut self, request: &BlackChpokExecutionRequest)
+        -> Result<BlackChpokExecutionReceipt, BlackChpokLedgerError> {
+        use BlackChpokOperation as O;
+        if !self.native_review || !matches!(&request.operation,
+            O::Transfer { asset: BlackChpokAssetId::Native, .. }
+            | O::Mint { asset: BlackChpokAssetId::Native, .. }
+            | O::Burn { asset: BlackChpokAssetId::Native, .. }) {
+            return Err(BlackChpokLedgerError::NativeSupplyLocked);
+        }
+        let (changes, next_nonce) = self.blackchpok_plan(request, true)?;
         Ok(self.blackchpok_commit(request.actor, changes, next_nonce))
     }
 
@@ -295,7 +345,7 @@ impl BlackChpokLedger {
         &mut self, request: &BlackChpokExecutionRequest,
         before_commit: impl FnOnce() -> Result<(), E>,
     ) -> Result<Result<BlackChpokExecutionReceipt, E>, BlackChpokLedgerError> {
-        let (changes, next_nonce) = self.blackchpok_plan(request)?;
+        let (changes, next_nonce) = self.blackchpok_plan(request, false)?;
         if let Err(error) = before_commit() { return Ok(Err(error)); }
         Ok(Ok(self.blackchpok_commit(request.actor, changes, next_nonce)))
     }
@@ -325,7 +375,7 @@ impl BlackChpokLedger {
         let native = self.blackchpok_record(BlackChpokAssetId::Native)?;
         if native.symbol != "CHPOK" || native.issuer.is_some() || native.mintable
             || native.maximum_issuance != blackchpok_native_cap(native.decimals)?
-            || native.lifetime_issued != 0 || native.burned != 0 { return Err(E::Invariant); }
+            || (!self.native_review && (native.lifetime_issued != 0 || native.burned != 0)) { return Err(E::Invariant); }
         let mut totals = BTreeMap::<BlackChpokAssetId, u128>::new();
         for (&(asset, account), &amount) in &self.balances {
             if !blackchpok_valid_account(&account) || amount == 0 || !self.assets.contains_key(&asset) { return Err(E::Invariant); }
@@ -396,6 +446,32 @@ mod blackchpok_tests {
         blackchpok_rejected(&mut ledger, blackchpok_request(BLACKCHPOK_A, 0, O::Mint { asset: BlackChpokAssetId::Native, recipient: BLACKCHPOK_A, amount: 1 }), E::NativeSupplyLocked);
         blackchpok_rejected(&mut ledger, blackchpok_request(BLACKCHPOK_A, 0, O::Burn { asset: BlackChpokAssetId::Native, amount: 1 }), E::NativeSupplyLocked);
         blackchpok_rejected(&mut ledger, blackchpok_request(BLACKCHPOK_A, 0, O::Transfer { asset: BlackChpokAssetId::Native, recipient: BLACKCHPOK_B, amount: 1 }), E::InsufficientBalance);
+    }
+    #[test]
+    fn blackchpok_native_review_allocations_and_unsigned_paths_are_atomic() {
+        let mut ledger = blackchpok_ledger();
+        let before = ledger.clone();
+        for (allocations, total) in [
+            (vec![(BLACKCHPOK_A, 10), (BLACKCHPOK_A, 5)], 15),
+            (vec![(BLACKCHPOK_B, 5), (BLACKCHPOK_A, 10)], 15),
+            (vec![(BLACKCHPOK_A, 0)], 0),
+            (vec![(BLACKCHPOK_A, 10)], 11),
+            (vec![(BLACKCHPOK_A, u128::MAX)], u128::MAX),
+        ] {
+            assert!(ledger.blackchpok_initialize_native_review(&allocations,total).is_err());
+            assert_eq!(ledger,before);
+        }
+        ledger.blackchpok_initialize_native_review(&[(BLACKCHPOK_A,10),(BLACKCHPOK_B,5)],15).unwrap();
+        let asset = BlackChpokAssetId::Native;
+        for operation in [O::Mint { asset, recipient:BLACKCHPOK_A, amount:1 },
+            O::Transfer { asset, recipient:BLACKCHPOK_B, amount:1 }, O::Burn { asset, amount:1 }] {
+            blackchpok_rejected(&mut ledger,blackchpok_request(BLACKCHPOK_A,0,operation),E::NativeSupplyLocked);
+        }
+        let request = blackchpok_request(BLACKCHPOK_A,0,O::Transfer { asset,recipient:BLACKCHPOK_B,amount:3 });
+        ledger.blackchpok_apply_native_review(&request).unwrap();
+        assert_eq!(ledger.blackchpok_balance(asset,BLACKCHPOK_A),7);
+        assert_eq!(ledger.blackchpok_balance(asset,BLACKCHPOK_B),8);
+        ledger.blackchpok_audit().unwrap();
     }
     #[test]
     fn blackchpok_supply_ceiling_does_not_reopen_after_burn() {

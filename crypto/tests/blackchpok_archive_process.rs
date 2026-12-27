@@ -207,6 +207,165 @@ fn blackchpok_independent_archive_process_verifies_two_blocks_and_restarts() {
 
 /// Synthetic v3 public config, genuine independent signatures, both phase
 /// certificates and fresh process reconstruction at every retained height.
+
+#[test]
+fn blackchpok_treasury_policy_native_cap_and_certified_archive_replay() {
+    use blackchpok_chain_core::{blackchpok_native_cap, blackchpok_chain_admission::{
+        blackchpok_protected_message, blackchpok_protected_envelope}};
+    let root = BlackChpokProcessDir::blackchpok_new();
+    let archive = BlackChpokProcessDir::blackchpok_new();
+    let anchor = BlackChpokProcessDir::blackchpok_new();
+    let ref_archive = BlackChpokProcessDir::blackchpok_new();
+    let ref_anchor = BlackChpokProcessDir::blackchpok_new();
+    let owner = blackchpok_key();
+    let approval = blackchpok_key();
+    let offline = blackchpok_key();
+    let treasury = blackchpok_key();
+    let treasury_approval = blackchpok_key();
+    let treasury_offline = blackchpok_key();
+    let keys: Vec<_> = (0..4).map(|_| blackchpok_key()).collect();
+    let cap = blackchpok_native_cap(8).unwrap();
+    let mut config = blackchpok_config(&owner, &keys);
+    let domain = b"BLACKCHPOK:ARCHIVE-REVIEW:GENESIS:v1\0";
+    config[domain.len()-2] = b'4';
+    let offset = domain.len() + 32 + 8 + 48 + 1 + 12 + 4;
+    config[offset-2..offset].copy_from_slice(&2u16.to_be_bytes());
+    let mut policy = 2u64.to_be_bytes().to_vec();
+    policy.extend_from_slice(&[1;32]);
+    policy.extend_from_slice(&[2;32]);
+    policy.extend_from_slice(&(cap-150).to_be_bytes());
+    policy.extend_from_slice(&cap.to_be_bytes());
+    policy.extend_from_slice(&100u128.to_be_bytes());
+    policy.extend_from_slice(&4u64.to_be_bytes());
+    policy.extend_from_slice(&2u16.to_be_bytes());
+    policy.extend_from_slice(&[1;32]);
+    policy.extend_from_slice(&10u128.to_be_bytes());
+    policy.extend_from_slice(&[2;32]);
+    policy.extend_from_slice(&(cap-160).to_be_bytes());
+    drop(config.splice(offset..offset, policy));
+    config.extend_from_slice(&blackchpok_public(&approval));
+    config.extend_from_slice(&blackchpok_public(&offline));
+    config.extend_from_slice(&[2;32]);
+    config.extend_from_slice(&blackchpok_public(&treasury));
+    config.extend_from_slice(&blackchpok_public(&treasury_approval));
+    config.extend_from_slice(&blackchpok_public(&treasury_offline));
+    let scope: [u8;48] = digest(&SHA384, &config).as_ref().try_into().unwrap();
+    let path = root.0.join("blackchpok_treasury_genesis.bin");
+    std::fs::write(&path, &config).unwrap();
+    let hash = blackchpok_hex(&scope);
+    let make = || blackchpok_review_bootstrap::blackchpok_genesis(&config, scope, None).unwrap();
+    // Wrong digest, budget greater than immutable cap, and owner/treasury
+    // aliasing must fail independently, even if a new digest is supplied.
+    assert!(blackchpok_review_bootstrap::blackchpok_genesis(&config, [0;48], None).is_err());
+    for (at, replacement) in [(offset+8+64+16, (cap+1).to_be_bytes().to_vec()),
+        (offset+8+32, vec![1;32]),
+        (offset+8+120+2+48, vec![1;32]),
+        (offset+8+120+2+32, 11u128.to_be_bytes().to_vec()),
+        (offset+8+120+2+48, vec![3;32])] {
+        let mut bad = config.clone();
+        bad[at..at+replacement.len()].copy_from_slice(&replacement);
+        let pin = digest(&SHA384, &bad).as_ref().try_into().unwrap();
+        assert!(blackchpok_review_bootstrap::blackchpok_genesis(&bad, pin, None).is_err());
+    }
+    let mut review = BlackChpokPhaseReview::blackchpok_new(make()).unwrap();
+    let mut observer = BlackChpokPublicObserver::blackchpok_initialize(&ref_archive.0, &ref_anchor.0, make()).unwrap();
+    let mut current = observer.blackchpok_identity().unwrap();
+    blackchpok_success(blackchpok_child("initialize", &path, &hash, &archive.0, &anchor.0, None, &[]),
+        &blackchpok_head(current));
+    let mut prior = BlackChpokPhaseArchiveFloor::blackchpok_from_identity(current);
+    let native = BlackChpokAssetId::Native;
+    let frame = |p: &PqdsaKeyPair, a: &PqdsaKeyPair, actor, nonce, operation| {
+        let request = BlackChpokExecutionRequest { network: [9;32], actor, nonce, operation };
+        let message = blackchpok_protected_message(scope, &request, 1).unwrap();
+        blackchpok_protected_envelope(scope, &request, 1, &blackchpok_sign(p, &message),
+            &blackchpok_sign(a, &message)).unwrap()
+    };
+    let mint = |recipient, amount| BlackChpokOperation::Mint { asset: native, recipient, amount };
+    let burn = |amount| BlackChpokOperation::Burn { asset: native, amount };
+    let owner_mint = |nonce, recipient, amount| frame(&owner, &approval, [1;32], nonce, mint(recipient, amount));
+    // An independently valid v3 genesis has no native authority even
+    // with a correct pair of protected operation signatures.
+    let mut legacy = config.clone();
+    legacy[domain.len()-2] = b'3';
+    drop(legacy.drain(offset+8..offset+8+120+2+96));
+    let legacy_scope: [u8;48] = digest(&SHA384,&legacy).as_ref().try_into().unwrap();
+    let legacy_blocks = blackchpok_review_bootstrap::blackchpok_genesis(&legacy,legacy_scope,None).unwrap();
+    let legacy_request = BlackChpokExecutionRequest { network:[9;32], actor:[1;32], nonce:0, operation:mint([1;32],1) };
+    let legacy_message = blackchpok_protected_message(legacy_scope,&legacy_request,1).unwrap();
+    let legacy_frame = blackchpok_protected_envelope(legacy_scope,&legacy_request,1,
+        &blackchpok_sign(&owner,&legacy_message),&blackchpok_sign(&approval,&legacy_message)).unwrap();
+    assert!(legacy_blocks.blackchpok_propose(&[&legacy_frame]).is_err());
+    let first = owner_mint(0, [1;32], 100);
+    let grant = frame(&treasury, &treasury_approval, [2;32], 0,
+        BlackChpokOperation::Transfer { asset: native, recipient: [1;32], amount: 20 });
+    let first_burn = frame(&owner, &approval, [1;32], 1, burn(10));
+    let second = owner_mint(2, [2;32], 50);
+    let final_burn = frame(&owner, &approval, [1;32], 3, burn(5));
+    let sequence: [&[&[u8]];5] = [&[], &[&first], &[&grant,&first_burn], &[&second], &[&final_burn]];
+    for (index, frames) in sequence.into_iter().enumerate() {
+        let blocks = review.blackchpok_blocks();
+        let before = blocks.blackchpok_head();
+        match index {
+            0 => assert!(blocks.blackchpok_propose(&[&first]).is_err()),
+            1 => {
+                let a = owner_mint(0, [1;32], 60);
+                let b = owner_mint(1, [2;32], 60);
+                assert!(blocks.blackchpok_propose(&[&a,&b]).is_err());
+                for bad in [owner_mint(0,[1;32],101),owner_mint(0,[3;32],1),
+                    owner_mint(0,[1;32],u128::MAX),
+                    frame(&treasury,&treasury_approval,[2;32],0,mint([2;32],1)),
+                    frame(&owner,&owner,[1;32],0,mint([1;32],1))] {
+                    assert!(blocks.blackchpok_propose(&[&bad]).is_err());
+                }
+                assert!(blocks.blackchpok_propose(&[&legacy_frame]).is_err());
+                let mut damaged = first.clone();
+                *damaged.last_mut().unwrap() ^= 1;
+                assert!(blocks.blackchpok_propose(&[&damaged]).is_err());
+            }
+            2 => {
+                assert!(blocks.blackchpok_propose(&[&first]).is_err());
+                let invalid = frame(&owner,&approval,[1;32],1,burn(111));
+                assert!(blocks.blackchpok_propose(&[&invalid]).is_err());
+            }
+            3 => {
+                assert!(blocks.blackchpok_propose(&[&owner_mint(2,[2;32],51)]).is_err());
+                assert!(blocks.blackchpok_propose(&[&second,&owner_mint(3,[1;32],1)]).is_err());
+            }
+            4 => assert!(blocks.blackchpok_propose(&[&owner_mint(3,[1;32],1)]).is_err()),
+            _ => unreachable!(),
+        }
+        assert_eq!(blocks.blackchpok_head(), before);
+        let proposal = blocks.blackchpok_propose(frames).unwrap();
+        let value = BlackChpokPhaseValue::Block(blocks.blackchpok_validate(&proposal,0).unwrap().block);
+        let prevote = blackchpok_certificate(blocks,&keys,BlackChpokVotePhase::Prevote,value);
+        let precommit = blackchpok_certificate(blocks,&keys,BlackChpokVotePhase::Precommit,value);
+        let bundle = BlackChpokPublicBundle { round:0, proposal:&proposal, prevote:&prevote,
+            precommit:&precommit }.blackchpok_encode().unwrap();
+        // Wrong phase cannot commit an otherwise valid mint.
+        assert!(review.blackchpok_accept(&proposal,0,&prevote,&prevote).is_err());
+        assert_eq!(review.blackchpok_blocks().blackchpok_head(),before);
+        current = observer.blackchpok_ingest(&bundle).unwrap();
+        assert_eq!(review.blackchpok_accept(&proposal,0,&prevote,&precommit).unwrap(),current.head);
+        blackchpok_success(blackchpok_pipe(&path,&hash,&archive.0,&anchor.0,prior,&bundle),&blackchpok_head(current));
+        prior = BlackChpokPhaseArchiveFloor::blackchpok_from_identity(current);
+        blackchpok_success(blackchpok_child("head",&path,&hash,&archive.0,&anchor.0,Some(prior),&[]),&blackchpok_head(current));
+    }
+    let ledger = review.blackchpok_blocks().blackchpok_ledger();
+    let metadata = ledger.blackchpok_asset(native).unwrap();
+    assert_eq!(metadata.lifetime_issued,cap);
+    assert_eq!(metadata.burned,15);
+    assert_eq!(metadata.blackchpok_circulating().unwrap(),cap-15);
+    assert_eq!(ledger.blackchpok_next_nonce([1;32]),4);
+    assert_eq!(ledger.blackchpok_next_nonce([2;32]),1);
+    ledger.blackchpok_audit().unwrap();
+    for (actor,amount) in [([1;32],115u128),([2;32],cap-130)] {
+        assert_eq!(observer.blackchpok_balance(native,actor).unwrap().unwrap().amount,amount);
+        let args = [OsString::from("native"),OsString::from(blackchpok_hex(&actor))];
+        let expected = blackchpok_head(current) + &format!("BLACKCHPOK_REVIEW_BALANCE_V1 {amount} CHPOK 8 {cap} {cap} 15 0\n");
+        blackchpok_success(blackchpok_child("balance",&path,&hash,&archive.0,&anchor.0,Some(prior),&args),&expected);
+    }
+}
+
 #[test]
 fn blackchpok_recoverable_wallet_delayed_rotation_and_archive_replay() {
     use blackchpok_chain_core::blackchpok_chain_admission::{

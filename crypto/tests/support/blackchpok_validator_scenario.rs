@@ -67,7 +67,12 @@ pub(crate) fn blackchpok_scenario_recoverable_config(actor: &PqdsaKeyPair, devic
 
 pub(crate) fn blackchpok_scenario_protected_epoch(actor: &PqdsaKeyPair, device: &PqdsaKeyPair,
     scope: [u8;48], epoch: u64, nonce: u64, operation: BlackChpokOperation) -> Vec<u8> {
-    let request = BlackChpokExecutionRequest { network: [9;32], actor: [1;32], nonce, operation };
+    blackchpok_scenario_protected_actor(actor, device, scope, [1;32], epoch, nonce, operation)
+}
+
+pub(crate) fn blackchpok_scenario_protected_actor(actor: &PqdsaKeyPair, device: &PqdsaKeyPair,
+    scope: [u8;48], account: [u8;32], epoch: u64, nonce: u64, operation: BlackChpokOperation) -> Vec<u8> {
+    let request = BlackChpokExecutionRequest { network: [9;32], actor: account, nonce, operation };
     let message = blackchpok_protected_message(scope, &request, epoch).unwrap();
     blackchpok_protected_envelope(scope, &request, epoch, &blackchpok_sign(actor, &message),
         &blackchpok_sign(device, &message)).unwrap()

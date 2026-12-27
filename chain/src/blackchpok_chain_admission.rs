@@ -10,6 +10,7 @@ use super::{
         BlackChpokCodecError, BLACKCHPOK_REVIEW_MAX_BYTES},
     BlackChpokAccountId, BlackChpokExecutionReceipt, BlackChpokExecutionRequest,
     BlackChpokLedger, BlackChpokLedgerError, BlackChpokLedgerLimits, BlackChpokNetworkId,
+    BlackChpokAssetId, BlackChpokOperation, blackchpok_native_cap,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use super::blackchpok_adaptive_shield::{
@@ -318,6 +319,23 @@ fn blackchpok_parse_review(bytes: &[u8]) -> Result<BlackChpokParsedReview<'_>, B
 /// Only explicit v3 block records can replace a spend credential after
 /// independent authorization and a canonical delay. No mutable ledger
 /// escape hatch, service or production constructor.
+/// Explicit synthetic genesis policy, independently pinned by validators.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlackChpokTreasuryPolicy {
+    pub owner: BlackChpokAccountId,
+    pub treasury: BlackChpokAccountId,
+    pub genesis_units: u128,
+    pub lifetime_budget: u128,
+    pub block_budget: u128,
+    pub valid_through: u64,
+}
+
+#[derive(Clone, Copy)]
+struct BlackChpokTreasuryReview {
+    policy: BlackChpokTreasuryPolicy,
+    block_issued: u128,
+}
+
 pub struct BlackChpokReviewAdmission<V: BlackChpokReviewVerifier> {
     ledger: BlackChpokLedger,
     network: BlackChpokNetworkId,
@@ -327,6 +345,7 @@ pub struct BlackChpokReviewAdmission<V: BlackChpokReviewVerifier> {
     approvals: Option<BTreeMap<BlackChpokAccountId, (u64, [u8; BLACKCHPOK_ML_DSA_PUBLIC_BYTES])>>,
     protected_scope: [u8;48],
     recovery: Option<BlackChpokWalletRecovery>,
+    treasury: Option<BlackChpokTreasuryReview>,
 }
 
 impl<V: BlackChpokReviewVerifier> BlackChpokReviewAdmission<V> {
@@ -352,7 +371,7 @@ impl<V: BlackChpokReviewVerifier> BlackChpokReviewAdmission<V> {
                 return Err(E::InvalidPins);
             }
         }
-        Ok(Self { ledger, network, pins: by_actor, verifier, approvals: None, protected_scope: [0;48], recovery: None })
+        Ok(Self { ledger, network, pins: by_actor, verifier, approvals: None, protected_scope: [0;48], recovery: None, treasury: None })
     }
 
     /// BLACKCHPOK_AI: BOUNDARY=BLACKCHPOK-PROTECTED-ADMISSION; STATE=IMPLEMENTED_UNVERIFIED
@@ -417,6 +436,33 @@ impl<V: BlackChpokReviewVerifier> BlackChpokReviewAdmission<V> {
         Ok(admission)
     }
 
+    /// Separate synthetic v4 scope; no v1/v2/v3 state gains native authority
+    /// via a packet, wallet signature, owner declaration or mutable balance.
+    pub fn blackchpok_new_treasury(
+        network: BlackChpokNetworkId, decimals: u8, limits: BlackChpokLedgerLimits,
+        scope: [u8;48], policies: &[BlackChpokRecoveryPin], delay: u64,
+        reserved: &[BlackChpokWalletKey], policy: BlackChpokTreasuryPolicy,
+        allocations: &[(BlackChpokAccountId, u128)], verifier: V,
+    ) -> Result<Self, BlackChpokAdmissionError> {
+        use BlackChpokAdmissionError as E;
+        let cap = blackchpok_native_cap(decimals).map_err(E::Ledger)?;
+        if network != [9;32] || reserved.len() != 4 || policy.owner == policy.treasury
+            || policy.lifetime_budget == 0 || policy.lifetime_budget > cap
+            || policy.genesis_units > policy.lifetime_budget || policy.block_budget == 0
+            || policy.block_budget > policy.lifetime_budget || policy.valid_through < 2 {
+            return Err(E::InvalidPins);
+        }
+        let mut state = Self::blackchpok_new_recoverable(network, decimals, limits, scope,
+            policies, delay, reserved, verifier)?;
+        if !state.pins.contains_key(&policy.owner) || !state.pins.contains_key(&policy.treasury)
+            || allocations.len() > policies.len() || allocations.iter().any(|(actor, _)| !state.pins.contains_key(actor)) {
+            return Err(E::InvalidPins);
+        }
+        state.ledger.blackchpok_initialize_native_review(allocations, policy.genesis_units).map_err(E::Ledger)?;
+        state.treasury = Some(BlackChpokTreasuryReview { policy, block_issued: 0 });
+        Ok(state)
+    }
+
     pub fn blackchpok_is_recoverable(&self) -> bool { self.recovery.is_some() }
 
     pub fn blackchpok_max_frame(&self) -> usize {
@@ -459,6 +505,7 @@ impl<V: BlackChpokReviewVerifier> BlackChpokReviewAdmission<V> {
             recovery.pending.remove(&actor);
         }
         recovery.height = height;
+        if let Some(treasury) = self.treasury.as_mut() { treasury.block_issued = 0; }
         Ok(())
     }
 
@@ -471,9 +518,45 @@ impl<V: BlackChpokReviewVerifier> BlackChpokReviewAdmission<V> {
                 return self.blackchpok_apply_recovery(bytes);
             }
             let request = self.blackchpok_verified_request(bytes)?;
+            if self.treasury.is_some() { return self.blackchpok_apply_treasury_review(&request); }
             return self.ledger.blackchpok_apply(&request).map(|_| ()).map_err(BlackChpokAdmissionError::Ledger);
         }
         self.blackchpok_submit(bytes).map(|_| ())
+    }
+
+    fn blackchpok_apply_treasury_review(&mut self, request: &BlackChpokExecutionRequest)
+        -> Result<(), BlackChpokAdmissionError> {
+        use BlackChpokAdmissionError as E;
+        use BlackChpokLedgerError as L;
+        use BlackChpokOperation as O;
+        let state = self.treasury.as_mut().ok_or(E::InvalidPins)?;
+        let height = self.recovery.as_ref().ok_or(E::InvalidPins)?.height;
+        // BLACKCHPOK_AI: BOUNDARY=TREASURY-POLICY; exact genesis scope binds
+        // the fixed policy, wallet epoch and nonce bind both spend signatures.
+        // Height one must finalize before minting; policy is not amendable.
+        match &request.operation {
+            O::Mint { asset: BlackChpokAssetId::Native, recipient, amount } => {
+                if request.actor != state.policy.owner || height < 2 || height > state.policy.valid_through
+                    || !self.pins.contains_key(recipient) { return Err(E::Ledger(L::MintForbidden)); }
+                let issued = self.ledger.blackchpok_asset(BlackChpokAssetId::Native).ok_or(E::Ledger(L::Invariant))?.lifetime_issued;
+                let next = issued.checked_add(*amount).ok_or(E::Ledger(L::Overflow))?;
+                let block = state.block_issued.checked_add(*amount).ok_or(E::Ledger(L::Overflow))?;
+                if next > state.policy.lifetime_budget || block > state.policy.block_budget {
+                    return Err(E::Ledger(L::SupplyCap));
+                }
+                self.ledger.blackchpok_apply_native_review(request).map_err(E::Ledger)?;
+                state.block_issued = block;
+            }
+            O::Burn { asset: BlackChpokAssetId::Native, .. } => {
+                self.ledger.blackchpok_apply_native_review(request).map_err(E::Ledger)?;
+            }
+            O::Transfer { asset: BlackChpokAssetId::Native, recipient, .. } => {
+                if !self.pins.contains_key(recipient) { return Err(E::UnknownActor); }
+                self.ledger.blackchpok_apply_native_review(request).map_err(E::Ledger)?;
+            }
+            _ => { self.ledger.blackchpok_apply(request).map_err(E::Ledger)?; }
+        }
+        Ok(())
     }
 
     fn blackchpok_apply_recovery(&mut self, bytes: &[u8]) -> Result<(), BlackChpokAdmissionError> {
@@ -559,11 +642,11 @@ impl<V: BlackChpokReviewVerifier> BlackChpokReviewAdmission<V> {
             ledger: BlackChpokLedger {
                 network: self.ledger.network, limits: self.ledger.limits,
                 assets: self.ledger.assets.clone(), balances: self.ledger.balances.clone(),
-                nonces: self.ledger.nonces.clone(),
+                nonces: self.ledger.nonces.clone(), native_review: self.ledger.native_review,
             },
             network: self.network, pins: self.pins.clone(), verifier: self.verifier.clone(),
             approvals: self.approvals.clone(), protected_scope: self.protected_scope,
-            recovery: self.recovery.clone(),
+            recovery: self.recovery.clone(), treasury: self.treasury,
         }
     }
 
@@ -577,9 +660,35 @@ impl<V: BlackChpokReviewVerifier> BlackChpokReviewAdmission<V> {
         -> Result<(), BlackChpokLedgerError> {
         self.ledger.blackchpok_audit()?;
         let ledger = &self.ledger;
+        if ledger.native_review != self.treasury.is_some() {
+            return Err(BlackChpokLedgerError::Invariant);
+        }
+        if let Some(treasury) = self.treasury {
+            let native = ledger.blackchpok_asset(BlackChpokAssetId::Native).ok_or(BlackChpokLedgerError::Invariant)?;
+            if native.lifetime_issued < treasury.policy.genesis_units
+                || native.lifetime_issued > treasury.policy.lifetime_budget
+                || treasury.block_issued > treasury.policy.block_budget
+                || treasury.block_issued > native.lifetime_issued - treasury.policy.genesis_units
+                || self.recovery.is_none() {
+                return Err(BlackChpokLedgerError::Invariant);
+            }
+        }
         if let Some(recovery) = &self.recovery {
-            visit(b"BLACKCHPOK:CHAIN:RECOVERABLE-REVIEW-STATE:v3\0");
-            visit(&self.protected_scope);
+            if let Some(treasury) = self.treasury {
+                visit(b"BLACKCHPOK:CHAIN:TREASURY-REVIEW-STATE:v4\0");
+                visit(&self.protected_scope);
+                let policy = treasury.policy;
+                visit(&policy.owner);
+                visit(&policy.treasury);
+                visit(&policy.genesis_units.to_be_bytes());
+                visit(&policy.lifetime_budget.to_be_bytes());
+                visit(&policy.block_budget.to_be_bytes());
+                visit(&policy.valid_through.to_be_bytes());
+                visit(&treasury.block_issued.to_be_bytes());
+            } else {
+                visit(b"BLACKCHPOK:CHAIN:RECOVERABLE-REVIEW-STATE:v3\0");
+                visit(&self.protected_scope);
+            }
             recovery.blackchpok_visit(&mut visit);
         } else if self.approvals.is_some() {
             visit(b"BLACKCHPOK:CHAIN:PROTECTED-REVIEW-STATE:v2\0");
