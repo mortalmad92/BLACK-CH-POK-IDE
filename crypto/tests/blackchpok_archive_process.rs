@@ -229,6 +229,60 @@ fn blackchpok_independent_archive_process_verifies_two_blocks_and_restarts() {
     assert!(matches!(BlackChpokDeviceSession::blackchpok_attach(&mut grant),Err(BlackChpokDeviceError::Denied)));
     let mut wrong=BlackChpokDeviceGrant::blackchpok_approve(&media.0,[8;48],initial_floor,[1;32],32*1024*1024,true).unwrap();
     assert!(BlackChpokDeviceSession::blackchpok_attach(&mut wrong).is_err());
+    // Public media mode uses a separate protected local registry, including
+    // on filesystems with synthetic/nonprivate Unix permission modes.
+    use blackchpok_crypto::blackchpok_storage_lease::blackchpok_device_manager::{
+        BlackChpokDeviceBinding,BlackChpokDeviceRegistry};
+    let portable=BlackChpokProcessDir::blackchpok_new();
+    let registry_root=BlackChpokProcessDir::blackchpok_new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&portable.0,std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let binding=BlackChpokDeviceBinding{id:[23;48],genesis:initial_floor,account:[2;32],
+        budget:32*1024*1024,salt:[24;48]};
+    let mut retained=None;
+    let mut registry=BlackChpokDeviceRegistry::blackchpok_initialize(&registry_root.0,&binding,true,
+        |head|{retained=Some(head);Ok(())}).unwrap();
+    let enrolled=retained.unwrap();
+    assert!(registry.blackchpok_select(&registry_root.0,&binding,true).is_err());
+    assert!(registry.blackchpok_select(&portable.0,&binding,false).is_err());
+    {
+        let mut grant=registry.blackchpok_select(&portable.0,&binding,true).unwrap();
+        assert!(grant.blackchpok_attach().is_err());
+        assert_eq!(std::fs::read_dir(&portable.0).unwrap().count(),0);
+        let mut device=grant.blackchpok_enroll(32*1024*1024).unwrap();
+        device.blackchpok_sync_next(&reference,initial_floor,first,&quota,32*1024*1024).unwrap();
+        device.blackchpok_prepare_eject().unwrap();
+    }
+    drop(registry);
+    let mut registry=BlackChpokDeviceRegistry::blackchpok_open(&registry_root.0,&binding,enrolled).unwrap();
+    let mut other=BlackChpokDeviceBinding{id:binding.id,genesis:binding.genesis,account:[1;32],
+        budget:binding.budget,salt:binding.salt};
+    assert!(registry.blackchpok_select(&portable.0,&other,true).is_err());
+    other.account=binding.account;other.budget-=1;
+    assert!(registry.blackchpok_select(&portable.0,&other,true).is_err());
+    {
+        let mut grant=registry.blackchpok_select(&portable.0,&binding,true).unwrap();
+        let mut device=grant.blackchpok_attach().unwrap();
+        device.blackchpok_sync_next(&reference,first,floor,&quota,32*1024*1024).unwrap();
+        let new_stage=BlackChpokProcessDir::blackchpok_new();
+        let new_anchor=BlackChpokProcessDir::blackchpok_new();
+        let mut offline=BlackChpokPublicObserver::blackchpok_initialize(&new_stage.0,&new_anchor.0,
+            blackchpok_genesis(&actor,&keys)).unwrap();
+        device.blackchpok_restore_next(&mut offline,first,&quota).unwrap();
+        device.blackchpok_restore_next(&mut offline,floor,&quota).unwrap();
+        assert_eq!(device.blackchpok_personal_balance(&offline,floor,asset).unwrap().unwrap().amount,30);
+        device.blackchpok_prepare_eject().unwrap();
+    }
+    let revoked=registry.blackchpok_revoke(|head|{retained=Some(head);Ok(())}).unwrap();
+    assert_eq!(retained,Some(revoked));
+    drop(registry);
+    assert!(BlackChpokDeviceRegistry::blackchpok_open(&registry_root.0,&binding,enrolled).is_err());
+    let mut registry=BlackChpokDeviceRegistry::blackchpok_open(&registry_root.0,&binding,revoked).unwrap();
+    assert!(registry.blackchpok_select(&portable.0,&binding,true).is_err());
+    assert_eq!(std::fs::read_dir(&portable.0).unwrap().count(),3);
     let selector = format!("{}:0", blackchpok_hex(&[1; 32]));
     for (account, balance) in [([1; 32], 70u128), ([2; 32], 30u128)] {
         let args = [OsString::from(&selector), OsString::from(blackchpok_hex(&account))];

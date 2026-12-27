@@ -84,6 +84,9 @@ pub mod blackchpok_chunk_cache;
 #[path = "blackchpok_device_manager.rs"]
 pub mod blackchpok_device_manager;
 
+#[path = "blackchpok_public_media.rs"]
+mod blackchpok_public_media;
+
 
 fn blackchpok_invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "invalid private storage object")

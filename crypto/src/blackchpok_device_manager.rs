@@ -2,11 +2,13 @@
 //! BLACKCHPOK_AI: MODULE=BLACKCHPOK-DEVICE-MANAGER; STATE=IMPLEMENTED_UNVERIFIED
 //! PURPOSE: explicit portable public-history enrollment, incremental copy and staged replay.
 //! INVARIANT: immutable exact records; no account credentials, consensus or spending authority.
-//! BOUNDARY: trusted selected private root, current local policy and capacity observation;
-//! no physical USB identity, mount watcher, durable grant store, OS eject or private export.
+//! BOUNDARY: explicitly selected local root, trusted cabinet policy and capacity observation;
+//! no physical USB identity, mount watcher, OS eject or private export.
 //! HANDOFF: docs/blackchpok_handoff.md
 
 use std::{fs,io,path::{Path,PathBuf}};
+use aws_lc_rs::digest::{digest,SHA384};
+use super::blackchpok_public_media::BlackChpokPublicMedia;
 use blackchpok_chain_core::{BlackChpokAccountId,BlackChpokAssetId,
     blackchpok_checkpoint_store::{blackchpok_store_candidate,blackchpok_read_candidate_bounded,
         blackchpok_resync_candidate,BlackChpokCheckpointError,BlackChpokCheckpointSync}};
@@ -33,7 +35,7 @@ pub enum BlackChpokDeviceError {
 /// selector is held only in local memory and never written to the export.
 pub struct BlackChpokDeviceGrant {
     root:PathBuf,id:[u8;48],genesis:[u8;48],account:BlackChpokAccountId,
-    budget:u64,active:bool,
+    budget:u64,active:bool,public_media:bool,
 }
 impl BlackChpokDeviceGrant {
     pub fn blackchpok_approve(root:&Path,id:[u8;48],genesis:BlackChpokPhaseArchiveFloor,
@@ -46,7 +48,7 @@ impl BlackChpokDeviceGrant {
         }
         if budget<BLACKCHPOK_DEVICE_MARKER_BYTES as u64{return Err(E::Budget);}
         let root=blackchpok_checked_root(root).map_err(|e|E::Io(e.kind()))?;
-        Ok(Self{root,id,genesis:genesis.record_digest,account,budget,active:true})
+        Ok(Self{root,id,genesis:genesis.record_digest,account,budget,active:true,public_media:false})
     }
     fn blackchpok_marker(&self)->Vec<u8>{
         let mut bytes=BLACKCHPOK_DEVICE_DOMAIN.to_vec();
@@ -58,8 +60,74 @@ impl BlackChpokDeviceGrant {
 /// Owns the cooperative storage lease until disconnect or drop. No
 /// automatic write on attach, no OS unmount command or automatic regrant.
 pub struct BlackChpokDeviceSession<'a>{
-    grant:&'a mut BlackChpokDeviceGrant,lease:BlackChpokStorageLease,poisoned:bool,
+    grant:&'a mut BlackChpokDeviceGrant,backend:BlackChpokDeviceBackend,poisoned:bool,
 }
+
+enum BlackChpokDeviceBackend{
+    Private(BlackChpokStorageLease),
+    Public(BlackChpokPublicMedia),
+}
+impl BlackChpokDeviceBackend{
+    fn blackchpok_open(grant:&BlackChpokDeviceGrant,enroll:bool)->Result<Self,BlackChpokDeviceError>{
+        use BlackChpokDeviceError as E;
+        if grant.public_media{
+            Ok(Self::Public(BlackChpokPublicMedia::blackchpok_open(&grant.root)?))
+        }else{
+            // Recognition must never provision a new private marker.
+            if !enroll{
+                fs::symlink_metadata(grant.root.join(super::BLACKCHPOK_LEASE_NAME)).map_err(|e|E::Io(e.kind()))?;
+            }
+            Ok(Self::Private(BlackChpokStorageLease::blackchpok_claim(&grant.root).map_err(|e|E::Io(e.kind()))?))
+        }
+    }
+    fn blackchpok_check(&self,root:&Path)->Result<(),BlackChpokDeviceError>{
+        use BlackChpokDeviceError as E;
+        match self{
+            Self::Private(lease)=>{
+                if blackchpok_checked_root(root).map_err(|e|E::Io(e.kind()))?!=lease.root{return Err(E::Scope);}
+                Ok(())
+            }
+            Self::Public(media)=>media.blackchpok_check(),
+        }
+    }
+    fn blackchpok_count(&self)->Result<u64,BlackChpokDeviceError>{
+        let maximum=BLACKCHPOK_PHASE_STORE_MAX_HEIGHT+1;
+        match self{
+            Self::Private(lease)=>blackchpok_candidate_count(&lease.root,maximum).map_err(BlackChpokDeviceError::Directory),
+            Self::Public(media)=>media.blackchpok_count(maximum),
+        }
+    }
+    fn blackchpok_read(&self,revision:u64,maximum:usize)->Result<Vec<u8>,BlackChpokDeviceError>{
+        match self{
+            Self::Private(lease)=>blackchpok_read_candidate_bounded(&lease.root,revision,maximum).map_err(BlackChpokDeviceError::Storage),
+            Self::Public(media)=>media.blackchpok_read(revision,maximum),
+        }
+    }
+    fn blackchpok_write(&self,revision:u64,bytes:&[u8])->Result<BlackChpokCheckpointSync,BlackChpokDeviceError>{
+        use BlackChpokDeviceError as E;
+        match self{
+            Self::Private(lease)=>{
+                blackchpok_store_candidate(&lease.root,revision,bytes).map_err(E::Storage)?;
+                blackchpok_resync_candidate(&lease.root,revision,bytes).map_err(E::Storage)
+            }
+            Self::Public(media)=>media.blackchpok_write(revision,bytes),
+        }
+    }
+    fn blackchpok_size(&self,revision:u64,maximum:usize)->Result<u64,BlackChpokDeviceError>{
+        use BlackChpokDeviceError as E;
+        match self{
+            Self::Private(lease)=>{
+                let info=fs::symlink_metadata(lease.root.join(format!("blackchpok_review_{revision:016x}.bin")))
+                    .map_err(|e|E::Io(e.kind()))?;
+                blackchpok_regular(&info).map_err(|e|E::Io(e.kind()))?;
+                if info.len()==0||info.len()>maximum as u64{return Err(E::Layout);}
+                Ok(info.len())
+            }
+            Self::Public(media)=>media.blackchpok_size(revision,maximum),
+        }
+    }
+}
+
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub struct BlackChpokDeviceCopy {
     pub floor:BlackChpokPhaseArchiveFloor,pub copied_bytes:u64,pub sync:BlackChpokCheckpointSync,
@@ -72,31 +140,25 @@ impl<'a> BlackChpokDeviceSession<'a>{
         use BlackChpokDeviceError as E;
         if !grant.active{return Err(E::Denied);}
         if available<BLACKCHPOK_DEVICE_MARKER_BYTES as u64{return Err(E::Budget);}
-        let lease=BlackChpokStorageLease::blackchpok_claim(&grant.root).map_err(|e|E::Io(e.kind()))?;
-        if blackchpok_candidate_count(&lease.root,BLACKCHPOK_PHASE_STORE_MAX_HEIGHT+1).map_err(E::Directory)?!=0{
-            return Err(E::Conflict);
-        }
+        let backend=BlackChpokDeviceBackend::blackchpok_open(grant,true)?;
+        if backend.blackchpok_count()?!=0{return Err(E::Conflict);}
         let marker=grant.blackchpok_marker();
-        blackchpok_store_candidate(&lease.root,1,&marker).map_err(E::Storage)?;
-        blackchpok_resync_candidate(&lease.root,1,&marker).map_err(E::Storage)?;
-        Ok(Self{grant,lease,poisoned:false})
+        backend.blackchpok_write(1,&marker)?;
+        Ok(Self{grant,backend,poisoned:false})
     }
     pub fn blackchpok_attach(grant:&'a mut BlackChpokDeviceGrant)->Result<Self,BlackChpokDeviceError>{
         use BlackChpokDeviceError as E;
         if !grant.active{return Err(E::Denied);}
-        let lease=BlackChpokStorageLease::blackchpok_claim(&grant.root).map_err(|e|E::Io(e.kind()))?;
-        let session=Self{grant,lease,poisoned:false};
+        let backend=BlackChpokDeviceBackend::blackchpok_open(grant,false)?;
+        let session=Self{grant,backend,poisoned:false};
         session.blackchpok_check()?;Ok(session)
     }
     fn blackchpok_check(&self)->Result<(),BlackChpokDeviceError>{
         use BlackChpokDeviceError as E;
         if self.poisoned{return Err(E::Poisoned);}
         if !self.grant.active{return Err(E::Denied);}
-        if blackchpok_checked_root(&self.grant.root).map_err(|e|E::Io(e.kind()))?!=self.lease.root{
-            return Err(E::Scope);
-        }
-        let marker=blackchpok_read_candidate_bounded(&self.lease.root,1,BLACKCHPOK_DEVICE_MARKER_BYTES)
-            .map_err(E::Storage)?;
+        self.backend.blackchpok_check(&self.grant.root)?;
+        let marker=self.backend.blackchpok_read(1,BLACKCHPOK_DEVICE_MARKER_BYTES)?;
         if marker!=self.grant.blackchpok_marker(){return Err(E::Scope);}
         Ok(())
     }
@@ -104,12 +166,8 @@ impl<'a> BlackChpokDeviceSession<'a>{
         use BlackChpokDeviceError as E;
         let mut used=0u64;
         for revision in 1..=count{
-            let path=self.lease.root.join(format!("blackchpok_review_{revision:016x}.bin"));
-            let info=fs::symlink_metadata(path).map_err(|e|E::Io(e.kind()))?;
-            blackchpok_regular(&info).map_err(|e|E::Io(e.kind()))?;
             let maximum=if revision==1{BLACKCHPOK_DEVICE_MARKER_BYTES}else{BLACKCHPOK_PUBLIC_MAX_BYTES};
-            if info.len()==0||info.len()>maximum as u64{return Err(E::Layout);}
-            used=used.checked_add(info.len()).ok_or(E::Budget)?;
+            used=used.checked_add(self.backend.blackchpok_size(revision,maximum)?).ok_or(E::Budget)?;
             if used>self.grant.budget{return Err(E::Budget);}
         }
         Ok(used)
@@ -135,7 +193,7 @@ impl<'a> BlackChpokDeviceSession<'a>{
         if prior.height.checked_add(1)!=Some(target.height)||target.height>BLACKCHPOK_PHASE_STORE_MAX_HEIGHT
             ||source.blackchpok_floor_at(prior.height).map_err(E::Archive)?!=prior
             ||source.blackchpok_floor_at(target.height).map_err(E::Archive)?!=target{return Err(E::Scope);}
-        let count=blackchpok_candidate_count(&self.lease.root,BLACKCHPOK_PHASE_STORE_MAX_HEIGHT+1).map_err(E::Directory)?;
+        let count=self.backend.blackchpok_count()?;
         if count!=prior.height+1{return Err(E::Conflict);}
         let used=self.blackchpok_used(count)?;
         let reservation=gate.blackchpok_reserve(BlackChpokResourceLane::Optional,BLACKCHPOK_DEVICE_WORK_BYTES)
@@ -143,8 +201,7 @@ impl<'a> BlackChpokDeviceSession<'a>{
         if prior.height!=0 {
             let previous=source.blackchpok_floor_at(prior.height-1).map_err(E::Archive)?;
             let previous_bytes=source.blackchpok_export_range(previous,prior.height).map_err(E::Archive)?;
-            let stored=blackchpok_read_candidate_bounded(&self.lease.root,count,BLACKCHPOK_PUBLIC_MAX_BYTES)
-                .map_err(E::Storage)?;
+            let stored=self.backend.blackchpok_read(count,BLACKCHPOK_PUBLIC_MAX_BYTES)?;
             if previous_bytes.as_slice()!=[stored].as_slice(){return Err(E::Conflict);}
         }
         let mut bundles=source.blackchpok_export_range(prior,target.height).map_err(E::Archive)?;
@@ -157,8 +214,7 @@ impl<'a> BlackChpokDeviceSession<'a>{
         // A write can become uncertain even if the OS reports an error.
         // Never overwrite or automatically adopt a suffix after failure.
         self.poisoned=true;
-        blackchpok_store_candidate(&self.lease.root,count+1,&bytes).map_err(E::Storage)?;
-        let sync=blackchpok_resync_candidate(&self.lease.root,count+1,&bytes).map_err(E::Storage)?;
+        let sync=self.backend.blackchpok_write(count+1,&bytes)?;
         reservation.blackchpok_check().map_err(E::Resources)?;
         self.poisoned=false;
         Ok(BlackChpokDeviceCopy{floor:target,copied_bytes:size,sync})
@@ -177,8 +233,7 @@ impl<'a> BlackChpokDeviceSession<'a>{
         }
         let reservation=gate.blackchpok_reserve(BlackChpokResourceLane::Optional,BLACKCHPOK_DEVICE_WORK_BYTES)
             .map_err(E::Resources)?;
-        let bytes=blackchpok_read_candidate_bounded(&self.lease.root,target.height+1,BLACKCHPOK_PUBLIC_MAX_BYTES)
-            .map_err(E::Storage)?;
+        let bytes=self.backend.blackchpok_read(target.height+1,BLACKCHPOK_PUBLIC_MAX_BYTES)?;
         reservation.blackchpok_check().map_err(E::Resources)?;
         staging.blackchpok_catch_up(target,&[bytes]).map_err(E::Archive)?;
         reservation.blackchpok_check().map_err(E::Resources)?;
@@ -199,5 +254,136 @@ impl<'a> BlackChpokDeviceSession<'a>{
     /// All operations are synchronous and no file handles escape. Consuming
     /// the session releases the lease; OS safe removal is still required.
     pub fn blackchpok_disconnect(self){}
+    /// Readiness for requesting OS safe removal, not a claim of OS ejection.
+    /// A failed or uncertain session still releases its handles on return,
+    /// but must be reconciled independently and never reported verified.
+    pub fn blackchpok_prepare_eject(self)->Result<(),BlackChpokDeviceError>{
+        self.blackchpok_check()?;
+        self.blackchpok_used(self.backend.blackchpok_count()?)?;
+        Ok(())
+    }
+    /// Session-local revocation. Registered grants additionally require
+    /// durable registry revocation after this session has been released.
     pub fn blackchpok_revoke(self){self.grant.active=false;}
+}
+
+
+// Dedicated private local registry, independent of the removable media.
+// The account association is only a salted binding commitment; the
+// authenticated cabinet must independently retain the binding secret and
+// exact current head. No secret or path is stored in registry records.
+const BLACKCHPOK_DEVICE_REGISTRY_DOMAIN:&[u8]=b"BLACKCHPOK:DEVICE:REGISTRY:v1\0";
+const BLACKCHPOK_DEVICE_BINDING_DOMAIN:&[u8]=b"BLACKCHPOK:DEVICE:BINDING:v1\0";
+const BLACKCHPOK_DEVICE_REGISTRY_BYTES:usize=BLACKCHPOK_DEVICE_REGISTRY_DOMAIN.len()+48+1+48;
+
+pub struct BlackChpokDeviceBinding{
+    pub id:[u8;48],pub genesis:BlackChpokPhaseArchiveFloor,pub account:BlackChpokAccountId,
+    pub budget:u64,pub salt:[u8;48],
+}
+impl BlackChpokDeviceBinding{
+    fn blackchpok_digest(&self)->Result<[u8;48],BlackChpokDeviceError>{
+        use BlackChpokDeviceError as E;
+        if self.id==[0;48]||self.salt==[0;48]||self.id==self.salt||self.genesis.height!=0
+            ||self.genesis.record_digest==[0;48]||self.account==[0;32]{return Err(E::Scope);}
+        if self.budget<BLACKCHPOK_DEVICE_MARKER_BYTES as u64{return Err(E::Budget);}
+        let mut bytes=BLACKCHPOK_DEVICE_BINDING_DOMAIN.to_vec();
+        bytes.extend_from_slice(&self.salt);bytes.extend_from_slice(&self.id);
+        bytes.extend_from_slice(&self.genesis.record_digest);bytes.extend_from_slice(&self.account);
+        bytes.extend_from_slice(&self.budget.to_be_bytes());
+        Ok(digest(&SHA384,&bytes).as_ref().try_into().expect("SHA-384 width"))
+    }
+}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct BlackChpokDeviceRegistryHead{pub revision:u64,pub digest:[u8;48]}
+fn blackchpok_registry_record(binding:[u8;48],revoked:bool,prior:[u8;48])->Vec<u8>{
+    let mut bytes=BLACKCHPOK_DEVICE_REGISTRY_DOMAIN.to_vec();
+    bytes.extend_from_slice(&binding);bytes.push(u8::from(revoked));bytes.extend_from_slice(&prior);
+    bytes
+}
+fn blackchpok_registry_head(revision:u64,bytes:&[u8])->BlackChpokDeviceRegistryHead{
+    BlackChpokDeviceRegistryHead{revision,digest:digest(&SHA384,bytes).as_ref().try_into().expect("SHA-384 width")}
+}
+pub struct BlackChpokDeviceRegistry{
+    lease:BlackChpokStorageLease,binding:[u8;48],head:BlackChpokDeviceRegistryHead,poisoned:bool,
+}
+/// The mutable registry borrow prevents concurrent grants or revocation
+/// through this local authority while a device session is alive.
+pub struct BlackChpokRegisteredGrant<'a>{
+    _registry:&'a mut BlackChpokDeviceRegistry,grant:BlackChpokDeviceGrant,
+}
+impl BlackChpokRegisteredGrant<'_>{
+    pub fn blackchpok_enroll(&mut self,available:u64)->Result<BlackChpokDeviceSession<'_>,BlackChpokDeviceError>{
+        BlackChpokDeviceSession::blackchpok_enroll(&mut self.grant,available)
+    }
+    pub fn blackchpok_attach(&mut self)->Result<BlackChpokDeviceSession<'_>,BlackChpokDeviceError>{
+        BlackChpokDeviceSession::blackchpok_attach(&mut self.grant)
+    }
+}
+impl BlackChpokDeviceRegistry{
+    /// Explicit enrollment by a trusted authenticated cabinet. Salt and ID
+    /// must be independently generated with an approved CSPRNG by that host.
+    /// Callback must independently retain the exact new head before exposure.
+    pub fn blackchpok_initialize(root:&Path,binding:&BlackChpokDeviceBinding,consent:bool,
+        retain:impl FnOnce(BlackChpokDeviceRegistryHead)->Result<(),()>)->Result<Self,BlackChpokDeviceError>{
+        use BlackChpokDeviceError as E;
+        if !consent{return Err(E::Denied);}
+        let binding=binding.blackchpok_digest()?;
+        let lease=BlackChpokStorageLease::blackchpok_claim(root).map_err(|e|E::Io(e.kind()))?;
+        if blackchpok_candidate_count(&lease.root,2).map_err(E::Directory)?!=0{return Err(E::Conflict);}
+        let bytes=blackchpok_registry_record(binding,false,[0;48]);
+        let head=blackchpok_registry_head(1,&bytes);
+        blackchpok_store_candidate(&lease.root,1,&bytes).map_err(E::Storage)?;
+        blackchpok_resync_candidate(&lease.root,1,&bytes).map_err(E::Storage)?;
+        retain(head).map_err(|_|E::Poisoned)?;
+        Ok(Self{lease,binding,head,poisoned:false})
+    }
+    pub fn blackchpok_open(root:&Path,binding:&BlackChpokDeviceBinding,expected:BlackChpokDeviceRegistryHead)
+        ->Result<Self,BlackChpokDeviceError>{
+        use BlackChpokDeviceError as E;
+        let binding=binding.blackchpok_digest()?;
+        if !(1..=2).contains(&expected.revision)||expected.digest==[0;48]{return Err(E::Scope);}
+        fs::symlink_metadata(root.join(super::BLACKCHPOK_LEASE_NAME)).map_err(|e|E::Io(e.kind()))?;
+        let lease=BlackChpokStorageLease::blackchpok_claim(root).map_err(|e|E::Io(e.kind()))?;
+        if blackchpok_candidate_count(&lease.root,2).map_err(E::Directory)?!=expected.revision{return Err(E::Conflict);}
+        let first=blackchpok_registry_record(binding,false,[0;48]);
+        if blackchpok_read_candidate_bounded(&lease.root,1,BLACKCHPOK_DEVICE_REGISTRY_BYTES).map_err(E::Storage)?!=first{
+            return Err(E::Scope);
+        }
+        let first_head=blackchpok_registry_head(1,&first);
+        let last=if expected.revision==1{first}else{blackchpok_registry_record(binding,true,first_head.digest)};
+        if blackchpok_registry_head(expected.revision,&last)!=expected{return Err(E::Scope);}
+        blackchpok_resync_candidate(&lease.root,expected.revision,&last).map_err(E::Storage)?;
+        Ok(Self{lease,binding,head:expected,poisoned:false})
+    }
+    pub fn blackchpok_head(&self)->Result<BlackChpokDeviceRegistryHead,BlackChpokDeviceError>{
+        if self.poisoned{Err(BlackChpokDeviceError::Poisoned)}else{Ok(self.head)}
+    }
+    pub fn blackchpok_revoke(&mut self,retain:impl FnOnce(BlackChpokDeviceRegistryHead)->Result<(),()>)
+        ->Result<BlackChpokDeviceRegistryHead,BlackChpokDeviceError>{
+        use BlackChpokDeviceError as E;
+        if self.blackchpok_head()?.revision!=1{return Err(E::Denied);}
+        let bytes=blackchpok_registry_record(self.binding,true,self.head.digest);
+        let next=blackchpok_registry_head(2,&bytes);
+        self.poisoned=true;
+        blackchpok_store_candidate(&self.lease.root,2,&bytes).map_err(E::Storage)?;
+        blackchpok_resync_candidate(&self.lease.root,2,&bytes).map_err(E::Storage)?;
+        retain(next).map_err(|_|E::Poisoned)?;
+        self.head=next;self.poisoned=false;Ok(next)
+    }
+    /// New explicit selection on each connect; no remembered mount path,
+    /// USB serial or cloneable marker can substitute for current consent.
+    /// The host must independently check the mount is a local intended
+    /// removable device, and supply fresh capacity per write.
+    pub fn blackchpok_select<'a>(&'a mut self,root:&Path,binding:&BlackChpokDeviceBinding,consent:bool)
+        ->Result<BlackChpokRegisteredGrant<'a>,BlackChpokDeviceError>{
+        use BlackChpokDeviceError as E;
+        if !consent||self.blackchpok_head()?.revision!=1{return Err(E::Denied);}
+        if self.binding!=binding.blackchpok_digest()?{return Err(E::Scope);}
+        let media=BlackChpokPublicMedia::blackchpok_open(root)?;
+        let root=media.blackchpok_root().to_path_buf();
+        if root.starts_with(&self.lease.root)||self.lease.root.starts_with(&root){return Err(E::Scope);}
+        let grant=BlackChpokDeviceGrant{root,id:binding.id,genesis:binding.genesis.record_digest,
+            account:binding.account,budget:binding.budget,active:true,public_media:true};
+        Ok(BlackChpokRegisteredGrant{_registry:self,grant})
+    }
 }

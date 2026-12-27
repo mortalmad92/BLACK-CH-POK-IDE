@@ -229,3 +229,6 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 - BlackChpok Personal Block: owner-requested portable account-scoped offline certified evidence package; off-chain, not consensus or spend authority. Design only; proposed filename blackchpok_personal_block.bin.
 
 - BlackChpok Device Manager (`blackchpok_device_manager.rs`, `BlackChpokDeviceGrant`, `BlackChpokDeviceSession`, `BLACKCHPOK:DEVICE:PUBLIC-ARCHIVE:v1`): explicit local review grant, cloneable archive marker, incremental public certified history and staged historical account view. Implemented-unverified core, no hardware identity, wallet authorization or OS eject claim.
+
+- BlackChpok Public Media (`blackchpok_public_media.rs`): separate bounded create-only public archive file backend, no private-store permissions relaxation; implemented-unverified, no physical FAT/exFAT or mount identity claim.
+- BlackChpok Device Registry (`BlackChpokDeviceRegistry`, `BlackChpokDeviceBinding`, `BLACKCHPOK:DEVICE:REGISTRY:v1`, `BLACKCHPOK:DEVICE:BINDING:v1`): local exact retained grant/revocation records and opaque salted scope; implemented-unverified, external authenticated policy and independent head required.
