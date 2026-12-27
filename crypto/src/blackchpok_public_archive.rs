@@ -258,6 +258,10 @@ impl BlackChpokPublicObserver {
             .blackchpok_economic_review())
     }
 
+    pub fn blackchpok_locked(&self,account:BlackChpokAccountId)->Result<u128,BlackChpokPublicError>{
+        self.blackchpok_identity()?;
+        Ok(self.archive.blackchpok_blocks().map_err(BlackChpokPublicError::Archive)?.blackchpok_ledger().blackchpok_locked(account))
+    }
     pub fn blackchpok_balance(&self, asset: BlackChpokAssetId, account: BlackChpokAccountId)
         -> Result<Option<BlackChpokPublicBalance>, BlackChpokPublicError> {
         let identity = self.blackchpok_identity()?;

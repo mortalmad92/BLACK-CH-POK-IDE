@@ -126,6 +126,7 @@ enum BlackChpokProcessAction {
     CatchUp(BlackChpokPhaseArchiveFloor, BlackChpokPhaseArchiveFloor, Vec<Vec<u8>>),
     Ingest(BlackChpokPhaseArchiveFloor, Vec<u8>),
     Balance(BlackChpokPhaseArchiveFloor, BlackChpokAssetId, BlackChpokAccountId),
+    Locked(BlackChpokPhaseArchiveFloor, BlackChpokAccountId),
 }
 
 fn blackchpok_run(args: &[OsString], role: BlackChpokArchiveRole) -> Result<Vec<u8>, BlackChpokProcessError> {
@@ -193,6 +194,7 @@ fn blackchpok_run(args: &[OsString], role: BlackChpokArchiveRole) -> Result<Vec<
         "export-range" if role == BlackChpokArchiveRole::Chain => 10,
         "catch-up-stdin" if role == BlackChpokArchiveRole::LightNode => 9,
         "balance" if role != BlackChpokArchiveRole::Chain => 9,
+        "locked" if role != BlackChpokArchiveRole::Chain => 8,
         _ => return Err(E::Arguments) };
     if args.len() != expected_len { return Err(E::Arguments); }
     let config_digest = blackchpok_hex(blackchpok_text(&args[2])?)?;
@@ -253,6 +255,11 @@ fn blackchpok_run(args: &[OsString], role: BlackChpokArchiveRole) -> Result<Vec<
             let bytes = blackchpok_read_bundle(io::stdin().lock())?;
             BlackChpokPublicBundle::blackchpok_decode(&bytes)?;
             BlackChpokProcessAction::Ingest(floor, bytes)
+        }
+        "locked" => {
+            let account = blackchpok_hex(blackchpok_text(&args[7])?)?;
+            if account == [0;32] {return Err(E::Arguments);}
+            BlackChpokProcessAction::Locked(floor()?,account)
         }
         "balance" => {
             let account = blackchpok_hex(blackchpok_text(&args[8])?)?;
@@ -343,6 +350,12 @@ fn blackchpok_run(args: &[OsString], role: BlackChpokArchiveRole) -> Result<Vec<
         BlackChpokProcessAction::Ingest(floor, bytes) => {
             let mut observer = BlackChpokPublicObserver::blackchpok_claim(archive, anchor, genesis, floor)?;
             Ok(blackchpok_head_line(observer.blackchpok_ingest(&bytes)?).into_bytes())
+        }
+        BlackChpokProcessAction::Locked(floor,account) => {
+            let observer=BlackChpokPublicObserver::blackchpok_claim(archive,anchor,genesis,floor)?;
+            let mut response=blackchpok_head_line(observer.blackchpok_identity()?);
+            response.push_str(&format!("BLACKCHPOK_REVIEW_LOCKED_V1 {}\n",observer.blackchpok_locked(account)?));
+            Ok(response.into_bytes())
         }
         BlackChpokProcessAction::Balance(floor, asset, account) => {
             let observer = BlackChpokPublicObserver::blackchpok_claim(archive, anchor, genesis, floor)?;

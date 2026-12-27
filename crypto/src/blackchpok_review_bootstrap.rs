@@ -16,6 +16,7 @@ const BLACKCHPOK_BOOTSTRAP_RECOVERABLE_DOMAIN: &[u8] = b"BLACKCHPOK:ARCHIVE-REVI
 const BLACKCHPOK_BOOTSTRAP_TREASURY_DOMAIN: &[u8] = b"BLACKCHPOK:ARCHIVE-REVIEW:GENESIS:v4\0";
 const BLACKCHPOK_BOOTSTRAP_GOVERNED_DOMAIN: &[u8] = b"BLACKCHPOK:ARCHIVE-REVIEW:GENESIS:v5\0";
 const BLACKCHPOK_BOOTSTRAP_FEE_DOMAIN: &[u8] = b"BLACKCHPOK:ARCHIVE-REVIEW:GENESIS:v6\0";
+const BLACKCHPOK_BOOTSTRAP_ESCROW_DOMAIN: &[u8] = b"BLACKCHPOK:ARCHIVE-REVIEW:GENESIS:v7\0";
 const BLACKCHPOK_BOOTSTRAP_PINS: usize = 64;
 const BLACKCHPOK_BOOTSTRAP_ENTRY: usize = 32 + BLACKCHPOK_ML_DSA_PUBLIC_BYTES;
 pub(crate) const BLACKCHPOK_BOOTSTRAP_MAX: usize = BLACKCHPOK_BOOTSTRAP_DOMAIN.len() + 32 + 8 + 48 + 1 + 12 + 4
@@ -61,12 +62,13 @@ fn blackchpok_genesis_checked(bytes: &[u8], expected: [u8; 48],
     if bytes.len() > BLACKCHPOK_BOOTSTRAP_MAX || digest(&SHA384, bytes).as_ref() != expected.as_slice() {
         return Err(E::Genesis);
     }
-    let fee_mode = bytes.starts_with(BLACKCHPOK_BOOTSTRAP_FEE_DOMAIN);
+    let escrow = bytes.starts_with(BLACKCHPOK_BOOTSTRAP_ESCROW_DOMAIN);
+    let fee_mode = escrow || bytes.starts_with(BLACKCHPOK_BOOTSTRAP_FEE_DOMAIN);
     let governed = fee_mode || bytes.starts_with(BLACKCHPOK_BOOTSTRAP_GOVERNED_DOMAIN);
     let treasury = governed || bytes.starts_with(BLACKCHPOK_BOOTSTRAP_TREASURY_DOMAIN);
     let recoverable = treasury || bytes.starts_with(BLACKCHPOK_BOOTSTRAP_RECOVERABLE_DOMAIN);
     let protected = recoverable || bytes.starts_with(BLACKCHPOK_BOOTSTRAP_PROTECTED_DOMAIN);
-    let mut rest = bytes.strip_prefix(if fee_mode { BLACKCHPOK_BOOTSTRAP_FEE_DOMAIN }
+    let mut rest = bytes.strip_prefix(if escrow { BLACKCHPOK_BOOTSTRAP_ESCROW_DOMAIN } else if fee_mode { BLACKCHPOK_BOOTSTRAP_FEE_DOMAIN }
         else if governed { BLACKCHPOK_BOOTSTRAP_GOVERNED_DOMAIN }
         else if treasury { BLACKCHPOK_BOOTSTRAP_TREASURY_DOMAIN }
         else if recoverable { BLACKCHPOK_BOOTSTRAP_RECOVERABLE_DOMAIN }
@@ -164,7 +166,9 @@ fn blackchpok_genesis_checked(bytes: &[u8], expected: [u8; 48],
     }
     let set = BlackChpokValidatorSet::blackchpok_new(network, epoch, &members).map_err(|_| E::Genesis)?;
     if let Some(policy) = policy {
-        if let Some(fees) = fees {
+        if escrow {
+            BlackChpokReviewBlocks::blackchpok_new_escrow_treasury(network,decimals,limits,expected,&recovery_pins,delay,policy,&allocations,set,parent,fees.ok_or(E::Genesis)?)
+        } else if let Some(fees) = fees {
             BlackChpokReviewBlocks::blackchpok_new_fee_treasury(network,decimals,limits,expected,
                 &recovery_pins,delay,policy,&allocations,set,parent,fees)
         } else if governed {

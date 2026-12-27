@@ -91,3 +91,7 @@ Explicit synthetic v6 genesis pins four sorted, distinct, independently protecte
 ## Distributed compute / agent economy boundary
 
 See [distributed compute contract](blackchpok_distributed_compute.md). Reserve/settle/refund existing native balances under exact protected authorization and bounded verified-work policy; do not treat v6 fee stipends as AI work rewards. Keep computation and confidential payloads off-chain, public ledger commitments minimal and non-guessable, chain consensus independent of compute. No new live tariff, issuance, escrow operation or upgrade activated.
+
+## Synthetic v7 protected compute reservation
+
+Separate pinned genesis v7 retains v6 fees/governance and adds opaque-job reserve and expired refund records signed by both current payer keys, exact scope/network/beneficiary/amount/original reservation nonce/expiry and current wallet epoch/nonce. Locked funds excluded from spendable native balance, cannot be burned or spent; audit includes locked totals and canonical sorted holds, slot retained until refund. No service payment, mint, owner seizure, automatic cancellation or new activation. At expiry payer may authorize exact refund; lost credentials follow existing recovery rules. Reserve is not permission to execute. No plaintext task data or deterministic hash of private material should enter commitment. Current opaque commitment caller must supply randomized value; format cannot prove randomness. New code awaiting exact CI.

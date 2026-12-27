@@ -155,7 +155,7 @@ impl BlackChpokReviewBlocks {
         delay: u64, policy: BlackChpokTreasuryPolicy, allocations: &[(BlackChpokAccountId, u128)],
         set: BlackChpokValidatorSet, genesis_parent: [u8;48])
         -> Result<Self, BlackChpokBlockError> {
-        Self::blackchpok_new_treasury_mode(network,decimals,limits,scope,policies,delay,policy,allocations,set,genesis_parent,false,None)
+        Self::blackchpok_new_treasury_mode(network,decimals,limits,scope,policies,delay,policy,allocations,set,genesis_parent,false,None,false)
     }
 
     pub fn blackchpok_new_governed_treasury(network: BlackChpokNetworkId, decimals: u8,
@@ -163,7 +163,7 @@ impl BlackChpokReviewBlocks {
         delay: u64, policy: BlackChpokTreasuryPolicy, allocations: &[(BlackChpokAccountId, u128)],
         set: BlackChpokValidatorSet, genesis_parent: [u8;48])
         -> Result<Self, BlackChpokBlockError> {
-        Self::blackchpok_new_treasury_mode(network,decimals,limits,scope,policies,delay,policy,allocations,set,genesis_parent,true,None)
+        Self::blackchpok_new_treasury_mode(network,decimals,limits,scope,policies,delay,policy,allocations,set,genesis_parent,true,None,false)
     }
 
     pub fn blackchpok_new_fee_treasury(network: BlackChpokNetworkId, decimals: u8,
@@ -171,13 +171,16 @@ impl BlackChpokReviewBlocks {
         delay: u64, policy: BlackChpokTreasuryPolicy, allocations: &[(BlackChpokAccountId, u128)],
         set: BlackChpokValidatorSet, genesis_parent: [u8;48], fees: BlackChpokFeePolicy)
         -> Result<Self, BlackChpokBlockError> {
-        Self::blackchpok_new_treasury_mode(network,decimals,limits,scope,policies,delay,policy,allocations,set,genesis_parent,true,Some(fees))
+        Self::blackchpok_new_treasury_mode(network,decimals,limits,scope,policies,delay,policy,allocations,set,genesis_parent,true,Some(fees),false)
     }
 
+    pub fn blackchpok_new_escrow_treasury(network:BlackChpokNetworkId,decimals:u8,limits:BlackChpokLedgerLimits,scope:[u8;48],policies:&[BlackChpokRecoveryPin],delay:u64,policy:BlackChpokTreasuryPolicy,allocations:&[(BlackChpokAccountId,u128)],set:BlackChpokValidatorSet,genesis_parent:[u8;48],fees:BlackChpokFeePolicy)->Result<Self,BlackChpokBlockError>{
+        Self::blackchpok_new_treasury_mode(network,decimals,limits,scope,policies,delay,policy,allocations,set,genesis_parent,true,Some(fees),true)
+    }
     fn blackchpok_new_treasury_mode(network: BlackChpokNetworkId, decimals: u8,
         limits: BlackChpokLedgerLimits, scope: [u8;48], policies: &[BlackChpokRecoveryPin],
         delay: u64, policy: BlackChpokTreasuryPolicy, allocations: &[(BlackChpokAccountId, u128)],
-        set: BlackChpokValidatorSet, genesis_parent: [u8;48], governed: bool, fees: Option<BlackChpokFeePolicy>)
+        set: BlackChpokValidatorSet, genesis_parent: [u8;48], governed: bool, fees: Option<BlackChpokFeePolicy>, escrow:bool)
         -> Result<Self, BlackChpokBlockError> {
         use BlackChpokBlockError as E;
         if set.blackchpok_network() != network || genesis_parent == [0;48] { return Err(E::Scope); }
@@ -189,7 +192,9 @@ impl BlackChpokReviewBlocks {
         for index in 0..set.blackchpok_member_count() {
             reserved.push(set.blackchpok_member(index as u16).map_err(E::Quorum)?.public);
         }
-        let admission = if let Some(fees) = fees {
+        let admission = if escrow {
+            BlackChpokReviewAdmission::blackchpok_new_escrow_treasury(network,decimals,limits,scope,policies,delay,&reserved,policy,allocations,fees.ok_or(E::Scope)?,BlackChpokMldsa65Verifier)
+        } else if let Some(fees) = fees {
             BlackChpokReviewAdmission::blackchpok_new_fee_treasury(network,decimals,limits,scope,policies,
                 delay,&reserved,policy,allocations,fees,BlackChpokMldsa65Verifier)
         } else if governed {

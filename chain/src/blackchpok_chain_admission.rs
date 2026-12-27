@@ -13,6 +13,9 @@ use super::{
     BlackChpokAssetId, BlackChpokOperation, blackchpok_native_cap,
 };
 use std::collections::{BTreeMap, BTreeSet};
+#[path = "blackchpok_escrow.rs"]
+pub mod blackchpok_escrow;
+use blackchpok_escrow::{BlackChpokEscrowBook,BLACKCHPOK_ESCROW_DOMAIN,BLACKCHPOK_ESCROW_FRAME_BYTES};
 use super::blackchpok_adaptive_shield::{
     BlackChpokAdaptiveShield, BlackChpokShieldError, BlackChpokShieldSession,
 };
@@ -554,6 +557,7 @@ pub struct BlackChpokReviewAdmission<V: BlackChpokReviewVerifier> {
     treasury: Option<BlackChpokTreasuryReview>,
     governance: Option<BlackChpokGovernanceReview>,
     fees: Option<BlackChpokFeeReview>,
+    escrow: Option<BlackChpokEscrowBook>,
 }
 
 impl<V: BlackChpokReviewVerifier> BlackChpokReviewAdmission<V> {
@@ -579,7 +583,7 @@ impl<V: BlackChpokReviewVerifier> BlackChpokReviewAdmission<V> {
                 return Err(E::InvalidPins);
             }
         }
-        Ok(Self { ledger, network, pins: by_actor, verifier, approvals: None, protected_scope: [0;48], recovery: None, treasury: None, governance: None, fees: None })
+        Ok(Self { ledger, network, pins: by_actor, verifier, approvals: None, protected_scope: [0;48], recovery: None, treasury: None, governance: None, fees: None, escrow: None })
     }
 
     /// BLACKCHPOK_AI: BOUNDARY=BLACKCHPOK-PROTECTED-ADMISSION; STATE=IMPLEMENTED_UNVERIFIED
@@ -703,6 +707,12 @@ impl<V: BlackChpokReviewVerifier> BlackChpokReviewAdmission<V> {
         Ok(state)
     }
 
+    pub fn blackchpok_new_escrow_treasury(network:BlackChpokNetworkId,decimals:u8,limits:BlackChpokLedgerLimits,
+        scope:[u8;48],policies:&[BlackChpokRecoveryPin],delay:u64,reserved:&[BlackChpokWalletKey],policy:BlackChpokTreasuryPolicy,
+        allocations:&[(BlackChpokAccountId,u128)],fees:BlackChpokFeePolicy,verifier:V)->Result<Self,BlackChpokAdmissionError>{
+        let mut state=Self::blackchpok_new_fee_treasury(network,decimals,limits,scope,policies,delay,reserved,policy,allocations,fees,verifier)?;
+        state.escrow=Some(BlackChpokEscrowBook::default());Ok(state)
+    }
     pub fn blackchpok_fee_review(&self) -> Option<BlackChpokFeeReview> { self.fees }
 
     pub fn blackchpok_economic_review(&self) -> Option<BlackChpokEconomicReview> {
@@ -715,7 +725,7 @@ impl<V: BlackChpokReviewVerifier> BlackChpokReviewAdmission<V> {
     pub fn blackchpok_is_recoverable(&self) -> bool { self.recovery.is_some() }
 
     pub fn blackchpok_max_frame(&self) -> usize {
-        if self.fees.is_some() { BLACKCHPOK_RECOVERY_FRAME_MAX.max(BLACKCHPOK_FEE_POLICY_PREFIX + BLACKCHPOK_ECONOMIC_FRAME_BYTES)
+        if self.fees.is_some() { BLACKCHPOK_RECOVERY_FRAME_MAX.max(if self.escrow.is_some(){BLACKCHPOK_ESCROW_FRAME_BYTES}else{0}).max(BLACKCHPOK_FEE_POLICY_PREFIX + BLACKCHPOK_ECONOMIC_FRAME_BYTES)
             .max(BLACKCHPOK_FEE_TRANSFER_PREFIX + BLACKCHPOK_PROTECTED_REVIEW_MAX_BYTES) }
         else if self.governance.is_some() { BLACKCHPOK_RECOVERY_FRAME_MAX.max(BLACKCHPOK_ECONOMIC_FRAME_BYTES)
             .max(BLACKCHPOK_GOVERNED_MINT_PREFIX + BLACKCHPOK_PROTECTED_REVIEW_MAX_BYTES) }
@@ -803,6 +813,7 @@ impl<V: BlackChpokReviewVerifier> BlackChpokReviewAdmission<V> {
         use BlackChpokAdmissionError as E;
         if let Some(recovery) = &self.recovery {
             if recovery.height == 0 { return Err(BlackChpokAdmissionError::RecoveryHeight); }
+            if bytes.starts_with(BLACKCHPOK_ESCROW_DOMAIN) { return self.blackchpok_apply_escrow(bytes); }
             if bytes.starts_with(BLACKCHPOK_RECOVERY_DOMAIN) {
                 return self.blackchpok_apply_recovery(bytes);
             }
@@ -1062,11 +1073,11 @@ impl<V: BlackChpokReviewVerifier> BlackChpokReviewAdmission<V> {
             ledger: BlackChpokLedger {
                 network: self.ledger.network, limits: self.ledger.limits,
                 assets: self.ledger.assets.clone(), balances: self.ledger.balances.clone(),
-                nonces: self.ledger.nonces.clone(), native_review: self.ledger.native_review,
+                nonces: self.ledger.nonces.clone(), native_review: self.ledger.native_review, native_locked: self.ledger.native_locked.clone(),
             },
             network: self.network, pins: self.pins.clone(), verifier: self.verifier.clone(),
             approvals: self.approvals.clone(), protected_scope: self.protected_scope,
-            recovery: self.recovery.clone(), treasury: self.treasury, governance: self.governance, fees: self.fees,
+            recovery: self.recovery.clone(), treasury: self.treasury, governance: self.governance, fees: self.fees, escrow: self.escrow.clone(),
         }
     }
 
@@ -1080,6 +1091,8 @@ impl<V: BlackChpokReviewVerifier> BlackChpokReviewAdmission<V> {
         -> Result<(), BlackChpokLedgerError> {
         self.ledger.blackchpok_audit()?;
         let ledger = &self.ledger;
+        if let Some(escrow)=&self.escrow { if self.fees.is_none(){return Err(BlackChpokLedgerError::Invariant);} escrow.blackchpok_audit(ledger)?; }
+        else if !ledger.native_locked.is_empty(){return Err(BlackChpokLedgerError::Invariant);}
         if ledger.native_review != self.treasury.is_some() {
             return Err(BlackChpokLedgerError::Invariant);
         }
@@ -1135,7 +1148,9 @@ impl<V: BlackChpokReviewVerifier> BlackChpokReviewAdmission<V> {
             if let Some(treasury) = self.treasury {
                 if let Some(governance) = self.governance {
                     if let Some(fees) = self.fees {
-                        visit(b"BLACKCHPOK:CHAIN:FEE-TREASURY-REVIEW-STATE:v6\0");
+                        if let Some(escrow)=&self.escrow {
+                            visit(b"BLACKCHPOK:CHAIN:ESCROW-TREASURY-REVIEW-STATE:v7\0");escrow.blackchpok_visit(&mut visit);
+                        } else {visit(b"BLACKCHPOK:CHAIN:FEE-TREASURY-REVIEW-STATE:v6\0");}
                         visit(&fees.policy.schedule.fee.to_be_bytes());
                         visit(&fees.policy.schedule.reward_each.to_be_bytes());
                         for reward in fees.policy.rewards { visit(&reward); }

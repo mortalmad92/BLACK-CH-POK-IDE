@@ -103,3 +103,7 @@ See [pinned distributed compute source inventory and integration contract](black
 ## Mandatory staged inheritance evidence
 
 For each functional slice, record historical pinned branch/commit and source/test paths, what was actually inspected and what remains unaudited, the current RUST overlap, and the disposition of each relevant capability: reuse compatible Rust, adapt/port useful logic to Rust, defer with prerequisite, or reject with reason. Record destination blackchpok_* module, provenance, regression coverage, exact verification results and remaining physical/security acceptance. Use linked canonical domain documents rather than duplicate reports. Missing or failing old tests are evidence gaps, not grounds to silently discard useful behavior or claim acceptance. Review the historical inventory progressively alongside integrated delivery. Do not modify main/STABLE, import obsolete financial/cryptographic authority or require Python at runtime.
+
+### Native inheritance A
+
+See [distributed compute](blackchpok_distributed_compute.md#native-inheritance-slice-a--implemented-ci-pending) for pinned historical Python/Rust code disposition, destinations, regression scope and pending acceptance. No legacy execution or economics imported.
