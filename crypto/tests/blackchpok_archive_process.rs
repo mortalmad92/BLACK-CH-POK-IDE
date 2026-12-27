@@ -266,7 +266,10 @@ fn blackchpok_independent_archive_process_verifies_two_blocks_and_restarts() {
     {
         let mut grant=registry.blackchpok_select(&portable.0,&binding,true).unwrap();
         let mut device=grant.blackchpok_attach().unwrap();
-        device.blackchpok_sync_next(&reference,first,floor,&quota,32*1024*1024).unwrap();
+        let mut copy_floor=first;
+        assert_eq!(device.blackchpok_sync_retained(&reference,first,floor,&quota,
+            ||Ok(32*1024*1024),|receipt|{copy_floor=receipt.floor;Ok(())}).unwrap(),floor);
+        assert_eq!(copy_floor,floor);
         let new_stage=BlackChpokProcessDir::blackchpok_new();
         let new_anchor=BlackChpokProcessDir::blackchpok_new();
         let mut offline=BlackChpokPublicObserver::blackchpok_initialize(&new_stage.0,&new_anchor.0,
@@ -283,6 +286,17 @@ fn blackchpok_independent_archive_process_verifies_two_blocks_and_restarts() {
     let mut registry=BlackChpokDeviceRegistry::blackchpok_open(&registry_root.0,&binding,revoked).unwrap();
     assert!(registry.blackchpok_select(&portable.0,&binding,true).is_err());
     assert_eq!(std::fs::read_dir(&portable.0).unwrap().count(),3);
+    let uncertain=BlackChpokProcessDir::blackchpok_new();
+    let mut uncertain_grant=BlackChpokDeviceGrant::blackchpok_approve(&uncertain.0,[31;48],initial_floor,
+        [1;32],32*1024*1024,true).unwrap();
+    let mut session=BlackChpokDeviceSession::blackchpok_enroll(&mut uncertain_grant,32*1024*1024).unwrap();
+    assert_eq!(session.blackchpok_sync_retained(&reference,initial_floor,floor,&quota,
+        ||Ok(32*1024*1024),|_|Err(())),Err(BlackChpokDeviceError::Poisoned));
+    assert_eq!(session.blackchpok_sync_next(&reference,first,floor,&quota,32*1024*1024),
+        Err(BlackChpokDeviceError::Poisoned));
+    assert!(session.blackchpok_prepare_eject().is_err());
+    assert!(uncertain.0.join("blackchpok_review_0000000000000002.bin").exists());
+    assert!(!uncertain.0.join("blackchpok_review_0000000000000003.bin").exists());
     let selector = format!("{}:0", blackchpok_hex(&[1; 32]));
     for (account, balance) in [([1; 32], 70u128), ([2; 32], 30u128)] {
         let args = [OsString::from(&selector), OsString::from(blackchpok_hex(&account))];

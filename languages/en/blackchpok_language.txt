@@ -60,3 +60,4 @@ blackchpok_device_scan=Detect USB volumes
 blackchpok_device_none=No supported USB volumes detected.
 blackchpok_device_free=Available
 blackchpok_device_unavailable=USB observation unavailable or refused.
+blackchpok_device_watch=Refresh on system volume changes

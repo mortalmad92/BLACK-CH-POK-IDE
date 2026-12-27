@@ -84,11 +84,15 @@ pub(crate) struct BlackChpokReviewCabinet {
     job: Option<BlackChpokJob>,
     media_scan: Option<mpsc::Receiver<std::io::Result<Vec<crate::blackchpok_native_media::BlackChpokNativeVolume>>>>,
     media_result: Option<std::io::Result<Vec<crate::blackchpok_native_media::BlackChpokNativeVolume>>>,
+    media_watch: Option<crate::blackchpok_media_events::BlackChpokMediaEvents>,
+    media_pending: bool,
 }
 impl BlackChpokReviewCabinet {
     pub(crate) fn blackchpok_new(args: Option<Vec<OsString>>) -> Result<Self, E> {
         if let Some(args) = &args { blackchpok_validate_query(args)?; }
-        Ok(Self { args, ..Self::default() })
+        let mut cabinet = Self::default();
+        cabinet.args = args;
+        Ok(cabinet)
     }
     fn blackchpok_start(&mut self, ctx: &egui::Context) {
         if let Some(job) = &mut self.job {
@@ -136,7 +140,31 @@ impl BlackChpokReviewCabinet {
         ui.label(tr("blackchpok_review_notice"));
         ui.collapsing(tr("blackchpok_device_title"), |ui| {
             ui.label(tr("blackchpok_device_observation_only"));
+            let mut watching=self.media_watch.is_some();
+            if ui.checkbox(&mut watching,tr("blackchpok_device_watch")).changed(){
+                if watching{
+                    match crate::blackchpok_media_events::BlackChpokMediaEvents::blackchpok_open(){
+                        Ok(watch)=>{self.media_watch=Some(watch);self.media_pending=true;}
+                        Err(error)=>self.media_result=Some(Err(error)),
+                    }
+                }else{
+                    self.media_watch=None;
+                    self.media_pending=false;
+                }
+            }
+            if let Some(watch)=&mut self.media_watch{
+                match watch.blackchpok_take(){
+                    Ok(true)=>{self.media_pending=true;self.media_result=None;}
+                    Ok(false)=>{},
+                    Err(error)=>{self.media_watch=None;self.media_result=Some(Err(error));}
+                }
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+            }
             if ui.add_enabled(self.media_scan.is_none(),egui::Button::new(tr("blackchpok_device_scan"))).clicked(){
+                self.media_pending=true;
+            }
+            if self.media_pending&&self.media_scan.is_none(){
+                self.media_pending=false;
                 self.media_result=None;
                 let (send,receive)=mpsc::sync_channel(1);
                 let ctx=ui.ctx().clone();
@@ -150,7 +178,7 @@ impl BlackChpokReviewCabinet {
             }
             let received=self.media_scan.as_ref().map(|r|r.try_recv());
             match received{
-                Some(Ok(result))=>{self.media_scan=None;self.media_result=Some(result);}
+                Some(Ok(result))=>{self.media_scan=None;if !self.media_pending{self.media_result=Some(result);}else{ui.ctx().request_repaint();}}
                 Some(Err(mpsc::TryRecvError::Disconnected))=>{
                     self.media_scan=None;self.media_result=Some(Err(std::io::ErrorKind::Other.into()));
                 }
@@ -256,5 +284,7 @@ mod blackchpok_tests {
         cabinet.blackchpok_start(&egui::Context::default());
         assert!(cabinet.job.is_none() && cabinet.result.is_none());
         assert!(BlackChpokReviewCabinet::blackchpok_new(Some(Vec::new())).is_err());
+        let cabinet=BlackChpokReviewCabinet::blackchpok_new(None).unwrap();
+        assert!(cabinet.media_watch.is_none()&&cabinet.media_scan.is_none()&&!cabinet.media_pending);
     }
 }

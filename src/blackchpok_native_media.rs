@@ -14,7 +14,7 @@ pub struct BlackChpokNativeVolume {
     available:u64,
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum BlackChpokNativeRemoval { VolumeUnmounted, SystemRemovalRequired }
+pub enum BlackChpokNativeRemoval { VolumeUnmounted, DeviceRemovalAccepted, SystemRemovalRequired }
 fn blackchpok_invalid()->io::Error { io::ErrorKind::InvalidData.into() }
 fn blackchpok_denied()->io::Error { io::ErrorKind::PermissionDenied.into() }
 fn blackchpok_changed()->io::Error { io::ErrorKind::NotFound.into() }
@@ -32,7 +32,8 @@ impl BlackChpokNativeVolume {
         Ok(now)
     }
     /// Ordinary volume unmount only. Never power off an entire multi-volume
-    /// drive or force unmount. Windows defers to the system removal UI.
+    /// drive or force unmount. Windows requests only a uniquely matched
+    /// removable volume devnode; unsupported mappings use the system UI.
     pub fn blackchpok_unmount(&self,consent:bool)->io::Result<BlackChpokNativeRemoval>{
         if !consent{return Err(blackchpok_denied());}
         self.blackchpok_refresh(&self.mount)?;
@@ -298,7 +299,7 @@ mod blackchpok_platform{
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod blackchpok_platform{
-    //! Narrow synchronous read-only Win32 boundary; no raw device writes.
+    //! Narrow Win32 storage observation and consent-gated PnP boundary; no raw writes.
     #![deny(unsafe_op_in_unsafe_fn)]
     use super::*;
     use std::{ffi::c_void,fs::{self,OpenOptions},os::windows::{fs::OpenOptionsExt,io::AsRawHandle},
@@ -383,11 +384,120 @@ mod blackchpok_platform{
         Ok((0..26).filter(|i|mask&(1u32<<i)!=0)
             .filter_map(|i|blackchpok_info(b'A'+i as u8).ok()).collect())
     }
-    pub(super) fn blackchpok_unmount(_: &BlackChpokNativeVolume)->io::Result<BlackChpokNativeRemoval>{
-        // No safe volume-to-PnP parent mapping has been accepted. Never
-        // substitute forced dismount, raw media eject or guessed devinst.
-        Ok(BlackChpokNativeRemoval::SystemRemovalRequired)
+    #[repr(C)]
+    struct BlackChpokGuid { a:u32,b:u16,c:u16,d:[u8;8] }
+    const BLACKCHPOK_VOLUME_GUID:BlackChpokGuid=BlackChpokGuid{
+        a:0x53f5630d,b:0xb6bf,c:0x11d0,d:[0x94,0xf2,0x00,0xa0,0xc9,0x1e,0xfb,0x8b]};
+    #[repr(C)]
+    struct BlackChpokPropertyKey{guid:BlackChpokGuid,pid:u32}
+    const BLACKCHPOK_INSTANCE_ID:BlackChpokPropertyKey=BlackChpokPropertyKey{
+        guid:BlackChpokGuid{a:0x78c34fc8,b:0x104a,c:0x4aca,d:[0x9e,0xa4,0x52,0x4d,0x52,0x99,0x6e,0x57]},pid:256};
+    #[link(name="cfgmgr32")]
+    extern "system"{
+        fn CM_Get_Device_Interface_List_SizeW(len:*mut u32,guid:*const BlackChpokGuid,id:*const u16,flags:u32)->u32;
+        fn CM_Get_Device_Interface_ListW(guid:*const BlackChpokGuid,id:*const u16,buffer:*mut u16,len:u32,flags:u32)->u32;
+        fn CM_Get_Device_Interface_PropertyW(interface:*const u16,key:*const BlackChpokPropertyKey,
+            kind:*mut u32,buffer:*mut u8,len:*mut u32,flags:u32)->u32;
+        fn CM_Locate_DevNodeW(node:*mut u32,id:*const u16,flags:u32)->u32;
+        fn CM_Get_DevNode_Registry_PropertyW(node:u32,property:u32,kind:*mut u32,buffer:*mut c_void,len:*mut u32,flags:u32)->u32;
+        fn CM_Request_Device_EjectW(node:u32,veto:*mut u32,name:*mut u16,len:u32,flags:u32)->u32;
     }
+    // Exact current storage number plus Mount Manager unique ID; neither
+    // alone is a physical device identity. Reject zero/unknown partition
+    // and ambiguous mappings; never traverse to a parent/hub.
+    fn blackchpok_volume_key(path:&Path)->io::Result<([u32;3],Vec<u8>)>{
+        let file=OpenOptions::new().access_mode(0).share_mode(7).open(path)?;
+        let mut number=[0u32;3];let mut returned=0u32;
+        // SAFETY: fixed writable STORAGE_DEVICE_NUMBER and live file handle.
+        if unsafe{DeviceIoControl(file.as_raw_handle(),0x002d1080,std::ptr::null(),0,
+            number.as_mut_ptr().cast(),12,&mut returned,std::ptr::null_mut())}==0{
+            return Err(io::Error::last_os_error());
+        }
+        if returned!=12||number[0]!=7||number[1]==u32::MAX||number[2]==0||number[2]==u32::MAX{
+            return Err(blackchpok_denied());
+        }
+        let mut raw=[0u16;2048];returned=0;
+        // SAFETY: IOCTL_MOUNTDEV_QUERY_UNIQUE_ID, fixed aligned output,
+        // returned count checked before reading the variable-length payload.
+        if unsafe{DeviceIoControl(file.as_raw_handle(),0x004d0000,std::ptr::null(),0,
+            raw.as_mut_ptr().cast(),4096,&mut returned,std::ptr::null_mut())}==0{
+            return Err(io::Error::last_os_error());
+        }
+        if !(3..=4096).contains(&returned){return Err(blackchpok_invalid());}
+        let len=usize::from(raw[0]);
+        if len==0||len>returned as usize-2{return Err(blackchpok_invalid());}
+        // SAFETY: initialized output buffer; checked range above.
+        let bytes=unsafe{std::slice::from_raw_parts(raw.as_ptr().cast::<u8>(),returned as usize)};
+        Ok((number,bytes[2..2+len].to_vec()))
+    }
+    fn blackchpok_interfaces(raw:&[u16])->io::Result<Vec<&[u16]>>{
+        if raw.len()<2||raw[raw.len()-2..]!=[0,0]{return Err(blackchpok_invalid());}
+        let mut rest=raw;let mut result=Vec::new();
+        while rest.first()!=Some(&0){
+            let end=rest.iter().position(|x|*x==0).ok_or_else(blackchpok_invalid)?;
+            if end==0||end>4096||result.len()>=256{return Err(blackchpok_invalid());}
+            result.push(&rest[..=end]);rest=&rest[end+1..];
+        }
+        if rest.iter().any(|x|*x!=0){return Err(blackchpok_invalid());}
+        Ok(result)
+    }
+    fn blackchpok_volume_devnode(volume:&BlackChpokNativeVolume)->io::Result<u32>{
+        use std::os::windows::ffi::OsStringExt;
+        let expected=blackchpok_volume_key(Path::new(&volume.device))?;
+        let mut len=0u32;
+        // SAFETY: static GUID, initialized length, no instance filter.
+        if unsafe{CM_Get_Device_Interface_List_SizeW(&mut len,&BLACKCHPOK_VOLUME_GUID,std::ptr::null(),0)}!=0
+            ||!(2..=65_536).contains(&len){return Err(blackchpok_denied());}
+        let mut raw=vec![0u16;len as usize];
+        // SAFETY: sized writable MULTI_SZ buffer. Refuse enumeration races.
+        if unsafe{CM_Get_Device_Interface_ListW(&BLACKCHPOK_VOLUME_GUID,std::ptr::null(),raw.as_mut_ptr(),len,0)}!=0{
+            return Err(blackchpok_denied());
+        }
+        let mut matched=None;
+        for interface in blackchpok_interfaces(&raw)?{
+            let path=PathBuf::from(std::ffi::OsString::from_wide(&interface[..interface.len()-1]));
+            let Ok(key)=blackchpok_volume_key(&path)else{continue;};
+            if key!=expected{continue;}
+            if matched.is_some(){return Err(blackchpok_denied());}
+            let mut id=[0u16;200];let mut kind=0u32;let mut size=400u32;
+            // SAFETY: NUL-terminated interface, documented DEVPROPKEY,
+            // aligned writable UTF-16 buffer and exact returned byte count.
+            if unsafe{CM_Get_Device_Interface_PropertyW(interface.as_ptr(),&BLACKCHPOK_INSTANCE_ID,
+                &mut kind,id.as_mut_ptr().cast(),&mut size,0)}!=0
+                ||kind!=0x12||size<4||size>400||size%2!=0{return Err(blackchpok_denied());}
+            let used=size as usize/2;
+            if id[used-1]!=0||id[..used-1].contains(&0){return Err(blackchpok_invalid());}
+            let mut node=0u32;
+            // SAFETY: exact OS-provided NUL-terminated instance ID, output DEVINST.
+            if unsafe{CM_Locate_DevNodeW(&mut node,id.as_ptr(),0)}!=0{return Err(blackchpok_denied());}
+            let (mut caps,mut reg,mut size)=(0u32,0u32,4u32);
+            // SAFETY: CM_DRP_CAPABILITIES, writable DWORD and size.
+            if unsafe{CM_Get_DevNode_Registry_PropertyW(node,0x10,&mut reg,(&mut caps as *mut u32).cast(),&mut size,0)}!=0
+                ||reg!=4||size!=4||caps&4==0{return Err(blackchpok_denied());}
+            matched=Some(node);
+        }
+        let node=matched.ok_or_else(blackchpok_denied)?;
+        // Revalidate the selected volume and its exact key immediately
+        // before returning. No cached DEVINST across operations.
+        volume.blackchpok_refresh(&volume.mount)?;
+        if blackchpok_volume_key(Path::new(&volume.device))?!=expected{return Err(blackchpok_changed());}
+        Ok(node)
+    }
+    pub(super) fn blackchpok_unmount(volume: &BlackChpokNativeVolume)->io::Result<BlackChpokNativeRemoval>{
+        let node=match blackchpok_volume_devnode(volume){
+            Ok(node)=>node,
+            Err(_)=>return Ok(BlackChpokNativeRemoval::SystemRemovalRequired),
+        };
+        let mut veto=0u32;let mut name=[0u16;260];
+        // SAFETY: current exact volume DEVINST, writable veto outputs,
+        // ordinary PnP request only. No force, privilege elevation, parent
+        // traversal, raw dismount or retry on veto.
+        if unsafe{CM_Request_Device_EjectW(node,&mut veto,name.as_mut_ptr(),name.len() as u32,0)}!=0{
+            return Err(blackchpok_denied());
+        }
+        Ok(BlackChpokNativeRemoval::DeviceRemovalAccepted)
+    }
+
     #[cfg(test)]
     mod blackchpok_tests{
         use super::*;
@@ -397,6 +507,13 @@ mod blackchpok_platform{
             bytes[28..32].copy_from_slice(&7u32.to_le_bytes());
             assert!(blackchpok_usb_descriptor(&bytes));assert!(!blackchpok_usb_descriptor(&bytes[..31]));
             bytes[28]=11;assert!(!blackchpok_usb_descriptor(&bytes));
+        }
+        #[test]
+        fn blackchpok_pnp_multisz_is_bounded_and_exact(){
+            let raw=[65u16,0,66,0,0];
+            assert_eq!(blackchpok_interfaces(&raw).unwrap(),vec![&raw[..2],&raw[2..4]]);
+            assert!(blackchpok_interfaces(&[65,0]).is_err());
+            assert!(blackchpok_interfaces(&[65,0,0,66,0,0]).is_err());
         }
     }
 }

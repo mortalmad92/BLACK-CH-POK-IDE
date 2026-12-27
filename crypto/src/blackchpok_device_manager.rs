@@ -226,6 +226,30 @@ impl<'a> BlackChpokDeviceSession<'a>{
         self.poisoned=false;
         Ok(BlackChpokDeviceCopy{floor:target,copied_bytes:size,sync})
     }
+    /// Copy at most four successive certified records, retaining each exact
+    /// receipt outside the media before exposing progress. On failure the
+    /// caller resumes only from its independently retained floor; an
+    /// uncertain suffix is never overwritten or automatically adopted.
+    pub fn blackchpok_sync_retained(&mut self,source:&BlackChpokPublicObserver,
+        mut prior:BlackChpokPhaseArchiveFloor,target:BlackChpokPhaseArchiveFloor,
+        gate:&BlackChpokResourceGate,mut available:impl FnMut()->Result<u64,BlackChpokDeviceError>,
+        mut retain:impl FnMut(BlackChpokDeviceCopy)->Result<(),()>)
+        ->Result<BlackChpokPhaseArchiveFloor,BlackChpokDeviceError>{
+        use BlackChpokDeviceError as E;
+        let count=target.height.checked_sub(prior.height).ok_or(E::Scope)?;
+        if count==0||count>4||source.blackchpok_floor_at(target.height).map_err(E::Archive)?!=target{
+            return Err(E::Scope);
+        }
+        while prior.height<target.height{
+            let next=source.blackchpok_floor_at(prior.height+1).map_err(E::Archive)?;
+            let receipt=self.blackchpok_sync_next(source,prior,next,gate,available()?)?;
+            self.poisoned=true;
+            retain(receipt).map_err(|_|E::Poisoned)?;
+            self.poisoned=false;
+            prior=receipt.floor;
+        }
+        Ok(prior)
+    }
     /// Reconstruct only into a separately provisioned read-only review
     /// observer. Caller must independently select exact target floor and
     /// retain it; do not supply live state. On partial/corrupt media, the

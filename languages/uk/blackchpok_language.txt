@@ -60,3 +60,4 @@ blackchpok_device_scan=Знайти USB-томи
 blackchpok_device_none=Підтримуваних USB-томів не знайдено.
 blackchpok_device_free=Доступно
 blackchpok_device_unavailable=Спостереження USB недоступне або відхилено.
+blackchpok_device_watch=Оновлювати при системних змінах томів
