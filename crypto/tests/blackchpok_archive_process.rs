@@ -354,6 +354,7 @@ fn blackchpok_independent_archive_process_verifies_two_blocks_and_restarts() {
     assert_eq!(service.blackchpok_exchange(DeviceOp::Sync(floor),Some(&service_media.0),None,
         &mut input,&mut output,Some(&reference),&quota,32*1024*1024).unwrap(),DeviceResult::Synced(floor));
     let copied=service.blackchpok_status().unwrap();
+    assert!(service.blackchpok_prepare_latest(&reference,&service_media.0,None).unwrap().is_none());
     // Actual OS anonymous pipe exchange using a separate test worker.
     // No production signer or device access.
     use blackchpok_crypto::blackchpok_storage_lease::blackchpok_device_manager::blackchpok_device_service::blackchpok_device_ipc::blackchpok_device_pipe_pair;
@@ -1628,6 +1629,12 @@ fn blackchpok_native_roles_scenario(protected: bool) {
     let mut adaptive_args=vec![adaptive_root.0.clone().into_os_string(),
         adaptive_anchor.0.clone().into_os_string(),"33554432".into(),"1048576".into()];
     blackchpok_failure(call_light("adaptive-init",Some(floor),&adaptive_args,None),2);
+    // A separate process holding the cooperative host slot denies only
+    // optional maintenance; the primary read-only Chain role remains usable.
+    let host_storage=blackchpok_crypto::blackchpok_host_storage::BlackChpokHostStorageLease::blackchpok_claim().unwrap();
+    blackchpok_failure(call_chain("adaptive-init",Some(floor),&adaptive_args,None),6);
+    blackchpok_success(call_chain("head",Some(floor),&[],None),&blackchpok_head(current));
+    drop(host_storage);
     let init=call_chain("adaptive-init",Some(floor),&adaptive_args,None);
     assert!(init.status.success()&&init.stderr.is_empty(),"{:?}",init);
     let line=std::str::from_utf8(&init.stdout).unwrap();
@@ -1670,6 +1677,44 @@ fn blackchpok_native_roles_scenario(protected: bool) {
         call_chain("export-range",Some(floor),&[initial_floor.height.to_string().into(),
             blackchpok_hex(&initial_floor.record_digest).into(),floor.height.to_string().into()],None).stdout);
     blackchpok_failure(call_rebuilt("adaptive-replay",Some(floor),&replay_args),4);
+    // Canonical segmented review mode with no per-block archive root.
+    // Exercise actual native entrypoint, full quorum validation and exact
+    // target, then export the same certified history as the original.
+    let sealed_root=BlackChpokProcessDir::blackchpok_new();
+    let sealed_anchor=BlackChpokProcessDir::blackchpok_new();
+    let sealed_call=|mode:&str,extra:&[OsString],input:Option<&[u8]>|
+        blackchpok_child_with_prefix(chain,&["review"],mode,&config,&config_hash,
+            &sealed_root.0,&sealed_anchor.0,None,extra,input);
+    let mut sealed_args:Vec<OsString>=vec!["33554432".into(),"1048576".into()];
+    let initialized=sealed_call("segmented-init",&sealed_args,None);
+    assert!(initialized.status.success()&&initialized.stderr.is_empty(),"{:?}",initialized);
+    let line=std::str::from_utf8(&initialized.stdout).unwrap();
+    let header:Vec<_>=line.lines().next().unwrap().split_whitespace().collect();
+    assert_eq!(&header[..3],&["BLACKCHPOK_ADAPTIVE_HEAD_V1","0","0"]);
+    sealed_args.extend(header[1..5].iter().map(|v|OsString::from(*v)));
+    let mut ingest_args=sealed_args.clone();
+    ingest_args.push(floor.height.to_string().into());ingest_args.push(blackchpok_hex(&floor.record_digest).into());
+    let mut wire=Vec::new();
+    for (bundle,_) in &proofs{blackchpok_role_protocol::blackchpok_write_role_frame(&mut wire,bundle).unwrap();}
+    let mut damaged_wire=wire.clone();*damaged_wire.last_mut().unwrap()^=1;
+    blackchpok_failure(sealed_call("segmented-ingest-stdin",&ingest_args,Some(&damaged_wire)),4);
+    assert_eq!(std::fs::read_dir(&sealed_root.0).unwrap().count(),1);
+    let committed=sealed_call("segmented-ingest-stdin",&ingest_args,Some(&wire));
+    assert!(committed.status.success()&&committed.stderr.is_empty(),"{:?}",committed);
+    let response=std::str::from_utf8(&committed.stdout).unwrap();
+    let header:Vec<_>=response.lines().next().unwrap().split_whitespace().collect();
+    assert_eq!(&header[..3],&["BLACKCHPOK_ADAPTIVE_HEAD_V1","1","2"]);
+    assert_eq!(response.lines().nth(1).unwrap(),blackchpok_head(current).trim_end());
+    assert_eq!(std::fs::read_dir(&sealed_root.0).unwrap().count(),2);
+    let mut latest=sealed_args[..2].to_vec();latest.extend(header[1..5].iter().map(|v|OsString::from(*v)));
+    let reopened=sealed_call("segmented-head",&latest,None);
+    assert_eq!(reopened.stdout,committed.stdout);assert!(reopened.status.success());
+    let mut export_args=latest.clone();export_args.push(initial_floor.height.to_string().into());
+    export_args.push(blackchpok_hex(&initial_floor.record_digest).into());export_args.push(floor.height.to_string().into());
+    let exported=sealed_call("segmented-export-range",&export_args,None);
+    assert!(exported.status.success()&&exported.stderr.is_empty(),"{:?}",exported);
+    assert_eq!(exported.stdout,wire);
+    blackchpok_failure(sealed_call("segmented-head",&sealed_args,None),4);
     blackchpok_review_sessions(chain, light, &config, &config_hash, first, &proofs);
     // The independent consumer starts at genesis after the source already
     // finalized two blocks. No IDE or validator process is required.

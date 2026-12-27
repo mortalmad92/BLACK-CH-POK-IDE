@@ -17,6 +17,8 @@ pub(crate) enum BlackChpokHostRole {
     Chain,
     #[allow(dead_code)]
     LightNode,
+    #[allow(dead_code)]
+    OptionalStorage,
 }
 
 impl BlackChpokHostRole {
@@ -25,6 +27,7 @@ impl BlackChpokHostRole {
             Self::Ide => r"Global\BlackChpok.HostLease.IDE",
             Self::Chain => r"Global\BlackChpok.HostLease.Chain",
             Self::LightNode => r"Global\BlackChpok.HostLease.LightNode",
+            Self::OptionalStorage => r"Global\BlackChpok.HostLease.OptionalStorage",
         }
     }
 }

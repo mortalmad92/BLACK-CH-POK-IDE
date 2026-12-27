@@ -244,3 +244,6 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 - BlackChpok Adaptive Archive (`blackchpok_adaptive_archive.rs`, `BlackChpokAdaptiveArchive`, `BLACKCHPOK:ADAPTIVE:SEGMENT:v1`): auxiliary sealed multi-block archive with independent retained digest head, implemented-unverified; no primary ledger migration or physical acceptance.
 
 - BlackChpok Chain Adaptive Archive (`BlackChpokChainAdaptiveArchive`, `BLACKCHPOK:ADAPTIVE:ANCHOR:v1`, `BLACKCHPOK_ADAPTIVE_HEAD_V1`): explicit Chain maintenance adapter and separate retained segment authority; implemented-unverified, no primary ledger replacement.
+
+- BlackChpok Host Storage Lease (`blackchpok_host_storage.rs`, `BlackChpokHostStorageLease`): fixed OS-wide cooperative optional storage slot, not physical global quota. Implemented-unverified.
+- BlackChpok canonical segmented review (`blackchpok_canonical_publish`, `blackchpok_canonical_identity`, `blackchpok_canonical_export`): explicit retained segment-only store with unchanged canonical proof and state digests. Implemented-unverified; no automatic migration.

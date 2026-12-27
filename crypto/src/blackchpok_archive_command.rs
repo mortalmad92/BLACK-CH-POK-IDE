@@ -136,6 +136,10 @@ fn blackchpok_run(args: &[OsString], role: BlackChpokArchiveRole) -> Result<Vec<
     // ingest-stdin CONFIG CONFIG_SHA384 ARCHIVE ANCHOR HEIGHT RECORD_SHA384
     // balance CONFIG CONFIG_SHA384 ARCHIVE ANCHOR HEIGHT RECORD_SHA384 ASSET ACCOUNT
     let mode = args.first().ok_or(E::Arguments).and_then(blackchpok_text)?;
+    if matches!(mode,"segmented-init"|"segmented-head"|"segmented-ingest-stdin"|"segmented-export-range"){
+        if role!=BlackChpokArchiveRole::Chain{return Err(E::Arguments);}
+        return blackchpok_segmented_command(args,mode);
+    }
     if matches!(mode,"adaptive-init"|"adaptive-sync"|"adaptive-recover"|"adaptive-replay"){
         if role!=BlackChpokArchiveRole::Chain{return Err(E::Arguments);}
         return blackchpok_adaptive_command(args,mode);
@@ -368,6 +372,73 @@ fn blackchpok_run(args: &[OsString], role: BlackChpokArchiveRole) -> Result<Vec<
     }
 }
 
+
+/// Explicit segmented Chain review store; no per-block source root.
+fn blackchpok_segmented_command(args:&[OsString],mode:&str)->Result<Vec<u8>,BlackChpokProcessError>{
+    use BlackChpokProcessError as E;
+    use blackchpok_crypto::{blackchpok_storage_lease::{
+        blackchpok_adaptive_archive::{BlackChpokChainAdaptiveArchive,BlackChpokAdaptiveHead,BLACKCHPOK_SEGMENT_WORK_BYTES},
+        blackchpok_phase_block_store::BlackChpokPhaseBlockStore},
+        blackchpok_resource_gate::{BlackChpokResourceGate,BlackChpokResourceLimit},
+        blackchpok_native_media::blackchpok_disk_available};
+    let expected_len=match mode{"segmented-init"=>7,"segmented-head"=>11,
+        "segmented-ingest-stdin"=>13,"segmented-export-range"=>14,_=>return Err(E::Arguments)};
+    if args.len()!=expected_len{return Err(E::Arguments);}
+    let number=|i:usize|blackchpok_number(blackchpok_text(&args[i])?);
+    let hash=|i:usize|blackchpok_hex::<48>(blackchpok_text(&args[i])?);
+    let root=Path::new(&args[3]);let anchor=Path::new(&args[4]);
+    if !root.is_absolute()||!anchor.is_absolute(){return Err(E::Arguments);}
+    let budget=number(5)?;let reserve=number(6)?;
+    if budget==0||reserve==0{return Err(E::Arguments);}
+    let config=blackchpok_read_file(Path::new(&args[1]),BLACKCHPOK_BOOTSTRAP_MAX)?;
+    let config_hash=hash(2)?;
+    let genesis=blackchpok_role_genesis(&config,config_hash)?;
+    let initial=BlackChpokPhaseBlockStore::blackchpok_initial(&genesis).map_err(|_|E::Archive)?;
+    let initial_floor=BlackChpokPhaseArchiveFloor::blackchpok_from_identity(initial);
+    let gate=BlackChpokResourceGate::blackchpok_new(
+        BlackChpokResourceLimit{bytes:BLACKCHPOK_SEGMENT_WORK_BYTES+32*1024*1024,slots:2},
+        BlackChpokResourceLimit{bytes:32*1024*1024,slots:1}).map_err(|_|E::Archive)?;
+    gate.blackchpok_configure_optional(true).map_err(|_|E::Archive)?;
+    let mut archive=if mode=="segmented-init"{
+        let required=reserve.checked_add(1024*1024).ok_or(E::Arguments)?;
+        for path in [root,anchor]{
+            if blackchpok_disk_available(path).map_err(|_|E::Archive)?<required{return Err(E::Archive);}
+        }
+        BlackChpokChainAdaptiveArchive::blackchpok_initialize(root,anchor,initial_floor,budget,true).map_err(|_|E::Archive)?
+    }else{
+        let expected=BlackChpokAdaptiveHead{revision:number(7)?,floor:BlackChpokPhaseArchiveFloor{
+            height:number(8)?,record_digest:hash(9)?},digest:hash(10)?};
+        BlackChpokChainAdaptiveArchive::blackchpok_open(root,anchor,initial_floor,budget,expected,&gate).map_err(|_|E::Archive)?
+    };
+    if mode=="segmented-export-range"{
+        let prior=BlackChpokPhaseArchiveFloor{height:number(11)?,record_digest:hash(12)?};
+        let bundles=archive.blackchpok_canonical_export(genesis,prior,number(13)?,&gate).map_err(|_|E::Archive)?;
+        let mut response=Vec::new();
+        for bundle in bundles{blackchpok_write_frame_bounded(&mut response,&bundle,BLACKCHPOK_PUBLIC_MAX_BYTES).map_err(|_|E::Output)?;}
+        return Ok(response);
+    }
+    if mode=="segmented-ingest-stdin"{
+        let target=BlackChpokPhaseArchiveFloor{height:number(11)?,record_digest:hash(12)?};
+        let count=target.height.checked_sub(archive.blackchpok_head().map_err(|_|E::Archive)?.floor.height).ok_or(E::Arguments)?;
+        if !(1..=4).contains(&count){return Err(E::Arguments);}
+        let mut input=io::stdin().lock();let mut bundles=Vec::new();
+        for _ in 0..count{
+            let bytes=blackchpok_read_frame_bounded(&mut input,BLACKCHPOK_PUBLIC_MAX_BYTES)
+                .map_err(|_|E::Input)?.ok_or(E::Input)?;
+            BlackChpokPublicBundle::blackchpok_decode(&bytes)?;
+            bundles.push(bytes);
+        }
+        let mut extra=[0;1];
+        loop{match input.read(&mut extra){Ok(0)=>break,Err(e) if e.kind()==io::ErrorKind::Interrupted=>continue,_=>return Err(E::Input)}}
+        archive.blackchpok_canonical_publish(genesis,target,&bundles,&gate,reserve).map_err(|_|E::Archive)?;
+    }
+    let identity=archive.blackchpok_canonical_identity(blackchpok_role_genesis(&config,config_hash)?,&gate).map_err(|_|E::Archive)?;
+    let head=archive.blackchpok_head().map_err(|_|E::Archive)?;
+    let used=archive.blackchpok_used_bytes().map_err(|_|E::Archive)?;
+    Ok(format!("BLACKCHPOK_ADAPTIVE_HEAD_V1 {} {} {} {} {}\n{}",head.revision,head.floor.height,
+        blackchpok_hex_string(&head.floor.record_digest),blackchpok_hex_string(&head.digest),used,
+        blackchpok_head_line(identity)).into_bytes())
+}
 
 /// Chain-only explicit maintenance command. All paths are trusted local
 /// provisioning inputs; no wallet, network or client-selected IPC paths.

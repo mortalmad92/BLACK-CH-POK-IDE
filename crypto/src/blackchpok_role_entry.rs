@@ -51,6 +51,19 @@ pub(crate) fn blackchpok_entry(role: BlackChpokArchiveRole) -> std::process::Exi
                 return ExitCode::from(code);
             }
         };
+        // A shared optional slot spans cooperating Chain maintenance and
+        // native Device Service writes. Primary role startup never needs it.
+        let _optional=if role==BlackChpokArchiveRole::Chain&&args.get(1).and_then(|a|a.to_str())
+            .is_some_and(|s|s.starts_with("adaptive-")||s.starts_with("segmented-")){
+            match blackchpok_crypto::blackchpok_host_storage::BlackChpokHostStorageLease::blackchpok_claim(){
+                Ok(lease)=>Some(lease),
+                Err(error)=>{
+                    let code=if matches!(error.kind(),std::io::ErrorKind::AlreadyExists|std::io::ErrorKind::WouldBlock){6}else{7};
+                    eprintln!("BLACKCHPOK_REVIEW_ERROR_V1 {code}");
+                    return ExitCode::from(code);
+                }
+            }
+        }else{None};
         blackchpok_archive_command::blackchpok_main(&args[1..], role)
     }
     #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]

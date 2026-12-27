@@ -249,3 +249,6 @@ The isolated discovered-history path now stores a dual-signed full allowlist of 
 ## Owner-approved protected storage and portable personal archive
 
 See [BlackChpok Adaptive Storage and Personal Block](blackchpok_adaptive_storage.md) for proposed native desktop storage locations, portable segmented archive, priority disk reserve, transparent deletion protection and offline account evidence export. Integrate within existing three roles; no fourth executable, OS kernel driver or current runtime/packaging change. All existing separate authority, backup and native acceptance gates remain binding.
+
+
+Optional storage admission: participating native Chain adaptive/segmented commands and native Device Service writes claim one additional fixed host-wide cooperative slot, Windows `Global\\BlackChpok.HostLease.OptionalStorage`, Unix existing protected system marker `blackchpok_optional_storage.lock` (root-owned 0444). Only an explicitly approved provisioner may install it. Missing or inaccessible marker fails closed for optional work; primary role startup does not depend on it. This is a slot, not an OS hard disk/RAM quota or physical host attestation. CI disposable hosted runner provisioning is not production installation.

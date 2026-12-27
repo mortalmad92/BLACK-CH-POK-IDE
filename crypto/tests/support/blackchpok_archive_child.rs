@@ -72,7 +72,7 @@ pub(crate) fn blackchpok_child_with_prefix(executable: &Path, prefix: &[&str], m
     use blackchpok_crypto::blackchpok_public_archive::{BLACKCHPOK_PUBLIC_MAX_BYTES, BLACKCHPOK_CATCHUP_MAX_BLOCKS};
     let limit = match mode {
         "export" => BLACKCHPOK_PUBLIC_MAX_BYTES,
-        "export-range" => BLACKCHPOK_CATCHUP_MAX_BLOCKS * (4 + BLACKCHPOK_PUBLIC_MAX_BYTES),
+        "export-range" | "segmented-export-range" => BLACKCHPOK_CATCHUP_MAX_BLOCKS * (4 + BLACKCHPOK_PUBLIC_MAX_BYTES),
         _ => 1024,
     };
     let out_reader = std::thread::spawn(move || {

@@ -62,6 +62,8 @@ pub mod blackchpok_code_mesh;
 pub mod blackchpok_chunk_fabric;
 pub mod blackchpok_resource_gate;
 #[cfg(feature = "chain-admission")]
+pub mod blackchpok_host_storage;
+#[cfg(feature = "chain-admission")]
 #[path = "../../src/blackchpok_native_media.rs"]
 pub mod blackchpok_native_media;
 

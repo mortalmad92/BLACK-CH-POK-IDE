@@ -91,7 +91,7 @@ fn blackchpok_phase_store_scope(blocks: &BlackChpokReviewBlocks)
     Ok(result)
 }
 
-fn blackchpok_phase_record(scope: [u8;48], prior: BlackChpokPhaseBlockIdentity,
+pub(super) fn blackchpok_phase_record(scope: [u8;48], prior: BlackChpokPhaseBlockIdentity,
     round: u64, proposal: &[u8], prevote: &[u8], precommit: &[u8])
     -> Result<(Vec<u8>, [u8;48]), BlackChpokPhaseBlockStoreError> {
     use BlackChpokPhaseBlockStoreError as E;

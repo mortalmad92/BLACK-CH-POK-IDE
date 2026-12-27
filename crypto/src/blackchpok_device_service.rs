@@ -172,6 +172,23 @@ impl BlackChpokDeviceService{
         self.pending=Some(BlackChpokPendingDevice{operation,root,volume,status,message:message.clone(),issued:Instant::now()});
         Ok(message)
     }
+    /// Derive the next exact bounded sync request from retained progress
+    /// and a verified local source. No work is performed until the operator
+    /// signs the resulting one-use challenge. A cabinet event may call this
+    /// only after explicit selection; no unattended permission is created.
+    pub fn blackchpok_prepare_latest(&mut self,source:&BlackChpokPublicObserver,
+        root:&Path,volume:Option<&BlackChpokNativeVolume>)->Result<Option<Vec<u8>>,BlackChpokDeviceError>{
+        use BlackChpokDeviceError as E;
+        self.pending=None;
+        let status=self.blackchpok_status()?;
+        if status.registry.revision!=1{return Err(E::Denied);}
+        if source.blackchpok_floor_at(0).map_err(E::Archive)?!=self.binding.genesis
+            ||source.blackchpok_floor_at(status.progress.height).map_err(E::Archive)?!=status.progress{return Err(E::Scope);}
+        let latest=source.blackchpok_identity().map_err(E::Archive)?.head.height;
+        if latest==status.progress.height{return Ok(None);}
+        let target=source.blackchpok_floor_at(latest.min(status.progress.height+4)).map_err(E::Archive)?;
+        self.blackchpok_prepare(BlackChpokDeviceOperation::Sync(target),Some(root),volume).map(Some)
+    }
     pub fn blackchpok_cancel(&mut self){self.pending=None;}
     /// Single attempt, including bad signature or failed execution. No
     /// arbitrary command bytes accepted from client. The exact pending
@@ -193,6 +210,12 @@ impl BlackChpokDeviceService{
                 policy.blackchpok_compare_and_set(&scope,prior,blackchpok_service_registry(head)).map_err(|_|()))?;
             return Ok(BlackChpokDeviceOutcome::Revoked(revoked));
         }
+        // Native optional writes contend with Chain maintenance on the
+        // same OS-wide slot. Revoke/eject never wait for optional work.
+        let _host_storage=if request.volume.is_some()&&matches!(request.operation,
+            BlackChpokDeviceOperation::Enroll|BlackChpokDeviceOperation::Sync(_)|BlackChpokDeviceOperation::Recover(_)){
+            Some(crate::blackchpok_host_storage::BlackChpokHostStorageLease::blackchpok_claim().map_err(|e|E::Io(e.kind()))?)
+        }else{None};
         let root=request.root.ok_or(E::Scope)?;
         if BlackChpokPublicMedia::blackchpok_open(&root)?.blackchpok_root()!=root{return Err(E::Scope);}
         let progress=&mut self.progress;let scope=self.progress_scope;

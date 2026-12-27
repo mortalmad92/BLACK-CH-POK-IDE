@@ -9,7 +9,7 @@ mod blackchpok_unix_lock;
 use std::{fs::{self, File, Metadata}, io, os::unix::fs::MetadataExt, path::Path};
 
 #[derive(Clone, Copy)]
-pub(crate) enum BlackChpokHostRole { Ide, Chain, LightNode }
+pub(crate) enum BlackChpokHostRole { Ide, Chain, LightNode, OptionalStorage }
 
 impl BlackChpokHostRole {
     fn blackchpok_name(self) -> &'static str {
@@ -17,6 +17,7 @@ impl BlackChpokHostRole {
             Self::Ide => "blackchpok_ide.lock",
             Self::Chain => "blackchpok_chain.lock",
             Self::LightNode => "blackchpok_light_node.lock",
+            Self::OptionalStorage => "blackchpok_optional_storage.lock",
         }
     }
 }
@@ -67,4 +68,8 @@ impl BlackChpokHostLease {
         }
         Ok(Self { _file: file })
     }
+}
+
+impl Drop for BlackChpokHostLease {
+    fn drop(&mut self){blackchpok_unix_lock::blackchpok_unlock(&self._file);}
 }
