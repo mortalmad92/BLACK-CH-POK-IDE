@@ -72,6 +72,9 @@ pub mod blackchpok_phase_block_store;
 #[path = "blackchpok_owner_policy_store.rs"]
 pub mod blackchpok_owner_policy_store;
 
+#[path = "blackchpok_mesh_disclosure_store.rs"]
+pub mod blackchpok_mesh_disclosure_store;
+
 
 fn blackchpok_invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "invalid private storage object")

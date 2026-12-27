@@ -103,6 +103,14 @@ pub fn blackchpok_mesh_send(io:&mut impl std::io::Write,gate:&mut BlackChpokDisc
     request:&BlackChpokMeshRequest,peer:[u8;48],session:[u8;48],body:&[u8],now:u64,
     signature:&[u8;BLACKCHPOK_ML_DSA_SIGNATURE_BYTES])->Result<(),BlackChpokMeshError>{
     gate.blackchpok_authorize(request,peer,session,body,now,signature)?;
+    blackchpok_mesh_write_authorized(io,request,body,signature)
+}
+
+/// Internal framing shared by the isolated RAM and durable disclosure paths.
+/// The caller must consume exact consent before invoking this function.
+pub(crate) fn blackchpok_mesh_write_authorized(io:&mut impl std::io::Write,
+    request:&BlackChpokMeshRequest,body:&[u8],
+    signature:&[u8;BLACKCHPOK_ML_DSA_SIGNATURE_BYTES])->Result<(),BlackChpokMeshError>{
     io.write_all(&request.blackchpok_message()?).map_err(|_|BlackChpokMeshError::Integrity)?;
     io.write_all(signature).map_err(|_|BlackChpokMeshError::Integrity)?;
     io.write_all(body).map_err(|_|BlackChpokMeshError::Integrity)?;
