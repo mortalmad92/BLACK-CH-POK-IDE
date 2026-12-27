@@ -51,13 +51,41 @@ pub(crate) fn blackchpok_scenario_config(actor: &PqdsaKeyPair, device: Option<&P
     config
 }
 
+/// Explicit recoverable synthetic genesis; the original v1/v2 helper
+/// remains byte-for-byte compatible. Keep delay and actor key order canonical.
+pub(crate) fn blackchpok_scenario_recoverable_config(actor: &PqdsaKeyPair, device: &PqdsaKeyPair,
+    offline: &PqdsaKeyPair, validators: &[[u8; BLACKCHPOK_ML_DSA_PUBLIC_BYTES]]) -> Vec<u8> {
+    let mut config = blackchpok_scenario_config(actor, Some(device), validators);
+    let domain = b"BLACKCHPOK:ARCHIVE-REVIEW:GENESIS:v2\0";
+    assert!(config.starts_with(domain));
+    config[domain.len()-2] = b'3';
+    let delay_offset = domain.len() + 32 + 8 + 48 + 1 + 12 + 4;
+    drop(config.splice(delay_offset..delay_offset, 2u64.to_be_bytes()));
+    config.extend_from_slice(&blackchpok_public(offline));
+    config
+}
+
+pub(crate) fn blackchpok_scenario_protected_epoch(actor: &PqdsaKeyPair, device: &PqdsaKeyPair,
+    scope: [u8;48], epoch: u64, nonce: u64, operation: BlackChpokOperation) -> Vec<u8> {
+    let request = BlackChpokExecutionRequest { network: [9;32], actor: [1;32], nonce, operation };
+    let message = blackchpok_protected_message(scope, &request, epoch).unwrap();
+    blackchpok_protected_envelope(scope, &request, epoch, &blackchpok_sign(actor, &message),
+        &blackchpok_sign(device, &message)).unwrap()
+}
+
+pub(crate) fn blackchpok_scenario_recovery(intent: &blackchpok_chain_core::blackchpok_chain_admission::BlackChpokRecoveryIntent,
+    signers: &[&PqdsaKeyPair]) -> Vec<u8> {
+    use blackchpok_chain_core::blackchpok_chain_admission::{blackchpok_recovery_message, blackchpok_recovery_envelope};
+    let message = blackchpok_recovery_message(intent).unwrap();
+    let signatures: Vec<_> = signers.iter().map(|key| blackchpok_sign(key, &message)).collect();
+    blackchpok_recovery_envelope(intent, &signatures).unwrap()
+}
+
 pub(crate) fn blackchpok_scenario_frame(actor: &PqdsaKeyPair, device: Option<&PqdsaKeyPair>,
     scope: [u8;48], nonce: u64, operation: BlackChpokOperation) -> Vec<u8> {
     let request = BlackChpokExecutionRequest { network: [9; 32], actor: [1; 32], nonce, operation };
     if let Some(device) = device {
-        let message = blackchpok_protected_message(scope, &request, 1).unwrap();
-        blackchpok_protected_envelope(scope, &request, 1, &blackchpok_sign(actor, &message),
-            &blackchpok_sign(device, &message)).unwrap()
+        blackchpok_scenario_protected_epoch(actor, device, scope, 1, nonce, request.operation)
     } else {
         let signature = blackchpok_sign(actor, &blackchpok_review_message(&request).unwrap());
         blackchpok_review_envelope(&request, &signature).unwrap()
