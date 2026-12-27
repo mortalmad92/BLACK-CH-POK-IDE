@@ -95,6 +95,97 @@ impl BlackChpokDisclosure {
         self.closed=true;Ok(())
     }
 }
+/// Bounded exact-request framing for an already authenticated encrypted
+/// stream. No peer-controlled allocation length, no automatic retry after
+/// partial write, no plaintext fallback. Caller owns exclusive connection
+/// and deadline; on any error close it and provision a fresh attempt.
+pub fn blackchpok_mesh_send(io:&mut impl std::io::Write,gate:&mut BlackChpokDisclosure,
+    request:&BlackChpokMeshRequest,peer:[u8;48],session:[u8;48],body:&[u8],now:u64,
+    signature:&[u8;BLACKCHPOK_ML_DSA_SIGNATURE_BYTES])->Result<(),BlackChpokMeshError>{
+    gate.blackchpok_authorize(request,peer,session,body,now,signature)?;
+    io.write_all(&request.blackchpok_message()?).map_err(|_|BlackChpokMeshError::Integrity)?;
+    io.write_all(signature).map_err(|_|BlackChpokMeshError::Integrity)?;
+    io.write_all(body).map_err(|_|BlackChpokMeshError::Integrity)?;
+    io.flush().map_err(|_|BlackChpokMeshError::Integrity)
+}
+/// The receiver provisions its own exact request, authenticated session
+/// and sender key, not a self-declared key from the packet. Consume the
+/// single-use grant before returning payload to local execution.
+pub fn blackchpok_mesh_receive(io:&mut impl std::io::Read,gate:&mut BlackChpokDisclosure,
+    expected:&BlackChpokMeshRequest,recipient:[u8;48],session:[u8;48],now:u64)
+    ->Result<Vec<u8>,BlackChpokMeshError>{
+    use BlackChpokMeshError as E;
+    if gate.closed||now<gate.last_now||now>=gate.request.expires||*expected!=gate.request
+        ||recipient!=expected.recipient||session!=expected.session {
+        gate.blackchpok_revoke();return Err(E::Denied);
+    }
+    let result=(||{
+        let msg=expected.blackchpok_message()?;
+        let mut wire=vec![0;msg.len()];
+        io.read_exact(&mut wire).map_err(|_|E::Integrity)?;
+        if wire!=msg{return Err(E::Integrity);}
+        let mut sig=[0;BLACKCHPOK_ML_DSA_SIGNATURE_BYTES];
+        io.read_exact(&mut sig).map_err(|_|E::Integrity)?;
+        blackchpok_verify_mldsa65(&gate.local_key,&msg,&sig).map_err(|_|E::Integrity)?;
+        let mut body=vec![0;expected.bytes as usize];
+        io.read_exact(&mut body).map_err(|_|E::Integrity)?;
+        gate.blackchpok_authorize(expected,recipient,session,&body,now,&sig)?;
+        Ok(body)
+    })();
+    if result.is_err(){gate.blackchpok_revoke();}
+    result
+}
+
+/// In-memory attempt fence. A transport failure never accepts old results
+/// or resumes an old session. Persistent crash recovery needs a separately
+/// authenticated durable floor; this object is not such a store.
+pub struct BlackChpokMeshAttempt {
+    request:BlackChpokMeshRequest, worker:[u8;BLACKCHPOK_ML_DSA_PUBLIC_BYTES],
+    auditor:[u8;BLACKCHPOK_ML_DSA_PUBLIC_BYTES],last_now:u64,accepted:bool,failed:bool,
+}
+pub fn blackchpok_mesh_result_message(request:&BlackChpokMeshRequest,output:&[u8])
+    ->Result<Vec<u8>,BlackChpokMeshError>{
+    if output.is_empty()||output.len()>BLACKCHPOK_MESH_MAX_BODY{return Err(BlackChpokMeshError::Invalid);}
+    let mut m=b"BLACKCHPOK:CODE-MESH:RESULT:v1\0".to_vec();
+    m.extend_from_slice(&request.blackchpok_message()?);
+    m.extend_from_slice(&(output.len() as u32).to_be_bytes());
+    m.extend_from_slice(digest(&SHA384,output).as_ref());Ok(m)
+}
+impl BlackChpokMeshAttempt{
+    pub fn blackchpok_new(request:BlackChpokMeshRequest,worker:[u8;BLACKCHPOK_ML_DSA_PUBLIC_BYTES],
+        auditor:[u8;BLACKCHPOK_ML_DSA_PUBLIC_BYTES],now:u64)->Result<Self,BlackChpokMeshError>{
+        request.blackchpok_message()?;
+        if worker==auditor||worker==[0;BLACKCHPOK_ML_DSA_PUBLIC_BYTES]||auditor==[0;BLACKCHPOK_ML_DSA_PUBLIC_BYTES]
+            ||request.attempt>8||now>=request.expires{return Err(BlackChpokMeshError::Invalid);}
+        Ok(Self{request,worker,auditor,last_now:now,accepted:false,failed:false})
+    }
+    pub fn blackchpok_fail(&mut self){self.failed=true;}
+    pub fn blackchpok_retry(&mut self,next:BlackChpokMeshRequest,worker:[u8;BLACKCHPOK_ML_DSA_PUBLIC_BYTES],
+        now:u64)->Result<(),BlackChpokMeshError>{
+        use BlackChpokMeshError as E;
+        if !self.failed||self.accepted||now<self.last_now||now>=self.request.expires
+            ||self.request.attempt.checked_add(1)!=Some(next.attempt)||next.attempt>8
+            ||next.session==self.request.session||next.expires>self.request.expires
+            ||next!=(BlackChpokMeshRequest{recipient:next.recipient,session:next.session,attempt:next.attempt,
+                expires:next.expires,..self.request}){return Err(E::Denied);}
+        *self=Self::blackchpok_new(next,worker,self.auditor,now)?;Ok(())
+    }
+    /// The auditor signs only after an independently registered real check.
+    /// This function checks attestations, not semantic correctness.
+    pub fn blackchpok_accept(&mut self,request:&BlackChpokMeshRequest,output:&[u8],now:u64,
+        worker_signature:&[u8;BLACKCHPOK_ML_DSA_SIGNATURE_BYTES],
+        auditor_signature:&[u8;BLACKCHPOK_ML_DSA_SIGNATURE_BYTES])->Result<(),BlackChpokMeshError>{
+        use BlackChpokMeshError as E;
+        if self.accepted||self.failed{return Err(E::Replay);}
+        if now<self.last_now||now>=self.request.expires{self.failed=true;return Err(E::Expired);}
+        self.last_now=now;
+        if *request!=self.request{return Err(E::Denied);}
+        let msg=blackchpok_mesh_result_message(request,output)?;
+        blackchpok_verify_mldsa65(&self.worker,&msg,worker_signature).map_err(|_|E::Integrity)?;
+        blackchpok_verify_mldsa65(&self.auditor,&msg,auditor_signature).map_err(|_|E::Integrity)?;
+        self.accepted=true;Ok(())
+    }
+}
 #[cfg(test)]
 mod blackchpok_tests {
     use super::*;

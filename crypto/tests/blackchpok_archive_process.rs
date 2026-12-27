@@ -211,6 +211,93 @@ fn blackchpok_independent_archive_process_verifies_two_blocks_and_restarts() {
 
 
 
+
+#[test]
+fn blackchpok_settlement_independent_attestation_and_archive_replay(){
+    use blackchpok_validator_scenario::blackchpok_scenario_fee_config;
+    use blackchpok_chain_core::blackchpok_chain_admission::blackchpok_escrow::{
+        BlackChpokEscrowIntent,blackchpok_escrow_message,blackchpok_escrow_envelope,
+        BlackChpokSettlement,blackchpok_settlement_message,blackchpok_settlement_envelope};
+    let root=BlackChpokProcessDir::blackchpok_new();
+    let archive=BlackChpokProcessDir::blackchpok_new();let anchor=BlackChpokProcessDir::blackchpok_new();
+    let ref_archive=BlackChpokProcessDir::blackchpok_new();let ref_anchor=BlackChpokProcessDir::blackchpok_new();
+    let owner=(blackchpok_key(),blackchpok_key(),blackchpok_key());
+    let treasury=(blackchpok_key(),blackchpok_key(),blackchpok_key());
+    let member=(blackchpok_key(),blackchpok_key(),blackchpok_key());
+    let auditor=(blackchpok_key(),blackchpok_key(),blackchpok_key());
+    let rewards:Vec<_>=(0..4).map(|_|(blackchpok_key(),blackchpok_key(),blackchpok_key())).collect();
+    let keys:Vec<_>=(0..4).map(|_|blackchpok_key()).collect();
+    let public:Vec<_>=keys.iter().map(blackchpok_public).collect();
+    let mut config=blackchpok_scenario_fee_config((&owner.0,&owner.1,&owner.2),(&treasury.0,&treasury.1,&treasury.2),(&member.0,&member.1,&member.2),&public,&rewards);
+    let domain=b"BLACKCHPOK:ARCHIVE-REVIEW:GENESIS:v6\0";
+    config[domain.len()-2]=b'8';
+    let offset=domain.len()+32+8+48+1+12+4;
+    config[offset-2..offset].copy_from_slice(&8u16.to_be_bytes());
+    let at=offset+8+120+2+3*48+160;
+    drop(config.splice(at..at,[8u8;32]));
+    config.extend_from_slice(&[8;32]);
+    for k in [&auditor.0,&auditor.1,&auditor.2]{config.extend_from_slice(&blackchpok_public(k));}
+    let scope:[u8;48]=digest(&SHA384,&config).as_ref().try_into().unwrap();
+    let make=||blackchpok_review_bootstrap::blackchpok_genesis(&config,scope,None).unwrap();
+    let mut bad=config.clone();bad[at..at+32].copy_from_slice(&[1;32]);
+    let bad_scope=digest(&SHA384,&bad).as_ref().try_into().unwrap();
+    assert!(blackchpok_review_bootstrap::blackchpok_genesis(&bad,bad_scope,None).is_err());
+    let mut review=BlackChpokPhaseReview::blackchpok_new(make()).unwrap();
+    let mut observer=BlackChpokPublicObserver::blackchpok_initialize(&ref_archive.0,&ref_anchor.0,make()).unwrap();
+    let mut current=observer.blackchpok_identity().unwrap();
+    let path=root.0.join("blackchpok_settlement_genesis.bin");std::fs::write(&path,&config).unwrap();
+    let hash=blackchpok_hex(&scope);
+    blackchpok_success(blackchpok_child("initialize",&path,&hash,&archive.0,&anchor.0,None,&[]),&blackchpok_head(current));
+    let mut prior=BlackChpokPhaseArchiveFloor::blackchpok_from_identity(current);
+    let reserve=BlackChpokEscrowIntent{scope,network:[9;32],actor:[1;32],beneficiary:[3;32],job:[9;48],epoch:1,nonce:0,reservation:0,expires:5,amount:10,reserve:true};
+    let sign_hold=|i:&BlackChpokEscrowIntent|{let msg=blackchpok_escrow_message(i).unwrap();blackchpok_escrow_envelope(i,&blackchpok_sign(&owner.0,&msg),&blackchpok_sign(&owner.1,&msg)).unwrap()};
+    let reserved=sign_hold(&reserve);
+    let payout=BlackChpokSettlement{scope,network:[9;32],payer:[1;32],beneficiary:[3;32],auditor:[8;32],job:[9;48],receipt:[7;48],payer_epoch:1,provider_epoch:1,auditor_epoch:1,nonce:1,reservation:0,expires:5,amount:10};
+    let sign=|i:&BlackChpokSettlement,verifier:&PqdsaKeyPair|{
+        let msg=blackchpok_settlement_message(i).unwrap();
+        blackchpok_settlement_envelope(i,&[blackchpok_sign(&owner.0,&msg),blackchpok_sign(&owner.1,&msg),blackchpok_sign(&member.0,&msg),blackchpok_sign(verifier,&msg)]).unwrap()
+    };
+    let paid=sign(&payout,&auditor.0);
+    let sequence:[&[&[u8]];4]=[&[],&[&reserved],&[&paid],&[]];
+    for (index,frames) in sequence.into_iter().enumerate(){
+        let blocks=review.blackchpok_blocks();let before=blocks.blackchpok_head();
+        if index==1{
+            assert!(blocks.blackchpok_propose(&[&paid]).is_err());
+            assert!(blocks.blackchpok_propose(&[&reserved,&paid]).is_err());
+        }
+        if index==2{
+            for invalid in [sign(&payout,&member.0),sign(&BlackChpokSettlement{amount:9,..payout},&auditor.0),
+                sign(&BlackChpokSettlement{provider_epoch:2,..payout},&auditor.0),sign(&BlackChpokSettlement{scope:[2;48],..payout},&auditor.0)]{
+                assert!(blocks.blackchpok_propose(&[&invalid]).is_err());
+            }
+            let mut changed=paid.clone();*changed.last_mut().unwrap()^=1;
+            assert!(blocks.blackchpok_propose(&[&changed]).is_err());
+            assert!(blocks.blackchpok_propose(&[&paid,&paid]).is_err());
+        }
+        if index==3{assert!(blocks.blackchpok_propose(&[&paid]).is_err());}
+        let proposal=blocks.blackchpok_propose(frames).unwrap();
+        assert_eq!(blocks.blackchpok_head(),before);
+        let value=BlackChpokPhaseValue::Block(blocks.blackchpok_validate(&proposal,0).unwrap().block);
+        let prevote=blackchpok_certificate(blocks,&keys,BlackChpokVotePhase::Prevote,value);
+        let precommit=blackchpok_certificate(blocks,&keys,BlackChpokVotePhase::Precommit,value);
+        assert!(review.blackchpok_accept(&proposal,0,&prevote,&prevote).is_err());
+        let bundle=BlackChpokPublicBundle{round:0,proposal:&proposal,prevote:&prevote,precommit:&precommit}.blackchpok_encode().unwrap();
+        current=observer.blackchpok_ingest(&bundle).unwrap();
+        assert_eq!(review.blackchpok_accept(&proposal,0,&prevote,&precommit).unwrap(),current.head);
+        blackchpok_success(blackchpok_pipe(&path,&hash,&archive.0,&anchor.0,prior,&bundle),&blackchpok_head(current));
+        prior=BlackChpokPhaseArchiveFloor::blackchpok_from_identity(current);
+        let ledger=review.blackchpok_blocks().blackchpok_ledger();
+        let locked=[0,10,0,0][index];assert_eq!(ledger.blackchpok_locked([1;32]),locked);
+        assert_eq!(observer.blackchpok_locked([1;32]).unwrap(),locked);
+        assert_eq!(ledger.blackchpok_balance(BlackChpokAssetId::Native,[3;32]),if index<2{5}else{15});
+        assert_eq!(ledger.blackchpok_asset(BlackChpokAssetId::Native).unwrap().lifetime_issued,115);
+        ledger.blackchpok_audit().unwrap();
+        let args=[OsString::from("native"),OsString::from(blackchpok_hex(&[3;32]))];
+        let expected=blackchpok_head(current)+&format!("BLACKCHPOK_REVIEW_BALANCE_V1 {} CHPOK 8 {} 115 0 0\n",if index<2{5}else{15},blackchpok_chain_core::blackchpok_native_cap(8).unwrap());
+        blackchpok_success(blackchpok_child("balance",&path,&hash,&archive.0,&anchor.0,Some(prior),&args),&expected);
+    }
+}
+
 #[test]
 fn blackchpok_escrow_dual_authorization_and_certified_replay() {
     use blackchpok_validator_scenario::blackchpok_scenario_fee_config;

@@ -15,7 +15,7 @@ use super::{
 use std::collections::{BTreeMap, BTreeSet};
 #[path = "blackchpok_escrow.rs"]
 pub mod blackchpok_escrow;
-use blackchpok_escrow::{BlackChpokEscrowBook,BLACKCHPOK_ESCROW_DOMAIN,BLACKCHPOK_ESCROW_FRAME_BYTES};
+use blackchpok_escrow::{BlackChpokEscrowBook,BLACKCHPOK_ESCROW_DOMAIN,BLACKCHPOK_ESCROW_FRAME_BYTES,BLACKCHPOK_SETTLEMENT_DOMAIN,BLACKCHPOK_SETTLEMENT_FRAME_BYTES};
 use super::blackchpok_adaptive_shield::{
     BlackChpokAdaptiveShield, BlackChpokShieldError, BlackChpokShieldSession,
 };
@@ -713,6 +713,15 @@ impl<V: BlackChpokReviewVerifier> BlackChpokReviewAdmission<V> {
         let mut state=Self::blackchpok_new_fee_treasury(network,decimals,limits,scope,policies,delay,reserved,policy,allocations,fees,verifier)?;
         state.escrow=Some(BlackChpokEscrowBook::default());Ok(state)
     }
+    pub fn blackchpok_new_settlement_treasury(network:BlackChpokNetworkId,decimals:u8,limits:BlackChpokLedgerLimits,
+        scope:[u8;48],policies:&[BlackChpokRecoveryPin],delay:u64,reserved:&[BlackChpokWalletKey],policy:BlackChpokTreasuryPolicy,
+        allocations:&[(BlackChpokAccountId,u128)],fees:BlackChpokFeePolicy,auditor:BlackChpokAccountId,verifier:V)->Result<Self,BlackChpokAdmissionError>{
+        let mut state=Self::blackchpok_new_escrow_treasury(network,decimals,limits,scope,policies,delay,reserved,policy,allocations,fees,verifier)?;
+        if auditor==policy.owner||auditor==policy.treasury||fees.rewards.contains(&auditor)||!state.pins.contains_key(&auditor){
+            return Err(BlackChpokAdmissionError::InvalidPins);
+        }
+        state.escrow.as_mut().ok_or(BlackChpokAdmissionError::InvalidPins)?.auditor=Some(auditor);Ok(state)
+    }
     pub fn blackchpok_fee_review(&self) -> Option<BlackChpokFeeReview> { self.fees }
 
     pub fn blackchpok_economic_review(&self) -> Option<BlackChpokEconomicReview> {
@@ -725,7 +734,7 @@ impl<V: BlackChpokReviewVerifier> BlackChpokReviewAdmission<V> {
     pub fn blackchpok_is_recoverable(&self) -> bool { self.recovery.is_some() }
 
     pub fn blackchpok_max_frame(&self) -> usize {
-        if self.fees.is_some() { BLACKCHPOK_RECOVERY_FRAME_MAX.max(if self.escrow.is_some(){BLACKCHPOK_ESCROW_FRAME_BYTES}else{0}).max(BLACKCHPOK_FEE_POLICY_PREFIX + BLACKCHPOK_ECONOMIC_FRAME_BYTES)
+        if self.fees.is_some() { BLACKCHPOK_RECOVERY_FRAME_MAX.max(if self.escrow.as_ref().is_some_and(|b|b.auditor.is_some()){BLACKCHPOK_SETTLEMENT_FRAME_BYTES}else if self.escrow.is_some(){BLACKCHPOK_ESCROW_FRAME_BYTES}else{0}).max(BLACKCHPOK_FEE_POLICY_PREFIX + BLACKCHPOK_ECONOMIC_FRAME_BYTES)
             .max(BLACKCHPOK_FEE_TRANSFER_PREFIX + BLACKCHPOK_PROTECTED_REVIEW_MAX_BYTES) }
         else if self.governance.is_some() { BLACKCHPOK_RECOVERY_FRAME_MAX.max(BLACKCHPOK_ECONOMIC_FRAME_BYTES)
             .max(BLACKCHPOK_GOVERNED_MINT_PREFIX + BLACKCHPOK_PROTECTED_REVIEW_MAX_BYTES) }
@@ -813,6 +822,7 @@ impl<V: BlackChpokReviewVerifier> BlackChpokReviewAdmission<V> {
         use BlackChpokAdmissionError as E;
         if let Some(recovery) = &self.recovery {
             if recovery.height == 0 { return Err(BlackChpokAdmissionError::RecoveryHeight); }
+            if bytes.starts_with(BLACKCHPOK_SETTLEMENT_DOMAIN) { return self.blackchpok_apply_settlement(bytes); }
             if bytes.starts_with(BLACKCHPOK_ESCROW_DOMAIN) { return self.blackchpok_apply_escrow(bytes); }
             if bytes.starts_with(BLACKCHPOK_RECOVERY_DOMAIN) {
                 return self.blackchpok_apply_recovery(bytes);
@@ -1149,7 +1159,10 @@ impl<V: BlackChpokReviewVerifier> BlackChpokReviewAdmission<V> {
                 if let Some(governance) = self.governance {
                     if let Some(fees) = self.fees {
                         if let Some(escrow)=&self.escrow {
-                            visit(b"BLACKCHPOK:CHAIN:ESCROW-TREASURY-REVIEW-STATE:v7\0");escrow.blackchpok_visit(&mut visit);
+                            if let Some(auditor)=escrow.auditor{
+                                visit(b"BLACKCHPOK:CHAIN:SETTLEMENT-TREASURY-REVIEW-STATE:v8\0");visit(&auditor);
+                            }else{visit(b"BLACKCHPOK:CHAIN:ESCROW-TREASURY-REVIEW-STATE:v7\0");}
+                            escrow.blackchpok_visit(&mut visit);
                         } else {visit(b"BLACKCHPOK:CHAIN:FEE-TREASURY-REVIEW-STATE:v6\0");}
                         visit(&fees.policy.schedule.fee.to_be_bytes());
                         visit(&fees.policy.schedule.reward_each.to_be_bytes());

@@ -1688,6 +1688,63 @@ mod blackchpok_tests {
         assert!(!server.blackchpok_is_closed());
     }
 
+
+    #[test]
+    fn blackchpok_tls_code_mesh_exact_disclosure_and_retry() {
+        use aws_lc_rs::{digest::{digest,SHA384},signature::KeyPair};
+        use blackchpok_crypto::blackchpok_code_mesh::{
+            BlackChpokMeshRequest,BlackChpokDisclosure,BlackChpokClassification,BlackChpokMeshAttempt,
+            blackchpok_mesh_send,blackchpok_mesh_receive,blackchpok_mesh_result_message};
+        let _scenario=BLACKCHPOK_PROCESS_SCENARIO_GATE.lock().unwrap_or_else(|e|e.into_inner());
+        let key=||PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap();
+        let sender=key();let worker=key();let auditor=key();
+        let sender_pub:[u8;1952]=sender.public_key().as_ref().try_into().unwrap();
+        let worker_pub:[u8;1952]=worker.public_key().as_ref().try_into().unwrap();
+        let auditor_pub:[u8;1952]=auditor.public_key().as_ref().try_into().unwrap();
+        let body=b"synthetic public task";
+        let hash=|b:&[u8]|-> [u8;48]{digest(&SHA384,b).as_ref().try_into().unwrap()};
+        let (client_key,client_pin)=blackchpok_ephemeral_identity();
+        let (server_key,server_pin)=blackchpok_ephemeral_identity();
+        let mut previous=None;let mut attempt=None;let mut stale=None;
+        for number in 1..=2{
+            let (client,server,recipient)=blackchpok_channel_pair_with_keys(client_key.clone(),client_pin.clone(),server_key.clone(),server_pin.clone());
+            let session=client.channel.as_ref().unwrap().0.export_keying_material([0u8;48],b"EXPORTER-BlackChpok-CodeMesh-v1",None).unwrap();
+            assert_eq!(session,server.channel.as_ref().unwrap().0.export_keying_material([0u8;48],b"EXPORTER-BlackChpok-CodeMesh-v1",None).unwrap());
+            assert_eq!(recipient,hash(&server_pin));assert_ne!(previous,Some(session));previous=Some(session);
+            let req=BlackChpokMeshRequest{network:[1;48],job:[2;48],recipient,session,artifact:hash(body),piece:1,attempt:number,revision:1,expires:100,bytes:body.len() as u32};
+            let sig=blackchpok_testnet_sign(&sender,&req.blackchpok_message().unwrap());
+            let mut send=BlackChpokDisclosure::blackchpok_new(req,BlackChpokClassification::Synthetic,1,sender_pub).unwrap();
+            let mut recv=BlackChpokDisclosure::blackchpok_new(req,BlackChpokClassification::Synthetic,1,sender_pub).unwrap();
+            let deadline=std::time::Instant::now()+std::time::Duration::from_secs(20);
+            let mut client=BlackChpokReviewTlsIo{channel:client,deadline};let mut server=BlackChpokReviewTlsIo{channel:server,deadline};
+            assert!(blackchpok_mesh_send(&mut client,&mut send,&req,recipient,[0;48],body,2,&sig).is_err());
+            std::thread::scope(|threads|{
+                let receiver=threads.spawn(||blackchpok_mesh_receive(&mut server,&mut recv,&req,recipient,session,2).unwrap());
+                blackchpok_mesh_send(&mut client,&mut send,&req,recipient,session,body,2,&sig).unwrap();
+                assert_eq!(receiver.join().unwrap().as_slice(),body);
+            });
+            assert!(blackchpok_mesh_send(&mut client,&mut send,&req,recipient,session,body,2,&sig).is_err());
+            // Synthetic deterministic fixture, not GPU inference. Independent
+            // auditor recomputes exact output before signing.
+            let output=body.iter().rev().copied().collect::<Vec<_>>();
+            let message=blackchpok_mesh_result_message(&req,&output).unwrap();
+            let w=blackchpok_testnet_sign(&worker,&message);
+            if number==1{
+                let mut current=BlackChpokMeshAttempt::blackchpok_new(req,worker_pub,auditor_pub,2).unwrap();
+                assert!(current.blackchpok_accept(&req,&output,3,&w,&w).is_err());
+                current.blackchpok_fail();attempt=Some(current);stale=Some((req,w));continue;
+            }
+            let current=attempt.as_mut().unwrap();current.blackchpok_retry(req,worker_pub,3).unwrap();
+            let (old,old_sig)=stale.as_ref().unwrap();
+            assert!(current.blackchpok_accept(old,&output,4,old_sig,old_sig).is_err());
+            assert_eq!(output.iter().rev().copied().collect::<Vec<_>>().as_slice(),body);
+            let a=blackchpok_testnet_sign(&auditor,&message);
+            assert!(current.blackchpok_accept(&req,b"incorrect",4,&w,&a).is_err());
+            current.blackchpok_accept(&req,&output,4,&w,&a).unwrap();
+            assert!(current.blackchpok_accept(&req,&output,4,&w,&a).is_err());
+        }
+    }
+
     #[test]
     fn blackchpok_tls_channel_bidirectional_short_io_preserves_exact_bytes() {
         use std::io::ErrorKind as K;

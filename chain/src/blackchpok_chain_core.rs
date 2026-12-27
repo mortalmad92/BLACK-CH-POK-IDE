@@ -419,6 +419,30 @@ impl BlackChpokLedger {
         self.balances.insert(key,available); self.nonces.insert(actor,next); Ok(())
     }
 
+    // Consume a previously locked amount, not available balance. All fallible
+    // arithmetic and capacity checks precede mutation; no issue or burn.
+    fn blackchpok_escrow_pay(&mut self,actor:BlackChpokAccountId,recipient:BlackChpokAccountId,
+        nonce:u64,amount:u128)->Result<(),BlackChpokLedgerError>{
+        use BlackChpokLedgerError as E;
+        if !self.native_review || amount==0 || actor==recipient || !blackchpok_valid_account(&recipient){
+            return Err(E::InvalidAmount);
+        }
+        if self.blackchpok_next_nonce(actor)!=nonce{return Err(E::InvalidNonce);}
+        let next=nonce.checked_add(1).ok_or(E::Overflow)?;
+        let asset=BlackChpokAssetId::Native;
+        let locked=self.blackchpok_locked(actor).checked_sub(amount).ok_or(E::InsufficientBalance)?;
+        let payer=(asset,actor);let payee=(asset,recipient);
+        let available=self.balances.get(&payer).copied().ok_or(E::Invariant)?;
+        let credit=self.blackchpok_balance(asset,recipient).checked_add(amount).ok_or(E::Overflow)?;
+        let remove=locked==0&&available==0;
+        let count=self.balances.len().checked_sub(remove as usize).ok_or(E::Invariant)?
+            .checked_add((!self.balances.contains_key(&payee)) as usize).ok_or(E::Overflow)?;
+        if count>self.limits.balances as usize{return Err(E::Capacity);}
+        if locked==0{self.native_locked.remove(&actor);}else{self.native_locked.insert(actor,locked);}
+        if remove{self.balances.remove(&payer);}
+        self.balances.insert(payee,credit);self.nonces.insert(actor,next);Ok(())
+    }
+
     // Nested Result separates ledger rejection from trusted hook failure.
     // The hook cannot access this exclusively borrowed ledger.
     fn blackchpok_apply_after<E>(
@@ -558,6 +582,26 @@ mod blackchpok_tests {
         assert_eq!(ledger.blackchpok_balance(asset,BLACKCHPOK_B),8);
         ledger.blackchpok_audit().unwrap();
     }
+    #[test]
+    fn blackchpok_escrow_payout_capacity_and_conservation(){
+        let asset=BlackChpokAssetId::Native;
+        let mut ledger=BlackChpokLedger::blackchpok_new(BLACKCHPOK_NET,8,
+            BlackChpokLedgerLimits{assets:1,balances:1,actors:8}).unwrap();
+        ledger.blackchpok_initialize_native_review(&[(BLACKCHPOK_A,20)],20).unwrap();
+        ledger.blackchpok_escrow_move(BLACKCHPOK_A,0,10,true).unwrap();
+        let before=ledger.clone();
+        assert_eq!(ledger.blackchpok_escrow_pay(BLACKCHPOK_A,BLACKCHPOK_B,1,10),Err(E::Capacity));
+        assert_eq!(ledger,before);
+        ledger.blackchpok_escrow_move(BLACKCHPOK_A,1,10,true).unwrap();
+        ledger.blackchpok_escrow_pay(BLACKCHPOK_A,BLACKCHPOK_B,2,20).unwrap();
+        assert_eq!(ledger.blackchpok_locked(BLACKCHPOK_A),0);
+        assert_eq!(ledger.blackchpok_balance(asset,BLACKCHPOK_B),20);
+        assert_eq!(ledger.blackchpok_next_nonce(BLACKCHPOK_A),3);
+        let before=ledger.clone();
+        assert!(ledger.blackchpok_escrow_pay(BLACKCHPOK_A,BLACKCHPOK_B,2,20).is_err());
+        assert_eq!(ledger,before);ledger.blackchpok_audit().unwrap();
+    }
+
     #[test]
     fn blackchpok_escrow_retains_refund_capacity() {
         let mut ledger=BlackChpokLedger::blackchpok_new(BLACKCHPOK_NET,8,BlackChpokLedgerLimits{assets:1,balances:1,actors:8}).unwrap();
