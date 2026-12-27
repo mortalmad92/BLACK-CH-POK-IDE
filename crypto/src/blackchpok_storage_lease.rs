@@ -84,6 +84,10 @@ pub mod blackchpok_chunk_cache;
 #[path = "blackchpok_device_manager.rs"]
 pub mod blackchpok_device_manager;
 
+#[allow(unsafe_code)]
+#[path = "blackchpok_device_key_vault.rs"]
+pub mod blackchpok_device_key_vault;
+
 #[path = "blackchpok_adaptive_archive.rs"]
 pub mod blackchpok_adaptive_archive;
 

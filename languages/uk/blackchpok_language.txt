@@ -78,3 +78,6 @@ blackchpok_device_copy_challenge=Копіювати запит (hex)
 blackchpok_device_signature=Підпис ML-DSA-65 (6618 малих hex-символів)
 blackchpok_device_submit_signature=Надіслати підписане відкликання
 blackchpok_device_uncertain=Перевірте збережений стан перед повтором. Скасування не відкочує прийняту операцію.
+
+blackchpok_device_native_boundary=Локальний review-режим. Вибране системне сховище ключів використовується лише після явного підтвердження. Приватний ключ не відображається.
+blackchpok_device_revoke_native=Відкликати через системне сховище ключів

@@ -251,3 +251,5 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 - BlackChpok bounded auto-sync permit (`BlackChpokAutoSync`, `AuthorizeSync`, `BlackChpokDeviceApproval`): volatile signed exact-target public archive copy scope, revocable, no persistent signer or unattended restart permission. Implemented-unverified.
 
 - BlackChpok Device Cabinet (`blackchpok_device_cabinet.rs`, `blackchpok_device_wire.rs`, `BlackChpokDeviceCabinet`, `BLACKCHPOK_DEVICE_STATUS_V1`): supervised local native status and externally signed revocation, implemented-unverified; no private key or automatic signer.
+
+- BlackChpok Device Key Vault (`blackchpok_device_key_vault.rs`, `BLACKCHPOK:DEVICE:LOCAL-KEY:v1`): dedicated native credential-store operator identity, current-user protection, no wallet authority. Implemented-unverified.

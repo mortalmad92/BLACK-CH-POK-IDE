@@ -33,15 +33,18 @@ fn blackchpok_device_worker(args:&[OsString],prior:Option<BlackChpokStatus>,
     let exe=Path::new(&args[0]).canonicalize().map_err(|_|E::Transport)?;
     if !exe.is_file()||exe.file_name()!=Path::new(&args[0]).file_name(){return Err(E::Transport);}
     let mut command=Command::new(exe);
-    command.arg("review").arg(if prior.is_some(){"device-revoke"}else{"device-status"}).args(&args[1..]);
+    let native=prior.is_some()&&args.len()==7;
+    command.arg("review").arg(if native{"device-revoke-native"}else if prior.is_some(){"device-revoke"}else{"device-status"})
+        .args(&args[1..6]);
     if let Some(p)=&prior{
         command.arg(p.revision.to_string()).arg(&p.registry).arg(p.height.to_string()).arg(&p.record);
+        if native{command.arg(&args[6]);}
     }
-    let mut child=command.stdin(if prior.is_some(){Stdio::piped()}else{Stdio::null()})
+    let mut child=command.stdin(if prior.is_some()&&!native{Stdio::piped()}else{Stdio::null()})
         .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|_|E::Transport)?;
     let mut stdout=child.stdout.take().expect("owned stdout");
     let stderr=child.stderr.take().expect("owned stderr");
-    let revoke=prior.is_some();let check=prior.clone();let out_events=events.clone();
+    let revoke=prior.is_some();let check=if native{None}else{prior.clone()};let out_events=events.clone();
     let reader=thread::spawn(move||->Result<Vec<u8>,E>{
         if let Some(prior)=check{
             let bytes=blackchpok_cabinet_read_challenge(&mut stdout).map_err(|_|E::Transport)?;
@@ -92,7 +95,8 @@ pub(crate) struct BlackChpokDeviceCabinet{
 impl BlackChpokDeviceCabinet{
     pub(crate) fn blackchpok_configure(&mut self,args:Vec<OsString>)->bool{
         let filename=if cfg!(windows){"blackchpok_chain.exe"}else{"blackchpok_chain"};
-        if args.len()!=6||[0,1,3,4,5].iter().any(|&i|!Path::new(&args[i]).is_absolute())
+        if !matches!(args.len(),6|7)||[0,1,3,4,5].iter().any(|&i|!Path::new(&args[i]).is_absolute())
+            ||args.get(6).is_some_and(|p|!Path::new(p).is_absolute())
             ||Path::new(&args[0]).file_name()!=Some(OsStr::new(filename))
             ||!args[2].to_str().is_some_and(|s|blackchpok_device_hex(s,48)&&s.bytes().any(|b|b!=b'0')){
             return false;
@@ -149,7 +153,8 @@ impl BlackChpokDeviceCabinet{
         let tr=|key:&str|language.blackchpok_text(key);
         ui.separator();ui.label(egui::RichText::new(tr("blackchpok_device_service_title")).strong());
         if self.args.is_none(){ui.label(tr("blackchpok_device_service_unconfigured"));return;}
-        ui.label(tr("blackchpok_device_service_boundary"));
+        let native=self.args.as_ref().is_some_and(|a|a.len()==7);
+        ui.label(tr(if native{"blackchpok_device_native_boundary"}else{"blackchpok_device_service_boundary"}));
         if let Some(args)=&self.args{
             ui.label(tr("blackchpok_device_profile_pin"));
             ui.label(egui::RichText::new(args[2].to_string_lossy()).monospace().small());
@@ -165,7 +170,7 @@ impl BlackChpokDeviceCabinet{
             ui.label(egui::RichText::new(&status.record).monospace().small());
             if status.revision==1{
                 ui.checkbox(&mut self.confirm,tr("blackchpok_device_revoke_confirm"));
-                if ui.add_enabled(self.confirm&&self.job.is_none(),egui::Button::new(tr("blackchpok_device_revoke_prepare"))).clicked(){
+                if ui.add_enabled(self.confirm&&self.job.is_none(),egui::Button::new(tr(if native{"blackchpok_device_revoke_native"}else{"blackchpok_device_revoke_prepare"}))).clicked(){
                     self.blackchpok_start(true,ui.ctx());
                 }
             }
@@ -184,7 +189,7 @@ impl BlackChpokDeviceCabinet{
         }
         if self.job.is_some(){
             ui.spinner();
-            if self.submitted{ui.label(tr("blackchpok_device_uncertain"));}
+            if self.submitted||native{ui.label(tr("blackchpok_device_uncertain"));}
             if ui.button(tr("blackchpok_review_cancel")).clicked(){self.blackchpok_cancel();}
         }
         if let Some(error)=self.error{

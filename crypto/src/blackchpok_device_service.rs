@@ -271,6 +271,27 @@ impl BlackChpokDeviceService{
         }
         Ok(Some(result))
     }
+    /// Dedicated native signer only for a locally confirmed revocation.
+    /// No arbitrary message signing interface. The independently pinned
+    /// authority must match the credential before the service executes.
+    pub fn blackchpok_revoke_native(&mut self,root:&Path,consent:bool,gate:&BlackChpokResourceGate)
+        ->Result<BlackChpokDeviceOutcome,BlackChpokDeviceError>{
+        use BlackChpokDeviceError as E;
+        self.blackchpok_stop_auto_sync();
+        if !consent||!root.is_absolute(){return Err(E::Denied);}
+        let root=blackchpok_checked_root(root).map_err(|e|E::Io(e.kind()))?;
+        for protected in [&self.registry.lease.root,self.policy.blackchpok_root(),self.progress.blackchpok_root()]{
+            if root.starts_with(protected)||protected.starts_with(&root){return Err(E::Scope);}
+        }
+        let result=(||{
+            let challenge=self.blackchpok_prepare(BlackChpokDeviceOperation::Revoke,None,None)?;
+            let signature=super::super::blackchpok_device_key_vault::blackchpok_sign_device(&root,&self.authority,&challenge)
+                .map_err(|e|E::Io(e.kind()))?;
+            self.blackchpok_execute(&signature,None,gate,0)
+        })();
+        self.blackchpok_cancel();
+        result
+    }
     /// Single attempt, including bad signature or failed execution. No
     /// arbitrary command bytes accepted from client. The exact pending
     /// target and path are selected before signing and never substituted.

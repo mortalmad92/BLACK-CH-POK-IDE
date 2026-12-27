@@ -78,3 +78,6 @@ blackchpok_device_copy_challenge=Copy challenge (hex)
 blackchpok_device_signature=ML-DSA-65 signature (6618 lowercase hex characters)
 blackchpok_device_submit_signature=Submit signed revocation
 blackchpok_device_uncertain=Refresh retained status before retrying. Cancellation does not undo an accepted operation.
+
+blackchpok_device_native_boundary=Local review authority. The selected native credential store is used only after explicit confirmation. No private key is shown.
+blackchpok_device_revoke_native=Revoke using system credential store
