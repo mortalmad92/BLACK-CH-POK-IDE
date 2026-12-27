@@ -136,7 +136,7 @@ fn blackchpok_run(args: &[OsString], role: BlackChpokArchiveRole) -> Result<Vec<
     // ingest-stdin CONFIG CONFIG_SHA384 ARCHIVE ANCHOR HEIGHT RECORD_SHA384
     // balance CONFIG CONFIG_SHA384 ARCHIVE ANCHOR HEIGHT RECORD_SHA384 ASSET ACCOUNT
     let mode = args.first().ok_or(E::Arguments).and_then(blackchpok_text)?;
-    if matches!(mode,"adaptive-init"|"adaptive-sync"|"adaptive-recover"){
+    if matches!(mode,"adaptive-init"|"adaptive-sync"|"adaptive-recover"|"adaptive-replay"){
         if role!=BlackChpokArchiveRole::Chain{return Err(E::Arguments);}
         return blackchpok_adaptive_command(args,mode);
     }
@@ -374,7 +374,8 @@ fn blackchpok_run(args: &[OsString], role: BlackChpokArchiveRole) -> Result<Vec<
 fn blackchpok_adaptive_command(args:&[OsString],mode:&str)->Result<Vec<u8>,BlackChpokProcessError>{
     use BlackChpokProcessError as E;
     use blackchpok_crypto::{blackchpok_storage_lease::blackchpok_adaptive_archive::{
-        BlackChpokChainAdaptiveArchive,BlackChpokAdaptiveHead,BLACKCHPOK_SEGMENT_WORK_BYTES},
+        BlackChpokChainAdaptiveArchive,BlackChpokAdaptiveHead,BlackChpokAdaptiveError,
+        BLACKCHPOK_SEGMENT_WORK_BYTES,BLACKCHPOK_SEGMENT_MAX_BYTES},
         blackchpok_resource_gate::{BlackChpokResourceGate,BlackChpokResourceLimit},
         blackchpok_native_media::blackchpok_disk_available};
     if args.len()!=if mode=="adaptive-init"{11}else{17}{return Err(E::Arguments);}
@@ -400,12 +401,17 @@ fn blackchpok_adaptive_command(args:&[OsString],mode:&str)->Result<Vec<u8>,Black
     // A quota is a local budget and a fresh OS space observation, not an
     // OS reservation. Keep primary consensus/recovery space available.
     let protected=reserve.checked_add(1024*1024).ok_or(E::Arguments)?;
-    for root in [&roots[2],&roots[3]]{
-        if blackchpok_disk_available(root).map_err(|_|E::Archive)?<protected{return Err(E::Archive);}
+    // Check the primary roots as well as both auxiliary roots. Use a
+    // conservative extra allowance for a bounded canonical replay batch.
+    let required=if mode=="adaptive-replay"{
+        protected.checked_add((BLACKCHPOK_SEGMENT_MAX_BYTES*2) as u64).ok_or(E::Arguments)?
+    }else{protected};
+    for root in &roots{
+        if blackchpok_disk_available(root).map_err(|_|E::Archive)?<required{return Err(E::Archive);}
     }
     let config=blackchpok_read_file(Path::new(&args[1]),BLACKCHPOK_BOOTSTRAP_MAX)?;
     let genesis=blackchpok_role_genesis(&config,hash(2)?)?;
-    let observer=BlackChpokPublicObserver::blackchpok_claim(Path::new(&args[3]),Path::new(&args[4]),genesis,floor)?;
+    let mut observer=BlackChpokPublicObserver::blackchpok_claim(Path::new(&args[3]),Path::new(&args[4]),genesis,floor)?;
     let initial=observer.blackchpok_floor_at(0)?;
     // This is one offline maintenance operation under the existing Chain
     // role lease. No parallel consensus is running in this process.
@@ -413,16 +419,33 @@ fn blackchpok_adaptive_command(args:&[OsString],mode:&str)->Result<Vec<u8>,Black
         BlackChpokResourceLimit{bytes:BLACKCHPOK_SEGMENT_WORK_BYTES+32*1024*1024,slots:2},
         BlackChpokResourceLimit{bytes:32*1024*1024,slots:1}).map_err(|_|E::Archive)?;
     gate.blackchpok_configure_optional(true).map_err(|_|E::Archive)?;
+    if mode=="adaptive-replay"{
+        let (expected,target)=request.ok_or(E::Arguments)?;
+        let adaptive=BlackChpokChainAdaptiveArchive::blackchpok_open(Path::new(&args[7]),Path::new(&args[8]),
+            initial,budget,expected,&gate).map_err(|_|E::Archive)?;
+        adaptive.blackchpok_restore_next(&mut observer,target,&gate).map_err(|_|E::Archive)?;
+        return Ok(blackchpok_head_line(observer.blackchpok_identity()?).into_bytes());
+    }
     let adaptive=match request{
         None=>BlackChpokChainAdaptiveArchive::blackchpok_initialize(Path::new(&args[7]),Path::new(&args[8]),initial,budget,true),
         Some((expected,target)) if mode=="adaptive-recover"=>
             BlackChpokChainAdaptiveArchive::blackchpok_recover(Path::new(&args[7]),Path::new(&args[8]),
                 initial,budget,expected,&observer,target,&gate),
         Some((expected,target))=>{
-            let mut adaptive=BlackChpokChainAdaptiveArchive::blackchpok_open(Path::new(&args[7]),Path::new(&args[8]),
-                initial,budget,expected,&gate).map_err(|_|E::Archive)?;
-            adaptive.blackchpok_sync(&observer,target,&gate,reserve).map_err(|_|E::Archive)?;
-            Ok(adaptive)
+            match BlackChpokChainAdaptiveArchive::blackchpok_open(Path::new(&args[7]),Path::new(&args[8]),
+                initial,budget,expected,&gate){
+                Ok(mut adaptive)=>{
+                    adaptive.blackchpok_sync(&observer,target,&gate,reserve).map_err(|_|E::Archive)?;
+                    Ok(adaptive)
+                }
+                // Only an exact single orphan matching the requested
+                // certified range and independently retained predecessor
+                // can recover. Stale anchors and torn records still fail.
+                Err(BlackChpokAdaptiveError::Conflict)=>
+                    BlackChpokChainAdaptiveArchive::blackchpok_recover(Path::new(&args[7]),Path::new(&args[8]),
+                        initial,budget,expected,&observer,target,&gate),
+                Err(error)=>Err(error),
+            }
         }
     }.map_err(|_|E::Archive)?;
     let head=adaptive.blackchpok_head().map_err(|_|E::Archive)?;

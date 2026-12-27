@@ -433,6 +433,14 @@ fn blackchpok_independent_archive_process_verifies_two_blocks_and_restarts() {
     std::fs::write(&segment_path,&original_segment).unwrap();
     assert_eq!(adaptive.blackchpok_restore(1,&mut offline,&quota).unwrap(),floor);
     assert_eq!(offline.blackchpok_balance(asset,[2;32]).unwrap().unwrap().amount,30);
+    let resume_root=BlackChpokProcessDir::blackchpok_new();
+    let resume_anchor=BlackChpokProcessDir::blackchpok_new();
+    let mut resume=BlackChpokPublicObserver::blackchpok_initialize(&resume_root.0,&resume_anchor.0,
+        blackchpok_genesis(&actor,&keys)).unwrap();
+    resume.blackchpok_catch_up(first,&reference.blackchpok_export_range(initial_floor,first.height).unwrap()).unwrap();
+    assert!(adaptive.blackchpok_restore_next(&mut resume,first,&quota).is_err());
+    assert_eq!(adaptive.blackchpok_restore_next(&mut resume,floor,&quota).unwrap(),floor);
+    assert_eq!(resume.blackchpok_identity().unwrap(),accepted);
     // Interrupted segment retention: only exact complete successor may
     // be adopted after fresh source comparison. No original file changes.
     let orphan_root=BlackChpokProcessDir::blackchpok_new();
@@ -1630,6 +1638,8 @@ fn blackchpok_native_roles_scenario(protected: bool) {
     adaptive_args.extend(fields[1..5].iter().map(|v|OsString::from(*v)));
     adaptive_args.push(floor.height.to_string().into());
     adaptive_args.push(blackchpok_hex(&floor.record_digest).into());
+    let mut oversized=adaptive_args.clone();oversized.push("unexpected".into());
+    blackchpok_failure(call_chain("adaptive-sync",Some(floor),&oversized,None),2);
     let sync=call_chain("adaptive-sync",Some(floor),&adaptive_args,None);
     assert!(sync.status.success()&&sync.stderr.is_empty(),"{:?}",sync);
     let output=std::str::from_utf8(&sync.stdout).unwrap();
@@ -1641,6 +1651,25 @@ fn blackchpok_native_roles_scenario(protected: bool) {
     blackchpok_failure(call_chain("adaptive-sync",Some(floor),&adaptive_args,None),4);
     blackchpok_success(call_chain("head",Some(floor),&[],None),&blackchpok_head(current));
     assert_eq!(call_chain("export",Some(floor),&[],None).stdout,proofs[1].0);
+    // Reconstruct a fresh canonical Chain store from the sealed archive
+    // and its separate anchor, without opening the original Chain roots.
+    let rebuilt_root=BlackChpokProcessDir::blackchpok_new();
+    let rebuilt_anchor=BlackChpokProcessDir::blackchpok_new();
+    let call_rebuilt=|mode:&str,floor,extra:&[OsString]|
+        blackchpok_child_with_prefix(chain,&["review"],mode,&config,&config_hash,
+            &rebuilt_root.0,&rebuilt_anchor.0,floor,extra,None);
+    blackchpok_success(call_rebuilt("initialize",None,&[]),&blackchpok_head(first));
+    let mut replay_args=adaptive_args[..4].to_vec();
+    replay_args.extend(fields[1..5].iter().map(|v|OsString::from(*v)));
+    replay_args.push(floor.height.to_string().into());
+    replay_args.push(blackchpok_hex(&floor.record_digest).into());
+    blackchpok_success(call_rebuilt("adaptive-replay",Some(initial_floor),&replay_args),&blackchpok_head(current));
+    assert_eq!(call_rebuilt("export-range",Some(floor),&[
+        initial_floor.height.to_string().into(),blackchpok_hex(&initial_floor.record_digest).into(),
+        floor.height.to_string().into()]).stdout,
+        call_chain("export-range",Some(floor),&[initial_floor.height.to_string().into(),
+            blackchpok_hex(&initial_floor.record_digest).into(),floor.height.to_string().into()],None).stdout);
+    blackchpok_failure(call_rebuilt("adaptive-replay",Some(floor),&replay_args),4);
     blackchpok_review_sessions(chain, light, &config, &config_hash, first, &proofs);
     // The independent consumer starts at genesis after the source already
     // finalized two blocks. No IDE or validator process is required.

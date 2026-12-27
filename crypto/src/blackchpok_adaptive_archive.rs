@@ -237,6 +237,40 @@ impl BlackChpokAdaptiveArchive{
         archive.head=next;archive.used=used;
         Ok(archive)
     }
+    /// Replay the exact next segment, including resuming a verified prefix
+    /// after a partially completed canonical catch-up. The selected target
+    /// must be a retained segment boundary. The existing consensus verifier
+    /// preflights the remaining linked records and executes every block.
+    pub fn blackchpok_restore_next(&self,staging:&mut BlackChpokPublicObserver,
+        target:BlackChpokPhaseArchiveFloor,gate:&BlackChpokResourceGate)->Result<BlackChpokPhaseArchiveFloor,E>{
+        self.blackchpok_head()?;
+        let prior=BlackChpokPhaseArchiveFloor::blackchpok_from_identity(staging.blackchpok_identity().map_err(E::Archive)?);
+        if staging.blackchpok_floor_at(0).map_err(E::Archive)?!=self.genesis{return Err(E::Scope);}
+        let entry=self.index.iter().find(|entry|entry.prior.floor.height<=prior.height
+            &&prior.height<entry.next.floor.height).ok_or(E::Scope)?;
+        if entry.next.floor!=target{return Err(E::Scope);}
+        let reservation=gate.blackchpok_reserve(BlackChpokResourceLane::Optional,BLACKCHPOK_SEGMENT_WORK_BYTES)
+            .map_err(E::Resources)?;
+        let bytes=blackchpok_read_candidate_bounded(&self.lease.root,entry.next.revision,BLACKCHPOK_SEGMENT_MAX_BYTES)
+            .map_err(E::Storage)?;
+        let (next,bundles)=blackchpok_segment_decode(self.genesis,entry.prior,&bytes)?;
+        if next!=entry.next{return Err(E::Conflict);}
+        let offset=usize::try_from(prior.height-entry.prior.floor.height).map_err(|_|E::Scope)?;
+        if staging.blackchpok_floor_at(entry.prior.floor.height).map_err(E::Archive)?!=entry.prior.floor{
+            return Err(E::Scope);
+        }
+        if offset!=0{
+            let prefix=staging.blackchpok_export_range(entry.prior.floor,prior.height).map_err(E::Archive)?;
+            if prefix.len()!=offset||prefix.iter().zip(&bundles[..offset]).any(|(a,b)|a.as_slice()!=*b){
+                return Err(E::Conflict);
+            }
+        }
+        let remaining:Vec<Vec<u8>>=bundles[offset..].iter().map(|b|b.to_vec()).collect();
+        reservation.blackchpok_check().map_err(E::Resources)?;
+        staging.blackchpok_catch_up(target,&remaining).map_err(E::Archive)?;
+        reservation.blackchpok_check().map_err(E::Resources)?;
+        Ok(target)
+    }
     /// Recheck the exact indexed segment before independent consensus
     /// replay into a separately provisioned staging observer. Partial
     /// catch-up retains only the verified prefix; never supply live state.
@@ -333,6 +367,13 @@ impl BlackChpokChainAdaptiveArchive{
         Ok(head)
     }
     pub fn blackchpok_used_bytes(&self)->Result<u64,E>{self.blackchpok_head()?;self.archive.blackchpok_used_bytes()}
+    /// Restore into a separately provisioned canonical observer. The host
+    /// must select the destination and independently retain its exact floor.
+    pub fn blackchpok_restore_next(&self,staging:&mut BlackChpokPublicObserver,
+        target:BlackChpokPhaseArchiveFloor,gate:&BlackChpokResourceGate)->Result<BlackChpokPhaseArchiveFloor,E>{
+        self.blackchpok_head()?;
+        self.archive.blackchpok_restore_next(staging,target,gate)
+    }
     /// Disk observations are snapshots, not filesystem quota enforcement.
     /// Reserve an explicit floor for primary work, plus bounded metadata
     /// allowance. Recheck after source selection immediately before append.

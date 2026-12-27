@@ -20,7 +20,14 @@ pub(crate) use blackchpok_archive_command::BlackChpokArchiveRole;
 
 pub(crate) fn blackchpok_entry(role: BlackChpokArchiveRole) -> std::process::ExitCode {
     use std::{ffi::OsStr, process::ExitCode};
-    let args: Vec<_> = std::env::args_os().skip(1).take(12).collect();
+    // Longest review command: review + 17 arguments. Read one extra
+    // argument to detect overflow, never silently truncate a request.
+    const BLACKCHPOK_ROLE_MAX_ARGS:usize=18;
+    let args: Vec<_> = std::env::args_os().skip(1).take(BLACKCHPOK_ROLE_MAX_ARGS+1).collect();
+    if args.len()>BLACKCHPOK_ROLE_MAX_ARGS {
+        eprintln!("BLACKCHPOK_REVIEW_ERROR_V1 2");
+        return ExitCode::from(2);
+    }
     // No implicit initialization, unlocking, network or production mode.
     if args.first().map(|arg| arg.as_os_str()) != Some(OsStr::new("review")) {
         eprintln!("BLACKCHPOK_REVIEW_ERROR_V1 2");
