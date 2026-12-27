@@ -31,7 +31,7 @@ pub struct BlackChpokMeshResultStore<'a> {
     _disclosure:&'a BlackChpokMeshDisclosureStore,
     lease:BlackChpokStorageLease, request:BlackChpokMeshRequest, earliest:u64,
     body:&'a [u8], worker:[u8;BLACKCHPOK_ML_DSA_PUBLIC_BYTES], auditor:[u8;BLACKCHPOK_ML_DSA_PUBLIC_BYTES],
-    head:BlackChpokMeshResultHead, output:Option<[u8;8]>, poisoned:bool,
+    head:BlackChpokMeshResultHead, output:Option<[u8;8]>, accepted_at:Option<u64>, poisoned:bool,
 }
 impl<'a> BlackChpokMeshResultStore<'a> {
     pub fn blackchpok_initial(disclosure:&BlackChpokMeshDisclosureStore,
@@ -61,11 +61,12 @@ impl<'a> BlackChpokMeshResultStore<'a> {
         let lease=BlackChpokStorageLease::blackchpok_claim(root).map_err(|e| E::Io(e.kind()))?;
         let count=blackchpok_candidate_count(&lease.root,1).map_err(E::Directory)?;
         if count!=u64::from(expected.accepted) { return Err(E::FloorMismatch); }
-        let mut store=Self{_disclosure:disclosure,lease,request,earliest,body,worker,auditor,head:initial,output:None,poisoned:false};
+        let mut store=Self{_disclosure:disclosure,lease,request,earliest,body,worker,auditor,head:initial,output:None,accepted_at:None,poisoned:false};
         if count==1 {
             let record=blackchpok_read_candidate_bounded(&store.lease.root,1,BLACKCHPOK_RESULT_RECORD).map_err(E::Storage)?;
             let output=store.blackchpok_validate(&record)?;
             store.head=store.blackchpok_successor(&record);store.output=Some(output);
+            store.accepted_at=Some(u64::from_be_bytes(record[..8].try_into().map_err(|_|E::Integrity)?));
         }
         if store.head!=expected { return Err(E::FloorMismatch); }
         Ok(store)
@@ -100,7 +101,7 @@ impl<'a> BlackChpokMeshResultStore<'a> {
         use blackchpok_chain_core::blackchpok_chain_admission::blackchpok_escrow::{
             blackchpok_escrow_message,blackchpok_settlement_message};
         let head=self.blackchpok_head()?;
-        if !head.accepted||self.output.is_none()||now<self.earliest||now>=self.request.expires
+        if !head.accepted||self.output.is_none()||now<self.accepted_at.ok_or(E::Scope)?||now>=self.request.expires
             ||height>=reserve.expires||!reserve.reserve||salt==[0;48]||mesh_network!=self.request.network
             ||reserve.job!=self.request.job||settlement.receipt!=[0;48]
             ||settlement.scope!=reserve.scope||settlement.network!=reserve.network
@@ -176,6 +177,6 @@ impl<'a> BlackChpokMeshResultStore<'a> {
         if retain(BlackChpokMeshResultReceipt{head:next,sync}).is_err() {
             self.poisoned=true;return Err(E::RetentionUncertain);
         }
-        self.head=next;self.output=Some(output);Ok(())
+        self.head=next;self.output=Some(output);self.accepted_at=Some(now);Ok(())
     }
 }

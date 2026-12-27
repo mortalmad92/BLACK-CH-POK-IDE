@@ -21,3 +21,22 @@ pub(crate) fn blackchpok_lock(file: &File) -> io::Result<()> {
     }
     Ok(())
 }
+
+
+/// Release an acquired lease explicitly before its owning File is dropped.
+/// A concurrently forked child can briefly inherit the same open file
+/// description until exec; close alone may leave the flock held meanwhile.
+/// Only call when the unique logical lease has ended all protected work.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[allow(unsafe_code, dead_code)]
+pub(crate) fn blackchpok_unlock(file: &File) {
+    use std::{os::fd::AsRawFd, os::raw::c_int};
+    extern "C" { fn flock(fd: c_int, operation: c_int) -> c_int; }
+    const BLACKCHPOK_LOCK_UN: c_int = 8;
+    // SAFETY: successfully acquired live owned descriptor; no pointers.
+    // A failed unlock leaves close as the fail-closed kernel fallback.
+    loop {
+        if unsafe { flock(file.as_raw_fd(), BLACKCHPOK_LOCK_UN) } == 0 { break; }
+        if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted { break; }
+    }
+}

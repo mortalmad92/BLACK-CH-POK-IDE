@@ -1841,6 +1841,7 @@ mod blackchpok_tests {
         assert_ne!(receipt.receipt,store.blackchpok_resource_receipt(&reserve,terms,req.network,[8;48],4,3).unwrap().receipt);
         assert!(store.blackchpok_resource_receipt(&reserve,BlackChpokSettlement{amount:101,..terms},req.network,[9;48],4,3).is_err());
         assert!(store.blackchpok_resource_receipt(&reserve,terms,req.network,[9;48],4,20).is_err());
+        assert!(store.blackchpok_resource_receipt(&reserve,terms,req.network,[9;48],2,3).is_err());
         assert!(store.blackchpok_resource_receipt(&reserve,terms,[0;48],[9;48],4,3).is_err());
         drop(store);
         let uncertain_root=BlackChpokPinTestDir::blackchpok_new();

@@ -165,7 +165,7 @@ fn blackchpok_options(write: bool) -> OpenOptions {
 #[path = "../../src/blackchpok_unix_lock.rs"]
 mod blackchpok_unix_lock;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-use blackchpok_unix_lock::blackchpok_lock;
+use blackchpok_unix_lock::{blackchpok_lock, blackchpok_unlock};
 
 #[cfg(windows)]
 fn blackchpok_lock(_file: &File) -> io::Result<()> {
@@ -184,6 +184,11 @@ fn blackchpok_lock(_file: &File) -> io::Result<()> {
 pub struct BlackChpokStorageLease {
     root: PathBuf,
     _marker: File,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+impl Drop for BlackChpokStorageLease {
+    fn drop(&mut self) { blackchpok_unlock(&self._marker); }
 }
 
 /// Private WAL handle with an exclusive mutable borrow of its lease. No raw
@@ -763,6 +768,23 @@ mod blackchpok_tests {
         println!("BLACKCHPOK_SYNTHETIC_LEASE_ACQUIRED");
         // Deliberately bypass Rust destructors in an isolated test subprocess.
         std::process::exit(0);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn blackchpok_logical_lease_drop_releases_inherited_description() {
+        let root = BlackChpokTestRoot::blackchpok_new();
+        let lease = BlackChpokStorageLease::blackchpok_claim(&root.0).unwrap();
+        // Duplicate descriptor models the open description temporarily
+        // inherited by fork before exec, without spawning a racy process.
+        let inherited = lease._marker.try_clone().unwrap();
+        assert!(BlackChpokStorageLease::blackchpok_claim(&root.0).is_err());
+        drop(lease);
+        let next = BlackChpokStorageLease::blackchpok_claim(&root.0).unwrap();
+        drop(inherited);
+        assert!(BlackChpokStorageLease::blackchpok_claim(&root.0).is_err());
+        drop(next);
+        assert!(BlackChpokStorageLease::blackchpok_claim(&root.0).is_ok());
     }
 
     #[test]
