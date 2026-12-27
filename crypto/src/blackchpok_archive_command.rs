@@ -136,6 +136,10 @@ fn blackchpok_run(args: &[OsString], role: BlackChpokArchiveRole) -> Result<Vec<
     // ingest-stdin CONFIG CONFIG_SHA384 ARCHIVE ANCHOR HEIGHT RECORD_SHA384
     // balance CONFIG CONFIG_SHA384 ARCHIVE ANCHOR HEIGHT RECORD_SHA384 ASSET ACCOUNT
     let mode = args.first().ok_or(E::Arguments).and_then(blackchpok_text)?;
+    if matches!(mode,"device-init"|"device-status"|"device-revoke"){
+        if role!=BlackChpokArchiveRole::Chain{return Err(E::Arguments);}
+        return blackchpok_device_command(args,mode);
+    }
     if matches!(mode,"segmented-init"|"segmented-head"|"segmented-ingest-stdin"|"segmented-export-range"|"segmented-recover"){
         if role!=BlackChpokArchiveRole::Chain{return Err(E::Arguments);}
         return blackchpok_segmented_command(args,mode);
@@ -372,6 +376,71 @@ fn blackchpok_run(args: &[OsString], role: BlackChpokArchiveRole) -> Result<Vec<
     }
 }
 
+
+/// Provisioned device authority only. Profile is independently pinned;
+/// it holds public key and local association metadata, never private keys.
+/// No USB operation or automatic provisioning from the GUI.
+fn blackchpok_device_command(args:&[OsString],mode:&str)->Result<Vec<u8>,BlackChpokProcessError>{
+    use BlackChpokProcessError as E;
+    use aws_lc_rs::digest::{digest,SHA384};
+    use blackchpok_crypto::{BLACKCHPOK_ML_DSA_PUBLIC_BYTES,
+        blackchpok_storage_lease::blackchpok_device_manager::{
+            BlackChpokDeviceBinding,BlackChpokDeviceRegistryHead,
+            blackchpok_device_service::{BlackChpokDeviceService,BlackChpokDeviceStatus,
+                BlackChpokDeviceOperation,BlackChpokDeviceOutcome}},
+        blackchpok_resource_gate::{BlackChpokResourceGate,BlackChpokResourceLimit}};
+    const BLACKCHPOK_PROFILE_DOMAIN:&[u8]=b"BLACKCHPOK:DEVICE:HOST-PROFILE:v1\0";
+    const BLACKCHPOK_PROFILE_BYTES:usize=BLACKCHPOK_PROFILE_DOMAIN.len()+48+48+32+8+48
+        +BLACKCHPOK_ML_DSA_PUBLIC_BYTES+8+48+8+48;
+    fn blackchpok_take<const N:usize>(rest:&mut &[u8])->Result<[u8;N],BlackChpokProcessError>{
+        let (head,tail)=rest.split_at_checked(N).ok_or(E::Input)?;
+        *rest=tail;head.try_into().map_err(|_|E::Input)
+    }
+    if args.len()!=if mode=="device-revoke"{10}else{6}{return Err(E::Arguments);}
+    let paths=[Path::new(&args[1]),Path::new(&args[3]),Path::new(&args[4]),Path::new(&args[5])];
+    if paths.iter().any(|p|!p.is_absolute()){return Err(E::Arguments);}
+    let profile=blackchpok_read_file(paths[0],BLACKCHPOK_PROFILE_BYTES)?;
+    let pin=blackchpok_hex::<48>(blackchpok_text(&args[2])?)?;
+    if profile.len()!=BLACKCHPOK_PROFILE_BYTES||digest(&SHA384,&profile).as_ref()!=pin{return Err(E::Input);}
+    let mut rest=profile.strip_prefix(BLACKCHPOK_PROFILE_DOMAIN).ok_or(E::Input)?;
+    let binding=BlackChpokDeviceBinding{id:blackchpok_take(&mut rest)?,
+        genesis:BlackChpokPhaseArchiveFloor{height:0,record_digest:blackchpok_take(&mut rest)?},
+        account:blackchpok_take(&mut rest)?,budget:u64::from_be_bytes(blackchpok_take(&mut rest)?),
+        salt:blackchpok_take(&mut rest)?};
+    let budget=binding.budget;let genesis=binding.genesis;
+    let authority=blackchpok_take::<BLACKCHPOK_ML_DSA_PUBLIC_BYTES>(&mut rest)?;
+    let expected=BlackChpokDeviceStatus{
+        registry:BlackChpokDeviceRegistryHead{revision:u64::from_be_bytes(blackchpok_take(&mut rest)?),digest:blackchpok_take(&mut rest)?},
+        progress:BlackChpokPhaseArchiveFloor{height:u64::from_be_bytes(blackchpok_take(&mut rest)?),record_digest:blackchpok_take(&mut rest)?}};
+    if !rest.is_empty(){return Err(E::Input);}
+    let profile_path=paths[0].canonicalize().map_err(|_|E::Input)?;
+    for root in &paths[1..]{
+        let root=root.canonicalize().map_err(|_|E::Input)?;
+        if profile_path.starts_with(&root){return Err(E::Arguments);}
+    }
+    let roots=[paths[1],paths[2],paths[3]];
+    let mut service=if mode=="device-init"{
+        if expected.registry.revision!=0||expected.registry.digest!=[0;48]||expected.progress!=genesis{return Err(E::Arguments);}
+        BlackChpokDeviceService::blackchpok_initialize(roots,binding,authority,true)
+    }else{BlackChpokDeviceService::blackchpok_open(roots,binding,authority,expected)}.map_err(|_|E::Archive)?;
+    if mode=="device-revoke"{
+        let displayed=BlackChpokDeviceStatus{registry:BlackChpokDeviceRegistryHead{
+            revision:blackchpok_number(blackchpok_text(&args[6])?)?,digest:blackchpok_hex(blackchpok_text(&args[7])?)?},
+            progress:BlackChpokPhaseArchiveFloor{height:blackchpok_number(blackchpok_text(&args[8])?)?,
+                record_digest:blackchpok_hex(blackchpok_text(&args[9])?)?}};
+        if displayed.registry.revision!=1||service.blackchpok_status().map_err(|_|E::Archive)?!=displayed{return Err(E::Archive);}
+        // Revoke must remain available even while optional storage is busy.
+        let gate=BlackChpokResourceGate::blackchpok_new(BlackChpokResourceLimit{bytes:2,slots:2},
+            BlackChpokResourceLimit{bytes:1,slots:1}).map_err(|_|E::Archive)?;
+        let outcome=service.blackchpok_exchange(BlackChpokDeviceOperation::Revoke,None,None,
+            &mut io::stdin().lock(),&mut io::stdout().lock(),None,&gate,0).map_err(|_|E::Archive)?;
+        if !matches!(outcome,BlackChpokDeviceOutcome::Revoked(_)){return Err(E::Archive);}
+    }
+    let status=service.blackchpok_status().map_err(|_|E::Archive)?;
+    Ok(format!("BLACKCHPOK_DEVICE_STATUS_V1 {} {} {} {} {}\n",status.registry.revision,
+        blackchpok_hex_string(&status.registry.digest),status.progress.height,
+        blackchpok_hex_string(&status.progress.record_digest),budget).into_bytes())
+}
 
 /// Explicit segmented Chain review store; no per-block source root.
 fn blackchpok_segmented_command(args:&[OsString],mode:&str)->Result<Vec<u8>,BlackChpokProcessError>{

@@ -1702,6 +1702,65 @@ fn blackchpok_native_roles_scenario(protected: bool) {
     // Canonical segmented review mode with no per-block archive root.
     // Exercise actual native entrypoint, full quorum validation and exact
     // target, then export the same certified history as the original.
+    // Actual native Device Service profile/status/revocation exchange.
+    // Only synthetic operator material and private temporary roots.
+    let registry=BlackChpokProcessDir::blackchpok_new();
+    let policy=BlackChpokProcessDir::blackchpok_new();
+    let progress=BlackChpokProcessDir::blackchpok_new();
+    let operator=blackchpok_key();
+    let profile_path=root.0.join("blackchpok_device_profile.bin");
+    let mut profile=b"BLACKCHPOK:DEVICE:HOST-PROFILE:v1\0".to_vec();
+    profile.extend_from_slice(&[41;48]);profile.extend_from_slice(&initial_floor.record_digest);
+    profile.extend_from_slice(&[2;32]);profile.extend_from_slice(&(32u64*1024*1024).to_be_bytes());
+    profile.extend_from_slice(&[42;48]);profile.extend_from_slice(&blackchpok_public(&operator));
+    let base_len=profile.len();
+    profile.extend_from_slice(&0u64.to_be_bytes());profile.extend_from_slice(&[0;48]);
+    profile.extend_from_slice(&0u64.to_be_bytes());profile.extend_from_slice(&initial_floor.record_digest);
+    std::fs::write(&profile_path,&profile).unwrap();
+    let profile_pin=blackchpok_hex(digest(&SHA384,&profile).as_ref());
+    let extra=[progress.0.clone().into_os_string()];
+    let init=blackchpok_child_with_prefix(chain,&["review"],"device-init",&profile_path,&profile_pin,
+        &registry.0,&policy.0,None,&extra,None);
+    assert!(init.status.success()&&init.stderr.is_empty(),"{:?}",init);
+    let init_line=String::from_utf8(init.stdout).unwrap();
+    let fields:Vec<_>=init_line.split_whitespace().collect();
+    assert_eq!(fields.len(),6);assert_eq!(&fields[..2],&["BLACKCHPOK_DEVICE_STATUS_V1","1"]);
+    profile.truncate(base_len);profile.extend_from_slice(&1u64.to_be_bytes());
+    for pair in fields[2].as_bytes().chunks_exact(2){
+        profile.push(u8::from_str_radix(std::str::from_utf8(pair).unwrap(),16).unwrap());
+    }
+    profile.extend_from_slice(&0u64.to_be_bytes());profile.extend_from_slice(&initial_floor.record_digest);
+    std::fs::write(&profile_path,&profile).unwrap();
+    let profile_pin=blackchpok_hex(digest(&SHA384,&profile).as_ref());
+    let status=|pin:&str|blackchpok_child_with_prefix(chain,&["review"],"device-status",&profile_path,pin,
+        &registry.0,&policy.0,None,&extra,None);
+    blackchpok_success(status(&profile_pin),&init_line);
+    blackchpok_failure(status(&"00".repeat(48)),3);
+    use blackchpok_crypto::blackchpok_storage_lease::blackchpok_device_manager::blackchpok_device_service::blackchpok_device_ipc::{
+        blackchpok_read_device_challenge,blackchpok_write_device_signature};
+    use std::io::Read;
+    use std::process::{Command,Stdio};
+    let mut child=Command::new(chain).args(["review","device-revoke"]).arg(&profile_path).arg(&profile_pin)
+        .arg(&registry.0).arg(&policy.0).arg(&progress.0).args(&fields[1..5])
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut output=child.stdout.take().unwrap();let mut input=child.stdin.take().unwrap();
+    let mut error=child.stderr.take().unwrap();
+    let exchange=std::thread::spawn(move||{
+        let challenge=blackchpok_read_device_challenge(&mut output).unwrap();
+        blackchpok_write_device_signature(&mut input,&blackchpok_sign(&operator,&challenge)).unwrap();
+        drop(input);
+        let mut bytes=Vec::new();output.take(513).read_to_end(&mut bytes).unwrap();bytes
+    });
+    let errors=std::thread::spawn(move||{let mut bytes=Vec::new();error.by_ref().take(513).read_to_end(&mut bytes).unwrap();bytes});
+    let deadline=std::time::Instant::now()+std::time::Duration::from_secs(30);
+    while child.try_wait().unwrap().is_none(){
+        if std::time::Instant::now()>=deadline{let _=child.kill();let _=child.wait();panic!("device revoke timeout");}
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(child.wait().unwrap().success());assert!(errors.join().unwrap().is_empty());
+    let revoked=String::from_utf8(exchange.join().unwrap()).unwrap();
+    assert!(revoked.starts_with("BLACKCHPOK_DEVICE_STATUS_V1 2 "));
+    blackchpok_success(status(&profile_pin),&revoked);
     let sealed_root=BlackChpokProcessDir::blackchpok_new();
     let sealed_anchor=BlackChpokProcessDir::blackchpok_new();
     let sealed_call=|mode:&str,extra:&[OsString],input:Option<&[u8]>|

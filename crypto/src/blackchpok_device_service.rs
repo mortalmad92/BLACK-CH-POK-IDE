@@ -217,7 +217,7 @@ impl BlackChpokDeviceService{
     pub fn blackchpok_prepare_latest(&mut self,source:&BlackChpokPublicObserver,
         root:&Path,volume:Option<&BlackChpokNativeVolume>)->Result<Option<Vec<u8>>,BlackChpokDeviceError>{
         use BlackChpokDeviceError as E;
-        self.pending=None;
+        self.blackchpok_stop_auto_sync();
         let status=self.blackchpok_status()?;
         if status.registry.revision!=1{return Err(E::Denied);}
         if source.blackchpok_floor_at(0).map_err(E::Archive)?!=self.binding.genesis
@@ -301,7 +301,7 @@ impl BlackChpokDeviceService{
         // Native optional writes contend with Chain maintenance on the
         // same OS-wide slot. Revoke/eject never wait for optional work.
         let _host_storage=if request.volume.is_some()&&matches!(request.operation,
-            BlackChpokDeviceOperation::Enroll|BlackChpokDeviceOperation::Sync(_)|BlackChpokDeviceOperation::Recover(_)){
+            BlackChpokDeviceOperation::Enroll|BlackChpokDeviceOperation::Sync(_)|BlackChpokDeviceOperation::Recover(_)|BlackChpokDeviceOperation::AuthorizeSync(_)){
             Some(crate::blackchpok_host_storage::BlackChpokHostStorageLease::blackchpok_claim().map_err(|e|E::Io(e.kind()))?)
         }else{None};
         let root=request.root.ok_or(E::Scope)?;

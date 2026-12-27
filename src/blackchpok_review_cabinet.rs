@@ -86,6 +86,7 @@ pub(crate) struct BlackChpokReviewCabinet {
     media_result: Option<std::io::Result<Vec<crate::blackchpok_native_media::BlackChpokNativeVolume>>>,
     media_watch: Option<crate::blackchpok_media_events::BlackChpokMediaEvents>,
     media_pending: bool,
+    device:crate::blackchpok_device_cabinet::BlackChpokDeviceCabinet,
 }
 impl BlackChpokReviewCabinet {
     pub(crate) fn blackchpok_new(args: Option<Vec<OsString>>) -> Result<Self, E> {
@@ -116,7 +117,10 @@ impl BlackChpokReviewCabinet {
         }
         ctx.request_repaint();
     }
+    pub(crate) fn blackchpok_configure_device(&mut self,args:Vec<OsString>)->bool{self.device.blackchpok_configure(args)}
+    pub(crate) fn blackchpok_cancel_device(&mut self){self.device.blackchpok_cancel();}
     pub(crate) fn blackchpok_poll(&mut self, ctx: &egui::Context) {
+        self.device.blackchpok_poll(ctx);
         if let Some(job) = &mut self.job {
             while let Ok((snapshot, closing)) = job.replies.try_recv() {
                 self.result = Some(Ok(snapshot));
@@ -198,6 +202,7 @@ impl BlackChpokReviewCabinet {
                 }
             }
         });
+        self.device.blackchpok_show(ui,language);
         ui.separator();
         if self.args.is_none() { ui.label(tr("blackchpok_review_unconfigured")); return; }
         ui.horizontal_wrapped(|ui| {
