@@ -339,6 +339,67 @@ impl BlackChpokLedger {
         Ok(self.blackchpok_commit(request.actor, changes, next_nonce))
     }
 
+    // BLACKCHPOK_AI: BOUNDARY=FEE-CONSERVATION. Bounded atomic native
+    // debit and at most six distinct credit accounts; no mint, burn or
+    // nonce consumption for the reward recipients.
+    fn blackchpok_apply_fee_review(&mut self, request: &BlackChpokExecutionRequest,
+        fee: u128, treasury: BlackChpokAccountId, reward_each: u128,
+        rewards: &[BlackChpokAccountId;4]) -> Result<(), BlackChpokLedgerError> {
+        use BlackChpokLedgerError as E;
+        use BlackChpokOperation as O;
+        let asset = BlackChpokAssetId::Native;
+        if !self.native_review { return Err(E::NativeSupplyLocked); }
+        let O::Transfer { asset: BlackChpokAssetId::Native, recipient, amount } = &request.operation
+            else { return Err(E::NativeSupplyLocked); };
+        if request.network != self.network { return Err(E::InvalidNetwork); }
+        if !blackchpok_valid_account(&request.actor) || !blackchpok_valid_account(recipient)
+            || !blackchpok_valid_account(&treasury) || rewards.iter().any(|r| !blackchpok_valid_account(r)) {
+            return Err(E::InvalidAccount);
+        }
+        if request.actor == *recipient { return Err(E::SameAccount); }
+        if *amount == 0 { return Err(E::InvalidAmount); }
+        if request.nonce != self.blackchpok_next_nonce(request.actor) { return Err(E::InvalidNonce); }
+        let next_nonce = request.nonce.checked_add(1).ok_or(E::Overflow)?;
+        if !self.nonces.contains_key(&request.actor) && self.nonces.len() >= self.limits.actors as usize {
+            return Err(E::Capacity);
+        }
+        let reward = reward_each.checked_mul(4).ok_or(E::Overflow)?;
+        let retained = fee.checked_sub(reward).ok_or(E::InvalidAmount)?;
+        let debit = amount.checked_add(fee).ok_or(E::Overflow)?;
+        // Require the full debit up front, even if the payer also receives
+        // a fixed reward or treasury credit. Aggregate aliases exactly.
+        let mut changes = BTreeMap::new();
+        changes.insert(request.actor, self.blackchpok_balance(asset,request.actor)
+            .checked_sub(debit).ok_or(E::InsufficientBalance)?);
+        for (account, units) in std::iter::once((*recipient,*amount))
+            .chain(std::iter::once((treasury,retained)))
+            .chain(rewards.iter().map(|&account| (account,reward_each))) {
+            if units == 0 { continue; }
+            let value = changes.entry(account).or_insert_with(|| self.blackchpok_balance(asset,account));
+            *value = value.checked_add(units).ok_or(E::Overflow)?;
+        }
+        let mut projected = self.balances.len();
+        for (&account,&value) in &changes {
+            if value == 0 && self.balances.contains_key(&(asset,account)) {
+                projected = projected.checked_sub(1).ok_or(E::Invariant)?;
+            }
+        }
+        for (&account,&value) in &changes {
+            if value != 0 && !self.balances.contains_key(&(asset,account)) {
+                projected = projected.checked_add(1).ok_or(E::Overflow)?;
+            }
+        }
+        if projected > self.limits.balances as usize { return Err(E::Capacity); }
+        for (&account,&value) in &changes {
+            if value == 0 { self.balances.remove(&(asset,account)); }
+        }
+        for (account,value) in changes {
+            if value != 0 { self.balances.insert((asset,account),value); }
+        }
+        self.nonces.insert(request.actor,next_nonce);
+        Ok(())
+    }
+
     // Nested Result separates ledger rejection from trusted hook failure.
     // The hook cannot access this exclusively borrowed ledger.
     fn blackchpok_apply_after<E>(
@@ -473,6 +534,40 @@ mod blackchpok_tests {
         assert_eq!(ledger.blackchpok_balance(asset,BLACKCHPOK_B),8);
         ledger.blackchpok_audit().unwrap();
     }
+    #[test]
+    fn blackchpok_fee_debit_alias_capacity_and_conservation() {
+        let mut ledger = blackchpok_ledger();
+        let asset = BlackChpokAssetId::Native;
+        let rewards = [BLACKCHPOK_A,[4;32],[5;32],[6;32]];
+        ledger.blackchpok_initialize_native_review(&[(BLACKCHPOK_A,20)],20).unwrap();
+        let request = |nonce,amount| blackchpok_request(BLACKCHPOK_A,nonce,
+            O::Transfer { asset,recipient:BLACKCHPOK_B,amount });
+        let before = ledger.clone();
+        // Payer reward must not subsidize the required up-front debit.
+        assert_eq!(ledger.blackchpok_apply_fee_review(&request(0,15),6,BLACKCHPOK_B,1,&rewards),Err(E::InsufficientBalance));
+        assert_eq!(ledger,before);
+        assert_eq!(ledger.blackchpok_apply_fee_review(&request(0,10),6,BLACKCHPOK_B,2,&rewards),Err(E::InvalidAmount));
+        assert_eq!(ledger,before);
+        assert_eq!(ledger.blackchpok_apply_fee_review(&request(0,u128::MAX),6,BLACKCHPOK_B,1,&rewards),Err(E::Overflow));
+        assert_eq!(ledger,before);
+        ledger.blackchpok_apply_fee_review(&request(0,14),6,BLACKCHPOK_B,1,&rewards).unwrap();
+        assert_eq!(ledger.blackchpok_balance(asset,BLACKCHPOK_A),1);
+        assert_eq!(ledger.blackchpok_balance(asset,BLACKCHPOK_B),16);
+        for account in [[4;32],[5;32],[6;32]] { assert_eq!(ledger.blackchpok_balance(asset,account),1); }
+        assert_eq!(ledger.blackchpok_next_nonce(BLACKCHPOK_A),1);
+        assert_eq!(ledger.blackchpok_next_nonce(BLACKCHPOK_B),0);
+        ledger.blackchpok_apply_fee_review(&request(1,1),0,BLACKCHPOK_B,0,&rewards).unwrap();
+        assert_eq!(ledger.blackchpok_balance(asset,BLACKCHPOK_A),0);
+        assert_eq!(ledger.blackchpok_asset(asset).unwrap().lifetime_issued,20);
+        ledger.blackchpok_audit().unwrap();
+        let mut small = BlackChpokLedger::blackchpok_new(BLACKCHPOK_NET,8,
+            BlackChpokLedgerLimits { assets:1,balances:2,actors:8 }).unwrap();
+        small.blackchpok_initialize_native_review(&[(BLACKCHPOK_A,20)],20).unwrap();
+        let before = small.clone();
+        assert_eq!(small.blackchpok_apply_fee_review(&request(0,14),6,BLACKCHPOK_B,1,&rewards),Err(E::Capacity));
+        assert_eq!(small,before);
+    }
+
     #[test]
     fn blackchpok_supply_ceiling_does_not_reopen_after_burn() {
         let mut supply = blackchpok_ledger().blackchpok_asset(BlackChpokAssetId::Native).unwrap().clone();

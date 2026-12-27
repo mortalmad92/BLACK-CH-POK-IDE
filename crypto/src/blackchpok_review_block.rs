@@ -10,7 +10,7 @@ use aws_lc_rs::digest::{Context, digest, SHA384};
 use blackchpok_chain_core::{
     BlackChpokAccountId, BlackChpokLedger, BlackChpokLedgerError, BlackChpokLedgerLimits, BlackChpokNetworkId,
     blackchpok_chain_admission::{BlackChpokReviewAdmission, BlackChpokAdmissionError,
-        BLACKCHPOK_SIGNED_REVIEW_MAX_BYTES, BlackChpokApprovalPin, BlackChpokRecoveryPin, BlackChpokTreasuryPolicy, BlackChpokEconomicReview},
+        BLACKCHPOK_SIGNED_REVIEW_MAX_BYTES, BlackChpokApprovalPin, BlackChpokRecoveryPin, BlackChpokTreasuryPolicy, BlackChpokEconomicReview, BlackChpokFeePolicy, BlackChpokFeeReview},
 };
 use crate::{
     blackchpok_chain_crypto::BlackChpokMldsa65Verifier,
@@ -155,7 +155,7 @@ impl BlackChpokReviewBlocks {
         delay: u64, policy: BlackChpokTreasuryPolicy, allocations: &[(BlackChpokAccountId, u128)],
         set: BlackChpokValidatorSet, genesis_parent: [u8;48])
         -> Result<Self, BlackChpokBlockError> {
-        Self::blackchpok_new_treasury_mode(network,decimals,limits,scope,policies,delay,policy,allocations,set,genesis_parent,false)
+        Self::blackchpok_new_treasury_mode(network,decimals,limits,scope,policies,delay,policy,allocations,set,genesis_parent,false,None)
     }
 
     pub fn blackchpok_new_governed_treasury(network: BlackChpokNetworkId, decimals: u8,
@@ -163,13 +163,21 @@ impl BlackChpokReviewBlocks {
         delay: u64, policy: BlackChpokTreasuryPolicy, allocations: &[(BlackChpokAccountId, u128)],
         set: BlackChpokValidatorSet, genesis_parent: [u8;48])
         -> Result<Self, BlackChpokBlockError> {
-        Self::blackchpok_new_treasury_mode(network,decimals,limits,scope,policies,delay,policy,allocations,set,genesis_parent,true)
+        Self::blackchpok_new_treasury_mode(network,decimals,limits,scope,policies,delay,policy,allocations,set,genesis_parent,true,None)
+    }
+
+    pub fn blackchpok_new_fee_treasury(network: BlackChpokNetworkId, decimals: u8,
+        limits: BlackChpokLedgerLimits, scope: [u8;48], policies: &[BlackChpokRecoveryPin],
+        delay: u64, policy: BlackChpokTreasuryPolicy, allocations: &[(BlackChpokAccountId, u128)],
+        set: BlackChpokValidatorSet, genesis_parent: [u8;48], fees: BlackChpokFeePolicy)
+        -> Result<Self, BlackChpokBlockError> {
+        Self::blackchpok_new_treasury_mode(network,decimals,limits,scope,policies,delay,policy,allocations,set,genesis_parent,true,Some(fees))
     }
 
     fn blackchpok_new_treasury_mode(network: BlackChpokNetworkId, decimals: u8,
         limits: BlackChpokLedgerLimits, scope: [u8;48], policies: &[BlackChpokRecoveryPin],
         delay: u64, policy: BlackChpokTreasuryPolicy, allocations: &[(BlackChpokAccountId, u128)],
-        set: BlackChpokValidatorSet, genesis_parent: [u8;48], governed: bool)
+        set: BlackChpokValidatorSet, genesis_parent: [u8;48], governed: bool, fees: Option<BlackChpokFeePolicy>)
         -> Result<Self, BlackChpokBlockError> {
         use BlackChpokBlockError as E;
         if set.blackchpok_network() != network || genesis_parent == [0;48] { return Err(E::Scope); }
@@ -181,7 +189,10 @@ impl BlackChpokReviewBlocks {
         for index in 0..set.blackchpok_member_count() {
             reserved.push(set.blackchpok_member(index as u16).map_err(E::Quorum)?.public);
         }
-        let admission = if governed {
+        let admission = if let Some(fees) = fees {
+            BlackChpokReviewAdmission::blackchpok_new_fee_treasury(network,decimals,limits,scope,policies,
+                delay,&reserved,policy,allocations,fees,BlackChpokMldsa65Verifier)
+        } else if governed {
             BlackChpokReviewAdmission::blackchpok_new_governed_treasury(network, decimals, limits,
                 scope, policies, delay, &reserved, policy, allocations, BlackChpokMldsa65Verifier)
         } else {
@@ -192,6 +203,8 @@ impl BlackChpokReviewBlocks {
         let genesis = BlackChpokBlockHead { height: 0, block: genesis_parent, state };
         Ok(Self { network, set, admission, genesis, head: genesis })
     }
+
+    pub fn blackchpok_fee_review(&self) -> Option<BlackChpokFeeReview> { self.admission.blackchpok_fee_review() }
 
     pub fn blackchpok_economic_review(&self) -> Option<BlackChpokEconomicReview> {
         self.admission.blackchpok_economic_review()

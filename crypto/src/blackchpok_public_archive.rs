@@ -8,7 +8,7 @@
 
 use std::path::Path;
 use blackchpok_chain_core::{BlackChpokAccountId, BlackChpokAssetId, BlackChpokAsset,
-    blackchpok_chain_admission::BlackChpokEconomicReview};
+    blackchpok_chain_admission::{BlackChpokEconomicReview,BlackChpokFeeReview}};
 use crate::{
     blackchpok_consensus_phases::BLACKCHPOK_PHASE_CERTIFICATE_MAX_BYTES,
     blackchpok_consensus_rounds::BLACKCHPOK_MAX_REVIEW_ROUND,
@@ -247,6 +247,11 @@ impl BlackChpokPublicObserver {
     }
 
     /// Read-only policy view at the independently retained archive floor.
+    pub fn blackchpok_fee_review(&self) -> Result<Option<BlackChpokFeeReview>, BlackChpokPublicError> {
+        self.blackchpok_identity()?;
+        Ok(self.archive.blackchpok_blocks().map_err(BlackChpokPublicError::Archive)?.blackchpok_fee_review())
+    }
+
     pub fn blackchpok_economic_review(&self) -> Result<Option<BlackChpokEconomicReview>, BlackChpokPublicError> {
         self.blackchpok_identity()?;
         Ok(self.archive.blackchpok_blocks().map_err(BlackChpokPublicError::Archive)?

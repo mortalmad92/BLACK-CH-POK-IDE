@@ -100,6 +100,106 @@ pub(crate) fn blackchpok_scenario_treasury_config(
     config
 }
 
+pub(crate) fn blackchpok_scenario_fee_config(
+    owner: (&PqdsaKeyPair,&PqdsaKeyPair,&PqdsaKeyPair),
+    treasury: (&PqdsaKeyPair,&PqdsaKeyPair,&PqdsaKeyPair),
+    member: (&PqdsaKeyPair,&PqdsaKeyPair,&PqdsaKeyPair),
+    validators: &[[u8;BLACKCHPOK_ML_DSA_PUBLIC_BYTES]],
+    rewards: &[(PqdsaKeyPair,PqdsaKeyPair,PqdsaKeyPair)],
+) -> Vec<u8> {
+    assert_eq!(rewards.len(),4);
+    let mut config = blackchpok_scenario_treasury_config(owner,treasury,member,validators,true);
+    let domain = b"BLACKCHPOK:ARCHIVE-REVIEW:GENESIS:v5\0";
+    config[domain.len()-2] = b'6';
+    let limits = domain.len()+32+8+48+1;
+    config[limits+4..limits+8].copy_from_slice(&16u32.to_be_bytes());
+    config[limits+8..limits+12].copy_from_slice(&8u32.to_be_bytes());
+    let offset = limits+12+4;
+    config[offset-2..offset].copy_from_slice(&7u16.to_be_bytes());
+    let mut fee = 6u128.to_be_bytes().to_vec();
+    fee.extend_from_slice(&1u128.to_be_bytes());
+    for i in 4..=7 { fee.extend_from_slice(&[i;32]); }
+    let at = offset+8+120+2+3*48;
+    drop(config.splice(at..at,fee));
+    for (i,keys) in rewards.iter().enumerate() {
+        config.extend_from_slice(&[(i+4) as u8;32]);
+        config.extend_from_slice(&blackchpok_public(&keys.0));
+        config.extend_from_slice(&blackchpok_public(&keys.1));
+        config.extend_from_slice(&blackchpok_public(&keys.2));
+    }
+    config
+}
+
+pub(crate) fn blackchpok_scenario_fees(scope: [u8;48],
+    owner: (&PqdsaKeyPair,&PqdsaKeyPair), treasury: (&PqdsaKeyPair,&PqdsaKeyPair))
+    -> BlackChpokEconomicScenario {
+    use blackchpok_chain_core::blackchpok_chain_admission::{
+        BlackChpokEconomicAction as A, BlackChpokEconomicIntent, BlackChpokFeeSchedule,
+        blackchpok_fee_policy_message,blackchpok_fee_policy_envelope,
+        blackchpok_fee_transfer_message,blackchpok_fee_transfer_envelope,
+        blackchpok_governed_mint_message,blackchpok_governed_mint_envelope,
+        blackchpok_economic_message,blackchpok_economic_envelope,
+    };
+    let asset = BlackChpokAssetId::Native;
+    let transfer = |keys: (&PqdsaKeyPair,&PqdsaKeyPair),actor,nonce,revision,expires,recipient,amount,fee| {
+        let request = BlackChpokExecutionRequest { network:[9;32],actor,nonce,
+            operation:BlackChpokOperation::Transfer { asset,recipient,amount } };
+        let message = blackchpok_fee_transfer_message(scope,&request,1,revision,expires,fee).unwrap();
+        blackchpok_fee_transfer_envelope(scope,&request,1,revision,expires,fee,
+            &blackchpok_sign(keys.0,&message),&blackchpok_sign(keys.1,&message)).unwrap()
+    };
+    let send = |nonce,revision,expires,recipient,amount,fee| transfer(owner,[1;32],nonce,revision,expires,recipient,amount,fee);
+    let policy = |nonce,revision,height,activation,action,valid_through| BlackChpokEconomicIntent {
+        scope,network:[9;32],actor:[1;32],epoch:1,nonce,revision,height,activation,action,
+        lifetime_budget:500,block_budget:100,valid_through,
+    };
+    let change = |keys: (&PqdsaKeyPair,&PqdsaKeyPair),intent:&BlackChpokEconomicIntent,fee,reward_each| {
+        let schedule = BlackChpokFeeSchedule { fee,reward_each };
+        let message = blackchpok_fee_policy_message(intent,schedule).unwrap();
+        blackchpok_fee_policy_envelope(intent,schedule,&blackchpok_sign(keys.0,&message),&blackchpok_sign(keys.1,&message)).unwrap()
+    };
+    let first = policy(0,1,2,4,A::Propose,7);
+    let second = policy(4,2,6,8,A::Propose,12);
+    let cancel = BlackChpokEconomicIntent { nonce:5,height:7,action:A::Cancel,..second };
+    let mint_request = BlackChpokExecutionRequest { network:[9;32],actor:[1;32],nonce:3,
+        operation:BlackChpokOperation::Mint { asset,recipient:[1;32],amount:50 } };
+    let mint_message = blackchpok_governed_mint_message(scope,&mint_request,1,2,7).unwrap();
+    let mint = blackchpok_governed_mint_envelope(scope,&mint_request,1,2,7,
+        &blackchpok_sign(owner.0,&mint_message),&blackchpok_sign(owner.1,&mint_message)).unwrap();
+    let legacy = blackchpok_scenario_protected_actor(owner.0,owner.1,scope,[1;32],1,1,
+        BlackChpokOperation::Transfer { asset,recipient:[3;32],amount:1 });
+    let old_message = blackchpok_economic_message(&first).unwrap();
+    let old_policy = blackchpok_economic_envelope(&first,&blackchpok_sign(owner.0,&old_message),
+        &blackchpok_sign(owner.1,&old_message)).unwrap();
+    let frames = vec![
+        transfer(treasury,[2;32],0,1,1,[1;32],20,6),
+        change(owner,&first,10,2),
+        send(1,1,3,[3;32],10,6),
+        send(2,2,4,[3;32],4,10),
+        mint,
+        change(owner,&second,0,0),
+        change(owner,&cancel,0,0),
+        send(6,2,8,[4;32],5,10),
+        blackchpok_scenario_protected_actor(owner.0,owner.1,scope,[1;32],1,7,
+            BlackChpokOperation::Burn { asset,amount:5 }),
+    ];
+    let invalids = vec![
+        vec![transfer(treasury,[2;32],0,1,1,[1;32],20,5),
+            transfer(treasury,[2;32],0,1,1,[1;32],95,6)],
+        vec![change(owner,&first,10,3),change((owner.0,owner.0),&first,10,2),old_policy],
+        vec![send(1,2,3,[3;32],10,10),send(1,1,2,[3;32],10,6),legacy],
+        vec![send(2,1,4,[3;32],4,6),send(2,2,4,[3;32],5,10),send(2,2,4,[3;32],4,9)],
+        vec![send(3,2,5,[3;32],1,10)],
+        vec![change(owner,&second,0,1),change(treasury,&second,0,0)],
+        vec![change(owner,&cancel,10,2),frames[5].clone()],
+        vec![send(6,2,8,[4;32],5,0),send(6,2,7,[4;32],5,10),
+            send(6,2,8,[1;32],1,10),send(6,2,8,[8;32],1,10)],
+        vec![frames[7].clone(),send(7,2,9,[3;32],31,10)],
+    ];
+    BlackChpokEconomicScenario { frames,invalids,expected:vec![([1;32],30),([2;32],82),([3;32],19),
+        ([4;32],11),([5;32],6),([6;32],6),([7;32],6)],issued:165,burned:5 }
+}
+
 pub(crate) struct BlackChpokEconomicScenario {
     pub frames: Vec<Vec<u8>>,
     pub invalids: Vec<Vec<Vec<u8>>>,

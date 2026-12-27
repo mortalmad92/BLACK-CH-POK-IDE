@@ -293,6 +293,17 @@ fn blackchpok_run(args: &[OsString], role: BlackChpokArchiveRole) -> Result<Vec<
                     p.activation,p.lifetime_budget,p.block_budget,p.valid_through)),
                 None => response.push_str("BLACKCHPOK_REVIEW_ECONOMIC_PENDING_V1 none\n"),
             }
+            if let Some(fees) = observer.blackchpok_fee_review()? {
+                response.push_str(&format!("BLACKCHPOK_REVIEW_FEE_V1 {} {} {} {}\n",
+                    fees.policy.schedule.fee,fees.policy.schedule.reward_each,fees.block_fees,fees.block_rewards));
+                response.push_str(&format!("BLACKCHPOK_REVIEW_REWARDS_V1 {} {} {} {}\n",
+                    blackchpok_hex_string(&fees.policy.rewards[0]),blackchpok_hex_string(&fees.policy.rewards[1]),
+                    blackchpok_hex_string(&fees.policy.rewards[2]),blackchpok_hex_string(&fees.policy.rewards[3])));
+                match fees.pending {
+                    Some(p) => response.push_str(&format!("BLACKCHPOK_REVIEW_FEE_PENDING_V1 {} {}\n",p.fee,p.reward_each)),
+                    None => response.push_str("BLACKCHPOK_REVIEW_FEE_PENDING_V1 none\n"),
+                }
+            }
             Ok(response.into_bytes())
         }
         BlackChpokProcessAction::ExplorerSnapshot(floor) => {

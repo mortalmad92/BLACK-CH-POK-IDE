@@ -2660,21 +2660,27 @@ mod blackchpok_tests {
     // exact durable floor acknowledgments, never validator private keys.
     #[test]
     fn blackchpok_tls_direct_mesh_rotates_wallet_factors_and_replays_native_roles() {
-        blackchpok_test_protected_mesh(false,false);
+        blackchpok_test_protected_mesh(false,false,false);
     }
 
     #[test]
     fn blackchpok_tls_direct_mesh_treasury_policy_and_recovery() {
-        blackchpok_test_protected_mesh(true,false);
+        blackchpok_test_protected_mesh(true,false,false);
     }
 
     #[test]
     fn blackchpok_tls_direct_mesh_economic_governance_and_native_replay() {
-        blackchpok_test_protected_mesh(true,true);
+        blackchpok_test_protected_mesh(true,true,false);
     }
 
-    fn blackchpok_test_protected_mesh(treasury_mode: bool, governed: bool) {
+    #[test]
+    fn blackchpok_tls_direct_mesh_fee_rewards_and_native_replay() {
+        blackchpok_test_protected_mesh(true,true,true);
+    }
+
+    fn blackchpok_test_protected_mesh(treasury_mode: bool, governed: bool, fee_mode: bool) {
         assert!(!governed || treasury_mode);
+        assert!(!fee_mode || governed);
         let _scenario = BLACKCHPOK_PROCESS_SCENARIO_GATE.lock().unwrap_or_else(|error| error.into_inner());
         use aws_lc_rs::{digest::{digest, SHA384}, signature::KeyPair};
         use blackchpok_chain_core::{blackchpok_native_cap, BlackChpokAssetId, BlackChpokOperation, BlackChpokSupplyPolicy,
@@ -2685,7 +2691,8 @@ mod blackchpok_tests {
         use super::blackchpok_validator_scenario::{BlackChpokValidatorHarness,
             blackchpok_scenario_recoverable_config, blackchpok_scenario_protected_epoch,
             blackchpok_scenario_protected_actor, blackchpok_scenario_recovery,
-            blackchpok_scenario_treasury_config,blackchpok_scenario_economic};
+            blackchpok_scenario_treasury_config,blackchpok_scenario_economic,
+            blackchpok_scenario_fee_config,blackchpok_scenario_fees};
         use super::blackchpok_archive_child::{blackchpok_failure, blackchpok_head, blackchpok_hex, blackchpok_success};
         let mut nodes: Vec<_> = (0..4).map(|index| BlackChpokTlsValidatorChild::blackchpok_spawn_config(index, true, true)).collect();
         let key = || PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap();
@@ -2697,6 +2704,7 @@ mod blackchpok_tests {
         let new_offline = key();
         let treasury_keys = treasury_mode.then(|| (key(), key(), key()));
         let member_keys = treasury_mode.then(|| (key(), key(), key()));
+        let reward_keys: Vec<_> = if fee_mode { (0..4).map(|_| (key(),key(),key())).collect() } else { Vec::new() };
         let public_key = |key: &PqdsaKeyPair| -> [u8;BLACKCHPOK_ML_DSA_PUBLIC_BYTES] {
             key.public_key().as_ref().try_into().unwrap()
         };
@@ -2712,8 +2720,13 @@ mod blackchpok_tests {
             public.push(hello[8..].try_into().unwrap());
         }
         let config = if let (Some(treasury),Some(member)) = (&treasury_keys,&member_keys) {
-            blackchpok_scenario_treasury_config((&primary,&approval,&offline),
-                (&treasury.0,&treasury.1,&treasury.2),(&member.0,&member.1,&member.2),&public,governed)
+            if fee_mode {
+                blackchpok_scenario_fee_config((&primary,&approval,&offline),(&treasury.0,&treasury.1,&treasury.2),
+                    (&member.0,&member.1,&member.2),&public,&reward_keys)
+            } else {
+                blackchpok_scenario_treasury_config((&primary,&approval,&offline),
+                    (&treasury.0,&treasury.1,&treasury.2),(&member.0,&member.1,&member.2),&public,governed)
+            }
         } else { blackchpok_scenario_recoverable_config(&primary,&approval,&offline,&public) };
         let scope: [u8;48] = digest(&SHA384, &config).as_ref().try_into().unwrap();
         let mut init = scope.to_vec();
@@ -2743,7 +2756,12 @@ mod blackchpok_tests {
         let intent = |action, epoch, nonce, height, replacement| BlackChpokRecoveryIntent {
             scope, network: [9;32], actor: [1;32], epoch, nonce, height, action, replacement,
         };
-        let (frames, invalids, expected, metadata) = if governed {
+        let (frames, invalids, expected, metadata) = if fee_mode {
+            let treasury = treasury_keys.as_ref().unwrap();
+            let fixture = blackchpok_scenario_fees(scope,(&primary,&approval),(&treasury.0,&treasury.1));
+            (fixture.frames,fixture.invalids.into_iter().map(|bad| bad.into_iter().next()).collect(),
+                fixture.expected,format!("CHPOK 8 {} {} {} 0",blackchpok_native_cap(8).unwrap(),fixture.issued,fixture.burned))
+        } else if governed {
             let treasury = treasury_keys.as_ref().unwrap();
             let fixture = blackchpok_scenario_economic(scope,(&primary,&approval),(&treasury.0,&treasury.1));
             (fixture.frames,fixture.invalids.into_iter().map(|bad| bad.into_iter().next()).collect(),
@@ -2811,7 +2829,7 @@ mod blackchpok_tests {
             ];
             (frames, invalids, vec![([1;32],80u128),([2;32],20)], String::from("TEST 2 100 100 0 0"))
         };
-        let (issued,burned) = if governed { (180u128,5u128) } else { (215,20) };
+        let (issued,burned) = if fee_mode { (165u128,5u128) } else if governed { (180,5) } else { (215,20) };
         assert_eq!(frames.len(),9);
         assert_eq!(invalids.len(),frames.len());
         let mut history = Vec::new();
@@ -2898,7 +2916,16 @@ mod blackchpok_tests {
                 blackchpok_hex(&final_identity.record_digest).into()];
             assert_eq!(super::blackchpok_readonly_client::blackchpok_query(&query).unwrap(),
                 blackchpok_head(final_identity).into_bytes());
-            if governed {
+            if fee_mode {
+                let mut expected_policy = blackchpok_head(final_identity)
+                    + &format!("BLACKCHPOK_REVIEW_ECONOMIC_V1 2 {} {} 115 500 100 7 0\nBLACKCHPOK_REVIEW_ECONOMIC_PENDING_V1 none\n",
+                        blackchpok_hex(&[1;32]),blackchpok_hex(&[2;32]));
+                expected_policy.push_str("BLACKCHPOK_REVIEW_FEE_V1 10 2 0 0\n");
+                expected_policy.push_str(&format!("BLACKCHPOK_REVIEW_REWARDS_V1 {} {} {} {}\n",
+                    blackchpok_hex(&[4;32]),blackchpok_hex(&[5;32]),blackchpok_hex(&[6;32]),blackchpok_hex(&[7;32])));
+                expected_policy.push_str("BLACKCHPOK_REVIEW_FEE_PENDING_V1 none\n");
+                blackchpok_success(roles.blackchpok_call(false,"economic-policy",Some(floor),&[],None),&expected_policy);
+            } else if governed {
                 let expected_policy = blackchpok_head(final_identity)
                     + &format!("BLACKCHPOK_REVIEW_ECONOMIC_V1 3 {} {} 115 200 30 12 30\nBLACKCHPOK_REVIEW_ECONOMIC_PENDING_V1 none\n",
                         blackchpok_hex(&[1;32]),blackchpok_hex(&[2;32]));
