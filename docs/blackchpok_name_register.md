@@ -242,3 +242,5 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 - BlackChpok Device IPC (`blackchpok_device_ipc.rs`, `BLACKCHPOK:DEVICE:IPC:v1`): bounded one-shot signed operator exchange over host-provisioned private streams; implemented-unverified, no OS endpoint authentication claim.
 
 - BlackChpok Adaptive Archive (`blackchpok_adaptive_archive.rs`, `BlackChpokAdaptiveArchive`, `BLACKCHPOK:ADAPTIVE:SEGMENT:v1`): auxiliary sealed multi-block archive with independent retained digest head, implemented-unverified; no primary ledger migration or physical acceptance.
+
+- BlackChpok Chain Adaptive Archive (`BlackChpokChainAdaptiveArchive`, `BLACKCHPOK:ADAPTIVE:ANCHOR:v1`, `BLACKCHPOK_ADAPTIVE_HEAD_V1`): explicit Chain maintenance adapter and separate retained segment authority; implemented-unverified, no primary ledger replacement.

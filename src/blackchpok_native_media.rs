@@ -40,6 +40,28 @@ impl BlackChpokNativeVolume {
         blackchpok_platform::blackchpok_unmount(self)
     }
 }
+/// OS available bytes for an explicitly provisioned existing directory.
+/// Does not authorize a write, reserve blocks or change OS quota policy.
+pub fn blackchpok_disk_available(root:&Path)->io::Result<u64>{
+    if !root.is_absolute(){return Err(blackchpok_denied());}
+    let root=std::fs::canonicalize(root)?;
+    if !root.is_dir(){return Err(blackchpok_denied());}
+    #[cfg(windows)]
+    {blackchpok_platform::blackchpok_disk_available(&root)}
+    #[cfg(any(target_os="linux",target_os="macos"))]
+    {
+        #[cfg(target_os="linux")]
+        let program="/usr/bin/df";
+        #[cfg(target_os="macos")]
+        let program="/bin/df";
+        let raw=blackchpok_run(program,&[std::ffi::OsStr::new("-Pk"),root.as_os_str()])?;
+        let text=std::str::from_utf8(&raw).map_err(|_|blackchpok_invalid())?;
+        let device=text.lines().nth(1).and_then(|l|l.split_whitespace().next()).ok_or_else(blackchpok_invalid)?;
+        blackchpok_df(&raw,device)
+    }
+    #[cfg(not(any(windows,target_os="linux",target_os="macos")))]
+    {Err(io::ErrorKind::Unsupported.into())}
+}
 pub fn blackchpok_scan()->io::Result<Vec<BlackChpokNativeVolume>>{
     blackchpok_platform::blackchpok_scan()
 }
@@ -312,6 +334,19 @@ mod blackchpok_platform{
         fn GetVolumeNameForVolumeMountPointW(root:*const u16,name:*mut u16,len:u32)->i32;
         fn DeviceIoControl(handle:*mut c_void,code:u32,input:*const c_void,input_len:u32,
             output:*mut c_void,output_len:u32,returned:*mut u32,overlapped:*mut c_void)->i32;
+    }
+    pub(super) fn blackchpok_disk_available(root:&Path)->io::Result<u64>{
+        use std::os::windows::ffi::OsStrExt;
+        let mut wide:Vec<u16>=root.as_os_str().encode_wide().collect();
+        if wide.contains(&0)||wide.len()>32766{return Err(blackchpok_invalid());}
+        wide.push(0);
+        let (mut available,mut total,mut free)=(0u64,0u64,0u64);
+        // SAFETY: NUL-terminated path and distinct initialized output values.
+        if unsafe{GetDiskFreeSpaceExW(wide.as_ptr(),&mut available,&mut total,&mut free)}==0{
+            return Err(io::Error::last_os_error());
+        }
+        if total==0||available>total||available>free{return Err(blackchpok_invalid());}
+        Ok(available)
     }
     fn blackchpok_drive(path:&Path)->io::Result<u8>{
         match path.components().next(){

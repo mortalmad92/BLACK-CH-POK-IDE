@@ -433,6 +433,24 @@ fn blackchpok_independent_archive_process_verifies_two_blocks_and_restarts() {
     std::fs::write(&segment_path,&original_segment).unwrap();
     assert_eq!(adaptive.blackchpok_restore(1,&mut offline,&quota).unwrap(),floor);
     assert_eq!(offline.blackchpok_balance(asset,[2;32]).unwrap().unwrap().amount,30);
+    // Interrupted segment retention: only exact complete successor may
+    // be adopted after fresh source comparison. No original file changes.
+    let orphan_root=BlackChpokProcessDir::blackchpok_new();
+    let mut orphan=BlackChpokAdaptiveArchive::blackchpok_initialize(&orphan_root.0,initial_floor,
+        32*1024*1024,true,|_|Ok(())).unwrap();
+    let orphan_initial=orphan.blackchpok_head().unwrap();
+    assert_eq!(orphan.blackchpok_append(&reference,floor,&quota,32*1024*1024,|_|Err(())),
+        Err(BlackChpokAdaptiveError::Retention));
+    assert_eq!(orphan.blackchpok_head(),Err(BlackChpokAdaptiveError::Poisoned));
+    drop(orphan);
+    let orphan_path=orphan_root.0.join("blackchpok_review_0000000000000001.bin");
+    let exact=std::fs::read(&orphan_path).unwrap();
+    assert!(BlackChpokAdaptiveArchive::blackchpok_recover(&orphan_root.0,initial_floor,32*1024*1024,
+        orphan_initial,&reference,first,&quota,|_|Ok(())).is_err());
+    let recovered=BlackChpokAdaptiveArchive::blackchpok_recover(&orphan_root.0,initial_floor,32*1024*1024,
+        orphan_initial,&reference,floor,&quota,|_|Ok(())).unwrap();
+    assert_eq!(recovered.blackchpok_head().unwrap(),receipt.head);
+    assert_eq!(std::fs::read(&orphan_path).unwrap(),exact);
     let selector = format!("{}:0", blackchpok_hex(&[1; 32]));
     for (account, balance) in [([1; 32], 70u128), ([2; 32], 30u128)] {
         let args = [OsString::from(&selector), OsString::from(blackchpok_hex(&account))];
@@ -1595,6 +1613,34 @@ fn blackchpok_native_roles_scenario(protected: bool) {
         blackchpok_failure(call_chain("balance", Some(floor), &args, None), 2);
     }
     assert_eq!(current.head.height, 2);
+    // Explicit Chain archival command, independent retained segment root.
+    // The source archive remains intact and exports identical proof bytes.
+    let adaptive_root=BlackChpokProcessDir::blackchpok_new();
+    let adaptive_anchor=BlackChpokProcessDir::blackchpok_new();
+    let mut adaptive_args=vec![adaptive_root.0.clone().into_os_string(),
+        adaptive_anchor.0.clone().into_os_string(),"33554432".into(),"1048576".into()];
+    blackchpok_failure(call_light("adaptive-init",Some(floor),&adaptive_args,None),2);
+    let init=call_chain("adaptive-init",Some(floor),&adaptive_args,None);
+    assert!(init.status.success()&&init.stderr.is_empty(),"{:?}",init);
+    let line=std::str::from_utf8(&init.stdout).unwrap();
+    let fields:Vec<_>=line.split_whitespace().collect();
+    assert_eq!(fields.len(),6);assert_eq!(&fields[..3],&["BLACKCHPOK_ADAPTIVE_HEAD_V1","0","0"]);
+    assert_eq!(fields[3],blackchpok_hex(&initial_floor.record_digest));
+    assert_eq!(fields[5],"0");
+    adaptive_args.extend(fields[1..5].iter().map(|v|OsString::from(*v)));
+    adaptive_args.push(floor.height.to_string().into());
+    adaptive_args.push(blackchpok_hex(&floor.record_digest).into());
+    let sync=call_chain("adaptive-sync",Some(floor),&adaptive_args,None);
+    assert!(sync.status.success()&&sync.stderr.is_empty(),"{:?}",sync);
+    let output=std::str::from_utf8(&sync.stdout).unwrap();
+    let fields:Vec<_>=output.split_whitespace().collect();
+    assert_eq!(&fields[..3],&["BLACKCHPOK_ADAPTIVE_HEAD_V1","1","2"]);
+    assert_eq!(fields[3],blackchpok_hex(&floor.record_digest));
+    assert!(fields[5].parse::<u64>().unwrap()>0);
+    assert_eq!(std::fs::read_dir(&adaptive_root.0).unwrap().count(),2);
+    blackchpok_failure(call_chain("adaptive-sync",Some(floor),&adaptive_args,None),4);
+    blackchpok_success(call_chain("head",Some(floor),&[],None),&blackchpok_head(current));
+    assert_eq!(call_chain("export",Some(floor),&[],None).stdout,proofs[1].0);
     blackchpok_review_sessions(chain, light, &config, &config_hash, first, &proofs);
     // The independent consumer starts at genesis after the source already
     // finalized two blocks. No IDE or validator process is required.

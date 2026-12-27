@@ -13,7 +13,9 @@ use blackchpok_chain_core::{
     blackchpok_chain_replay::BLACKCHPOK_REPLAY_MAX_BYTES,
     blackchpok_checkpoint_store::{blackchpok_store_candidate,blackchpok_read_candidate_bounded,
         blackchpok_resync_candidate,BlackChpokCheckpointError,BlackChpokCheckpointSync}};
-use super::{BlackChpokStorageLease,BlackChpokRevisionError,blackchpok_candidate_count,
+use super::{BlackChpokStorageLease,BlackChpokRevisionError,blackchpok_candidate_count,blackchpok_checked_root,
+    blackchpok_recovery_anchor_store::BlackChpokRecoveryAnchorStore,
+    blackchpok_recovery_journal::BlackChpokRecoveryJournalHead,
     blackchpok_phase_block_store::{BlackChpokPhaseArchiveFloor,BLACKCHPOK_PHASE_STORE_MAX_HEIGHT}};
 use crate::{blackchpok_public_archive::{BlackChpokPublicObserver,BlackChpokPublicBundle,
     BlackChpokPublicError,BLACKCHPOK_PUBLIC_MAX_BYTES},
@@ -27,7 +29,7 @@ pub const BLACKCHPOK_SEGMENT_MAX_BLOCKS:usize=4;
 pub const BLACKCHPOK_SEGMENT_MAX_BYTES:usize=if BLACKCHPOK_REPLAY_MAX_BYTES<8*1024*1024{
     BLACKCHPOK_REPLAY_MAX_BYTES
 }else{8*1024*1024};
-const BLACKCHPOK_SEGMENT_WORK_BYTES:usize=3*BLACKCHPOK_SEGMENT_MAX_BYTES
+pub const BLACKCHPOK_SEGMENT_WORK_BYTES:usize=3*BLACKCHPOK_SEGMENT_MAX_BYTES
     +BLACKCHPOK_SEGMENT_MAX_BLOCKS*BLACKCHPOK_PUBLIC_MAX_BYTES;
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
@@ -143,6 +145,10 @@ impl BlackChpokAdaptiveArchive{
     /// the last filename, never accept an unretained suffix automatically.
     pub fn blackchpok_open(root:&Path,genesis:BlackChpokPhaseArchiveFloor,budget:u64,
         expected:BlackChpokAdaptiveHead,gate:&BlackChpokResourceGate)->Result<Self,E>{
+        Self::blackchpok_open_prefix(root,genesis,budget,expected,gate,false)
+    }
+    fn blackchpok_open_prefix(root:&Path,genesis:BlackChpokPhaseArchiveFloor,budget:u64,
+        expected:BlackChpokAdaptiveHead,gate:&BlackChpokResourceGate,recover:bool)->Result<Self,E>{
         if budget<BLACKCHPOK_SEGMENT_HEADER as u64||expected.revision>BLACKCHPOK_PHASE_STORE_MAX_HEIGHT{
             return Err(E::Budget);
         }
@@ -151,10 +157,11 @@ impl BlackChpokAdaptiveArchive{
         std::fs::symlink_metadata(root.join(super::BLACKCHPOK_LEASE_NAME)).map_err(|e|E::Io(e.kind()))?;
         let lease=BlackChpokStorageLease::blackchpok_claim(root).map_err(|e|E::Io(e.kind()))?;
         let count=blackchpok_candidate_count(&lease.root,BLACKCHPOK_PHASE_STORE_MAX_HEIGHT).map_err(E::Directory)?;
-        if count!=expected.revision{return Err(E::Conflict);}
+        let required=expected.revision.checked_add(u64::from(recover)).ok_or(E::Budget)?;
+        if count!=required{return Err(E::Conflict);}
         let mut head=blackchpok_segment_initial(genesis)?;let mut used=0u64;let mut index=Vec::new();
-        index.try_reserve_exact(count as usize).map_err(|_|E::Budget)?;
-        for revision in 1..=count{
+        index.try_reserve_exact(expected.revision as usize).map_err(|_|E::Budget)?;
+        for revision in 1..=expected.revision{
             reservation.blackchpok_check().map_err(E::Resources)?;
             let bytes=blackchpok_read_candidate_bounded(&lease.root,revision,BLACKCHPOK_SEGMENT_MAX_BYTES).map_err(E::Storage)?;
             used=used.checked_add(bytes.len() as u64).ok_or(E::Budget)?;
@@ -202,6 +209,34 @@ impl BlackChpokAdaptiveArchive{
         self.index.push(BlackChpokSegmentIndex{prior,next});self.head=next;self.used=used;self.poisoned=false;
         Ok(BlackChpokAdaptiveReceipt{head:next,bytes:size,sync})
     }
+    /// Reconcile exactly one complete orphan segment against a trusted
+    /// canonical source. This never rewrites a candidate, never chooses
+    /// the highest filename as authority and never accepts a torn segment.
+    pub fn blackchpok_recover(root:&Path,genesis:BlackChpokPhaseArchiveFloor,budget:u64,
+        expected:BlackChpokAdaptiveHead,source:&BlackChpokPublicObserver,target:BlackChpokPhaseArchiveFloor,
+        gate:&BlackChpokResourceGate,retain:impl FnOnce(BlackChpokAdaptiveHead)->Result<(),()>)
+        ->Result<Self,E>{
+        let mut archive=Self::blackchpok_open_prefix(root,genesis,budget,expected,gate,true)?;
+        let reservation=gate.blackchpok_reserve(BlackChpokResourceLane::Optional,BLACKCHPOK_SEGMENT_WORK_BYTES)
+            .map_err(E::Resources)?;
+        blackchpok_segment_count(expected.floor,target)?;
+        if source.blackchpok_floor_at(0).map_err(E::Archive)?!=genesis
+            ||source.blackchpok_floor_at(expected.floor.height).map_err(E::Archive)?!=expected.floor
+            ||source.blackchpok_floor_at(target.height).map_err(E::Archive)?!=target{return Err(E::Scope);}
+        let bundles=source.blackchpok_export_range(expected.floor,target.height).map_err(E::Archive)?;
+        let bytes=blackchpok_segment_encode(genesis,expected,target,&bundles)?;
+        let (next,_)=blackchpok_segment_decode(genesis,expected,&bytes)?;
+        let used=archive.used.checked_add(bytes.len() as u64).ok_or(E::Budget)?;
+        if used>budget{return Err(E::Budget);}
+        archive.index.try_reserve(1).map_err(|_|E::Budget)?;
+        reservation.blackchpok_check().map_err(E::Resources)?;
+        blackchpok_resync_candidate(&archive.lease.root,next.revision,&bytes).map_err(E::Storage)?;
+        reservation.blackchpok_check().map_err(E::Resources)?;
+        retain(next).map_err(|_|E::Retention)?;
+        archive.index.push(BlackChpokSegmentIndex{prior:expected,next});
+        archive.head=next;archive.used=used;
+        Ok(archive)
+    }
     /// Recheck the exact indexed segment before independent consensus
     /// replay into a separately provisioned staging observer. Partial
     /// catch-up retains only the verified prefix; never supply live state.
@@ -224,5 +259,96 @@ impl BlackChpokAdaptiveArchive{
         staging.blackchpok_catch_up(next.floor,&bundles).map_err(E::Archive)?;
         reservation.blackchpok_check().map_err(E::Resources)?;
         Ok(next.floor)
+    }
+}
+
+
+// Separate protected anchor for the auxiliary Chain archive. The anchor
+// commits the whole sealed segment, including the exact historical floor.
+fn blackchpok_adaptive_retained(head:BlackChpokAdaptiveHead)->BlackChpokRecoveryJournalHead{
+    BlackChpokRecoveryJournalHead{revision:head.revision,digest:head.digest}
+}
+fn blackchpok_adaptive_scope(genesis:BlackChpokPhaseArchiveFloor)->[u8;48]{
+    let mut bytes=b"BLACKCHPOK:ADAPTIVE:ANCHOR:v1\0".to_vec();
+    bytes.extend_from_slice(&genesis.record_digest);
+    blackchpok_segment_hash(&bytes)
+}
+/// A single explicitly requested offline Chain archival step. Original
+/// certified history remains authoritative and is never removed. Roots
+/// must be independently provisioned; separate paths alone are not
+/// independent physical failure domains.
+pub struct BlackChpokChainAdaptiveArchive{
+    archive:BlackChpokAdaptiveArchive,anchor:BlackChpokRecoveryAnchorStore,scope:[u8;48],
+}
+impl BlackChpokChainAdaptiveArchive{
+    fn blackchpok_roots(root:&Path,anchor:&Path)->Result<(std::path::PathBuf,std::path::PathBuf),E>{
+        let root=blackchpok_checked_root(root).map_err(|e|E::Io(e.kind()))?;
+        let anchor=blackchpok_checked_root(anchor).map_err(|e|E::Io(e.kind()))?;
+        if root.starts_with(&anchor)||anchor.starts_with(&root){return Err(E::Scope);}
+        Ok((root,anchor))
+    }
+    pub fn blackchpok_initialize(root:&Path,anchor:&Path,genesis:BlackChpokPhaseArchiveFloor,
+        budget:u64,consent:bool)->Result<Self,E>{
+        if !consent||budget<BLACKCHPOK_SEGMENT_HEADER as u64{return Err(E::Budget);}
+        let (root,anchor_root)=Self::blackchpok_roots(root,anchor)?;
+        let initial=blackchpok_segment_initial(genesis)?;
+        let scope=blackchpok_adaptive_scope(genesis);
+        let archive=BlackChpokAdaptiveArchive::blackchpok_initialize(&root,genesis,budget,true,|_|Ok(()))?;
+        let anchor=BlackChpokRecoveryAnchorStore::blackchpok_initialize_scoped(&anchor_root,scope,
+            blackchpok_adaptive_retained(initial)).map_err(|_|E::Retention)?;
+        Ok(Self{archive,anchor,scope})
+    }
+    pub fn blackchpok_open(root:&Path,anchor:&Path,genesis:BlackChpokPhaseArchiveFloor,budget:u64,
+        expected:BlackChpokAdaptiveHead,gate:&BlackChpokResourceGate)->Result<Self,E>{
+        let (root,anchor_root)=Self::blackchpok_roots(root,anchor)?;
+        let scope=blackchpok_adaptive_scope(genesis);
+        let initial=blackchpok_segment_initial(genesis)?;
+        let archive=BlackChpokAdaptiveArchive::blackchpok_open(&root,genesis,budget,expected,gate)?;
+        let anchor=BlackChpokRecoveryAnchorStore::blackchpok_claim_scoped(&anchor_root,scope,
+            blackchpok_adaptive_retained(initial),blackchpok_adaptive_retained(expected)).map_err(|_|E::Retention)?;
+        if anchor.blackchpok_head(&scope).map_err(|_|E::Retention)?!=blackchpok_adaptive_retained(expected){
+            return Err(E::Conflict);
+        }
+        Ok(Self{archive,anchor,scope})
+    }
+    pub fn blackchpok_recover(root:&Path,anchor:&Path,genesis:BlackChpokPhaseArchiveFloor,budget:u64,
+        expected:BlackChpokAdaptiveHead,source:&BlackChpokPublicObserver,target:BlackChpokPhaseArchiveFloor,
+        gate:&BlackChpokResourceGate)->Result<Self,E>{
+        let (root,anchor_root)=Self::blackchpok_roots(root,anchor)?;
+        let scope=blackchpok_adaptive_scope(genesis);
+        let initial=blackchpok_segment_initial(genesis)?;
+        let mut anchor=BlackChpokRecoveryAnchorStore::blackchpok_claim_scoped(&anchor_root,scope,
+            blackchpok_adaptive_retained(initial),blackchpok_adaptive_retained(expected)).map_err(|_|E::Retention)?;
+        let prior=blackchpok_adaptive_retained(expected);
+        if anchor.blackchpok_head(&scope).map_err(|_|E::Retention)?!=prior{return Err(E::Conflict);}
+        let archive=BlackChpokAdaptiveArchive::blackchpok_recover(&root,genesis,budget,expected,source,target,gate,
+            |next|anchor.blackchpok_compare_and_set(&scope,prior,blackchpok_adaptive_retained(next)).map_err(|_|()))?;
+        Ok(Self{archive,anchor,scope})
+    }
+    pub fn blackchpok_head(&self)->Result<BlackChpokAdaptiveHead,E>{
+        let head=self.archive.blackchpok_head()?;
+        if self.anchor.blackchpok_head(&self.scope).map_err(|_|E::Retention)?!=blackchpok_adaptive_retained(head){
+            return Err(E::Conflict);
+        }
+        Ok(head)
+    }
+    pub fn blackchpok_used_bytes(&self)->Result<u64,E>{self.blackchpok_head()?;self.archive.blackchpok_used_bytes()}
+    /// Disk observations are snapshots, not filesystem quota enforcement.
+    /// Reserve an explicit floor for primary work, plus bounded metadata
+    /// allowance. Recheck after source selection immediately before append.
+    pub fn blackchpok_sync(&mut self,source:&BlackChpokPublicObserver,target:BlackChpokPhaseArchiveFloor,
+        gate:&BlackChpokResourceGate,reserve:u64)->Result<BlackChpokAdaptiveReceipt,E>{
+        if reserve==0{return Err(E::Budget);}
+        let prior=self.blackchpok_head()?;
+        let available=crate::blackchpok_native_media::blackchpok_disk_available(&self.archive.lease.root)
+            .map_err(|e|E::Io(e.kind()))?;
+        let anchor_available=crate::blackchpok_native_media::blackchpok_disk_available(self.anchor.blackchpok_root())
+            .map_err(|e|E::Io(e.kind()))?;
+        let protected=reserve.checked_add(1024*1024).ok_or(E::Budget)?;
+        let available=available.min(anchor_available).checked_sub(protected).ok_or(E::Budget)?;
+        let anchor=&mut self.anchor;let scope=self.scope;
+        self.archive.blackchpok_append(source,target,gate,available,|next|
+            anchor.blackchpok_compare_and_set(&scope,blackchpok_adaptive_retained(prior),
+                blackchpok_adaptive_retained(next)).map_err(|_|()))
     }
 }
