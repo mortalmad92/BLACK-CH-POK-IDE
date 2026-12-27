@@ -216,3 +216,6 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 - BlackChpok Compact Transport: design name for exact canonical compact block relay, verified public key references and bounded lossless transport compression; no new cryptographic primitive, approved codec or runtime implementation.
 - BlackChpok Chunk Fabric: design name for scope-bound ordered artifact manifests, verified chunk repair and reconstruction; no new erasure-code or confidentiality claim.
 - BlackChpok Resource Rewards: design name for independently verified optional resource service compensation and governed owner cabinet policy; no live rates, mint authority or proof-of-service implementation.
+
+- BlackChpok Chunk Fabric native review (`blackchpok_chunk_fabric.rs`, `BlackChpokChunkManifest`, `BlackChpokChunkAssembly`, `BLACKCHPOK:CHUNK-FABRIC:MANIFEST:v1`): signed bounded public/synthetic manifest and raw missing-only reconstruction, existing consent frame; implemented-unverified, no new cryptographic primitive or compression codec.
+- BlackChpok Mesh Result Store (`blackchpok_mesh_result_store.rs`, `BlackChpokMeshResultStore`, `BLACKCHPOK:CODE-MESH:ACCEPTED-DOT:SCOPE:v1`, `BLACKCHPOK:CODE-MESH:ACCEPTED-DOT:LINK:v1`): immutable exact accepted synthetic output and independent floor, no payment authority; implemented-unverified.

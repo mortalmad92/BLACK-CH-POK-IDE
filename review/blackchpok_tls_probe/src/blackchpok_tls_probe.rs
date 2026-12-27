@@ -1753,7 +1753,10 @@ mod blackchpok_tests {
             blackchpok_code_mesh::{BlackChpokMeshRequest, BlackChpokDisclosure, BlackChpokClassification,
                 BlackChpokMeshAttempt, blackchpok_mesh_receive, blackchpok_mesh_dot_body,
                 blackchpok_mesh_dot_execute, blackchpok_mesh_dot_audit, blackchpok_mesh_result_message},
-            blackchpok_storage_lease::blackchpok_mesh_disclosure_store::BlackChpokMeshDisclosureStore,
+            blackchpok_storage_lease::{
+                blackchpok_mesh_disclosure_store::BlackChpokMeshDisclosureStore,
+                blackchpok_mesh_result_store::{BlackChpokMeshResultStore,BlackChpokMeshResultError},
+            },
         };
         let _scenario = BLACKCHPOK_PROCESS_SCENARIO_GATE.lock().unwrap_or_else(|e|e.into_inner());
         let primary_root = BlackChpokPinTestDir::blackchpok_new();
@@ -1812,6 +1815,27 @@ mod blackchpok_tests {
         let mut attempt = BlackChpokMeshAttempt::blackchpok_new(req,worker_pub,auditor_pub,2).unwrap();
         attempt.blackchpok_accept(&req,&output,3,&w,&a).unwrap();
         assert!(attempt.blackchpok_accept(&req,&output,3,&w,&a).is_err());
+
+        let result_root=BlackChpokPinTestDir::blackchpok_new();
+        let empty=BlackChpokMeshResultStore::blackchpok_initial(&primary,&worker_pub,&auditor_pub).unwrap();
+        let mut store=BlackChpokMeshResultStore::blackchpok_open(&result_root.0,&primary,&body,worker_pub,auditor_pub,empty).unwrap();
+        assert!(store.blackchpok_accept(bad,3,&bad_sig,&a,|_| panic!("invalid retained")).is_err());
+        assert!(store.blackchpok_accept(output,1,&w,&a,|_| panic!("rollback retained")).is_err());
+        let mut retained=empty;
+        store.blackchpok_accept(output,3,&w,&a,|receipt| {retained=receipt.head;Ok(())}).unwrap();
+        assert_eq!(store.blackchpok_output().unwrap(),Some(output));
+        assert_eq!(store.blackchpok_accept(output,3,&w,&a,|_| panic!("duplicate retained")),Err(BlackChpokMeshResultError::Replay));
+        drop(store);
+        assert!(BlackChpokMeshResultStore::blackchpok_open(&result_root.0,&primary,&body,worker_pub,auditor_pub,empty).is_err());
+        let store=BlackChpokMeshResultStore::blackchpok_open(&result_root.0,&primary,&body,worker_pub,auditor_pub,retained).unwrap();
+        assert_eq!(store.blackchpok_output().unwrap(),Some(output));
+        drop(store);
+        let uncertain_root=BlackChpokPinTestDir::blackchpok_new();
+        let mut store=BlackChpokMeshResultStore::blackchpok_open(&uncertain_root.0,&primary,&body,worker_pub,auditor_pub,empty).unwrap();
+        assert_eq!(store.blackchpok_accept(output,3,&w,&a,|_| Err(())),Err(BlackChpokMeshResultError::RetentionUncertain));
+        assert_eq!(store.blackchpok_output(),Err(BlackChpokMeshResultError::Poisoned));
+        drop(store);
+        assert!(BlackChpokMeshResultStore::blackchpok_open(&uncertain_root.0,&primary,&body,worker_pub,auditor_pub,empty).is_err());
     }
 
     #[test]

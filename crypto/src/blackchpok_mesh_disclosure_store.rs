@@ -122,6 +122,14 @@ impl BlackChpokMeshDisclosureStore {
         Ok(self.latest)
     }
 
+    // Borrowed by the result journal while it validates the latest consumed
+    // attempt. No retry may mutate this store during result admission.
+    pub(super) fn blackchpok_result_context(&self)
+        -> Result<(BlackChpokMeshRequest, u64, [u8; BLACKCHPOK_ML_DSA_PUBLIC_BYTES]), BlackChpokMeshDisclosureError> {
+        self.blackchpok_head()?;
+        Ok((self.latest.ok_or(BlackChpokMeshDisclosureError::Transition)?, self.last_now, self.signer))
+    }
+
     fn blackchpok_record(&self, request: BlackChpokMeshRequest, now: u64,
         signature: &[u8; BLACKCHPOK_ML_DSA_SIGNATURE_BYTES])
         -> Result<Vec<u8>, BlackChpokMeshDisclosureError> {
