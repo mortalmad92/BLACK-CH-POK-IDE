@@ -1745,6 +1745,75 @@ mod blackchpok_tests {
         }
     }
 
+
+    #[test]
+    fn blackchpok_tls_mesh_replica_then_independent_dot_audit() {
+        use aws_lc_rs::{digest::{digest,SHA384},signature::KeyPair};
+        use blackchpok_crypto::{
+            blackchpok_code_mesh::{BlackChpokMeshRequest, BlackChpokDisclosure, BlackChpokClassification,
+                BlackChpokMeshAttempt, blackchpok_mesh_receive, blackchpok_mesh_dot_body,
+                blackchpok_mesh_dot_execute, blackchpok_mesh_dot_audit, blackchpok_mesh_result_message},
+            blackchpok_storage_lease::blackchpok_mesh_disclosure_store::BlackChpokMeshDisclosureStore,
+        };
+        let _scenario = BLACKCHPOK_PROCESS_SCENARIO_GATE.lock().unwrap_or_else(|e|e.into_inner());
+        let primary_root = BlackChpokPinTestDir::blackchpok_new();
+        let replica_root = BlackChpokPinTestDir::blackchpok_new();
+        let key = || PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap();
+        let sender = key(); let worker = key(); let auditor = key(); let authority = key();
+        let sender_pub: [u8;1952] = sender.public_key().as_ref().try_into().unwrap();
+        let worker_pub: [u8;1952] = worker.public_key().as_ref().try_into().unwrap();
+        let auditor_pub: [u8;1952] = auditor.public_key().as_ref().try_into().unwrap();
+        let authority_pub: [u8;1952] = authority.public_key().as_ref().try_into().unwrap();
+        let body = blackchpok_mesh_dot_body(&[(1,7),(-2,8),(3,9)]).unwrap();
+        let (client_key,client_pin) = blackchpok_ephemeral_identity();
+        let (server_key,server_pin) = blackchpok_ephemeral_identity();
+        let (client,server,recipient) = blackchpok_channel_pair_with_keys(client_key,client_pin,server_key,server_pin);
+        let session = client.channel.as_ref().unwrap().0.export_keying_material([0u8;48],
+            b"EXPORTER-BlackChpok-CodeMesh-v1",None).unwrap();
+        assert_eq!(session,server.channel.as_ref().unwrap().0.export_keying_material([0u8;48],
+            b"EXPORTER-BlackChpok-CodeMesh-v1",None).unwrap());
+        let req = BlackChpokMeshRequest { network:[1;48],job:[2;48],recipient,session,
+            artifact:digest(&SHA384,&body).as_ref().try_into().unwrap(),piece:1,attempt:1,
+            revision:1,expires:100,bytes:body.len() as u32 };
+        let zero = BlackChpokMeshDisclosureStore::blackchpok_initial(req,&sender_pub).unwrap();
+        let mut primary = BlackChpokMeshDisclosureStore::blackchpok_open(&primary_root.0,req,sender_pub,zero).unwrap();
+        let mut replica = BlackChpokMeshDisclosureStore::blackchpok_open(&replica_root.0,req,sender_pub,zero).unwrap();
+        let mut send = BlackChpokDisclosure::blackchpok_new(req,BlackChpokClassification::Synthetic,1,sender_pub).unwrap();
+        let mut recv = BlackChpokDisclosure::blackchpok_new(req,BlackChpokClassification::Synthetic,1,sender_pub).unwrap();
+        let sig = blackchpok_testnet_sign(&sender,&req.blackchpok_message().unwrap());
+        let deadline = std::time::Instant::now()+std::time::Duration::from_secs(20);
+        let mut client = BlackChpokReviewTlsIo {channel:client,deadline};
+        let mut server = BlackChpokReviewTlsIo {channel:server,deadline};
+        let output = std::thread::scope(|threads| {
+            let receiver = threads.spawn(|| {
+                let bytes = blackchpok_mesh_receive(&mut server,&mut recv,&req,recipient,session,2).unwrap();
+                blackchpok_mesh_dot_execute(&req,&bytes).unwrap()
+            });
+            primary.blackchpok_send_attested(&mut client,&mut send,req,recipient,session,&body,2,&sig,&authority_pub,
+                |prior,next,record| replica.blackchpok_retain_attested(&authority_pub,prior,next,record,
+                    |message| Ok(blackchpok_testnet_sign(&authority,message))).map_err(|_| ())).unwrap();
+            receiver.join().unwrap()
+        });
+        assert_eq!(i64::from_be_bytes(output),18);
+        let head = primary.blackchpok_head().unwrap();
+        assert_eq!(replica.blackchpok_head().unwrap(),head);
+        drop(primary); drop(replica);
+        let primary = BlackChpokMeshDisclosureStore::blackchpok_open(&primary_root.0,req,sender_pub,head).unwrap();
+        let replica = BlackChpokMeshDisclosureStore::blackchpok_open(&replica_root.0,req,sender_pub,head).unwrap();
+        assert_eq!(primary.blackchpok_latest().unwrap(),Some(req));
+        assert_eq!(replica.blackchpok_latest().unwrap(),Some(req));
+        let w = blackchpok_testnet_sign(&worker,&blackchpok_mesh_result_message(&req,&output).unwrap());
+        let bad = 19i64.to_be_bytes();
+        let bad_sig = blackchpok_testnet_sign(&worker,&blackchpok_mesh_result_message(&req,&bad).unwrap());
+        assert!(blackchpok_mesh_dot_audit(&req,&body,&bad,3,&worker_pub,&auditor_pub,&bad_sig,
+            |_| panic!("bad result reached auditor signer")).is_err());
+        let a = blackchpok_mesh_dot_audit(&req,&body,&output,3,&worker_pub,&auditor_pub,&w,
+            |message| Ok(blackchpok_testnet_sign(&auditor,message))).unwrap();
+        let mut attempt = BlackChpokMeshAttempt::blackchpok_new(req,worker_pub,auditor_pub,2).unwrap();
+        attempt.blackchpok_accept(&req,&output,3,&w,&a).unwrap();
+        assert!(attempt.blackchpok_accept(&req,&output,3,&w,&a).is_err());
+    }
+
     #[test]
     fn blackchpok_tls_channel_bidirectional_short_io_preserves_exact_bytes() {
         use std::io::ErrorKind as K;

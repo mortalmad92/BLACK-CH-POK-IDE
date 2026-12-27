@@ -22,6 +22,7 @@ use crate::{
 const BLACKCHPOK_MAX_ATTEMPTS: u64 = 8;
 const BLACKCHPOK_INITIAL_DOMAIN: &[u8] = b"BLACKCHPOK:CODE-MESH:DISCLOSURE-FLOOR:INITIAL:v1\0";
 const BLACKCHPOK_LINK_DOMAIN: &[u8] = b"BLACKCHPOK:CODE-MESH:DISCLOSURE-FLOOR:LINK:v1\0";
+const BLACKCHPOK_ACK_DOMAIN: &[u8] = b"BLACKCHPOK:CODE-MESH:DISCLOSURE-REPLICA-ACK:v1\0";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BlackChpokMeshDisclosureHead {
@@ -96,31 +97,14 @@ impl BlackChpokMeshDisclosureStore {
         let lease = BlackChpokStorageLease::blackchpok_claim(root).map_err(|e| E::Io(e.kind()))?;
         let count = blackchpok_candidate_count(&lease.root, BLACKCHPOK_MAX_ATTEMPTS).map_err(E::Directory)?;
         if count != expected.revision { return Err(E::FloorMismatch); }
-        let template = initial.blackchpok_message().map_err(E::Mesh)?;
-        // Request v1 has five 48-byte fields and 28 bytes of integer fields.
-        let prefix = template.len() - 268;
-        let maximum = template.len() + 8 + BLACKCHPOK_ML_DSA_SIGNATURE_BYTES;
+        let maximum = initial.blackchpok_message().map_err(E::Mesh)?.len()
+            + 8 + BLACKCHPOK_ML_DSA_SIGNATURE_BYTES;
         let mut store = Self { lease, initial, signer, head, latest: None,
             sessions: BTreeSet::new(), last_now: 0, poisoned: false };
         for revision in 1..=count {
             let record = blackchpok_read_candidate_bounded(&store.lease.root, revision, maximum)
                 .map_err(E::Storage)?;
-            if record.len() != maximum { return Err(E::Integrity); }
-            let fields = &record[prefix..template.len()];
-            // Only retry fields can vary; re-encode and compare every byte below.
-            let request = BlackChpokMeshRequest {
-                recipient: fields[96..144].try_into().map_err(|_| E::Integrity)?,
-                session: fields[144..192].try_into().map_err(|_| E::Integrity)?,
-                attempt: u32::from_be_bytes(fields[244..248].try_into().map_err(|_| E::Integrity)?),
-                expires: u64::from_be_bytes(fields[256..264].try_into().map_err(|_| E::Integrity)?),
-                ..initial
-            };
-            let now = u64::from_be_bytes(record[template.len()..template.len()+8]
-                .try_into().map_err(|_| E::Integrity)?);
-            let signature = record[template.len()+8..].try_into().map_err(|_| E::Integrity)?;
-            if store.blackchpok_record(request, now, signature)? != record {
-                return Err(E::Integrity);
-            }
+            let (request, now) = store.blackchpok_decode_record(&record)?;
             store.blackchpok_advance(request, now, &record);
         }
         if store.head != expected { return Err(E::FloorMismatch); }
@@ -164,9 +148,111 @@ impl BlackChpokMeshDisclosureStore {
         Ok(message)
     }
 
+    fn blackchpok_decode_record(&self, record: &[u8])
+        -> Result<(BlackChpokMeshRequest, u64), BlackChpokMeshDisclosureError> {
+        use BlackChpokMeshDisclosureError as E;
+        let template = self.initial.blackchpok_message().map_err(E::Mesh)?;
+        let prefix = template.len().checked_sub(268).ok_or(E::Integrity)?;
+        if record.len() != template.len() + 8 + BLACKCHPOK_ML_DSA_SIGNATURE_BYTES {
+            return Err(E::Integrity);
+        }
+        let fields = &record[prefix..template.len()];
+        let request = BlackChpokMeshRequest {
+            recipient: fields[96..144].try_into().map_err(|_| E::Integrity)?,
+            session: fields[144..192].try_into().map_err(|_| E::Integrity)?,
+            attempt: u32::from_be_bytes(fields[244..248].try_into().map_err(|_| E::Integrity)?),
+            expires: u64::from_be_bytes(fields[256..264].try_into().map_err(|_| E::Integrity)?),
+            ..self.initial
+        };
+        let now = u64::from_be_bytes(record[template.len()..template.len()+8]
+            .try_into().map_err(|_| E::Integrity)?);
+        let signature = record[template.len()+8..].try_into().map_err(|_| E::Integrity)?;
+        if self.blackchpok_record(request, now, signature)?.as_slice() != record {
+            return Err(E::Integrity);
+        }
+        Ok((request, now))
+    }
+
+    fn blackchpok_successor(&self, record: &[u8]) -> BlackChpokMeshDisclosureHead {
+        BlackChpokMeshDisclosureHead { revision: self.head.revision + 1,
+            digest: blackchpok_hash(BLACKCHPOK_LINK_DOMAIN, &self.head.digest, record) }
+    }
+
+    fn blackchpok_ack_message(&self, authority: &[u8; BLACKCHPOK_ML_DSA_PUBLIC_BYTES],
+        prior: BlackChpokMeshDisclosureHead, next: BlackChpokMeshDisclosureHead)
+        -> Result<Vec<u8>, BlackChpokMeshDisclosureError> {
+        use BlackChpokMeshDisclosureError as E;
+        if authority == &self.signer || authority.iter().all(|&byte| byte == 0)
+            || prior.revision.checked_add(1) != Some(next.revision)
+            || next.revision > BLACKCHPOK_MAX_ATTEMPTS || next.digest == prior.digest {
+            return Err(E::Scope);
+        }
+        let scope = Self::blackchpok_initial(self.initial, &self.signer)?;
+        let mut message = BLACKCHPOK_ACK_DOMAIN.to_vec();
+        message.extend_from_slice(&scope.digest);
+        message.extend_from_slice(authority);
+        for head in [prior, next] {
+            message.extend_from_slice(&head.revision.to_be_bytes());
+            message.extend_from_slice(&head.digest);
+        }
+        Ok(message)
+    }
+
+    /// Authority-side operation for a separately administered trusted root.
+    /// Verify exact signed request and predecessor; never sign an arbitrary
+    /// caller-supplied digest. Sync the independently replayable record before
+    /// invoking the pinned authority signer. No network service is implied.
+    pub fn blackchpok_retain_attested(&mut self,
+        authority: &[u8; BLACKCHPOK_ML_DSA_PUBLIC_BYTES],
+        prior: BlackChpokMeshDisclosureHead, next: BlackChpokMeshDisclosureHead,
+        record: &[u8], sign: impl FnOnce(&[u8]) -> Result<[u8; BLACKCHPOK_ML_DSA_SIGNATURE_BYTES], ()>)
+        -> Result<[u8; BLACKCHPOK_ML_DSA_SIGNATURE_BYTES], BlackChpokMeshDisclosureError> {
+        use BlackChpokMeshDisclosureError as E;
+        if self.blackchpok_head()? != prior { return Err(E::FloorMismatch); }
+        let (request, now) = self.blackchpok_decode_record(record)?;
+        if self.blackchpok_successor(record) != next { return Err(E::FloorMismatch); }
+        let message = self.blackchpok_ack_message(authority, prior, next)?;
+        if let Err(error) = blackchpok_store_candidate(&self.lease.root, next.revision, record) {
+            self.poisoned = true;
+            return Err(E::Storage(error));
+        }
+        self.blackchpok_advance(request, now, record);
+        let signature = match sign(&message) {
+            Ok(signature) => signature,
+            Err(()) => { self.poisoned = true; return Err(E::RetentionUncertain); }
+        };
+        if blackchpok_verify_mldsa65(authority, &message, &signature).is_err() {
+            self.poisoned = true;
+            return Err(E::Integrity);
+        }
+        Ok(signature)
+    }
+
+    /// Require a pinned independent authority's exact acknowledgement before
+    /// any outbound body bytes. The host must supply a separately managed
+    /// authority and current clock observation; this is not a remote service
+    /// or a mechanism for revoking bytes already disclosed.
+    pub fn blackchpok_send_attested(&mut self, io: &mut impl io::Write,
+        gate: &mut BlackChpokDisclosure, request: BlackChpokMeshRequest,
+        peer: [u8;48], session: [u8;48], body: &[u8], now: u64,
+        signature: &[u8; BLACKCHPOK_ML_DSA_SIGNATURE_BYTES],
+        authority: &[u8; BLACKCHPOK_ML_DSA_PUBLIC_BYTES],
+        retain: impl FnOnce(BlackChpokMeshDisclosureHead, BlackChpokMeshDisclosureHead, &[u8])
+            -> Result<[u8; BLACKCHPOK_ML_DSA_SIGNATURE_BYTES], ()>)
+        -> Result<(), BlackChpokMeshDisclosureError> {
+        let prior = self.blackchpok_head()?;
+        let record = self.blackchpok_record(request, now, signature)?;
+        let next = self.blackchpok_successor(&record);
+        let message = self.blackchpok_ack_message(authority, prior, next)?;
+        self.blackchpok_send(io, gate, request, peer, session, body, now, signature, |receipt| {
+            if receipt.head != next { return Err(()); }
+            let ack = retain(prior, next, &record)?;
+            blackchpok_verify_mldsa65(authority, &message, &ack).map_err(|_| ())
+        })
+    }
+
     fn blackchpok_advance(&mut self, request: BlackChpokMeshRequest, now: u64, record: &[u8]) {
-        self.head = BlackChpokMeshDisclosureHead { revision: self.head.revision + 1,
-            digest: blackchpok_hash(BLACKCHPOK_LINK_DOMAIN, &self.head.digest, record) };
+        self.head = self.blackchpok_successor(record);
         self.latest = Some(request);
         self.sessions.insert(request.session);
         self.last_now = now;
@@ -314,4 +400,58 @@ mod blackchpok_tests {
         drop(store);
         assert!(BlackChpokMeshDisclosureStore::blackchpok_open(&root.0, first, public, empty).is_err());
     }
+    #[test]
+    fn blackchpok_mesh_replica_ack_is_scope_bound_and_reopens() {
+        use BlackChpokMeshDisclosureError as E;
+        let primary_root = BlackChpokRoot::blackchpok_new();
+        let replica_root = BlackChpokRoot::blackchpok_new();
+        let body = b"synthetic replica fixture";
+        let first = blackchpok_request(body);
+        let key = blackchpok_key();
+        let authority = blackchpok_key();
+        let public = blackchpok_public(&key);
+        let authority_public = blackchpok_public(&authority);
+        let zero = BlackChpokMeshDisclosureStore::blackchpok_initial(first, &public).unwrap();
+        let mut primary = BlackChpokMeshDisclosureStore::blackchpok_open(&primary_root.0, first, public, zero).unwrap();
+        let mut replica = BlackChpokMeshDisclosureStore::blackchpok_open(&replica_root.0, first, public, zero).unwrap();
+        let mut gate = BlackChpokDisclosure::blackchpok_new(first, BlackChpokClassification::Synthetic, 1, public).unwrap();
+        let sig = blackchpok_sign(&key, &first.blackchpok_message().unwrap());
+        let mut wire = Vec::new();
+        assert_eq!(primary.blackchpok_send_attested(&mut wire, &mut gate, first, first.recipient,
+            first.session, body, 2, &sig, &public, |_,_,_| panic!("same key")),
+            Err(E::Scope));
+        assert!(wire.is_empty());
+        let mut retained_ack = None;
+        primary.blackchpok_send_attested(&mut wire, &mut gate, first, first.recipient,
+            first.session, body, 2, &sig, &authority_public, |prior,next,record| {
+                let mut tampered = record.to_vec();
+                tampered[0] ^= 1;
+                assert!(replica.blackchpok_retain_attested(&authority_public, prior, next, &tampered,
+                    |_| panic!("invalid record")).is_err());
+                let ack = replica.blackchpok_retain_attested(&authority_public, prior, next, record,
+                    |message| Ok(blackchpok_sign(&authority, message))).unwrap();
+                assert!(replica.blackchpok_retain_attested(&authority_public, prior, next, record,
+                    |_| panic!("replay")).is_err());
+                retained_ack = Some(ack);
+                Ok(ack)
+            }).unwrap();
+        assert!(wire.ends_with(body));
+        let head = primary.blackchpok_head().unwrap();
+        assert_eq!(replica.blackchpok_head().unwrap(), head);
+        drop(primary); drop(replica);
+        let mut primary = BlackChpokMeshDisclosureStore::blackchpok_open(&primary_root.0, first, public, head).unwrap();
+        let replica = BlackChpokMeshDisclosureStore::blackchpok_open(&replica_root.0, first, public, head).unwrap();
+        assert_eq!(replica.blackchpok_latest().unwrap(), Some(first));
+        let second = BlackChpokMeshRequest { attempt: 2, session: [9;48], ..first };
+        let sig = blackchpok_sign(&key, &second.blackchpok_message().unwrap());
+        let mut gate = BlackChpokDisclosure::blackchpok_new(second, BlackChpokClassification::Synthetic, 3, public).unwrap();
+        wire.clear();
+        assert_eq!(primary.blackchpok_send_attested(&mut wire, &mut gate, second, second.recipient,
+            second.session, body, 3, &sig, &authority_public, |_,_,_| Ok(retained_ack.unwrap())),
+            Err(E::RetentionUncertain));
+        assert!(wire.is_empty());
+        assert_eq!(primary.blackchpok_head(), Err(E::Poisoned));
+        assert_eq!(replica.blackchpok_head().unwrap(), head);
+    }
+
 }

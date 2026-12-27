@@ -194,6 +194,66 @@ impl BlackChpokMeshAttempt{
         self.accepted=true;Ok(())
     }
 }
+
+/// Public/synthetic deterministic review task: bounded signed i16 pairs,
+/// exact i64 dot product. No remote commands, floating-point tolerance,
+/// model execution or GPU claim. The input commitment pins the task format.
+const BLACKCHPOK_DOT_DOMAIN: &[u8] = b"BLACKCHPOK:CODE-MESH:DOT-I16:v1\0";
+pub fn blackchpok_mesh_dot_body(pairs: &[(i16,i16)]) -> Result<Vec<u8>, BlackChpokMeshError> {
+    if pairs.is_empty() || pairs.len() > 4096 { return Err(BlackChpokMeshError::Invalid); }
+    let mut body = BLACKCHPOK_DOT_DOMAIN.to_vec();
+    body.extend_from_slice(&(pairs.len() as u32).to_be_bytes());
+    for &(left,right) in pairs {
+        body.extend_from_slice(&left.to_be_bytes());
+        body.extend_from_slice(&right.to_be_bytes());
+    }
+    Ok(body)
+}
+
+pub fn blackchpok_mesh_dot_execute(request: &BlackChpokMeshRequest, body: &[u8])
+    -> Result<[u8;8], BlackChpokMeshError> {
+    use BlackChpokMeshError as E;
+    request.blackchpok_message()?;
+    if body.len() != request.bytes as usize
+        || digest(&SHA384, body).as_ref() != request.artifact.as_slice() {
+        return Err(E::Integrity);
+    }
+    let fields = body.strip_prefix(BLACKCHPOK_DOT_DOMAIN).ok_or(E::Invalid)?;
+    let count = u32::from_be_bytes(fields.get(..4).ok_or(E::Invalid)?
+        .try_into().map_err(|_| E::Invalid)?) as usize;
+    if count == 0 || count > 4096 || fields.len() != 4 + count * 4 {
+        return Err(E::Invalid);
+    }
+    let mut sum = 0i64;
+    for pair in fields[4..].chunks_exact(4) {
+        let a = i16::from_be_bytes([pair[0],pair[1]]) as i64;
+        let b = i16::from_be_bytes([pair[2],pair[3]]) as i64;
+        sum = sum.checked_add(a * b).ok_or(E::Invalid)?;
+    }
+    Ok(sum.to_be_bytes())
+}
+
+/// Independently recompute the exact task and verify the worker's result
+/// signature before invoking the auditor's separately controlled signer.
+/// A signature returned by a bad signer is never exposed as acceptance.
+pub fn blackchpok_mesh_dot_audit(request: &BlackChpokMeshRequest, body: &[u8], output: &[u8],
+    now: u64, worker: &[u8; BLACKCHPOK_ML_DSA_PUBLIC_BYTES],
+    auditor: &[u8; BLACKCHPOK_ML_DSA_PUBLIC_BYTES],
+    worker_signature: &[u8; BLACKCHPOK_ML_DSA_SIGNATURE_BYTES],
+    sign: impl FnOnce(&[u8]) -> Result<[u8; BLACKCHPOK_ML_DSA_SIGNATURE_BYTES], ()>)
+    -> Result<[u8; BLACKCHPOK_ML_DSA_SIGNATURE_BYTES], BlackChpokMeshError> {
+    use BlackChpokMeshError as E;
+    if worker == auditor || worker.iter().all(|&b| b == 0)
+        || auditor.iter().all(|&b| b == 0) || request.attempt > 8 { return Err(E::Denied); }
+    if now >= request.expires { return Err(E::Expired); }
+    if blackchpok_mesh_dot_execute(request, body)?.as_slice() != output { return Err(E::Integrity); }
+    let message = blackchpok_mesh_result_message(request, output)?;
+    blackchpok_verify_mldsa65(worker, &message, worker_signature).map_err(|_| E::Integrity)?;
+    let signature = sign(&message).map_err(|_| E::Denied)?;
+    blackchpok_verify_mldsa65(auditor, &message, &signature).map_err(|_| E::Integrity)?;
+    Ok(signature)
+}
+
 #[cfg(test)]
 mod blackchpok_tests {
     use super::*;
@@ -226,4 +286,33 @@ mod blackchpok_tests {
         assert!(gate.blackchpok_authorize(&req,req.recipient,req.session,body,2,&sig).is_err());
         assert!(gate.blackchpok_authorize(&req,req.recipient,req.session,body,4,&sig).is_err());
     }
+    #[test]
+    fn blackchpok_dot_auditor_refuses_signed_wrong_result_and_expiry() {
+        let body = blackchpok_mesh_dot_body(&[(-3,4),(7,8),(32767,-32768)]).unwrap();
+        let worker = blackchpok_key();
+        let auditor = blackchpok_key();
+        let wp = blackchpok_public(&worker);
+        let ap = blackchpok_public(&auditor);
+        let request = BlackChpokMeshRequest { network:[1;48], job:[2;48], recipient:[3;48],
+            session:[4;48], artifact:digest(&SHA384,&body).as_ref().try_into().unwrap(),
+            piece:1, attempt:1, revision:1, expires:10, bytes:body.len() as u32 };
+        let output = blackchpok_mesh_dot_execute(&request,&body).unwrap();
+        assert_eq!(i64::from_be_bytes(output), -12+56-32767*32768);
+        let wrong = 1i64.to_be_bytes();
+        let signature = blackchpok_sign(&worker,&blackchpok_mesh_result_message(&request,&wrong).unwrap());
+        assert_eq!(blackchpok_mesh_dot_audit(&request,&body,&wrong,2,&wp,&ap,&signature,
+            |_| panic!("wrong result reached signer")),Err(BlackChpokMeshError::Integrity));
+        let signature = blackchpok_sign(&worker,&blackchpok_mesh_result_message(&request,&output).unwrap());
+        assert_eq!(blackchpok_mesh_dot_audit(&request,&body,&output,10,&wp,&ap,&signature,
+            |_| panic!("expired result reached signer")),Err(BlackChpokMeshError::Expired));
+        assert!(blackchpok_mesh_dot_audit(&request,&body,&output,2,&wp,&wp,&signature,
+            |_| panic!("worker self-audit")).is_err());
+        let ack = blackchpok_mesh_dot_audit(&request,&body,&output,2,&wp,&ap,&signature,
+            |message| Ok(blackchpok_sign(&auditor,message))).unwrap();
+        let mut attempt = BlackChpokMeshAttempt::blackchpok_new(request,wp,ap,1).unwrap();
+        attempt.blackchpok_accept(&request,&output,2,&signature,&ack).unwrap();
+        let mut corrupt = body.clone(); corrupt[0] ^= 1;
+        assert!(blackchpok_mesh_dot_execute(&request,&corrupt).is_err());
+    }
+
 }
