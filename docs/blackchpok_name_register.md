@@ -224,3 +224,6 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 - BlackChpok Resource Receipt (`BLACKCHPOK:RESOURCE-REWARDS:RECEIPT:v1`): salted retained synthetic output and exact v8 reserve/settlement commitment, existing four-signature staging. Implemented-unverified; no payment, mint, new rates or proof of physical service.
 
 - BlackChpok Resource Gate (`blackchpok_resource_gate.rs`, `BlackChpokResourceGate`, `BlackChpokResourceLease`): shared cooperative in-process RAM/slot admission with reserved priority lane and generation-fenced optional work, implemented-unverified; not a host-wide OS quota or physical cancellation guarantee.
+
+- BlackChpok Adaptive Storage: owner-approved design for portable segmented self-growing archive and protected native storage adapters; no new kernel driver or implemented production format.
+- BlackChpok Personal Block: owner-requested portable account-scoped offline certified evidence package; off-chain, not consensus or spend authority. Design only; proposed filename blackchpok_personal_block.bin.

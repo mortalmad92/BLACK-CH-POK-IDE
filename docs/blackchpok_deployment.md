@@ -245,3 +245,7 @@ The discovered history test also requires an authenticated PEX hint before reque
 ### Owner policy retention (isolated review)
 
 The isolated discovered-history path now stores a dual-signed full allowlist of managed route commitments, reopens at an independently supplied exact signed-record digest and revision, and checks membership at dial in addition to the individual approval. Omitted routes cannot be used with stale or freshly issued standalone approval. The local store is immutable and lease-protected; no raw address records, newest-file inference or automatic rollback. Synthetic keys only. No owner cabinet GUI, QR enrollment, deployed authorization service or globally enforced revocation yet. Native CI pending.
+
+## Owner-approved protected storage and portable personal archive
+
+See [BlackChpok Adaptive Storage and Personal Block](blackchpok_adaptive_storage.md) for proposed native desktop storage locations, portable segmented archive, priority disk reserve, transparent deletion protection and offline account evidence export. Integrate within existing three roles; no fourth executable, OS kernel driver or current runtime/packaging change. All existing separate authority, backup and native acceptance gates remain binding.
