@@ -435,18 +435,18 @@ impl BlackChpokCanonicalReplay{
         Ok(())
     }
 }
-impl BlackChpokChainAdaptiveArchive{
+impl BlackChpokAdaptiveArchive{
     fn blackchpok_replay_canonical(&self,genesis:BlackChpokReviewBlocks,
         reservation:&BlackChpokResourceLease<'_>)->Result<BlackChpokCanonicalReplay,E>{
         let expected=self.blackchpok_head()?;
         let mut replay=BlackChpokCanonicalReplay::blackchpok_new(genesis)?;
-        if replay.blackchpok_floor()!=self.archive.genesis{return Err(E::Scope);}
-        for entry in &self.archive.index{
+        if replay.blackchpok_floor()!=self.genesis{return Err(E::Scope);}
+        for entry in &self.index{
             reservation.blackchpok_check().map_err(E::Resources)?;
             if replay.blackchpok_floor()!=entry.prior.floor{return Err(E::Conflict);}
-            let bytes=blackchpok_read_candidate_bounded(&self.archive.lease.root,entry.next.revision,
+            let bytes=blackchpok_read_candidate_bounded(&self.lease.root,entry.next.revision,
                 BLACKCHPOK_SEGMENT_MAX_BYTES).map_err(E::Storage)?;
-            let (next,bundles)=blackchpok_segment_decode(self.archive.genesis,entry.prior,&bytes)?;
+            let (next,bundles)=blackchpok_segment_decode(self.genesis,entry.prior,&bytes)?;
             if next!=entry.next{return Err(E::Conflict);}
             for bundle in bundles{
                 reservation.blackchpok_check().map_err(E::Resources)?;
@@ -457,6 +457,69 @@ impl BlackChpokChainAdaptiveArchive{
         if replay.blackchpok_floor()!=expected.floor{return Err(E::Conflict);}
         reservation.blackchpok_check().map_err(E::Resources)?;
         Ok(replay)
+    }
+}
+impl BlackChpokChainAdaptiveArchive{
+    fn blackchpok_replay_canonical(&self,genesis:BlackChpokReviewBlocks,
+        reservation:&BlackChpokResourceLease<'_>)->Result<BlackChpokCanonicalReplay,E>{
+        self.blackchpok_head()?;
+        self.archive.blackchpok_replay_canonical(genesis,reservation)
+    }
+    /// Reconcile exactly one complete successor of an independently
+    /// retained segment head. The target is independently supplied,
+    /// not taken from the orphan. Re-execute every canonical proof in
+    /// the old prefix and successor before any retention transition.
+    /// A lost acknowledgement may leave the protected anchor already
+    /// at this exact successor; in that case do not append it again.
+    pub fn blackchpok_canonical_recover(root:&Path,anchor_root:&Path,genesis:BlackChpokReviewBlocks,
+        budget:u64,reserve:u64,expected:BlackChpokAdaptiveHead,target:BlackChpokPhaseArchiveFloor,
+        gate:&BlackChpokResourceGate)->Result<Self,E>{
+        if reserve==0{return Err(E::Budget);}
+        blackchpok_segment_count(expected.floor,target)?;
+        let (root,anchor_root)=Self::blackchpok_roots(root,anchor_root)?;
+        let initial=BlackChpokPhaseBlockStore::blackchpok_initial(&genesis).map_err(|_|E::Scope)?;
+        let genesis_floor=BlackChpokPhaseArchiveFloor::blackchpok_from_identity(initial);
+        let scope=blackchpok_adaptive_scope(genesis_floor);
+        let mut archive=BlackChpokAdaptiveArchive::blackchpok_open_prefix(&root,genesis_floor,budget,expected,gate,true)?;
+        let reservation=gate.blackchpok_reserve(BlackChpokResourceLane::Optional,BLACKCHPOK_SEGMENT_WORK_BYTES)
+            .map_err(E::Resources)?;
+        let mut replay=archive.blackchpok_replay_canonical(genesis,&reservation)?;
+        let revision=expected.revision.checked_add(1).ok_or(E::Budget)?;
+        let bytes=blackchpok_read_candidate_bounded(&archive.lease.root,revision,BLACKCHPOK_SEGMENT_MAX_BYTES)
+            .map_err(E::Storage)?;
+        let (next,bundles)=blackchpok_segment_decode(genesis_floor,expected,&bytes)?;
+        if next.floor!=target||next.revision!=revision{return Err(E::Conflict);}
+        let used=archive.used.checked_add(bytes.len() as u64).ok_or(E::Budget)?;
+        if used>budget{return Err(E::Budget);}
+        archive.index.try_reserve(1).map_err(|_|E::Budget)?;
+        for bundle in bundles{
+            reservation.blackchpok_check().map_err(E::Resources)?;
+            replay.blackchpok_apply(bundle)?;
+        }
+        if replay.blackchpok_floor()!=target{return Err(E::Conflict);}
+        drop(replay);
+        let mut anchor=BlackChpokRecoveryAnchorStore::blackchpok_claim_scoped(&anchor_root,scope,
+            blackchpok_adaptive_retained(blackchpok_segment_initial(genesis_floor)?),
+            blackchpok_adaptive_retained(expected)).map_err(|_|E::Retention)?;
+        let retained=anchor.blackchpok_head(&scope).map_err(|_|E::Retention)?;
+        let prior=blackchpok_adaptive_retained(expected);
+        let successor=blackchpok_adaptive_retained(next);
+        if retained!=prior&&retained!=successor{return Err(E::Conflict);}
+        let protected=reserve.checked_add(1024*1024).ok_or(E::Budget)?;
+        for path in [&root,&anchor_root]{
+            if crate::blackchpok_native_media::blackchpok_disk_available(path).map_err(|e|E::Io(e.kind()))?<protected{
+                return Err(E::Budget);
+            }
+        }
+        reservation.blackchpok_check().map_err(E::Resources)?;
+        blackchpok_resync_candidate(&archive.lease.root,revision,&bytes).map_err(E::Storage)?;
+        reservation.blackchpok_check().map_err(E::Resources)?;
+        if retained==prior{
+            anchor.blackchpok_compare_and_set(&scope,prior,successor).map_err(|_|E::Retention)?;
+        }
+        archive.index.push(BlackChpokSegmentIndex{prior:expected,next});
+        archive.head=next;archive.used=used;
+        Ok(Self{archive,anchor,scope})
     }
     /// Full consensus replay directly from immutable segments. No primary
     /// per-block files are recreated, no disk-selected head is trusted.

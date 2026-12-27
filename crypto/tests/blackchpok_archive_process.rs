@@ -351,8 +351,12 @@ fn blackchpok_independent_archive_process_verifies_two_blocks_and_restarts() {
     let reply=RefCell::new(std::io::Cursor::new(Vec::new()));
     let mut input=BlackChpokApprovalInput(&reply);
     let mut output=BlackChpokApprovalOutput{key:&operator,challenge:Vec::new(),reply:&reply};
-    assert_eq!(service.blackchpok_exchange(DeviceOp::Sync(floor),Some(&service_media.0),None,
-        &mut input,&mut output,Some(&reference),&quota,32*1024*1024).unwrap(),DeviceResult::Synced(floor));
+    assert_eq!(service.blackchpok_exchange_latest(&reference,&service_media.0,None,
+        &mut input,&mut output,&quota,32*1024*1024).unwrap(),Some(DeviceResult::Synced(floor)));
+    let mut no_output=Vec::new();
+    assert_eq!(service.blackchpok_exchange_latest(&reference,&service_media.0,None,
+        &mut &b""[..],&mut no_output,&quota,0).unwrap(),None);
+    assert!(no_output.is_empty());
     let copied=service.blackchpok_status().unwrap();
     assert!(service.blackchpok_prepare_latest(&reference,&service_media.0,None).unwrap().is_none());
     // Actual OS anonymous pipe exchange using a separate test worker.
@@ -1715,6 +1719,38 @@ fn blackchpok_native_roles_scenario(protected: bool) {
     assert!(exported.status.success()&&exported.stderr.is_empty(),"{:?}",exported);
     assert_eq!(exported.stdout,wire);
     blackchpok_failure(sealed_call("segmented-head",&sealed_args,None),4);
+    // Lost acknowledgement: retained successor already exists. Recovery
+    // checks the exact target without appending another anchor record.
+    let sealed_path=sealed_root.0.join("blackchpok_review_0000000000000001.bin");
+    let sealed_bytes=std::fs::read(&sealed_path).unwrap();
+    let anchor_count=std::fs::read_dir(&sealed_anchor.0).unwrap().count();
+    let recovered=sealed_call("segmented-recover",&ingest_args,None);
+    assert!(recovered.status.success()&&recovered.stderr.is_empty(),"{:?}",recovered);
+    assert_eq!(recovered.stdout,committed.stdout);
+    assert_eq!(std::fs::read_dir(&sealed_anchor.0).unwrap().count(),anchor_count);
+    assert_eq!(std::fs::read(&sealed_path).unwrap(),sealed_bytes);
+    // Separate synthetic crash fixture: segment persisted, anchor not yet
+    // advanced. Copy exact bytes from the independently verified fixture.
+    let orphan_root=BlackChpokProcessDir::blackchpok_new();
+    let orphan_anchor=BlackChpokProcessDir::blackchpok_new();
+    let orphan_call=|mode:&str,extra:&[OsString]|
+        blackchpok_child_with_prefix(chain,&["review"],mode,&config,&config_hash,
+            &orphan_root.0,&orphan_anchor.0,None,extra,None);
+    assert!(orphan_call("segmented-init",&sealed_args[..2]).status.success());
+    let orphan_path=orphan_root.0.join("blackchpok_review_0000000000000001.bin");
+    std::fs::copy(&sealed_path,&orphan_path).unwrap();
+    let mut wrong_target=ingest_args.clone();wrong_target[7]=blackchpok_hex(&[7;48]).into();
+    blackchpok_failure(orphan_call("segmented-recover",&wrong_target),4);
+    let mut torn=sealed_bytes.clone();torn.pop();
+    std::fs::write(&orphan_path,&torn).unwrap();
+    blackchpok_failure(orphan_call("segmented-recover",&ingest_args),4);
+    assert_eq!(std::fs::read(&orphan_path).unwrap(),torn);
+    // Only the disposable test fixture may overwrite a damaged record.
+    std::fs::write(&orphan_path,&sealed_bytes).unwrap();
+    let recovered=orphan_call("segmented-recover",&ingest_args);
+    assert!(recovered.status.success()&&recovered.stderr.is_empty(),"{:?}",recovered);
+    assert_eq!(recovered.stdout,committed.stdout);
+    assert_eq!(std::fs::read(&orphan_path).unwrap(),sealed_bytes);
     blackchpok_review_sessions(chain, light, &config, &config_hash, first, &proofs);
     // The independent consumer starts at genesis after the source already
     // finalized two blocks. No IDE or validator process is required.

@@ -176,6 +176,8 @@ impl BlackChpokDeviceService{
     /// and a verified local source. No work is performed until the operator
     /// signs the resulting one-use challenge. A cabinet event may call this
     /// only after explicit selection; no unattended permission is created.
+    /// None means the retained progress is current, not that the physical
+    /// medium has been inspected or verified.
     pub fn blackchpok_prepare_latest(&mut self,source:&BlackChpokPublicObserver,
         root:&Path,volume:Option<&BlackChpokNativeVolume>)->Result<Option<Vec<u8>>,BlackChpokDeviceError>{
         use BlackChpokDeviceError as E;
@@ -238,6 +240,7 @@ impl BlackChpokDeviceService{
                     return Err(E::Scope);
                 }
                 let mut session=grant.blackchpok_attach()?;
+                session.blackchpok_verify_prefix(source,request.status.progress,gate,true)?;
                 // A fresh signed sync can reconcile one exact existing
                 // suffix, but only inside its approved target range.
                 if source.blackchpok_floor_at(target.height).map_err(E::Archive)?!=target{return Err(E::Scope);}
@@ -266,6 +269,7 @@ impl BlackChpokDeviceService{
             BlackChpokDeviceOperation::Recover(target)=>{
                 let source=source.ok_or(E::Scope)?;
                 let mut session=grant.blackchpok_attach()?;
+                session.blackchpok_verify_prefix(source,request.status.progress,gate,true)?;
                 let prior=blackchpok_service_floor(request.status.progress);
                 let receipt=session.blackchpok_recover_next(source,request.status.progress,target,gate,|receipt|{
                     progress.blackchpok_compare_and_set(&scope,prior,blackchpok_service_floor(receipt.floor)).map_err(|_|())

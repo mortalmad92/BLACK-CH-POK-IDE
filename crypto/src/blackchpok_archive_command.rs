@@ -136,7 +136,7 @@ fn blackchpok_run(args: &[OsString], role: BlackChpokArchiveRole) -> Result<Vec<
     // ingest-stdin CONFIG CONFIG_SHA384 ARCHIVE ANCHOR HEIGHT RECORD_SHA384
     // balance CONFIG CONFIG_SHA384 ARCHIVE ANCHOR HEIGHT RECORD_SHA384 ASSET ACCOUNT
     let mode = args.first().ok_or(E::Arguments).and_then(blackchpok_text)?;
-    if matches!(mode,"segmented-init"|"segmented-head"|"segmented-ingest-stdin"|"segmented-export-range"){
+    if matches!(mode,"segmented-init"|"segmented-head"|"segmented-ingest-stdin"|"segmented-export-range"|"segmented-recover"){
         if role!=BlackChpokArchiveRole::Chain{return Err(E::Arguments);}
         return blackchpok_segmented_command(args,mode);
     }
@@ -382,7 +382,7 @@ fn blackchpok_segmented_command(args:&[OsString],mode:&str)->Result<Vec<u8>,Blac
         blackchpok_resource_gate::{BlackChpokResourceGate,BlackChpokResourceLimit},
         blackchpok_native_media::blackchpok_disk_available};
     let expected_len=match mode{"segmented-init"=>7,"segmented-head"=>11,
-        "segmented-ingest-stdin"=>13,"segmented-export-range"=>14,_=>return Err(E::Arguments)};
+        "segmented-ingest-stdin"|"segmented-recover"=>13,"segmented-export-range"=>14,_=>return Err(E::Arguments)};
     if args.len()!=expected_len{return Err(E::Arguments);}
     let number=|i:usize|blackchpok_number(blackchpok_text(&args[i])?);
     let hash=|i:usize|blackchpok_hex::<48>(blackchpok_text(&args[i])?);
@@ -408,7 +408,13 @@ fn blackchpok_segmented_command(args:&[OsString],mode:&str)->Result<Vec<u8>,Blac
     }else{
         let expected=BlackChpokAdaptiveHead{revision:number(7)?,floor:BlackChpokPhaseArchiveFloor{
             height:number(8)?,record_digest:hash(9)?},digest:hash(10)?};
-        BlackChpokChainAdaptiveArchive::blackchpok_open(root,anchor,initial_floor,budget,expected,&gate).map_err(|_|E::Archive)?
+        if mode=="segmented-recover"{
+            let target=BlackChpokPhaseArchiveFloor{height:number(11)?,record_digest:hash(12)?};
+            BlackChpokChainAdaptiveArchive::blackchpok_canonical_recover(root,anchor,blackchpok_role_genesis(&config,config_hash)?,budget,reserve,expected,target,&gate)
+                .map_err(|_|E::Archive)?
+        }else{
+            BlackChpokChainAdaptiveArchive::blackchpok_open(root,anchor,initial_floor,budget,expected,&gate).map_err(|_|E::Archive)?
+        }
     };
     if mode=="segmented-export-range"{
         let prior=BlackChpokPhaseArchiveFloor{height:number(11)?,record_digest:hash(12)?};

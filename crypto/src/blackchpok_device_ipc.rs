@@ -42,6 +42,28 @@ pub fn blackchpok_write_device_signature(output:&mut impl Write,signature:&[u8;B
     blackchpok_ipc_write(output,2,signature)
 }
 impl BlackChpokDeviceService{
+    /// Automatic selection of the next bounded batch, with the same
+    /// single-use signed approval as a manually selected operation.
+    /// None means no new retained progress is required, not verified media.
+    pub fn blackchpok_exchange_latest(&mut self,source:&BlackChpokPublicObserver,root:&Path,
+        volume:Option<&BlackChpokNativeVolume>,input:&mut impl Read,output:&mut impl Write,
+        gate:&BlackChpokResourceGate,available:u64)->Result<Option<BlackChpokDeviceOutcome>,BlackChpokDeviceError>{
+        let result=(||{
+            let Some(challenge)=self.blackchpok_prepare_latest(source,root,volume)? else{return Ok(None);};
+            self.blackchpok_exchange_prepared(&challenge,input,output,Some(source),gate,available).map(Some)
+        })();
+        self.blackchpok_cancel();
+        result
+    }
+    fn blackchpok_exchange_prepared(&mut self,challenge:&[u8],input:&mut impl Read,output:&mut impl Write,
+        source:Option<&BlackChpokPublicObserver>,gate:&BlackChpokResourceGate,available:u64)
+        ->Result<BlackChpokDeviceOutcome,BlackChpokDeviceError>{
+        use BlackChpokDeviceError as E;
+        blackchpok_ipc_write(output,1,challenge)?;
+        let body=blackchpok_ipc_read(input,2,BLACKCHPOK_ML_DSA_SIGNATURE_BYTES)?;
+        let signature:[u8;BLACKCHPOK_ML_DSA_SIGNATURE_BYTES]=body.try_into().map_err(|_|E::Layout)?;
+        self.blackchpok_execute(&signature,source,gate,available)
+    }
     /// One-shot exchange on separately provisioned private pipes. Caller
     /// owns cancellation/deadline enforcement and closes both endpoints.
     /// No command, path, key or retained floor is parsed from the client.
@@ -49,13 +71,9 @@ impl BlackChpokDeviceService{
         volume:Option<&BlackChpokNativeVolume>,input:&mut impl Read,output:&mut impl Write,
         source:Option<&BlackChpokPublicObserver>,gate:&BlackChpokResourceGate,available:u64)
         ->Result<BlackChpokDeviceOutcome,BlackChpokDeviceError>{
-        use BlackChpokDeviceError as E;
         let result=(||{
             let challenge=self.blackchpok_prepare(operation,root,volume)?;
-            blackchpok_ipc_write(output,1,&challenge)?;
-            let body=blackchpok_ipc_read(input,2,BLACKCHPOK_ML_DSA_SIGNATURE_BYTES)?;
-            let signature:[u8;BLACKCHPOK_ML_DSA_SIGNATURE_BYTES]=body.try_into().map_err(|_|E::Layout)?;
-            self.blackchpok_execute(&signature,source,gate,available)
+            self.blackchpok_exchange_prepared(&challenge,input,output,source,gate,available)
         })();
         self.blackchpok_cancel();
         result

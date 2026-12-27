@@ -192,6 +192,34 @@ impl<'a> BlackChpokDeviceSession<'a>{
         }
         Ok(())
     }
+    /// Verify the complete retained media prefix against the independent
+    /// canonical source before a signed service batch. The optional extra
+    /// candidate is not accepted here: it still requires exact recovery.
+    /// One record at a time, bounded memory, no writes.
+    pub fn blackchpok_verify_prefix(&self,source:&BlackChpokPublicObserver,
+        expected:BlackChpokPhaseArchiveFloor,gate:&BlackChpokResourceGate,allow_orphan:bool)
+        ->Result<(),BlackChpokDeviceError>{
+        use BlackChpokDeviceError as E;
+        self.blackchpok_check()?;self.blackchpok_scope(source)?;
+        if expected.height>BLACKCHPOK_PHASE_STORE_MAX_HEIGHT
+            ||source.blackchpok_floor_at(expected.height).map_err(E::Archive)?!=expected{return Err(E::Scope);}
+        let count=self.backend.blackchpok_count()?;
+        if count!=expected.height+1&&(!allow_orphan||count!=expected.height+2){return Err(E::Conflict);}
+        self.blackchpok_used(count)?;
+        let reservation=gate.blackchpok_reserve(BlackChpokResourceLane::Optional,BLACKCHPOK_DEVICE_WORK_BYTES)
+            .map_err(E::Resources)?;
+        let mut prior=source.blackchpok_floor_at(0).map_err(E::Archive)?;
+        for height in 1..=expected.height{
+            reservation.blackchpok_check().map_err(E::Resources)?;
+            let exact=source.blackchpok_export_range(prior,height).map_err(E::Archive)?;
+            let actual=self.backend.blackchpok_read(height+1,BLACKCHPOK_PUBLIC_MAX_BYTES)?;
+            if exact.as_slice()!=[actual].as_slice(){return Err(E::Conflict);}
+            prior=source.blackchpok_floor_at(height).map_err(E::Archive)?;
+        }
+        self.blackchpok_check()?;
+        reservation.blackchpok_check().map_err(E::Resources)?;
+        Ok(())
+    }
     /// Append only the next canonical certified block from an independently
     /// retained source. Prior is supplied by the trusted local coordinator,
     /// not inferred from the newest filename. Recheck preceding exact bundle
