@@ -212,3 +212,7 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 
 - BlackChpok Disclosure Replica Acknowledgement (`BLACKCHPOK:CODE-MESH:DISCLOSURE-REPLICA-ACK:v1`): scope and exact predecessor/successor bound ML-DSA-65 acknowledgement after separate-root create-only record validation and sync. Extension of BlackChpok Mesh Disclosure Store, implemented-unverified; no remote service or hardware durability claim.
 - BlackChpok Dot Review (`BLACKCHPOK:CODE-MESH:DOT-I16:v1`): bounded deterministic integer dot-product test contract and independent recomputation before existing result attestation; implemented-unverified, standard arithmetic, not GPU inference or a new cryptographic primitive.
+
+- BlackChpok Compact Transport: design name for exact canonical compact block relay, verified public key references and bounded lossless transport compression; no new cryptographic primitive, approved codec or runtime implementation.
+- BlackChpok Chunk Fabric: design name for scope-bound ordered artifact manifests, verified chunk repair and reconstruction; no new erasure-code or confidentiality claim.
+- BlackChpok Resource Rewards: design name for independently verified optional resource service compensation and governed owner cabinet policy; no live rates, mint authority or proof-of-service implementation.
