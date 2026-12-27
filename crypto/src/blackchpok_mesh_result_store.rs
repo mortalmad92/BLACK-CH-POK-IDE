@@ -87,6 +87,67 @@ impl<'a> BlackChpokMeshResultStore<'a> {
         attempt.blackchpok_accept(&self.request,&output,now,w,a).map_err(E::Mesh)?;
         Ok(output)
     }
+    /// Build an unsigned v8 full-hold payout candidate from retained exact
+    /// accepted evidence and originally approved reserve terms. The caller
+    /// supplies a fresh secret high-entropy salt (never on chain) and trusted
+    /// mesh-to-chain network mapping. No mutation or permission to sign.
+    pub fn blackchpok_resource_receipt(&self,
+        reserve:&blackchpok_chain_core::blackchpok_chain_admission::blackchpok_escrow::BlackChpokEscrowIntent,
+        mut settlement:blackchpok_chain_core::blackchpok_chain_admission::blackchpok_escrow::BlackChpokSettlement,
+        mesh_network:[u8;48],salt:[u8;48],now:u64,height:u64)
+        ->Result<blackchpok_chain_core::blackchpok_chain_admission::blackchpok_escrow::BlackChpokSettlement,BlackChpokMeshResultError>{
+        use BlackChpokMeshResultError as E;
+        use blackchpok_chain_core::blackchpok_chain_admission::blackchpok_escrow::{
+            blackchpok_escrow_message,blackchpok_settlement_message};
+        let head=self.blackchpok_head()?;
+        if !head.accepted||self.output.is_none()||now<self.earliest||now>=self.request.expires
+            ||height>=reserve.expires||!reserve.reserve||salt==[0;48]||mesh_network!=self.request.network
+            ||reserve.job!=self.request.job||settlement.receipt!=[0;48]
+            ||settlement.scope!=reserve.scope||settlement.network!=reserve.network
+            ||settlement.payer!=reserve.actor||settlement.beneficiary!=reserve.beneficiary
+            ||settlement.job!=reserve.job||settlement.reservation!=reserve.reservation
+            ||settlement.expires!=reserve.expires||settlement.amount!=reserve.amount
+            ||settlement.nonce<=reserve.nonce{return Err(E::Scope);}
+        let reserve_message=blackchpok_escrow_message(reserve).map_err(|_|E::Scope)?;
+        // Nonzero placeholder only for the commitment preimage, not an
+        // accepted settlement. Bind every exact term and retained result.
+        settlement.receipt=[1;48];
+        let message=blackchpok_settlement_message(&settlement).map_err(|_|E::Scope)?;
+        let mut hash=Context::new(&SHA384);
+        hash.update(b"BLACKCHPOK:RESOURCE-REWARDS:RECEIPT:v1\0");
+        hash.update(&salt);hash.update(&head.digest);hash.update(&mesh_network);
+        hash.update(&reserve_message);hash.update(&message);
+        settlement.receipt=hash.finish().as_ref().try_into().expect("SHA-384 width");
+        Ok(settlement)
+    }
+    /// Stage an exact four-signature payout through the existing canonical
+    /// proposal validator. Worker/auditor result identities must match the
+    /// settlement signers; the Chain independently checks current account
+    /// pins, approval key, nonce, finalized hold, epoch and conservation.
+    /// Returns proposal bytes, NOT a finality certificate or payment.
+    pub fn blackchpok_resource_proposal(&self,
+        blocks:&crate::blackchpok_review_block::BlackChpokReviewBlocks,
+        reserve:&blackchpok_chain_core::blackchpok_chain_admission::blackchpok_escrow::BlackChpokEscrowIntent,
+        settlement:blackchpok_chain_core::blackchpok_chain_admission::blackchpok_escrow::BlackChpokSettlement,
+        mesh_network:[u8;48],salt:[u8;48],now:u64,
+        signatures:&[[u8;BLACKCHPOK_ML_DSA_SIGNATURE_BYTES];4])
+        ->Result<Vec<u8>,BlackChpokMeshResultError>{
+        use BlackChpokMeshResultError as E;
+        use blackchpok_chain_core::blackchpok_chain_admission::blackchpok_escrow::{
+            blackchpok_settlement_message,blackchpok_settlement_envelope};
+        let height=blocks.blackchpok_head().height.checked_add(1).ok_or(E::Scope)?;
+        let expected=self.blackchpok_resource_receipt(reserve,
+            blackchpok_chain_core::blackchpok_chain_admission::blackchpok_escrow::BlackChpokSettlement{
+                receipt:[0;48],..settlement},mesh_network,salt,now,height)?;
+        if expected!=settlement{return Err(E::Integrity);}
+        let message=blackchpok_settlement_message(&expected).map_err(|_|E::Scope)?;
+        let (_,_,payer)=self._disclosure.blackchpok_result_context().map_err(E::Disclosure)?;
+        for (key,index) in [(&payer,0),(&self.worker,2),(&self.auditor,3)] {
+            crate::blackchpok_verify_mldsa65(key,&message,&signatures[index]).map_err(|_|E::Integrity)?;
+        }
+        let envelope=blackchpok_settlement_envelope(&expected,signatures).map_err(|_|E::Scope)?;
+        blocks.blackchpok_propose(&[envelope.as_slice()]).map_err(|_|E::Integrity)
+    }
     pub fn blackchpok_head(&self) -> Result<BlackChpokMeshResultHead,BlackChpokMeshResultError> {
         if self.poisoned { Err(BlackChpokMeshResultError::Poisoned) } else { Ok(self.head) }
     }

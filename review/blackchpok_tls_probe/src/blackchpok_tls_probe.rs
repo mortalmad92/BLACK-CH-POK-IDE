@@ -1829,6 +1829,19 @@ mod blackchpok_tests {
         assert!(BlackChpokMeshResultStore::blackchpok_open(&result_root.0,&primary,&body,worker_pub,auditor_pub,empty).is_err());
         let store=BlackChpokMeshResultStore::blackchpok_open(&result_root.0,&primary,&body,worker_pub,auditor_pub,retained).unwrap();
         assert_eq!(store.blackchpok_output().unwrap(),Some(output));
+        use blackchpok_chain_core::blackchpok_chain_admission::blackchpok_escrow::{
+            BlackChpokEscrowIntent,BlackChpokSettlement};
+        let reserve=BlackChpokEscrowIntent{scope:[8;48],network:[9;32],actor:[1;32],beneficiary:[2;32],
+            job:req.job,epoch:1,nonce:0,reservation:0,expires:20,amount:100,reserve:true};
+        let terms=BlackChpokSettlement{scope:reserve.scope,network:reserve.network,payer:reserve.actor,
+            beneficiary:reserve.beneficiary,auditor:[3;32],job:reserve.job,receipt:[0;48],
+            payer_epoch:1,provider_epoch:1,auditor_epoch:1,nonce:1,reservation:0,expires:20,amount:100};
+        let receipt=store.blackchpok_resource_receipt(&reserve,terms,req.network,[9;48],4,3).unwrap();
+        assert_ne!(receipt.receipt,[0;48]);
+        assert_ne!(receipt.receipt,store.blackchpok_resource_receipt(&reserve,terms,req.network,[8;48],4,3).unwrap().receipt);
+        assert!(store.blackchpok_resource_receipt(&reserve,BlackChpokSettlement{amount:101,..terms},req.network,[9;48],4,3).is_err());
+        assert!(store.blackchpok_resource_receipt(&reserve,terms,req.network,[9;48],4,20).is_err());
+        assert!(store.blackchpok_resource_receipt(&reserve,terms,[0;48],[9;48],4,3).is_err());
         drop(store);
         let uncertain_root=BlackChpokPinTestDir::blackchpok_new();
         let mut store=BlackChpokMeshResultStore::blackchpok_open(&uncertain_root.0,&primary,&body,worker_pub,auditor_pub,empty).unwrap();

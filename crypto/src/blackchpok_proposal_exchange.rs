@@ -115,6 +115,16 @@ impl<'a> BlackChpokProposalFrame<'a> {
     }
 }
 
+/// Reassemble only an authenticated public/synthetic compact proposal
+/// artifact, then use the unmodified canonical frame verifier. No cache
+/// bitmap, manifest signature or peer claim substitutes for consensus checks.
+pub fn blackchpok_verify_compact_proposal(assembly:crate::blackchpok_chunk_fabric::BlackChpokChunkAssembly,
+    blocks:&BlackChpokReviewBlocks,expected_round:u64,now:u64)
+    ->Result<BlackChpokPhaseValue,BlackChpokProposalError>{
+    let bytes=assembly.blackchpok_finish(now).map_err(|_|BlackChpokProposalError::Framing)?;
+    BlackChpokProposalFrame::blackchpok_decode(&bytes)?.blackchpok_verify(blocks,expected_round)
+}
+
 #[cfg(test)]
 mod blackchpok_tests {
     use super::*;
@@ -175,6 +185,18 @@ mod blackchpok_tests {
         let bytes = frame.blackchpok_encode().unwrap();
         let decoded = BlackChpokProposalFrame::blackchpok_decode(&bytes).unwrap();
         assert_eq!(decoded.blackchpok_verify(&blocks, 1), Ok(value));
+        use crate::{blackchpok_chunk_fabric::{BlackChpokChunkManifest,BlackChpokChunkScope,
+            BlackChpokChunkAssembly,BLACKCHPOK_CHUNK_BYTES},
+            blackchpok_code_mesh::BlackChpokClassification};
+        let scope=BlackChpokChunkScope{network:[9;48],job:[8;48],recipient:[7;48],revision:1,expires:10};
+        let manifest=BlackChpokChunkManifest::blackchpok_build(scope,&bytes).unwrap();
+        let manifest_sig=blackchpok_sign(&key,&manifest.blackchpok_message().unwrap());
+        let mut assembly=BlackChpokChunkAssembly::blackchpok_new(manifest,scope,BlackChpokClassification::Synthetic,
+            1,bytes.len()+BLACKCHPOK_CHUNK_BYTES,&blackchpok_public(&key),&manifest_sig).unwrap();
+        for (index,chunk) in bytes.chunks(BLACKCHPOK_CHUNK_BYTES).enumerate(){
+            assembly.blackchpok_import_cached(index,chunk,2).unwrap();
+        }
+        assert_eq!(blackchpok_verify_compact_proposal(assembly,&blocks,1,2),Ok(value));
         assert_eq!(decoded.blackchpok_verify(&blocks, 0), Err(E::Round));
         let wrong_signature = blackchpok_sign(&wrong, &message);
         assert_eq!(BlackChpokProposalFrame { proposer_signature: &wrong_signature, ..frame }

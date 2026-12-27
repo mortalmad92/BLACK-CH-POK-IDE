@@ -58,7 +58,7 @@ impl BlackChpokChunkManifest {
         for hash in &self.chunks { message.extend_from_slice(hash); }
         Ok(message)
     }
-    fn blackchpok_range(&self, index: usize) -> Result<std::ops::Range<usize>, BlackChpokChunkError> {
+    pub(crate) fn blackchpok_range(&self, index: usize) -> Result<std::ops::Range<usize>, BlackChpokChunkError> {
         if index >= self.chunks.len() { return Err(BlackChpokChunkError::Invalid); }
         let start = index * BLACKCHPOK_CHUNK_BYTES;
         Ok(start..(start + BLACKCHPOK_CHUNK_BYTES).min(self.bytes as usize))
@@ -75,6 +75,49 @@ impl BlackChpokChunkManifest {
             attempt, revision:self.scope.revision, expires, bytes:range.len() as u32 };
         request.blackchpok_message().map_err(BlackChpokChunkError::Mesh)?;
         Ok(request)
+    }
+}
+
+
+/// Fixed 48-byte manifest reference plus 128-bit verified-presence bitmap.
+/// This is a repair hint, never a proof of storage or service. Transport
+/// must authenticate the peer and authorize the exact scope before use.
+pub const BLACKCHPOK_CHUNK_INVENTORY_BYTES:usize=64;
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct BlackChpokChunkInventory {
+    pub manifest:[u8;48], pub present:[u8;16],
+}
+impl BlackChpokChunkInventory {
+    pub fn blackchpok_new(manifest:&BlackChpokChunkManifest,indices:&[usize])
+        -> Result<Self,BlackChpokChunkError> {
+        use BlackChpokChunkError as E;
+        let mut inventory=Self{manifest:blackchpok_chunk_digest(&manifest.blackchpok_message()?),present:[0;16]};
+        if indices.len()>manifest.chunks.len(){return Err(E::Invalid);}
+        for &index in indices {
+            if index>=manifest.chunks.len(){return Err(E::Invalid);}
+            let bit=1u8<<(index%8);
+            if inventory.present[index/8]&bit!=0{return Err(E::Replay);}
+            inventory.present[index/8]|=bit;
+        }
+        Ok(inventory)
+    }
+    pub fn blackchpok_encode(&self)->[u8;BLACKCHPOK_CHUNK_INVENTORY_BYTES] {
+        let mut bytes=[0;BLACKCHPOK_CHUNK_INVENTORY_BYTES];
+        bytes[..48].copy_from_slice(&self.manifest);bytes[48..].copy_from_slice(&self.present);bytes
+    }
+    pub fn blackchpok_decode(bytes:&[u8],manifest:&BlackChpokChunkManifest)->Result<Self,BlackChpokChunkError>{
+        use BlackChpokChunkError as E;
+        if bytes.len()!=BLACKCHPOK_CHUNK_INVENTORY_BYTES{return Err(E::Invalid);}
+        let inventory=Self{manifest:bytes[..48].try_into().map_err(|_|E::Invalid)?,
+            present:bytes[48..].try_into().map_err(|_|E::Invalid)?};
+        inventory.blackchpok_missing(manifest)?;Ok(inventory)
+    }
+    pub fn blackchpok_missing(&self,manifest:&BlackChpokChunkManifest)->Result<Vec<usize>,BlackChpokChunkError>{
+        use BlackChpokChunkError as E;
+        if self.manifest!=blackchpok_chunk_digest(&manifest.blackchpok_message()?){return Err(E::Scope);}
+        let bit=|i:usize|self.present[i/8]&(1u8<<(i%8))!=0;
+        if (manifest.chunks.len()..BLACKCHPOK_CHUNK_MAX).any(bit){return Err(E::Invalid);}
+        Ok((0..manifest.chunks.len()).filter(|&i|!bit(i)).collect())
     }
 }
 
@@ -120,6 +163,11 @@ impl BlackChpokChunkAssembly {
     pub fn blackchpok_missing(&mut self,now:u64) -> Result<Vec<usize>,BlackChpokChunkError> {
         self.blackchpok_observe(now)?;
         Ok((0..self.manifest.chunks.len()).filter(|&i| !self.present[i]).collect())
+    }
+    pub fn blackchpok_inventory(&mut self,now:u64)->Result<BlackChpokChunkInventory,BlackChpokChunkError>{
+        self.blackchpok_observe(now)?;
+        let indices=(0..self.manifest.chunks.len()).filter(|&i|self.present[i]).collect::<Vec<_>>();
+        BlackChpokChunkInventory::blackchpok_new(&self.manifest,&indices)
     }
     pub fn blackchpok_progress(&self) -> BlackChpokChunkProgress {
         BlackChpokChunkProgress {total_bytes:self.data.len(),missing_bytes:self.data.len()-self.cached-self.received,

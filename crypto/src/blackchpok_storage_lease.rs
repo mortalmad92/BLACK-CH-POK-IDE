@@ -78,6 +78,9 @@ pub mod blackchpok_mesh_disclosure_store;
 #[path = "blackchpok_mesh_result_store.rs"]
 pub mod blackchpok_mesh_result_store;
 
+#[path = "blackchpok_chunk_cache.rs"]
+pub mod blackchpok_chunk_cache;
+
 
 fn blackchpok_invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "invalid private storage object")
