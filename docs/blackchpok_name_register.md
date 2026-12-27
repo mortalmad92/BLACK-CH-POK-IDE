@@ -238,3 +238,5 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 - BlackChpok Media Events (`blackchpok_media_events.rs`, `BlackChpokMediaEvents`): opt-in OS volume-change hints, coalesced read-only discovery; no authorization or physical media identity. Implemented-unverified.
 
 - BlackChpok Device Service (`blackchpok_device_service.rs`, `BlackChpokDeviceService`, `BlackChpokDeviceStatus`, `BLACKCHPOK:DEVICE:SERVICE:v1`): local signed one-use device operation and separately anchored registry/progress service core; implemented-unverified, no authenticated IPC or wallet authority.
+
+- BlackChpok Device IPC (`blackchpok_device_ipc.rs`, `BLACKCHPOK:DEVICE:IPC:v1`): bounded one-shot signed operator exchange over host-provisioned private streams; implemented-unverified, no OS endpoint authentication claim.

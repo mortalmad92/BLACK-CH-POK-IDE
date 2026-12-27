@@ -18,7 +18,7 @@ const BLACKCHPOK_DEVICE_SERVICE_DOMAIN:&[u8]=b"BLACKCHPOK:DEVICE:SERVICE:v1\0";
 const BLACKCHPOK_DEVICE_CHALLENGE_LIFETIME:Duration=Duration::from_secs(120);
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum BlackChpokDeviceOperation{
-    Enroll,Sync(BlackChpokPhaseArchiveFloor),Revoke,Eject,
+    Enroll,Sync(BlackChpokPhaseArchiveFloor),Revoke,Eject,Recover(BlackChpokPhaseArchiveFloor),
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub struct BlackChpokDeviceStatus{
@@ -146,9 +146,10 @@ impl BlackChpokDeviceService{
             (Some(root),volume)
         };
         if operation==BlackChpokDeviceOperation::Enroll&&status.progress!=self.binding.genesis{return Err(E::Conflict);}
-        if let BlackChpokDeviceOperation::Sync(target)=operation{
+        if let BlackChpokDeviceOperation::Sync(target)|BlackChpokDeviceOperation::Recover(target)=operation{
             let n=target.height.checked_sub(status.progress.height).ok_or(E::Scope)?;
-            if !(1..=4).contains(&n)||target.height>BLACKCHPOK_PHASE_STORE_MAX_HEIGHT
+            if !(1..=4).contains(&n)||matches!(operation,BlackChpokDeviceOperation::Recover(_))&&n!=1
+                ||target.height>BLACKCHPOK_PHASE_STORE_MAX_HEIGHT
                 ||target.height>BLACKCHPOK_RECOVERY_JOURNAL_MAX||target.record_digest==[0;48]{return Err(E::Scope);}
         }
         let mut nonce=[0;48];
@@ -161,6 +162,7 @@ impl BlackChpokDeviceService{
         let (code,target)=match operation{
             BlackChpokDeviceOperation::Enroll=>(1,None),BlackChpokDeviceOperation::Sync(f)=>(2,Some(f)),
             BlackChpokDeviceOperation::Revoke=>(3,None),BlackChpokDeviceOperation::Eject=>(4,None),
+            BlackChpokDeviceOperation::Recover(f)=>(5,Some(f)),
         };
         message.push(code);message.push(u8::from(volume.is_some()));
         if let Some(f)=target{message.extend_from_slice(&f.height.to_be_bytes());message.extend_from_slice(&f.record_digest);}
@@ -223,6 +225,16 @@ impl BlackChpokDeviceService{
                 session.blackchpok_disconnect();
                 Ok(BlackChpokDeviceOutcome::Synced(floor))
             }
+            BlackChpokDeviceOperation::Recover(target)=>{
+                let source=source.ok_or(E::Scope)?;
+                let mut session=grant.blackchpok_attach()?;
+                let prior=blackchpok_service_floor(request.status.progress);
+                let receipt=session.blackchpok_recover_next(source,request.status.progress,target,gate,|receipt|{
+                    progress.blackchpok_compare_and_set(&scope,prior,blackchpok_service_floor(receipt.floor)).map_err(|_|())
+                })?;
+                session.blackchpok_disconnect();
+                Ok(BlackChpokDeviceOutcome::Synced(receipt.floor))
+            }
             BlackChpokDeviceOperation::Eject=>{
                 let session=grant.blackchpok_attach()?;
                 let result=session.blackchpok_unmount(true)?;
@@ -232,3 +244,10 @@ impl BlackChpokDeviceService{
         }
     }
 }
+
+
+// The trusted host selects operation, path and volume before opening a
+// one-shot inherited-pipe exchange. This is application-level operator
+// authentication, not transport encryption or an OS peer credential.
+#[path="blackchpok_device_ipc.rs"]
+pub mod blackchpok_device_ipc;

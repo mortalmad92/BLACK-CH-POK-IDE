@@ -120,6 +120,11 @@ impl BlackChpokPublicMedia{
         drop(file);
         // Exact readback through a new checked handle. Never overwrite
         // uncertain/torn data; preserve prior accepted records.
+        self.blackchpok_resync(revision,bytes)
+    }
+    /// Re-sync only an exact existing candidate. No repair by overwrite.
+    pub(super) fn blackchpok_resync(&self,revision:u64,bytes:&[u8])->Result<BlackChpokCheckpointSync,E>{
+        if bytes.is_empty()||bytes.len()>BLACKCHPOK_PUBLIC_MAX_BYTES{return Err(E::Budget);}
         let (file,read)=self.blackchpok_read_handle(revision,bytes.len(),true)?;
         if read!=bytes{return Err(E::Conflict);}
         file.sync_all().map_err(|e|E::Io(e.kind()))?;

@@ -119,6 +119,12 @@ impl BlackChpokDeviceBackend{
             Self::Public(media)=>media.blackchpok_write(revision,bytes),
         }
     }
+    fn blackchpok_resync(&self,revision:u64,bytes:&[u8])->Result<BlackChpokCheckpointSync,BlackChpokDeviceError>{
+        match self{
+            Self::Private(lease)=>blackchpok_resync_candidate(&lease.root,revision,bytes).map_err(BlackChpokDeviceError::Storage),
+            Self::Public(media)=>media.blackchpok_resync(revision,bytes),
+        }
+    }
     fn blackchpok_size(&self,revision:u64,maximum:usize)->Result<u64,BlackChpokDeviceError>{
         use BlackChpokDeviceError as E;
         match self{
@@ -225,6 +231,42 @@ impl<'a> BlackChpokDeviceSession<'a>{
         reservation.blackchpok_check().map_err(E::Resources)?;
         self.poisoned=false;
         Ok(BlackChpokDeviceCopy{floor:target,copied_bytes:size,sync})
+    }
+    /// Explicit recovery of exactly one complete unretained suffix. The
+    /// independent floor, certified source and new retention callback are
+    /// mandatory; torn/extra/divergent records remain untouched.
+    pub fn blackchpok_recover_next(&mut self,source:&BlackChpokPublicObserver,
+        prior:BlackChpokPhaseArchiveFloor,target:BlackChpokPhaseArchiveFloor,
+        gate:&BlackChpokResourceGate,retain:impl FnOnce(BlackChpokDeviceCopy)->Result<(),()>)
+        ->Result<BlackChpokDeviceCopy,BlackChpokDeviceError>{
+        use BlackChpokDeviceError as E;
+        self.blackchpok_check()?;self.blackchpok_scope(source)?;
+        if prior.height.checked_add(1)!=Some(target.height)||target.height>BLACKCHPOK_PHASE_STORE_MAX_HEIGHT
+            ||source.blackchpok_floor_at(prior.height).map_err(E::Archive)?!=prior
+            ||source.blackchpok_floor_at(target.height).map_err(E::Archive)?!=target{return Err(E::Scope);}
+        let count=self.backend.blackchpok_count()?;
+        if count!=target.height+1{return Err(E::Conflict);}
+        self.blackchpok_used(count)?;
+        let reservation=gate.blackchpok_reserve(BlackChpokResourceLane::Optional,BLACKCHPOK_DEVICE_WORK_BYTES)
+            .map_err(E::Resources)?;
+        if prior.height!=0{
+            let predecessor=source.blackchpok_floor_at(prior.height-1).map_err(E::Archive)?;
+            let exact=source.blackchpok_export_range(predecessor,prior.height).map_err(E::Archive)?;
+            let actual=self.backend.blackchpok_read(count-1,BLACKCHPOK_PUBLIC_MAX_BYTES)?;
+            if exact.as_slice()!=[actual].as_slice(){return Err(E::Conflict);}
+        }
+        let exact=source.blackchpok_export_range(prior,target.height).map_err(E::Archive)?;
+        let [bytes]=exact.as_slice()else{return Err(E::Layout);};
+        self.blackchpok_check()?;
+        reservation.blackchpok_check().map_err(E::Resources)?;
+        self.poisoned=true;
+        let sync=self.backend.blackchpok_resync(count,bytes)?;
+        reservation.blackchpok_check().map_err(E::Resources)?;
+        // Zero copied bytes: this only revalidates/resyncs existing data.
+        let receipt=BlackChpokDeviceCopy{floor:target,copied_bytes:0,sync};
+        retain(receipt).map_err(|_|E::Poisoned)?;
+        self.poisoned=false;
+        Ok(receipt)
     }
     /// Copy at most four successive certified records, retaining each exact
     /// receipt outside the media before exposing progress. On failure the

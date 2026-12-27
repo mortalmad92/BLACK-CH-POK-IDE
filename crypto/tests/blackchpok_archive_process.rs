@@ -308,9 +308,51 @@ fn blackchpok_independent_archive_process_verifies_two_blocks_and_restarts() {
     assert_eq!(std::fs::read_dir(&service_media.0).unwrap().count(),0);
     let message=service.blackchpok_prepare(DeviceOp::Enroll,Some(&service_media.0),None).unwrap();
     assert_eq!(service.blackchpok_execute(&blackchpok_sign(&operator,&message),None,&quota,32*1024*1024).unwrap(),DeviceResult::Enrolled);
-    let message=service.blackchpok_prepare(DeviceOp::Sync(floor),Some(&service_media.0),None).unwrap();
-    assert_eq!(service.blackchpok_execute(&blackchpok_sign(&operator,&message),Some(&reference),&quota,32*1024*1024).unwrap(),
-        DeviceResult::Synced(floor));
+    // A complete candidate reached the media but the independent progress
+    // anchor did not advance. Explicit signed recovery must not rewrite it.
+    let exact=reference.blackchpok_export_range(initial_floor,first.height).unwrap().remove(0);
+    let suffix=service_media.0.join("blackchpok_review_0000000000000002.bin");
+    let mut torn=exact.clone();torn.pop();
+    std::fs::write(&suffix,&torn).unwrap();
+    let message=service.blackchpok_prepare(DeviceOp::Recover(first),Some(&service_media.0),None).unwrap();
+    assert!(service.blackchpok_execute(&blackchpok_sign(&operator,&message),Some(&reference),&quota,0).is_err());
+    assert_eq!(service.blackchpok_status().unwrap().progress,initial_floor);
+    assert_eq!(std::fs::read(&suffix).unwrap(),torn);
+    // Only the test fixture may replace the damaged candidate.
+    std::fs::write(&suffix,&exact).unwrap();
+    let message=service.blackchpok_prepare(DeviceOp::Recover(first),Some(&service_media.0),None).unwrap();
+    assert_eq!(service.blackchpok_execute(&blackchpok_sign(&operator,&message),Some(&reference),&quota,0).unwrap(),
+        DeviceResult::Synced(first));
+    assert_eq!(std::fs::read(&suffix).unwrap(),exact);
+    // A malformed IPC reply consumes/cancels the prepared request.
+    let mut challenge=Vec::new();
+    assert!(service.blackchpok_exchange(DeviceOp::Sync(floor),Some(&service_media.0),None,
+        &mut &b"invalid"[..],&mut challenge,Some(&reference),&quota,32*1024*1024).is_err());
+    use blackchpok_crypto::blackchpok_storage_lease::blackchpok_device_manager::blackchpok_device_service::blackchpok_device_ipc::{
+        blackchpok_read_device_challenge,blackchpok_write_device_signature};
+    let message=blackchpok_read_device_challenge(&mut challenge.as_slice()).unwrap();
+    assert_eq!(service.blackchpok_execute(&blackchpok_sign(&operator,&message),Some(&reference),&quota,32*1024*1024),
+        Err(BlackChpokDeviceError::Denied));
+    // Separate synthetic pipe endpoints share only bounded test bytes.
+    use std::{cell::RefCell,io::{Read,Write}};
+    struct BlackChpokApprovalOutput<'a>{key:&'a PqdsaKeyPair,challenge:Vec<u8>,reply:&'a RefCell<std::io::Cursor<Vec<u8>>>}
+    impl Write for BlackChpokApprovalOutput<'_>{
+        fn write(&mut self,buf:&[u8])->std::io::Result<usize>{self.challenge.extend_from_slice(buf);Ok(buf.len())}
+        fn flush(&mut self)->std::io::Result<()>{
+            let msg=blackchpok_read_device_challenge(&mut self.challenge.as_slice()).unwrap();
+            let mut reply=Vec::new();blackchpok_write_device_signature(&mut reply,&blackchpok_sign(self.key,&msg)).unwrap();
+            *self.reply.borrow_mut()=std::io::Cursor::new(reply);Ok(())
+        }
+    }
+    struct BlackChpokApprovalInput<'a>(&'a RefCell<std::io::Cursor<Vec<u8>>>);
+    impl Read for BlackChpokApprovalInput<'_>{
+        fn read(&mut self,buf:&mut [u8])->std::io::Result<usize>{self.0.borrow_mut().read(buf)}
+    }
+    let reply=RefCell::new(std::io::Cursor::new(Vec::new()));
+    let mut input=BlackChpokApprovalInput(&reply);
+    let mut output=BlackChpokApprovalOutput{key:&operator,challenge:Vec::new(),reply:&reply};
+    assert_eq!(service.blackchpok_exchange(DeviceOp::Sync(floor),Some(&service_media.0),None,
+        &mut input,&mut output,Some(&reference),&quota,32*1024*1024).unwrap(),DeviceResult::Synced(floor));
     let copied=service.blackchpok_status().unwrap();
     assert_eq!(copied.progress,floor);
     drop(service);
