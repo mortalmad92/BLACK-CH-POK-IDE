@@ -224,6 +224,8 @@ fn blackchpok_recoverable_wallet_delayed_rotation_and_archive_replay() {
     let offline = blackchpok_key();
     let new_primary = blackchpok_key();
     let new_approval = blackchpok_key();
+    let new_offline = blackchpok_key();
+    let final_primary = blackchpok_key();
     let donor = blackchpok_key();
     let donor_approval = blackchpok_key();
     let donor_offline = blackchpok_key();
@@ -289,8 +291,22 @@ fn blackchpok_recoverable_wallet_delayed_rotation_and_archive_replay() {
     let third_frame = recovery(&third, &[&new_primary, &offline, &new_approval]);
     let new_spend = wallet(&new_primary, &approval, 2, 4, transfer());
     let final_spend = wallet(&new_primary, &new_approval, 3, 6, transfer());
-    let sequence: [&[&[u8]];9] = [&[&create, &donor_create], &[&first_frame], &[&cancel_frame], &[&second_frame],
-        &[&donor_credit], &[&new_spend], &[&third_frame], &[], &[&final_spend]];
+    // Both working factors can replace a lost offline key, but the old
+    // offline key cannot authorize its own replacement. Cancellation and
+    // activation retain the same account, balances and monotonic nonce.
+    let offline_first = intent(A::ReplaceOffline, 3, 7, 10, blackchpok_public(&new_offline));
+    let offline_first_frame = recovery(&offline_first, &[&new_primary, &new_approval, &new_offline]);
+    let offline_cancel = intent(A::Cancel, 3, 8, 11, blackchpok_public(&new_offline));
+    let offline_cancel_frame = recovery(&offline_cancel, &[&new_primary, &new_approval]);
+    let offline_second = intent(A::ReplaceOffline, 3, 9, 12, blackchpok_public(&new_offline));
+    let offline_second_frame = recovery(&offline_second, &[&new_primary, &new_approval, &new_offline]);
+    let recovered = intent(A::ReplacePrimary, 4, 10, 14, blackchpok_public(&final_primary));
+    let recovered_frame = recovery(&recovered, &[&new_approval, &new_offline, &final_primary]);
+    let recovered_spend = wallet(&final_primary, &new_approval, 5, 11, transfer());
+    let sequence: [&[&[u8]];16] = [&[&create, &donor_create], &[&first_frame], &[&cancel_frame], &[&second_frame],
+        &[&donor_credit], &[&new_spend], &[&third_frame], &[], &[&final_spend],
+        &[&offline_first_frame], &[&offline_cancel_frame], &[&offline_second_frame],
+        &[], &[&recovered_frame], &[], &[&recovered_spend]];
     let mut prior = BlackChpokPhaseArchiveFloor::blackchpok_from_identity(current);
     for (index, frames) in sequence.into_iter().enumerate() {
         let height = index as u64 + 1;
@@ -330,6 +346,33 @@ fn blackchpok_recoverable_wallet_delayed_rotation_and_archive_replay() {
             }
             8 => rejected.push(final_spend.clone()),
             9 => rejected.push(wallet(&new_primary, &approval, 3, 6, transfer())),
+            10 => {
+                rejected.push(recovery(&offline_first, &[&new_primary, &offline, &new_offline]));
+                rejected.push(recovery(&offline_first, &[&offline, &new_approval, &new_offline]));
+                rejected.push(recovery(&offline_first, &[&new_primary, &new_primary, &new_offline]));
+                rejected.push(recovery(&offline_first, &[&new_primary, &new_approval, &offline]));
+                let reused = intent(A::ReplaceOffline, 3, 7, 10, blackchpok_public(&donor_offline));
+                rejected.push(recovery(&reused, &[&new_primary, &new_approval, &donor_offline]));
+            }
+            11 => {
+                rejected.push(wallet(&new_primary, &new_approval, 3, 8, transfer()));
+                rejected.push(recovery(&offline_cancel, &[&new_primary, &offline]));
+            }
+            12 => rejected.push(offline_first_frame.clone()),
+            13 => {
+                rejected.push(wallet(&new_primary, &new_approval, 3, 10, transfer()));
+                rejected.push(recovered_frame.clone());
+            }
+            14 => {
+                // After activation the old offline credential is no longer
+                // sufficient even with the surviving valid spend factor.
+                rejected.push(recovery(&recovered, &[&new_approval, &offline, &final_primary]));
+                let retired = intent(A::ReplaceOffline, 4, 10, 14, blackchpok_public(&offline));
+                rejected.push(recovery(&retired, &[&new_primary, &new_approval, &offline]));
+                rejected.push(wallet(&new_primary, &new_approval, 3, 10, transfer()));
+            }
+            15 => rejected.push(recovered_spend.clone()),
+            16 => rejected.push(wallet(&new_primary, &new_approval, 5, 11, transfer())),
             _ => {}
         }
         for bad in rejected {
@@ -376,9 +419,9 @@ fn blackchpok_recoverable_wallet_delayed_rotation_and_archive_replay() {
             blackchpok_success(blackchpok_child("balance", &path, &hash, &archive.0, &anchor.0, Some(prior), &args), &expected);
         }
     }
-    assert_eq!(current.head.height, 9);
-    assert_eq!(review.blackchpok_blocks().blackchpok_ledger().blackchpok_next_nonce([1;32]), 7);
-    for (account, amount) in [([1;32],80u128), ([2;32],20u128)] {
+    assert_eq!(current.head.height, 16);
+    assert_eq!(review.blackchpok_blocks().blackchpok_ledger().blackchpok_next_nonce([1;32]), 12);
+    for (account, amount) in [([1;32],70u128), ([2;32],30u128)] {
         let args = [OsString::from(format!("{}:0", blackchpok_hex(&[1;32]))),
             OsString::from(blackchpok_hex(&account))];
         let expected = blackchpok_head(current)

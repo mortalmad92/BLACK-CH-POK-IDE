@@ -60,7 +60,7 @@ const BLACKCHPOK_RECOVERY_MAX_RETIRED_PER_ACTOR: usize = 16;
 const BLACKCHPOK_RECOVERY_MAX_DELAY: u64 = 4096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BlackChpokRecoveryAction { ReplacePrimary, ReplaceApproval, Cancel }
+pub enum BlackChpokRecoveryAction { ReplacePrimary, ReplaceApproval, Cancel, ReplaceOffline }
 
 #[derive(Clone, Copy)]
 pub struct BlackChpokRecoveryIntent {
@@ -79,6 +79,7 @@ fn blackchpok_recovery_tag(action: BlackChpokRecoveryAction) -> u8 {
         BlackChpokRecoveryAction::ReplacePrimary => 1,
         BlackChpokRecoveryAction::ReplaceApproval => 2,
         BlackChpokRecoveryAction::Cancel => 3,
+        BlackChpokRecoveryAction::ReplaceOffline => 4,
     }
 }
 
@@ -86,9 +87,12 @@ fn blackchpok_recovery_signature_count(action: BlackChpokRecoveryAction) -> usiz
     if action == BlackChpokRecoveryAction::Cancel { 2 } else { 3 }
 }
 
-/// Exact, height-bound operation. Replacement signatures are ordered
-/// surviving spend factor, offline factor, new factor (proof of possession).
+/// Exact, height-bound operation. Spend-factor replacement signatures are
+/// ordered surviving spend factor, offline factor, new factor (proof of
+/// possession). Offline-factor replacement uses current primary, current
+/// approval, new offline factor, even if the previous offline key is lost.
 /// Cancellation signatures are ordered current primary, current approval.
+/// Tag 4 extends the unactivated synthetic v3 review, not a live upgrade.
 pub fn blackchpok_recovery_message(intent: &BlackChpokRecoveryIntent)
     -> Result<Vec<u8>, BlackChpokAdmissionError> {
     use BlackChpokAdmissionError as E;
@@ -140,6 +144,7 @@ fn blackchpok_parse_recovery(bytes: &[u8]) -> Result<BlackChpokRecoveryIntent, B
         1 => BlackChpokRecoveryAction::ReplacePrimary,
         2 => BlackChpokRecoveryAction::ReplaceApproval,
         3 => BlackChpokRecoveryAction::Cancel,
+        4 => BlackChpokRecoveryAction::ReplaceOffline,
         _ => return Err(E::InvalidEnvelope),
     };
     let replacement = blackchpok_recovery_take(&mut rest)?;
@@ -436,17 +441,20 @@ impl<V: BlackChpokReviewVerifier> BlackChpokReviewAdmission<V> {
             let primary = self.pins.get(&actor).ok_or(E::InvalidPins)?;
             let (epoch, approval) = approvals.get(&actor).ok_or(E::InvalidPins)?;
             let next = epoch.checked_add(1).ok_or(E::InvalidPolicyEpoch)?;
-            let (new_primary, new_approval, retired) = match change.action {
-                BlackChpokRecoveryAction::ReplacePrimary => (change.key, *approval, *primary),
-                BlackChpokRecoveryAction::ReplaceApproval => (*primary, change.key, *approval),
+            let offline = recovery.offline.get(&actor).ok_or(E::InvalidPins)?;
+            let (new_primary, new_approval, new_offline, retired) = match change.action {
+                BlackChpokRecoveryAction::ReplacePrimary => (change.key, *approval, *offline, *primary),
+                BlackChpokRecoveryAction::ReplaceApproval => (*primary, change.key, *offline, *approval),
+                BlackChpokRecoveryAction::ReplaceOffline => (*primary, *approval, change.key, *offline),
                 BlackChpokRecoveryAction::Cancel => return Err(E::InvalidEnvelope),
             };
             if recovery.retired.contains_key(&retired) { return Err(E::InvalidPins); }
-            due.push((actor, next, new_primary, new_approval, retired));
+            due.push((actor, next, new_primary, new_approval, new_offline, retired));
         }
-        for (actor, epoch, primary, approval, retired) in due {
+        for (actor, epoch, primary, approval, offline, retired) in due {
             self.pins.insert(actor, primary);
             approvals.insert(actor, (epoch, approval));
+            recovery.offline.insert(actor, offline);
             recovery.retired.insert(retired, actor);
             recovery.pending.remove(&actor);
         }
@@ -521,11 +529,16 @@ impl<V: BlackChpokReviewVerifier> BlackChpokReviewAdmission<V> {
             }
             epoch.checked_add(1).ok_or(E::InvalidPolicyEpoch)?;
             let activation = recovery.height.checked_add(recovery.delay).ok_or(E::RecoveryHeight)?;
-            // A surviving spend credential plus independently enrolled offline
-            // credential authorizes replacement; the new key proves possession.
-            let survivor = if intent.action == A::ReplacePrimary { approval } else { primary };
-            verify(0, survivor)?;
-            verify(1, offline)?;
+            // BLACKCHPOK_AI: BOUNDARY=RECOVERY-AUTHORITY; each action requires
+            // two distinct currently enrolled factors plus new possession.
+            // Neither the old offline key nor a single spend factor can
+            // authorize an offline-factor reset. No owner/cloud override.
+            match intent.action {
+                A::ReplacePrimary => { verify(0, approval)?; verify(1, offline)?; }
+                A::ReplaceApproval => { verify(0, primary)?; verify(1, offline)?; }
+                A::ReplaceOffline => { verify(0, primary)?; verify(1, approval)?; }
+                A::Cancel => return Err(E::InvalidEnvelope),
+            }
             verify(2, key)?;
             recovery.pending.insert(intent.actor, BlackChpokPendingFactor { action: intent.action,
                 key: *key, activation });
