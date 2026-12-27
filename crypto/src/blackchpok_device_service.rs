@@ -412,3 +412,6 @@ impl BlackChpokDeviceService{
 // authentication, not transport encryption or an OS peer credential.
 #[path="blackchpok_device_ipc.rs"]
 pub mod blackchpok_device_ipc;
+
+#[path="blackchpok_device_reconnect.rs"]
+pub mod blackchpok_device_reconnect;

@@ -136,10 +136,13 @@ fn blackchpok_run(args: &[OsString], role: BlackChpokArchiveRole) -> Result<Vec<
     // ingest-stdin CONFIG CONFIG_SHA384 ARCHIVE ANCHOR HEIGHT RECORD_SHA384
     // balance CONFIG CONFIG_SHA384 ARCHIVE ANCHOR HEIGHT RECORD_SHA384 ASSET ACCOUNT
     let mode = args.first().ok_or(E::Arguments).and_then(blackchpok_text)?;
-    if mode=="device-key-create"{
-        if role!=BlackChpokArchiveRole::Chain||args.len()!=3||args[2]!="create-dedicated-operator"{return Err(E::Arguments);}
-        let public=blackchpok_crypto::blackchpok_storage_lease::blackchpok_device_key_vault::blackchpok_create_device_key(
-            Path::new(&args[1]),true).map_err(|_|E::Archive)?;
+    if matches!(mode,"device-key-create"|"device-key-recover"){
+        let action=if mode=="device-key-create"{"create-dedicated-operator"}else{"recover-dedicated-operator"};
+        if role!=BlackChpokArchiveRole::Chain||args.len()!=3||args[2]!=action{return Err(E::Arguments);}
+        use blackchpok_crypto::blackchpok_storage_lease::blackchpok_device_key_vault::{
+            blackchpok_create_device_key,blackchpok_recover_device_key};
+        let public=if mode=="device-key-create"{blackchpok_create_device_key(Path::new(&args[1]),true)}
+            else{blackchpok_recover_device_key(Path::new(&args[1]),true)}.map_err(|_|E::Archive)?;
         return Ok(format!("BLACKCHPOK_DEVICE_PUBLIC_V1 {}\n",blackchpok_hex_string(&public)).into_bytes());
     }
     if matches!(mode,"device-init"|"device-status"|"device-revoke"|"device-revoke-native"){

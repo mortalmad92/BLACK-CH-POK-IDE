@@ -253,3 +253,5 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 - BlackChpok Device Cabinet (`blackchpok_device_cabinet.rs`, `blackchpok_device_wire.rs`, `BlackChpokDeviceCabinet`, `BLACKCHPOK_DEVICE_STATUS_V1`): supervised local native status and externally signed revocation, implemented-unverified; no private key or automatic signer.
 
 - BlackChpok Device Key Vault (`blackchpok_device_key_vault.rs`, `BLACKCHPOK:DEVICE:LOCAL-KEY:v1`): dedicated native credential-store operator identity, current-user protection, no wallet authority. Implemented-unverified.
+
+- BlackChpok Reconnect Policy (`blackchpok_device_reconnect.rs`, `BlackChpokReconnectPolicy`, `BLACKCHPOK:DEVICE:RECONNECT:v1`): independently retained finite signed reconnect generation with terminal revocation. Implemented-unverified, host scheduler and independent retention required.

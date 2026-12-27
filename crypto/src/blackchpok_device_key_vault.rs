@@ -9,7 +9,19 @@ use std::{io,path::Path};
 use aws_lc_rs::{digest::{digest,SHA384},rand::{SecureRandom,SystemRandom},
     signature::{KeyPair,PqdsaKeyPair,ML_DSA_65_SIGNING}};
 use crate::{BLACKCHPOK_ML_DSA_PUBLIC_BYTES,BLACKCHPOK_ML_DSA_SIGNATURE_BYTES};
-use super::blackchpok_checked_root;
+use super::{blackchpok_checked_root,BlackChpokStorageLease,blackchpok_candidate_count};
+use blackchpok_chain_core::blackchpok_checkpoint_store::{blackchpok_store_candidate,blackchpok_read_candidate_bounded,blackchpok_resync_candidate};
+const BLACKCHPOK_KEY_MANIFEST:&[u8]=b"BLACKCHPOK:DEVICE:KEY-MANIFEST:v1\0";
+const BLACKCHPOK_KEY_MANIFEST_BYTES:usize=BLACKCHPOK_KEY_MANIFEST.len()+BLACKCHPOK_ML_DSA_PUBLIC_BYTES;
+fn blackchpok_manifest(public:&BlackChpokPublic)->Vec<u8>{
+    let mut bytes=BLACKCHPOK_KEY_MANIFEST.to_vec();bytes.extend_from_slice(public);bytes
+}
+fn blackchpok_manifest_public(bytes:&[u8])->io::Result<BlackChpokPublic>{
+    let public:BlackChpokPublic=bytes.strip_prefix(BLACKCHPOK_KEY_MANIFEST).ok_or_else(blackchpok_invalid)?
+        .try_into().map_err(|_|blackchpok_invalid())?;
+    if public==[0;BLACKCHPOK_ML_DSA_PUBLIC_BYTES]{return Err(blackchpok_invalid());}
+    Ok(public)
+}
 
 type BlackChpokPublic=[u8;BLACKCHPOK_ML_DSA_PUBLIC_BYTES];
 type BlackChpokSignature=[u8;BLACKCHPOK_ML_DSA_SIGNATURE_BYTES];
@@ -55,14 +67,37 @@ fn blackchpok_sign_seed(seed:&BlackChpokDeviceSeed,expected:&BlackChpokPublic,me
 /// A failed acknowledgement is uncertain; do not automatically create again.
 pub fn blackchpok_create_device_key(root:&Path,consent:bool)->io::Result<BlackChpokPublic>{
     if !consent||!root.is_absolute(){return Err(blackchpok_denied());}
-    let root=blackchpok_checked_root(root)?;
+    let lease=BlackChpokStorageLease::blackchpok_claim(root)?;
+    if blackchpok_candidate_count(&lease.root,2).map_err(|_|blackchpok_invalid())?!=0{return Err(blackchpok_denied());}
     let mut seed=BlackChpokDeviceSeed([0;32]);
     SystemRandom::new().fill(&mut seed.0).map_err(|_|blackchpok_denied())?;
     let public=blackchpok_public(&blackchpok_key(&seed)?)?;
     let locator=blackchpok_locator(&public);
-    blackchpok_platform::blackchpok_store(&root,&locator,&seed)?;
-    let check=blackchpok_platform::blackchpok_load(&root,&locator)?;
+    // Retain the public locator before invoking the OS. If publication or
+    // the OS call is interrupted, never silently generate another key.
+    let manifest=blackchpok_manifest(&public);
+    blackchpok_store_candidate(&lease.root,1,&manifest).map_err(|_|blackchpok_denied())?;
+    blackchpok_resync_candidate(&lease.root,1,&manifest).map_err(|_|blackchpok_denied())?;
+    blackchpok_platform::blackchpok_store(&lease.root,&locator,&seed)?;
+    let check=blackchpok_platform::blackchpok_load(&lease.root,&locator,2)?;
     if blackchpok_public(&blackchpok_key(&check)?)?!=public{return Err(blackchpok_denied());}
+    Ok(public)
+}
+/// Recover the public locator after a lost provisioning acknowledgement.
+/// This only returns an existing OS credential's public key; no replacement
+/// or secret export. The host must pin it independently before service use.
+pub fn blackchpok_recover_device_key(root:&Path,consent:bool)->io::Result<BlackChpokPublic>{
+    if !consent||!root.is_absolute(){return Err(blackchpok_denied());}
+    std::fs::symlink_metadata(root.join(super::BLACKCHPOK_LEASE_NAME))?;
+    let lease=BlackChpokStorageLease::blackchpok_claim(root)?;
+    let expected_count=if cfg!(windows){2}else{1};
+    if blackchpok_candidate_count(&lease.root,2).map_err(|_|blackchpok_invalid())?!=expected_count{
+        return Err(blackchpok_denied());
+    }
+    let bytes=blackchpok_read_candidate_bounded(&lease.root,1,BLACKCHPOK_KEY_MANIFEST_BYTES).map_err(|_|blackchpok_denied())?;
+    let public=blackchpok_manifest_public(&bytes)?;
+    let seed=blackchpok_platform::blackchpok_load(&lease.root,&blackchpok_locator(&public),2)?;
+    if blackchpok_public(&blackchpok_key(&seed)?)?!=public{return Err(blackchpok_denied());}
     Ok(public)
 }
 // Only the Device Service calls this with its internally prepared challenge.
@@ -70,7 +105,21 @@ pub fn blackchpok_create_device_key(root:&Path,consent:bool)->io::Result<BlackCh
 pub(super) fn blackchpok_sign_device(root:&Path,expected:&BlackChpokPublic,message:&[u8])->io::Result<BlackChpokSignature>{
     if !root.is_absolute()||*expected==[0;BLACKCHPOK_ML_DSA_PUBLIC_BYTES]{return Err(blackchpok_denied());}
     let root=blackchpok_checked_root(root)?;
-    let seed=blackchpok_platform::blackchpok_load(&root,&blackchpok_locator(expected))?;
+    // Old explicit provisioning used no manifest on Unix and one DPAPI
+    // candidate on Windows. Preserve pinned-key access, never rewrite it.
+    let manifest_path=root.join("blackchpok_review_0000000000000001.bin");
+    let revision=match std::fs::symlink_metadata(&manifest_path){
+        Ok(_)=>{
+            let bytes=blackchpok_read_candidate_bounded(&root,1,4096).map_err(|_|blackchpok_denied())?;
+            if bytes.starts_with(BLACKCHPOK_KEY_MANIFEST){
+                if blackchpok_manifest_public(&bytes)?!=*expected{return Err(blackchpok_denied());}
+                2
+            }else if cfg!(windows){1}else{return Err(blackchpok_invalid());}
+        }
+        Err(e) if e.kind()==io::ErrorKind::NotFound&&!cfg!(windows)=>1,
+        Err(e)=>return Err(e),
+    };
+    let seed=blackchpok_platform::blackchpok_load(&root,&blackchpok_locator(expected),revision)?;
     blackchpok_sign_seed(&seed,expected,message)
 }
 
@@ -78,9 +127,7 @@ pub(super) fn blackchpok_sign_device(root:&Path,expected:&BlackChpokPublic,messa
 mod blackchpok_platform{
     use super::*;
     use std::{ffi::c_void,ptr};
-    use blackchpok_chain_core::blackchpok_checkpoint_store::{
-        blackchpok_store_candidate,blackchpok_read_candidate_bounded,blackchpok_resync_candidate};
-    use super::super::{BlackChpokStorageLease,blackchpok_candidate_count};
+
     #[repr(C)]
     struct BlackChpokBlob{len:u32,data:*mut u8}
     impl BlackChpokBlob{
@@ -116,8 +163,6 @@ mod blackchpok_platform{
     #[link(name="kernel32")]
     extern "system"{fn LocalFree(memory:*mut c_void)->*mut c_void;}
     pub(super) fn blackchpok_store(root:&Path,locator:&[u8;48],seed:&BlackChpokDeviceSeed)->io::Result<()>{
-        let lease=BlackChpokStorageLease::blackchpok_claim(root)?;
-        if blackchpok_candidate_count(&lease.root,1).map_err(|_|blackchpok_invalid())?!=0{return Err(blackchpok_denied());}
         let mut raw=BlackChpokDeviceSeed(seed.0);let mut entropy=*locator;
         let input=BlackChpokBlob::blackchpok_input(&mut raw.0);
         let entropy=BlackChpokBlob::blackchpok_input(&mut entropy);
@@ -128,12 +173,12 @@ mod blackchpok_platform{
             return Err(blackchpok_denied());
         }
         let bytes=output.blackchpok_bytes()?;
-        blackchpok_store_candidate(&lease.root,1,bytes).map_err(|_|blackchpok_denied())?;
-        blackchpok_resync_candidate(&lease.root,1,bytes).map_err(|_|blackchpok_denied())?;
+        blackchpok_store_candidate(root,2,bytes).map_err(|_|blackchpok_denied())?;
+        blackchpok_resync_candidate(root,2,bytes).map_err(|_|blackchpok_denied())?;
         Ok(())
     }
-    pub(super) fn blackchpok_load(root:&Path,locator:&[u8;48])->io::Result<BlackChpokDeviceSeed>{
-        let mut bytes=blackchpok_read_candidate_bounded(root,1,4096).map_err(|_|blackchpok_denied())?;
+    pub(super) fn blackchpok_load(root:&Path,locator:&[u8;48],revision:u64)->io::Result<BlackChpokDeviceSeed>{
+        let mut bytes=blackchpok_read_candidate_bounded(root,revision,4096).map_err(|_|blackchpok_denied())?;
         let input=BlackChpokBlob::blackchpok_input(&mut bytes);let mut entropy=*locator;
         let entropy=BlackChpokBlob::blackchpok_input(&mut entropy);
         let mut output=BlackChpokOutput::blackchpok_new();
@@ -169,7 +214,7 @@ mod blackchpok_platform{
             96,account.as_ptr().cast(),32,seed.0.as_ptr().cast(),ptr::null_mut())};
         if code!=0{return Err(blackchpok_denied());}Ok(())
     }
-    pub(super) fn blackchpok_load(_root:&Path,locator:&[u8;48])->io::Result<BlackChpokDeviceSeed>{
+    pub(super) fn blackchpok_load(_root:&Path,locator:&[u8;48],_revision:u64)->io::Result<BlackChpokDeviceSeed>{
         let account=blackchpok_account(locator);let mut len=0u32;let mut data=ptr::null_mut();
         // SAFETY: exact account/service and initialized outputs; OS controls
         // user access prompts. Caller runs in supervised non-GUI process.
@@ -287,7 +332,7 @@ mod blackchpok_platform{
         if !error.is_null(){unsafe{(service.error_free)(error);}return Err(blackchpok_denied());}
         if ok==0{return Err(blackchpok_denied());}Ok(())
     }
-    pub(super) fn blackchpok_load(_root:&Path,locator:&[u8;48])->io::Result<BlackChpokDeviceSeed>{
+    pub(super) fn blackchpok_load(_root:&Path,locator:&[u8;48],_revision:u64)->io::Result<BlackChpokDeviceSeed>{
         BlackChpokSecretService::blackchpok_open()?.blackchpok_find(&blackchpok_account(locator))?.ok_or_else(blackchpok_denied)
     }
 }
@@ -295,7 +340,7 @@ mod blackchpok_platform{
 mod blackchpok_platform{
     use super::*;
     pub(super) fn blackchpok_store(_: &Path,_:&[u8;48],_:&BlackChpokDeviceSeed)->io::Result<()>{Err(io::ErrorKind::Unsupported.into())}
-    pub(super) fn blackchpok_load(_: &Path,_:&[u8;48])->io::Result<BlackChpokDeviceSeed>{Err(io::ErrorKind::Unsupported.into())}
+    pub(super) fn blackchpok_load(_: &Path,_:&[u8;48],_:u64)->io::Result<BlackChpokDeviceSeed>{Err(io::ErrorKind::Unsupported.into())}
 }
 #[cfg(test)]
 mod blackchpok_tests{
@@ -312,5 +357,9 @@ mod blackchpok_tests{
         assert!(crate::blackchpok_verify_mldsa65(&public,b"wrong",&sig).is_err());
         assert!(blackchpok_sign_seed(&seed,&public,&[0;8193]).is_err());
         assert!(blackchpok_create_device_key(Path::new("unused"),false).is_err());
+        assert!(blackchpok_recover_device_key(Path::new("unused"),false).is_err());
+        let mut manifest=blackchpok_manifest(&public);
+        assert_eq!(blackchpok_manifest_public(&manifest).unwrap(),public);
+        manifest.pop();assert!(blackchpok_manifest_public(&manifest).is_err());
     }
 }
