@@ -222,3 +222,5 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 
 - BlackChpok Chunk Cache (`blackchpok_chunk_cache.rs`, `BlackChpokChunkCache`, `BLACKCHPOK:CHUNK-CACHE:v1`): scoped create-only verified public/synthetic cache under Storage Lease. Compact inventory uses full SHA-384 manifest reference and bounded presence bitmap; compact proposal verification reuses canonical frame admission. Implemented-unverified, no confidentiality/physical persistence or compression claim.
 - BlackChpok Resource Receipt (`BLACKCHPOK:RESOURCE-REWARDS:RECEIPT:v1`): salted retained synthetic output and exact v8 reserve/settlement commitment, existing four-signature staging. Implemented-unverified; no payment, mint, new rates or proof of physical service.
+
+- BlackChpok Resource Gate (`blackchpok_resource_gate.rs`, `BlackChpokResourceGate`, `BlackChpokResourceLease`): shared cooperative in-process RAM/slot admission with reserved priority lane and generation-fenced optional work, implemented-unverified; not a host-wide OS quota or physical cancellation guarantee.

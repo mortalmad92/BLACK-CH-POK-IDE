@@ -252,12 +252,59 @@ fn blackchpok_settlement_independent_attestation_and_archive_replay(){
     let reserve=BlackChpokEscrowIntent{scope,network:[9;32],actor:[1;32],beneficiary:[3;32],job:[9;48],epoch:1,nonce:0,reservation:0,expires:5,amount:10,reserve:true};
     let sign_hold=|i:&BlackChpokEscrowIntent|{let msg=blackchpok_escrow_message(i).unwrap();blackchpok_escrow_envelope(i,&blackchpok_sign(&owner.0,&msg),&blackchpok_sign(&owner.1,&msg)).unwrap()};
     let reserved=sign_hold(&reserve);
-    let payout=BlackChpokSettlement{scope,network:[9;32],payer:[1;32],beneficiary:[3;32],auditor:[8;32],job:[9;48],receipt:[7;48],payer_epoch:1,provider_epoch:1,auditor_epoch:1,nonce:1,reservation:0,expires:5,amount:10};
+    use blackchpok_crypto::{
+        blackchpok_code_mesh::{BlackChpokMeshRequest,BlackChpokClassification,BlackChpokDisclosure,
+            blackchpok_mesh_dot_body,blackchpok_mesh_dot_execute,blackchpok_mesh_dot_audit,
+            blackchpok_mesh_result_message,blackchpok_mesh_receive},
+        blackchpok_storage_lease::{
+            blackchpok_mesh_disclosure_store::BlackChpokMeshDisclosureStore,
+            blackchpok_mesh_result_store::BlackChpokMeshResultStore},
+    };
+    let body=blackchpok_mesh_dot_body(&[(7,3),(-4,2)]).unwrap();
+    let request=BlackChpokMeshRequest{network:[9;48],job:reserve.job,recipient:[3;48],session:[4;48],
+        artifact:digest(&SHA384,&body).as_ref().try_into().unwrap(),piece:1,attempt:1,revision:1,expires:20,
+        bytes:body.len() as u32};
+    let sender=blackchpok_public(&owner.0);let worker=blackchpok_public(&member.0);
+    let audit=blackchpok_public(&auditor.0);let authority=blackchpok_key();let authority_pub=blackchpok_public(&authority);
+    let disclosure_root=BlackChpokProcessDir::blackchpok_new();
+    let replica_root=BlackChpokProcessDir::blackchpok_new();
+    let result_root=BlackChpokProcessDir::blackchpok_new();
+    let floor=BlackChpokMeshDisclosureStore::blackchpok_initial(request,&sender).unwrap();
+    let mut disclosure=BlackChpokMeshDisclosureStore::blackchpok_open(&disclosure_root.0,request,sender,floor).unwrap();
+    let mut replica=BlackChpokMeshDisclosureStore::blackchpok_open(&replica_root.0,request,sender,floor).unwrap();
+    let mut gate=BlackChpokDisclosure::blackchpok_new(request,BlackChpokClassification::Synthetic,1,sender).unwrap();
+    let mut wire=Vec::new();
+    disclosure.blackchpok_send_attested(&mut wire,&mut gate,request,request.recipient,request.session,&body,2,
+        &blackchpok_sign(&owner.0,&request.blackchpok_message().unwrap()),&authority_pub,
+        |prior,next,record|replica.blackchpok_retain_attested(&authority_pub,prior,next,record,
+            |message|Ok(blackchpok_sign(&authority,message))).map_err(|_|())).unwrap();
+    assert_eq!(disclosure.blackchpok_head().unwrap(),replica.blackchpok_head().unwrap());
+    let mut gate=BlackChpokDisclosure::blackchpok_new(request,BlackChpokClassification::Synthetic,1,sender).unwrap();
+    let received=blackchpok_mesh_receive(&mut wire.as_slice(),&mut gate,&request,request.recipient,request.session,2).unwrap();
+    let output=blackchpok_mesh_dot_execute(&request,&received).unwrap();
+    assert_eq!(i64::from_be_bytes(output),13);
+    let worker_sig=blackchpok_sign(&member.0,&blackchpok_mesh_result_message(&request,&output).unwrap());
+    let audit_sig=blackchpok_mesh_dot_audit(&request,&body,&output,3,&worker,&audit,&worker_sig,
+        |message|Ok(blackchpok_sign(&auditor.0,message))).unwrap();
+    let empty=BlackChpokMeshResultStore::blackchpok_initial(&disclosure,&worker,&audit).unwrap();
+    let mut retained=empty;
+    let mut result=BlackChpokMeshResultStore::blackchpok_open(&result_root.0,&disclosure,&body,worker,audit,empty).unwrap();
+    result.blackchpok_accept(output,3,&worker_sig,&audit_sig,|receipt|{retained=receipt.head;Ok(())}).unwrap();
+    drop(result);
+    let result=BlackChpokMeshResultStore::blackchpok_open(&result_root.0,&disclosure,&body,worker,audit,retained).unwrap();
+    assert_eq!(result.blackchpok_output().unwrap(),Some(output));
+    // Synthetic fixed salt only; actual deployment requires a fresh secret salt.
+    let salt=[17;48];
+    let terms=BlackChpokSettlement{scope,network:[9;32],payer:[1;32],beneficiary:[3;32],auditor:[8;32],job:reserve.job,receipt:[0;48],payer_epoch:1,provider_epoch:1,auditor_epoch:1,nonce:1,reservation:0,expires:5,amount:10};
+    let payout=result.blackchpok_resource_receipt(&reserve,terms,request.network,salt,4,3).unwrap();
+    let message=blackchpok_settlement_message(&payout).unwrap();
+    let signatures=[blackchpok_sign(&owner.0,&message),blackchpok_sign(&owner.1,&message),
+        blackchpok_sign(&member.0,&message),blackchpok_sign(&auditor.0,&message)];
     let sign=|i:&BlackChpokSettlement,verifier:&PqdsaKeyPair|{
         let msg=blackchpok_settlement_message(i).unwrap();
         blackchpok_settlement_envelope(i,&[blackchpok_sign(&owner.0,&msg),blackchpok_sign(&owner.1,&msg),blackchpok_sign(&member.0,&msg),blackchpok_sign(verifier,&msg)]).unwrap()
     };
-    let paid=sign(&payout,&auditor.0);
+    let paid=blackchpok_settlement_envelope(&payout,&signatures).unwrap();
     let sequence:[&[&[u8]];4]=[&[],&[&reserved],&[&paid],&[]];
     for (index,frames) in sequence.into_iter().enumerate(){
         let blocks=review.blackchpok_blocks();let before=blocks.blackchpok_head();
@@ -266,6 +313,15 @@ fn blackchpok_settlement_independent_attestation_and_archive_replay(){
             assert!(blocks.blackchpok_propose(&[&reserved,&paid]).is_err());
         }
         if index==2{
+            let staged=result.blackchpok_resource_proposal(blocks,&reserve,payout,request.network,salt,4,&signatures).unwrap();
+            // Independent signatures may have randomized encodings: compare
+            // against an envelope made from the exact same signatures.
+            let exact=blackchpok_settlement_envelope(&payout,&signatures).unwrap();
+            assert_eq!(staged,blocks.blackchpok_propose(&[&exact]).unwrap());
+            let mut forged=payout;forged.receipt[0]^=1;
+            assert!(result.blackchpok_resource_proposal(blocks,&reserve,forged,request.network,salt,4,&signatures).is_err());
+            let mut wrong=signatures;wrong[2][0]^=1;
+            assert!(result.blackchpok_resource_proposal(blocks,&reserve,payout,request.network,salt,4,&wrong).is_err());
             for invalid in [sign(&payout,&member.0),sign(&BlackChpokSettlement{amount:9,..payout},&auditor.0),
                 sign(&BlackChpokSettlement{provider_epoch:2,..payout},&auditor.0),sign(&BlackChpokSettlement{scope:[2;48],..payout},&auditor.0)]{
                 assert!(blocks.blackchpok_propose(&[&invalid]).is_err());
@@ -274,7 +330,8 @@ fn blackchpok_settlement_independent_attestation_and_archive_replay(){
             assert!(blocks.blackchpok_propose(&[&changed]).is_err());
             assert!(blocks.blackchpok_propose(&[&paid,&paid]).is_err());
         }
-        if index==3{assert!(blocks.blackchpok_propose(&[&paid]).is_err());}
+        if index==3{assert!(blocks.blackchpok_propose(&[&paid]).is_err());
+            assert!(result.blackchpok_resource_proposal(blocks,&reserve,payout,request.network,salt,4,&signatures).is_err());}
         let proposal=blocks.blackchpok_propose(frames).unwrap();
         assert_eq!(blocks.blackchpok_head(),before);
         let value=BlackChpokPhaseValue::Block(blocks.blackchpok_validate(&proposal,0).unwrap().block);

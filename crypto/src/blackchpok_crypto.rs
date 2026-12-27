@@ -59,6 +59,7 @@ pub mod blackchpok_consensus_quorum;
 pub mod blackchpok_discovery_hint;
 pub mod blackchpok_code_mesh;
 pub mod blackchpok_chunk_fabric;
+pub mod blackchpok_resource_gate;
 
 #[cfg(feature = "chain-admission")]
 pub mod blackchpok_review_block;

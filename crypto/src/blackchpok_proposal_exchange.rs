@@ -125,6 +125,39 @@ pub fn blackchpok_verify_compact_proposal(assembly:crate::blackchpok_chunk_fabri
     BlackChpokProposalFrame::blackchpok_decode(&bytes)?.blackchpok_verify(blocks,expected_round)
 }
 
+/// Bound the aggregate proposal reconstruction working set before creating
+/// an assembly. The trusted host shares one gate across priority services.
+/// This adapter accepts local verified-cache candidates only; the manifest
+/// and every chunk are still rechecked. The reservation covers raw output,
+/// receive scratch and a conservative second full-frame allowance; it is
+/// not an OS allocator limit or a bound on canonical validator internals.
+pub fn blackchpok_verify_budgeted_compact_proposal(
+    gate:&crate::blackchpok_resource_gate::BlackChpokResourceGate,
+    manifest:crate::blackchpok_chunk_fabric::BlackChpokChunkManifest,
+    expected:crate::blackchpok_chunk_fabric::BlackChpokChunkScope,
+    signer:&[u8;crate::BLACKCHPOK_ML_DSA_PUBLIC_BYTES],
+    signature:&[u8;BLACKCHPOK_ML_DSA_SIGNATURE_BYTES],
+    chunks:&[&[u8]],blocks:&BlackChpokReviewBlocks,expected_round:u64,now:u64)
+    ->Result<BlackChpokPhaseValue,BlackChpokProposalError>{
+    use crate::{blackchpok_resource_gate::BlackChpokResourceLane,
+        blackchpok_chunk_fabric::{BlackChpokChunkAssembly,BLACKCHPOK_CHUNK_BYTES,BLACKCHPOK_ARTIFACT_MAX},
+        blackchpok_code_mesh::BlackChpokClassification};
+    use BlackChpokProposalError as E;
+    let bytes=manifest.bytes as usize;
+    if bytes==0||bytes>BLACKCHPOK_ARTIFACT_MAX||chunks.len()!=manifest.chunks.len(){return Err(E::Capacity);}
+    let budget=bytes.checked_mul(2).and_then(|n|n.checked_add(BLACKCHPOK_CHUNK_BYTES)).ok_or(E::Capacity)?;
+    let lease=gate.blackchpok_reserve(BlackChpokResourceLane::Priority,budget).map_err(|_|E::Capacity)?;
+    let mut assembly=BlackChpokChunkAssembly::blackchpok_new(manifest,expected,BlackChpokClassification::Synthetic,
+        now,budget,signer,signature).map_err(|_|E::Framing)?;
+    for (index,chunk) in chunks.iter().enumerate(){
+        lease.blackchpok_check().map_err(|_|E::Capacity)?;
+        assembly.blackchpok_import_cached(index,chunk,now).map_err(|_|E::Framing)?;
+    }
+    let value=blackchpok_verify_compact_proposal(assembly,blocks,expected_round,now)?;
+    lease.blackchpok_check().map_err(|_|E::Capacity)?;
+    Ok(value)
+}
+
 #[cfg(test)]
 mod blackchpok_tests {
     use super::*;
@@ -197,6 +230,21 @@ mod blackchpok_tests {
             assembly.blackchpok_import_cached(index,chunk,2).unwrap();
         }
         assert_eq!(blackchpok_verify_compact_proposal(assembly,&blocks,1,2),Ok(value));
+        use crate::blackchpok_resource_gate::{BlackChpokResourceGate,BlackChpokResourceLimit,BlackChpokResourceLane};
+        let required=bytes.len()*2+BLACKCHPOK_CHUNK_BYTES;
+        let gate=BlackChpokResourceGate::blackchpok_new(BlackChpokResourceLimit{bytes:required+64,slots:2},
+            BlackChpokResourceLimit{bytes:required,slots:1}).unwrap();
+        gate.blackchpok_configure_optional(true).unwrap();
+        let optional=gate.blackchpok_reserve(BlackChpokResourceLane::Optional,64).unwrap();
+        let manifest=BlackChpokChunkManifest::blackchpok_build(scope,&bytes).unwrap();
+        let chunks=bytes.chunks(BLACKCHPOK_CHUNK_BYTES).collect::<Vec<_>>();
+        assert_eq!(blackchpok_verify_budgeted_compact_proposal(&gate,manifest.clone(),scope,
+            &blackchpok_public(&key),&manifest_sig,&chunks,&blocks,1,2),Ok(value));
+        assert!(optional.blackchpok_check().is_err());
+        assert_eq!(gate.blackchpok_snapshot().unwrap().optional.bytes,64);
+        assert_eq!(gate.blackchpok_snapshot().unwrap().priority.bytes,0);
+        assert!(blackchpok_verify_budgeted_compact_proposal(&gate,manifest,scope,
+            &blackchpok_public(&key),&manifest_sig,&chunks,&blocks,0,2).is_err());
         assert_eq!(decoded.blackchpok_verify(&blocks, 0), Err(E::Round));
         let wrong_signature = blackchpok_sign(&wrong, &message);
         assert_eq!(BlackChpokProposalFrame { proposer_signature: &wrong_signature, ..frame }
