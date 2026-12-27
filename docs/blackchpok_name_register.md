@@ -227,3 +227,5 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 
 - BlackChpok Adaptive Storage: owner-approved design for portable segmented self-growing archive and protected native storage adapters; no new kernel driver or implemented production format.
 - BlackChpok Personal Block: owner-requested portable account-scoped offline certified evidence package; off-chain, not consensus or spend authority. Design only; proposed filename blackchpok_personal_block.bin.
+
+- BlackChpok Device Manager (`blackchpok_device_manager.rs`, `BlackChpokDeviceGrant`, `BlackChpokDeviceSession`, `BLACKCHPOK:DEVICE:PUBLIC-ARCHIVE:v1`): explicit local review grant, cloneable archive marker, incremental public certified history and staged historical account view. Implemented-unverified core, no hardware identity, wallet authorization or OS eject claim.

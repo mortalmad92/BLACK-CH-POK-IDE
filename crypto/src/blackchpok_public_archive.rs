@@ -217,6 +217,10 @@ impl BlackChpokPublicObserver {
         self.archive.blackchpok_export_latest().map_err(BlackChpokPublicError::Archive)
     }
 
+    pub fn blackchpok_floor_at(&self,height:u64)->Result<BlackChpokPhaseArchiveFloor,BlackChpokPublicError>{
+        self.archive.blackchpok_floor_at(height).map_err(BlackChpokPublicError::Archive)
+    }
+
     pub fn blackchpok_export_range(&self, prior: BlackChpokPhaseArchiveFloor, end: u64)
         -> Result<Vec<Vec<u8>>, BlackChpokPublicError> {
         self.archive.blackchpok_export_range(prior, end).map_err(BlackChpokPublicError::Archive)

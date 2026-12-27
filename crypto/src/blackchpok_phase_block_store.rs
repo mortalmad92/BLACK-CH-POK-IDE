@@ -414,6 +414,14 @@ impl BlackChpokPhaseArchiveAuthority {
         self.archive.blackchpok_export_at(identity, identity.head.height).map_err(BlackChpokPhaseArchiveError::Archive)
     }
 
+    /// Historical identity from the already verified, retained archive.
+    /// Not a network freshness assertion or a disk-selected newest record.
+    pub fn blackchpok_floor_at(&self,height:u64)->Result<BlackChpokPhaseArchiveFloor,BlackChpokPhaseArchiveError>{
+        self.blackchpok_identity()?;
+        let identity=self.archive.blackchpok_history_identity(height).map_err(BlackChpokPhaseArchiveError::Archive)?;
+        Ok(BlackChpokPhaseArchiveFloor::blackchpok_from_identity(identity))
+    }
+
     pub fn blackchpok_export_range(&self, prior: BlackChpokPhaseArchiveFloor, end: u64)
         -> Result<Vec<Vec<u8>>, BlackChpokPhaseArchiveError> {
         use BlackChpokPhaseArchiveError as E;

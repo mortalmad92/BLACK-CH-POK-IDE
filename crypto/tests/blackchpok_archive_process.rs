@@ -184,6 +184,51 @@ fn blackchpok_independent_archive_process_verifies_two_blocks_and_restarts() {
     }
     assert_eq!(accepted.head.height, 2);
     let floor = BlackChpokPhaseArchiveFloor::blackchpok_from_identity(accepted);
+    // Separate synthetic removable root and staged observer. No actual USB,
+    // live signer, wallet secret or production state is accessed.
+    use blackchpok_crypto::{blackchpok_storage_lease::blackchpok_device_manager::{
+        BlackChpokDeviceGrant,BlackChpokDeviceSession,BlackChpokDeviceError},
+        blackchpok_resource_gate::{BlackChpokResourceGate,BlackChpokResourceLimit,BlackChpokResourceLane}};
+    let media=BlackChpokProcessDir::blackchpok_new();
+    let stage=BlackChpokProcessDir::blackchpok_new();
+    let stage_anchor=BlackChpokProcessDir::blackchpok_new();
+    let quota=BlackChpokResourceGate::blackchpok_new(BlackChpokResourceLimit{bytes:128*1024*1024,slots:2},
+        BlackChpokResourceLimit{bytes:32*1024*1024,slots:1}).unwrap();
+    assert!(BlackChpokDeviceGrant::blackchpok_approve(&media.0,[7;48],initial_floor,[1;32],32*1024*1024,false).is_err());
+    let mut grant=BlackChpokDeviceGrant::blackchpok_approve(&media.0,[7;48],initial_floor,[1;32],32*1024*1024,true).unwrap();
+    let mut device=BlackChpokDeviceSession::blackchpok_enroll(&mut grant,32*1024*1024).unwrap();
+    let first=reference.blackchpok_floor_at(1).unwrap();
+    assert!(device.blackchpok_sync_next(&reference,initial_floor,first,&quota,32*1024*1024).is_err());
+    quota.blackchpok_configure_optional(true).unwrap();
+    assert_eq!(device.blackchpok_sync_next(&reference,initial_floor,first,&quota,0),Err(BlackChpokDeviceError::Budget));
+    let copied=device.blackchpok_sync_next(&reference,initial_floor,first,&quota,32*1024*1024).unwrap();
+    assert_eq!(copied.floor,first);
+    assert_eq!(device.blackchpok_sync_next(&reference,initial_floor,first,&quota,32*1024*1024),Err(BlackChpokDeviceError::Conflict));
+    device.blackchpok_disconnect();
+    let mut device=BlackChpokDeviceSession::blackchpok_attach(&mut grant).unwrap();
+    let priority=quota.blackchpok_reserve(BlackChpokResourceLane::Priority,1).unwrap();
+    assert!(device.blackchpok_sync_next(&reference,first,floor,&quota,32*1024*1024).is_err());
+    drop(priority);
+    quota.blackchpok_configure_optional(true).unwrap();
+    device.blackchpok_sync_next(&reference,first,floor,&quota,32*1024*1024).unwrap();
+    let mut staging=BlackChpokPublicObserver::blackchpok_initialize(&stage.0,&stage_anchor.0,
+        blackchpok_genesis(&actor,&keys)).unwrap();
+    assert!(device.blackchpok_personal_balance(&staging,floor,asset).is_err());
+    device.blackchpok_restore_next(&mut staging,first,&quota).unwrap();
+    let record=media.0.join("blackchpok_review_0000000000000003.bin");
+    let exact=std::fs::read(&record).unwrap();
+    let mut damaged=exact.clone();*damaged.last_mut().unwrap()^=1;
+    std::fs::write(&record,&damaged).unwrap();
+    assert!(device.blackchpok_restore_next(&mut staging,floor,&quota).is_err());
+    assert_eq!(staging.blackchpok_identity().unwrap().head.height,1);
+    // Restore only this test-owned fixture; product never overwrites media.
+    std::fs::write(&record,&exact).unwrap();
+    device.blackchpok_restore_next(&mut staging,floor,&quota).unwrap();
+    assert_eq!(device.blackchpok_personal_balance(&staging,floor,asset).unwrap().unwrap().amount,70);
+    device.blackchpok_revoke();
+    assert!(matches!(BlackChpokDeviceSession::blackchpok_attach(&mut grant),Err(BlackChpokDeviceError::Denied)));
+    let mut wrong=BlackChpokDeviceGrant::blackchpok_approve(&media.0,[8;48],initial_floor,[1;32],32*1024*1024,true).unwrap();
+    assert!(BlackChpokDeviceSession::blackchpok_attach(&mut wrong).is_err());
     let selector = format!("{}:0", blackchpok_hex(&[1; 32]));
     for (account, balance) in [([1; 32], 70u128), ([2; 32], 30u128)] {
         let args = [OsString::from(&selector), OsString::from(blackchpok_hex(&account))];
