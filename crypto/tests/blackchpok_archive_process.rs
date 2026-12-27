@@ -308,6 +308,21 @@ fn blackchpok_independent_archive_process_verifies_two_blocks_and_restarts() {
     assert_eq!(std::fs::read_dir(&service_media.0).unwrap().count(),0);
     let message=service.blackchpok_prepare(DeviceOp::Enroll,Some(&service_media.0),None).unwrap();
     assert_eq!(service.blackchpok_execute(&blackchpok_sign(&operator,&message),None,&quota,32*1024*1024).unwrap(),DeviceResult::Enrolled);
+    // Signed, bounded volatile permission does not expose a private key
+    // or write any history before the authorized worker is invoked.
+    let permission=service.blackchpok_prepare(DeviceOp::AuthorizeSync(first),Some(&service_media.0),None).unwrap();
+    let preview=service.blackchpok_pending_approval().unwrap();
+    assert_eq!(preview.operation,DeviceOp::AuthorizeSync(first));
+    assert_eq!(preview.budget,32*1024*1024);assert_eq!(preview.automatic_seconds,600);
+    assert_eq!(service.blackchpok_execute(&blackchpok_sign(&actor,&permission),Some(&reference),&quota,0),
+        Err(BlackChpokDeviceError::Denied));
+    assert_eq!(service.blackchpok_auto_sync_next(&reference,&quota,0).unwrap(),None);
+    let permission=service.blackchpok_prepare(DeviceOp::AuthorizeSync(first),Some(&service_media.0),None).unwrap();
+    assert_eq!(service.blackchpok_execute(&blackchpok_sign(&operator,&permission),Some(&reference),&quota,0).unwrap(),
+        DeviceResult::SyncAuthorized(first));
+    service.blackchpok_stop_auto_sync();
+    assert_eq!(service.blackchpok_auto_sync_next(&reference,&quota,0).unwrap(),None);
+    assert_eq!(std::fs::read_dir(&service_media.0).unwrap().count(),1);
     // A complete candidate reached the media but the independent progress
     // anchor did not advance. Explicit signed recovery must not rewrite it.
     let exact=reference.blackchpok_export_range(initial_floor,first.height).unwrap().remove(0);
@@ -320,9 +335,11 @@ fn blackchpok_independent_archive_process_verifies_two_blocks_and_restarts() {
     assert_eq!(std::fs::read(&suffix).unwrap(),torn);
     // Only the test fixture may replace the damaged candidate.
     std::fs::write(&suffix,&exact).unwrap();
-    let message=service.blackchpok_prepare(DeviceOp::Sync(first),Some(&service_media.0),None).unwrap();
+    let message=service.blackchpok_prepare(DeviceOp::AuthorizeSync(first),Some(&service_media.0),None).unwrap();
     assert_eq!(service.blackchpok_execute(&blackchpok_sign(&operator,&message),Some(&reference),&quota,0).unwrap(),
-        DeviceResult::Synced(first));
+        DeviceResult::SyncAuthorized(first));
+    assert_eq!(service.blackchpok_auto_sync_next(&reference,&quota,0).unwrap(),Some(DeviceResult::Synced(first)));
+    assert_eq!(service.blackchpok_auto_sync_next(&reference,&quota,0).unwrap(),None);
     assert_eq!(std::fs::read(&suffix).unwrap(),exact);
     // A malformed IPC reply consumes/cancels the prepared request.
     let mut challenge=Vec::new();
@@ -380,6 +397,7 @@ fn blackchpok_independent_archive_process_verifies_two_blocks_and_restarts() {
     assert!(BlackChpokDeviceService::blackchpok_open(roots,service_binding(),blackchpok_public(&actor),copied).is_err());
     let mut service=BlackChpokDeviceService::blackchpok_open(roots,service_binding(),blackchpok_public(&operator),original).unwrap();
     assert_eq!(service.blackchpok_status().unwrap(),copied);
+    assert_eq!(service.blackchpok_auto_sync_next(&reference,&quota,32*1024*1024).unwrap(),None);
     let pending=service.blackchpok_prepare(DeviceOp::Revoke,None,None).unwrap();
     service.blackchpok_cancel();
     assert_eq!(service.blackchpok_execute(&blackchpok_sign(&operator,&pending),None,&quota,0),Err(BlackChpokDeviceError::Denied));

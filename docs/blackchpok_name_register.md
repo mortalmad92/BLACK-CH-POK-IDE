@@ -247,3 +247,5 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 
 - BlackChpok Host Storage Lease (`blackchpok_host_storage.rs`, `BlackChpokHostStorageLease`): fixed OS-wide cooperative optional storage slot, not physical global quota. Implemented-unverified.
 - BlackChpok canonical segmented review (`blackchpok_canonical_publish`, `blackchpok_canonical_identity`, `blackchpok_canonical_export`): explicit retained segment-only store with unchanged canonical proof and state digests. Implemented-unverified; no automatic migration.
+
+- BlackChpok bounded auto-sync permit (`BlackChpokAutoSync`, `AuthorizeSync`, `BlackChpokDeviceApproval`): volatile signed exact-target public archive copy scope, revocable, no persistent signer or unattended restart permission. Implemented-unverified.

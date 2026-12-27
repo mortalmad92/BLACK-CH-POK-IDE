@@ -21,6 +21,9 @@ fn blackchpok_changed()->io::Error { io::ErrorKind::NotFound.into() }
 impl BlackChpokNativeVolume {
     pub fn blackchpok_mount(&self)->&Path{&self.mount}
     pub fn blackchpok_available(&self)->u64{self.available}
+    /// Current OS identity and device locator, never an authentication factor.
+    #[allow(dead_code)]
+    pub fn blackchpok_observation(&self)->(&str,&str){(&self.identity,&self.device)}
     fn blackchpok_same(&self,other:&Self)->bool{
         self.mount==other.mount&&self.identity==other.identity&&self.device==other.device
     }

@@ -16,9 +16,12 @@ use std::time::{Duration,Instant};
 
 const BLACKCHPOK_DEVICE_SERVICE_DOMAIN:&[u8]=b"BLACKCHPOK:DEVICE:SERVICE:v1\0";
 const BLACKCHPOK_DEVICE_CHALLENGE_LIFETIME:Duration=Duration::from_secs(120);
+const BLACKCHPOK_DEVICE_AUTO_LIFETIME:Duration=Duration::from_secs(600);
+const BLACKCHPOK_DEVICE_AUTO_MAX_BLOCKS:u64=16;
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum BlackChpokDeviceOperation{
     Enroll,Sync(BlackChpokPhaseArchiveFloor),Revoke,Eject,Recover(BlackChpokPhaseArchiveFloor),
+    AuthorizeSync(BlackChpokPhaseArchiveFloor),
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub struct BlackChpokDeviceStatus{
@@ -27,7 +30,18 @@ pub struct BlackChpokDeviceStatus{
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum BlackChpokDeviceOutcome{
     Enrolled,Synced(BlackChpokPhaseArchiveFloor),Revoked(BlackChpokDeviceRegistryHead),
-    Removal(BlackChpokNativeRemoval),
+    Removal(BlackChpokNativeRemoval),SyncAuthorized(BlackChpokPhaseArchiveFloor),
+}
+/// Trusted host display model. No signing key or binding secret.
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub struct BlackChpokDeviceApproval{
+    pub operation:BlackChpokDeviceOperation,pub root:Option<PathBuf>,
+    pub native:bool,pub budget:u64,pub status:BlackChpokDeviceStatus,
+    pub remaining_seconds:u64,pub automatic_seconds:u64,
+}
+struct BlackChpokAutoSync{
+    root:PathBuf,volume:Option<BlackChpokNativeVolume>,registry:BlackChpokDeviceRegistryHead,
+    progress:BlackChpokPhaseArchiveFloor,target:BlackChpokPhaseArchiveFloor,issued:Instant,
 }
 struct BlackChpokPendingDevice{
     operation:BlackChpokDeviceOperation,root:Option<PathBuf>,volume:Option<BlackChpokNativeVolume>,
@@ -43,6 +57,7 @@ pub struct BlackChpokDeviceService{
     policy:BlackChpokRecoveryAnchorStore,progress:BlackChpokRecoveryAnchorStore,
     policy_scope:[u8;48],progress_scope:[u8;48],
     authority:[u8;BLACKCHPOK_ML_DSA_PUBLIC_BYTES],pending:Option<BlackChpokPendingDevice>,
+    auto_sync:Option<BlackChpokAutoSync>,
 }
 fn blackchpok_service_digest(domain:u8,binding:[u8;48],authority:&[u8;BLACKCHPOK_ML_DSA_PUBLIC_BYTES])->[u8;48]{
     let mut bytes=BLACKCHPOK_DEVICE_SERVICE_DOMAIN.to_vec();
@@ -86,7 +101,7 @@ impl BlackChpokDeviceService{
             blackchpok_service_floor(binding.genesis)).map_err(blackchpok_service_anchor_error)?;
         let registry=BlackChpokDeviceRegistry::blackchpok_initialize(&registry_root,&binding,true,
             |head|policy.blackchpok_compare_and_set(&policy_scope,initial,blackchpok_service_registry(head)).map_err(|_|()))?;
-        Ok(Self{registry,binding,policy,progress,policy_scope,progress_scope,authority,pending:None})
+        Ok(Self{registry,binding,policy,progress,policy_scope,progress_scope,authority,pending:None,auto_sync:None})
     }
     /// Reopen against independently retained exact status, never infer the
     /// current permission from removable media or a cabinet checkbox.
@@ -111,7 +126,7 @@ impl BlackChpokDeviceService{
         let retained=policy.blackchpok_head(&policy_scope).map_err(blackchpok_service_anchor_error)?;
         let registry=BlackChpokDeviceRegistry::blackchpok_open(&registry_root,&binding,
             BlackChpokDeviceRegistryHead{revision:retained.revision,digest:retained.digest})?;
-        Ok(Self{registry,binding,policy,progress,policy_scope,progress_scope,authority,pending:None})
+        Ok(Self{registry,binding,policy,progress,policy_scope,progress_scope,authority,pending:None,auto_sync:None})
     }
     pub fn blackchpok_status(&self)->Result<BlackChpokDeviceStatus,BlackChpokDeviceError>{
         use BlackChpokDeviceError as E;
@@ -129,7 +144,7 @@ impl BlackChpokDeviceService{
     pub fn blackchpok_prepare(&mut self,operation:BlackChpokDeviceOperation,root:Option<&Path>,
         volume:Option<&BlackChpokNativeVolume>)->Result<Vec<u8>,BlackChpokDeviceError>{
         use BlackChpokDeviceError as E;
-        self.pending=None;
+        self.blackchpok_stop_auto_sync();
         let status=self.blackchpok_status()?;
         if status.registry.revision!=1{return Err(E::Denied);}
         let (root,volume)=if operation==BlackChpokDeviceOperation::Revoke{
@@ -146,9 +161,13 @@ impl BlackChpokDeviceService{
             (Some(root),volume)
         };
         if operation==BlackChpokDeviceOperation::Enroll&&status.progress!=self.binding.genesis{return Err(E::Conflict);}
-        if let BlackChpokDeviceOperation::Sync(target)|BlackChpokDeviceOperation::Recover(target)=operation{
+        if let BlackChpokDeviceOperation::Sync(target)|BlackChpokDeviceOperation::Recover(target)
+            |BlackChpokDeviceOperation::AuthorizeSync(target)=operation{
             let n=target.height.checked_sub(status.progress.height).ok_or(E::Scope)?;
-            if !(1..=4).contains(&n)||matches!(operation,BlackChpokDeviceOperation::Recover(_))&&n!=1
+            let maximum=if matches!(operation,BlackChpokDeviceOperation::AuthorizeSync(_)){
+                BLACKCHPOK_DEVICE_AUTO_MAX_BLOCKS
+            }else{4};
+            if !(1..=maximum).contains(&n)||matches!(operation,BlackChpokDeviceOperation::Recover(_))&&n!=1
                 ||target.height>BLACKCHPOK_PHASE_STORE_MAX_HEIGHT
                 ||target.height>BLACKCHPOK_RECOVERY_JOURNAL_MAX||target.record_digest==[0;48]{return Err(E::Scope);}
         }
@@ -163,12 +182,29 @@ impl BlackChpokDeviceService{
             BlackChpokDeviceOperation::Enroll=>(1,None),BlackChpokDeviceOperation::Sync(f)=>(2,Some(f)),
             BlackChpokDeviceOperation::Revoke=>(3,None),BlackChpokDeviceOperation::Eject=>(4,None),
             BlackChpokDeviceOperation::Recover(f)=>(5,Some(f)),
+            BlackChpokDeviceOperation::AuthorizeSync(f)=>(6,Some(f)),
         };
         message.push(code);message.push(u8::from(volume.is_some()));
         if let Some(f)=target{message.extend_from_slice(&f.height.to_be_bytes());message.extend_from_slice(&f.record_digest);}
         let path=root.as_ref().map(|p|p.as_os_str().as_encoded_bytes()).unwrap_or(&[]);
         if path.len()>4096{return Err(E::Scope);}
         message.extend_from_slice(&(path.len() as u32).to_be_bytes());message.extend_from_slice(path);
+        // Bind the current OS observation as well as the selected path.
+        // This is a cloneable mount observation, NOT hardware attestation.
+        if let Some(v)=&volume{
+            let (identity,device)=v.blackchpok_observation();
+            let mut observed=b"BLACKCHPOK:DEVICE:OBSERVATION:v1\0".to_vec();
+            for value in [identity,device]{
+                if value.len()>4096{return Err(E::Scope);}
+                observed.extend_from_slice(&(value.len() as u32).to_be_bytes());
+                observed.extend_from_slice(value.as_bytes());
+            }
+            message.extend_from_slice(digest(&SHA384,&observed).as_ref());
+        }
+        if matches!(operation,BlackChpokDeviceOperation::AuthorizeSync(_)){
+            message.extend_from_slice(&BLACKCHPOK_DEVICE_AUTO_LIFETIME.as_secs().to_be_bytes());
+            message.extend_from_slice(&self.binding.budget.to_be_bytes());
+        }
         self.pending=Some(BlackChpokPendingDevice{operation,root,volume,status,message:message.clone(),issued:Instant::now()});
         Ok(message)
     }
@@ -191,7 +227,50 @@ impl BlackChpokDeviceService{
         let target=source.blackchpok_floor_at(latest.min(status.progress.height+4)).map_err(E::Archive)?;
         self.blackchpok_prepare(BlackChpokDeviceOperation::Sync(target),Some(root),volume).map(Some)
     }
+    /// Preview from the exact pending request; the trusted UI must show
+    /// this before it requests an external operator signature.
+    pub fn blackchpok_pending_approval(&self)->Option<BlackChpokDeviceApproval>{
+        let request=self.pending.as_ref()?;
+        let remaining=BLACKCHPOK_DEVICE_CHALLENGE_LIFETIME.checked_sub(request.issued.elapsed())?;
+        Some(BlackChpokDeviceApproval{operation:request.operation,root:request.root.clone(),
+            native:request.volume.is_some(),budget:self.binding.budget,status:request.status,
+            remaining_seconds:remaining.as_secs(),automatic_seconds:if matches!(request.operation,
+                BlackChpokDeviceOperation::AuthorizeSync(_)){BLACKCHPOK_DEVICE_AUTO_LIFETIME.as_secs()}else{0}})
+    }
     pub fn blackchpok_cancel(&mut self){self.pending=None;}
+    /// Stop is deliberately available without a signing key. The trusted
+    /// host calls it on disconnect, lock, user stop or any scope change.
+    /// Serialized service: an already running IO operation is not interrupted.
+    pub fn blackchpok_stop_auto_sync(&mut self){self.pending=None;self.auto_sync=None;}
+    /// Run one bounded batch under a previously signed volatile permit.
+    /// No signing key, disk-stored token or unattended restart permission.
+    /// Any error consumes the permit. No automatic retry after uncertainty.
+    pub fn blackchpok_auto_sync_next(&mut self,source:&BlackChpokPublicObserver,
+        gate:&BlackChpokResourceGate,available:u64)->Result<Option<BlackChpokDeviceOutcome>,BlackChpokDeviceError>{
+        use BlackChpokDeviceError as E;
+        let Some(mut permit)=self.auto_sync.take()else{return Ok(None);};
+        self.pending=None;
+        let status=self.blackchpok_status()?;
+        if permit.issued.elapsed()>=BLACKCHPOK_DEVICE_AUTO_LIFETIME
+            ||status.registry!=permit.registry||status.registry.revision!=1||status.progress!=permit.progress
+            ||source.blackchpok_floor_at(0).map_err(E::Archive)?!=self.binding.genesis
+            ||source.blackchpok_floor_at(permit.target.height).map_err(E::Archive)?!=permit.target
+            ||source.blackchpok_floor_at(status.progress.height).map_err(E::Archive)?!=status.progress{
+            return Err(E::Denied);
+        }
+        let end=permit.target.height.min(status.progress.height.checked_add(4).ok_or(E::Scope)?);
+        if end<=status.progress.height{return Err(E::Scope);}
+        let target=source.blackchpok_floor_at(end).map_err(E::Archive)?;
+        let request=BlackChpokPendingDevice{operation:BlackChpokDeviceOperation::Sync(target),
+            root:Some(permit.root.clone()),volume:permit.volume.clone(),status,message:Vec::new(),issued:Instant::now()};
+        let result=self.blackchpok_execute_request(request,Some(source),gate,available)?;
+        if result!=BlackChpokDeviceOutcome::Synced(target){return Err(E::Conflict);}
+        if target!=permit.target{
+            permit.progress=target;
+            self.auto_sync=Some(permit);
+        }
+        Ok(Some(result))
+    }
     /// Single attempt, including bad signature or failed execution. No
     /// arbitrary command bytes accepted from client. The exact pending
     /// target and path are selected before signing and never substituted.
@@ -205,7 +284,14 @@ impl BlackChpokDeviceService{
             return Err(E::Denied);
         }
         blackchpok_verify_mldsa65(&self.authority,&request.message,signature).map_err(|_|E::Denied)?;
+        self.blackchpok_execute_request(request,source,gate,available)
+    }
+    fn blackchpok_execute_request(&mut self,request:BlackChpokPendingDevice,
+        source:Option<&BlackChpokPublicObserver>,gate:&BlackChpokResourceGate,available:u64)
+        ->Result<BlackChpokDeviceOutcome,BlackChpokDeviceError>{
+        use BlackChpokDeviceError as E;
         if request.operation==BlackChpokDeviceOperation::Revoke{
+            self.blackchpok_stop_auto_sync();
             let prior=blackchpok_service_registry(request.status.registry);
             let policy=&mut self.policy;let scope=self.policy_scope;
             let revoked=self.registry.blackchpok_revoke(|head|
@@ -226,6 +312,18 @@ impl BlackChpokDeviceService{
             None=>self.registry.blackchpok_select(&root,&self.binding,true)?,
         };
         match request.operation{
+            BlackChpokDeviceOperation::AuthorizeSync(target)=>{
+                let source=source.ok_or(E::Scope)?;
+                if source.blackchpok_floor_at(0).map_err(E::Archive)?!=self.binding.genesis
+                    ||source.blackchpok_floor_at(target.height).map_err(E::Archive)?!=target{return Err(E::Scope);}
+                let session=grant.blackchpok_attach()?;
+                session.blackchpok_verify_prefix(source,request.status.progress,gate,true)?;
+                session.blackchpok_disconnect();
+                drop(grant);
+                self.auto_sync=Some(BlackChpokAutoSync{root,volume:request.volume,
+                    registry:request.status.registry,progress:request.status.progress,target,issued:Instant::now()});
+                Ok(BlackChpokDeviceOutcome::SyncAuthorized(target))
+            }
             BlackChpokDeviceOperation::Enroll=>{
                 let reservation=gate.blackchpok_reserve(BlackChpokResourceLane::Optional,BLACKCHPOK_DEVICE_MARKER_BYTES).map_err(E::Resources)?;
                 reservation.blackchpok_check().map_err(E::Resources)?;
