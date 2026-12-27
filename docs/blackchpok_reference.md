@@ -2,6 +2,8 @@
 
 Owner directive, 2026-12-24: the previous Python and Rust implementations are a knowledge well, not a migration target.
 
+Owner clarification, 2026-12-27: mandatory progressive source audit and selective functional inheritance into native Rust are required. The historical branches are not wholesale migration targets; useful algorithms and behavior must not be abandoned merely because they were implemented in Python. The latest AGENTS.md acceptance gate applies.
+
 ## Mandatory reference-first workflow
 
 Before designing or implementing each capability in RUST, inspect relevant historical Python AND Rust source, tests, roadmap, known failure evidence and architectural decisions at a pinned STABLE revision. Identify applicable invariants, proven patterns, shortcomings and lessons. Record exact source paths/revision, the decision to reuse, improve or reject a pattern, and the regression tests needed. Read deeper into the actual implementation as needed; a filename, comment or historical test claim alone does not establish correctness. If one language has no relevant implementation, document the gap. Use current authoritative standards when needed. Do not repeat a full repository scan for unrelated changes; reuse recorded evidence after checking applicability.
@@ -97,3 +99,7 @@ Consensus rounds: pinned historical consensus_rehearsal.py scoped canonical mess
 ## Distributed compute inheritance review — 2026-12-27
 
 See [pinned distributed compute source inventory and integration contract](blackchpok_distributed_compute.md). Actual historical GPU layer planner, resource observations, verified weight chunks, owner-first admission, CodeMesh task/consent/transfer/evidence contracts, escrow simulator, NEUROMESH and native agent/context/runtime excerpts reviewed. All 765 STABLE blobs inventoried against main's 736; main contains no unique path missing from STABLE. Port useful tested algorithms and negative regressions, not obsolete runtime, cap, keys, transport or genesis. Old source availability is not acceptance.
+
+## Mandatory staged inheritance evidence
+
+For each functional slice, record historical pinned branch/commit and source/test paths, what was actually inspected and what remains unaudited, the current RUST overlap, and the disposition of each relevant capability: reuse compatible Rust, adapt/port useful logic to Rust, defer with prerequisite, or reject with reason. Record destination blackchpok_* module, provenance, regression coverage, exact verification results and remaining physical/security acceptance. Use linked canonical domain documents rather than duplicate reports. Missing or failing old tests are evidence gaps, not grounds to silently discard useful behavior or claim acceptance. Review the historical inventory progressively alongside integrated delivery. Do not modify main/STABLE, import obsolete financial/cryptographic authority or require Python at runtime.
