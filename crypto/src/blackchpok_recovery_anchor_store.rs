@@ -405,6 +405,43 @@ impl BlackChpokHistoryRetention{
         Ok((retention,observer))
     }
 
+    /// Resume only an unchanged canonical predecessor. The native
+    /// authority may still be at the exact completed predecessor or at
+    /// the exact already-persisted intent. Inspect both under one lease;
+    /// never fall back after an uncertain write.
+    pub(crate) fn blackchpok_claim_resume_prior(root:&Path,archive:&Path,anchor:&Path,
+        config:[u8;48],profile:[u8;48],genesis:BlackChpokReviewBlocks,
+        prior:BlackChpokHistoryReceipt,target:BlackChpokPhaseArchiveFloor)
+        ->Result<(Self,crate::blackchpok_public_archive::BlackChpokPublicObserver,bool),BlackChpokAnchorStoreError>{
+        use BlackChpokAnchorStoreError as E;
+        use super::blackchpok_phase_block_store::BlackChpokPhaseBlockStore;
+        use crate::blackchpok_public_archive::BlackChpokPublicObserver;
+        let genesis_floor=BlackChpokPhaseArchiveFloor::blackchpok_from_identity(
+            BlackChpokPhaseBlockStore::blackchpok_initial(&genesis).map_err(|_|E::Scope)?);
+        let root=blackchpok_history_roots(root,archive,anchor)?;
+        for path in [root.as_path(),archive,anchor]{
+            super::blackchpok_require_existing_root(path).map_err(|e|E::Io(e.kind()))?;
+        }
+        let scope=blackchpok_history_scope(config,profile,genesis_floor)?;
+        blackchpok_history_validate_receipt(genesis_floor,prior)?;
+        let (intent,_)=blackchpok_history_transition(prior,target)?;
+        let initial=blackchpok_history_stable(BlackChpokHistoryReceipt{revision:0,floor:genesis_floor});
+        let stable=blackchpok_history_stable(prior);
+        let pin=BlackChpokRecoveryAnchorStore::blackchpok_claim_scoped(&root,scope,initial,stable)?;
+        let observed=pin.blackchpok_head(&scope)?;
+        let pending=if observed==stable{false}else if observed==intent{true}
+            else{return Err(E::FloorMismatch);};
+        let observer=BlackChpokPublicObserver::blackchpok_claim_existing(archive,anchor,genesis,prior.floor)
+            .map_err(|_|E::FloorMismatch)?;
+        if BlackChpokPhaseArchiveFloor::blackchpok_from_identity(
+            observer.blackchpok_identity().map_err(|_|E::FloorMismatch)?)!=prior.floor{
+            return Err(E::FloorMismatch);
+        }
+        let retention=Self{anchor:pin,scope,config,retained:(!pending).then_some(prior),
+            pending:pending.then_some((prior,target))};
+        Ok((retention,observer,pending))
+    }
+
     /// Recover an independently pinned intent, never a disk-selected head.
     /// With no bundles, verify the completed archive and repair only the
     /// missing completion CAS. With bundles, resume only an unchanged

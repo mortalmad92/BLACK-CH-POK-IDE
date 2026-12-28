@@ -271,3 +271,7 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 - BlackChpok Retained Role (`BlackChpokRetainedRole`): typed owned native Light Node review lifecycle within the existing History Exchange; automatic capacity rollover and exact durable receipt admission, implemented-unverified. No new wire protocol or installed role.
 
 - BlackChpok Service Control (`blackchpok_service_control`, `BlackChpokServiceControl`, `BlackChpokSystemRole`): native service-manager stop/readiness adapter for existing retained-role lifecycle, implemented-unverified; no installation, network authority or new binary.
+
+- BlackChpok Context (`blackchpok_context`): inherited first-party exact-token budget and KV payload arithmetic, scoped prefix comparison; implemented-unverified, no inference backend.
+- BlackChpok GGUF (`blackchpok_gguf`): inherited canonical bounded metadata/tensor-directory reader; existing standardized GGUF/GGML names and rights preserved, no ownership claim over the format.
+- BlackChpok Model Hub (`blackchpok_model_hub`, `BlackChpokModelHub`): explicit local inspection panel using shared context and GGUF code, implemented-unverified; no extra executable or automatic download.

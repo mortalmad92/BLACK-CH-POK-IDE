@@ -4800,6 +4800,43 @@ mod blackchpok_tests {
             pending_role.blackchpok_verify(&pending_retained).unwrap();
             pending_role.blackchpok_stop(&pending_retained).unwrap();
             drop(pending_retained);
+            // Exercise both pre-publication states with the actual
+            // authenticated exchange and in-process canonical backend.
+            // No new role process and no automatic retry after mutation.
+            for native_pending in [false,true]{
+                let resume_root=BlackChpokPinTestDir::blackchpok_new();
+                let resume_anchor=BlackChpokPinTestDir::blackchpok_new();
+                let resume_native=BlackChpokPinTestDir::blackchpok_new();
+                let resume_host=BlackChpokPinTestDir::blackchpok_new();
+                blackchpok_success(blackchpok_child_with_prefix(exe,&["review"],"initialize",config,hash,
+                    &resume_root.0,&resume_anchor.0,None,&[],None),&blackchpok_head(initial));
+                for (root,scope) in [(&resume_native.0,profile),(&resume_host.0,supervisor_profile)]{
+                    let mut pin=BlackChpokHistoryRetention::blackchpok_initialize(root,&resume_root.0,
+                        &resume_anchor.0,history_hash,scope,history_genesis,true).unwrap();
+                    if scope==supervisor_profile||native_pending{pin.blackchpok_begin(history_hash,first_floor).unwrap();}
+                }
+                assert!(BlackChpokRetainedRole::blackchpok_resume_direct(config,&resume_root.0,&resume_anchor.0,
+                    &resume_native.0,None,history_hash,profile,&resume_host.0,supervisor_profile,
+                    blackchpok_test_genesis(&actor,&keys),initial_receipt,first_floor,false,
+                    |_,_|panic!("no consent")).is_err());
+                let fetches=std::cell::Cell::new(0);
+                let (mut role,sync,pin)=BlackChpokRetainedRole::blackchpok_resume_direct(config,&resume_root.0,&resume_anchor.0,
+                    &resume_native.0,None,history_hash,profile,&resume_host.0,supervisor_profile,
+                    blackchpok_test_genesis(&actor,&keys),initial_receipt,first_floor,true,|request,attempt|{
+                        fetches.set(fetches.get()+1);exchange(request,attempt)
+                    }).unwrap();
+                assert_eq!(fetches.get(),1);
+                assert_eq!(sync.blackchpok_retained(),Some(first_floor));
+                assert_eq!(pin.blackchpok_receipt(history_hash).unwrap(),first_receipt);
+                role.blackchpok_verify(&pin).unwrap();
+                role.blackchpok_stop(&pin).unwrap();
+                drop(pin);
+                let (role,_,pin)=BlackChpokRetainedRole::blackchpok_resume_direct(config,&resume_root.0,&resume_anchor.0,
+                    &resume_native.0,None,history_hash,profile,&resume_host.0,supervisor_profile,
+                    blackchpok_test_genesis(&actor,&keys),initial_receipt,first_floor,true,
+                    |_,_|panic!("completed intent must not fetch")).unwrap();
+                role.blackchpok_stop(&pin).unwrap();
+            }
             let (role,mut service_sync,mut service_retained)=BlackChpokRetainedRole::blackchpok_recover(
                 exe,config,&pending_root.0,&pending_anchor.0,&pending_native.0,None,history_hash,profile,
                 &pending_host.0,supervisor_profile,history_genesis,initial_receipt,initial,first,true,

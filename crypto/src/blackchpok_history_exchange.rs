@@ -585,6 +585,30 @@ impl<'a> BlackChpokRetainedRole<'a>{
         supervisor_root:&Path,supervisor_profile:[u8;48],genesis:BlackChpokReviewBlocks,
         prior:BlackChpokHistoryReceipt,target:BlackChpokPhaseArchiveFloor,consent:bool)
         ->io::Result<(Self,BlackChpokHistorySync,BlackChpokHistoryRetention)>{
+        Self::blackchpok_recover_direct_inner(config_path,archive,anchor,native_root,cache,config,native_profile,
+            supervisor_root,supervisor_profile,genesis,prior,target,consent,None)
+    }
+
+    /// Explicit pre-publication resume on an already authenticated
+    /// exchange supplied by the authorized host. The exact pinned
+    /// predecessor must replay; no disk-selected head, no retry of a
+    /// failed mutation, no implicit transition to target repair.
+    pub fn blackchpok_resume_direct(config_path:&'a Path,archive:&'a Path,anchor:&'a Path,
+        native_root:&'a Path,cache:Option<&'a Path>,config:[u8;48],native_profile:[u8;48],
+        supervisor_root:&Path,supervisor_profile:[u8;48],genesis:BlackChpokReviewBlocks,
+        prior:BlackChpokHistoryReceipt,target:BlackChpokPhaseArchiveFloor,consent:bool,
+        mut exchange:impl FnMut(&BlackChpokHistoryRequest,usize)->io::Result<Vec<u8>>)
+        ->io::Result<(Self,BlackChpokHistorySync,BlackChpokHistoryRetention)>{
+        Self::blackchpok_recover_direct_inner(config_path,archive,anchor,native_root,cache,config,native_profile,
+            supervisor_root,supervisor_profile,genesis,prior,target,consent,Some(&mut exchange))
+    }
+
+    fn blackchpok_recover_direct_inner(config_path:&'a Path,archive:&'a Path,anchor:&'a Path,
+        native_root:&'a Path,cache:Option<&'a Path>,config:[u8;48],native_profile:[u8;48],
+        supervisor_root:&Path,supervisor_profile:[u8;48],genesis:BlackChpokReviewBlocks,
+        prior:BlackChpokHistoryReceipt,target:BlackChpokPhaseArchiveFloor,consent:bool,
+        resume:Option<&mut dyn FnMut(&BlackChpokHistoryRequest,usize)->io::Result<Vec<u8>>>)
+        ->io::Result<(Self,BlackChpokHistorySync,BlackChpokHistoryRetention)>{
         use io::ErrorKind as E;
         if !consent||config==[0;48]||native_profile==[0;48]||supervisor_profile==[0;48]
             ||native_profile==supervisor_profile||prior.floor.height.checked_add(1)!=Some(target.height){
@@ -606,8 +630,22 @@ impl<'a> BlackChpokRetainedRole<'a>{
             supervisor_root,native_root,archive,anchor,config,supervisor_profile,
             genesis_floor,prior,target,consent,|next,pending|{
                 let pair=if pending{
-                    BlackChpokHistoryRetention::blackchpok_recover_verified(native_root,archive,anchor,
-                        config,native_profile,genesis,prior,target,None,true).map_err(|_|())?
+                    if let Some(exchange)=resume{
+                        let (mut native,mut observer,native_pending)=BlackChpokHistoryRetention::blackchpok_claim_resume_prior(
+                            native_root,archive,anchor,config,native_profile,genesis,prior,target).map_err(|_|())?;
+                        let mut sync=BlackChpokHistorySync::blackchpok_new(config,prior.floor).map_err(|_|())?;
+                        sync.blackchpok_advance(target,exchange,|payload|{
+                            let (pinned,bundles)=BlackChpokHistoryRequest::blackchpok_decode_apply(config,prior.floor,payload)?;
+                            if pinned!=target{return Err(E::PermissionDenied.into());}
+                            let (_,identity)=blackchpok_apply_retained(&mut observer,&mut native,
+                                config,pinned,&bundles,native_pending.then_some(target))?;
+                            Ok(BlackChpokPhaseArchiveFloor::blackchpok_from_identity(identity))
+                        },|_|Ok(())).map_err(|_|())?;
+                        (native,observer)
+                    }else{
+                        BlackChpokHistoryRetention::blackchpok_recover_verified(native_root,archive,anchor,
+                            config,native_profile,genesis,prior,target,None,true).map_err(|_|())?
+                    }
                 }else{
                     // A completed supervisor cannot authorize repair.
                     let native=BlackChpokHistoryRetention::blackchpok_claim(native_root,archive,anchor,

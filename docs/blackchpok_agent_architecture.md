@@ -75,3 +75,7 @@ After Chain/Light Node priorities: independently test model loader and tokenizer
 ## Distributed agent and GPU integration
 
 The [distributed compute inheritance contract](blackchpok_distributed_compute.md) preserves the historical CodeMesh and Distributed GPU Fabric goals: independent agent DAG tasks, low-latency layer placement for a single model, exact result acceptance, owner-first resource gates and protected off-chain data. Reuse prior algorithms and tests; keep local-only functional without Chain. Never send confidential context or derived tensors to ordinary untrusted remote executors; encrypted transport alone does not guarantee execution privacy. No implicit cloud fallback.
+
+## S51 implementation slice (development, CI pending)
+
+Canonical context policy and GGUF directory reader inherited from historical first-party Rust with their regression suites. Existing IDE local Model Hub uses the shared KV payload estimator, never a runnable-model assertion. Context budgeting and exact scoped prefix reuse are compiled/testable foundations, not a functioning inference or autonomous agent. Tokenizer, inference math, verified artifact identity and runtime cache ownership, agent/Guardian and hardware acceptance remain mandatory.

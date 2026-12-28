@@ -17,6 +17,9 @@ mod blackchpok_review_cabinet;
 mod blackchpok_device_cabinet;
 mod blackchpok_native_media;
 mod blackchpok_media_events;
+mod blackchpok_context;
+mod blackchpok_gguf;
+mod blackchpok_model_hub;
 use blackchpok_review_cabinet::BlackChpokReviewCabinet;
 use eframe::egui;
 mod blackchpok_visual;
@@ -84,6 +87,7 @@ struct BlackChpokVisualFoundation {
     panel_gesture: bool,
     panel_observed: [Option<u32>; 6],
     review_cabinet: BlackChpokReviewCabinet,
+    model_hub: blackchpok_model_hub::BlackChpokModelHub,
     review_open: bool,
 }
 impl Default for BlackChpokVisualFoundation {
@@ -94,6 +98,7 @@ impl Default for BlackChpokVisualFoundation {
             languages: BlackChpokLanguages::blackchpok_bundled(), preference_path: None,
             save_failed: false, window_observed: None, panel_gesture: false, panel_observed: [None; 6],
             review_cabinet: BlackChpokReviewCabinet::default(), review_open: false,
+            model_hub:Default::default(),
         }
     }
 }
@@ -248,7 +253,10 @@ impl eframe::App for BlackChpokVisualFoundation {
             self.blackchpok_record_panel(1, response.response.rect.width());
         }
         if self.preferences.visible[3] {
-            let response = egui::SidePanel::right("agent").resizable(true).default_width(self.preferences.panel_sizes[3] as f32).show(ctx, |ui| { ui.heading(labels[3]); });
+            let response = egui::SidePanel::right("agent").resizable(true).default_width(self.preferences.panel_sizes[3] as f32).show(ctx, |ui| {
+                ui.heading(labels[3]);
+                egui::ScrollArea::vertical().show(ui,|ui|self.model_hub.blackchpok_show(ui,&locale));
+            });
             self.blackchpok_record_panel(3, response.response.rect.width());
         }
         egui::CentralPanel::default().show(ctx, |ui| {
@@ -361,7 +369,7 @@ fn blackchpok_run(review_cabinet: BlackChpokReviewCabinet, review_open: bool) ->
             save_policy: BlackChpokSavePolicy::blackchpok_new(&preferences), preferences,
             languages, preference_path: path, save_failed: load_failed,
             window_observed: None, panel_gesture: false, panel_observed: [None; 6],
-            review_cabinet, review_open,
+            review_cabinet, review_open,model_hub:Default::default(),
         };
         cc.egui_ctx.set_visuals(app.preferences.theme.blackchpok_visuals());
         Ok(Box::new(app))
