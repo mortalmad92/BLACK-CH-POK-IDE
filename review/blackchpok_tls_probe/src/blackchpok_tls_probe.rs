@@ -4654,32 +4654,86 @@ mod blackchpok_tests {
                 receipt.floor.height.to_string().into(),blackchpok_hex(&receipt.floor.record_digest).into(),
                 durable_retention.0.as_os_str().to_owned(),blackchpok_hex(&profile).into(),
                 receipt.revision.to_string().into(),durable_cache.0.as_os_str().to_owned()]};
+            // The supervisor commits intent, then crashes before sending
+            // anything to the separately provisioned native role.
+            let durable_supervisor=BlackChpokPinTestDir::blackchpok_new();
+            let supervisor_profile=[95;48];
+            let mut host=BlackChpokHistoryRetention::blackchpok_initialize(&durable_supervisor.0,
+                &durable_root.0,&durable_anchor.0,history_hash,supervisor_profile,history_genesis,true).unwrap();
+            let first=history_identities[1];
+            let first_floor=BlackChpokPhaseArchiveFloor::blackchpok_from_identity(first);
+            host.blackchpok_begin(history_hash,first_floor).unwrap();
+            drop(host);
             let mut session=BlackChpokRoleChild::blackchpok_spawn_mode(exe,"history-retained-session",
                 config,hash,&durable_root.0,&durable_anchor.0,&extra(initial_receipt));
-            assert_eq!(session.blackchpok_receive().unwrap(),receipt_line(initial_receipt,initial).into_bytes());
-            let mut receipt=initial_receipt;
-            for pair in history_identities.windows(2){
-                let before=pair[0];let accepted=pair[1];
-                let target=BlackChpokPhaseArchiveFloor::blackchpok_from_identity(accepted);
-                let request=BlackChpokHistoryRequest::blackchpok_new(history_hash,receipt.floor,target).unwrap();
-                let bundles=observer.blackchpok_export_range(receipt.floor,target.height).unwrap();
-                let mut framed=Vec::new();
-                for bundle in &bundles{
-                    super::blackchpok_archive_child::blackchpok_role_protocol::blackchpok_write_session_frame(
-                        &mut framed,bundle,true).unwrap();
-                }
-                let mut envelope=Vec::new();
-                request.blackchpok_write_response(&mut envelope,&framed).unwrap();
-                let mut payload=receipt.revision.to_be_bytes().to_vec();
-                payload.extend_from_slice(&request.blackchpok_apply_payload(&envelope).unwrap());
-                let next=BlackChpokHistoryReceipt{revision:receipt.revision+2,floor:target};
-                assert_eq!(session.blackchpok_request(BLACKCHPOK_ROLE_HISTORY,before,&payload).unwrap(),
-                    receipt_line(next,accepted).into_bytes());
-                receipt=next;
-                let revision=receipt.revision.to_be_bytes();
-                let snapshot=session.blackchpok_request(BLACKCHPOK_ROLE_EXPLORER,accepted,&revision).unwrap();
-                assert_eq!(session.blackchpok_request(BLACKCHPOK_ROLE_EXPLORER,accepted,&revision).unwrap(),snapshot);
-            }
+            let initial_reply=session.blackchpok_receive().unwrap();
+            assert_eq!(initial_reply,receipt_line(initial_receipt,initial).into_bytes());
+            // Reuse the authenticated connection and existing live
+            // scheduler, not an in-memory synthetic envelope.
+            gates[0].blackchpok_configure_optional(true).unwrap();
+            let confirmed=schedulers[0].blackchpok_floor().unwrap();
+            let segment=schedulers[0].blackchpok_segment_head().unwrap().unwrap();
+            let mut exchange=|request:&BlackChpokHistoryRequest,attempt:usize|->std::io::Result<Vec<u8>>{
+                assert_eq!(attempt,0);
+                let deadline=std::time::Instant::now()+std::time::Duration::from_secs(30);
+                history_source.deadline=deadline;history_sink.deadline=deadline;
+                std::thread::scope(|threads|{
+                    let sink=&mut history_sink;
+                    let fetch=threads.spawn(move||request.blackchpok_fetch_envelope(sink));
+                    let result=request.blackchpok_serve_retained(&mut history_source,&schedulers[0],&gates[0],confirmed,segment);
+                    if result.is_err(){history_source.channel.channel.take();}
+                    let envelope=fetch.join().unwrap();
+                    result?;
+                    envelope
+                })
+            };
+            let mut wrong=initial_reply.clone();wrong[0]^=1;
+            assert!(BlackChpokHistorySync::blackchpok_resume_native(&durable_supervisor.0,&durable_retention.0,
+                &durable_root.0,&durable_anchor.0,history_hash,supervisor_profile,history_genesis,initial_receipt,
+                initial,first,true,&wrong,|_,_|panic!("wrong prior reply fetch"),|_|panic!("wrong prior reply apply")).is_err());
+            let (mut sync,mut host)=BlackChpokHistorySync::blackchpok_resume_native(&durable_supervisor.0,&durable_retention.0,
+                &durable_root.0,&durable_anchor.0,history_hash,supervisor_profile,history_genesis,initial_receipt,
+                initial,first,true,&initial_reply,&mut exchange,|payload|
+                    session.blackchpok_request(BLACKCHPOK_ROLE_HISTORY,initial,payload)
+                        .ok_or(std::io::ErrorKind::UnexpectedEof.into())).unwrap();
+            let first_receipt=host.blackchpok_receipt(history_hash).unwrap();
+            assert_eq!(first_receipt,BlackChpokHistoryReceipt{revision:2,floor:first_floor});
+            // A stable host does not permit another pre-delivery resume.
+            drop(host);
+            assert!(BlackChpokHistorySync::blackchpok_resume_native(&durable_supervisor.0,&durable_retention.0,
+                &durable_root.0,&durable_anchor.0,history_hash,supervisor_profile,history_genesis,initial_receipt,
+                initial,first,true,&initial_reply,|_,_|panic!("completed fetch"),|_|panic!("completed apply")).is_err());
+            host=BlackChpokHistoryRetention::blackchpok_claim(&durable_supervisor.0,&durable_root.0,
+                &durable_anchor.0,history_hash,supervisor_profile,history_genesis,first_receipt).unwrap();
+            let invalid=[history_identities[0],final_identity];
+            assert!(sync.blackchpok_run_native(&mut host,&invalid,2,||false,
+                |_,_|panic!("invalid plan fetch"),|_,_|panic!("invalid plan apply"),|_,_|panic!("invalid plan publish")).is_err());
+            assert_eq!(sync.blackchpok_run_native(&mut host,&history_identities,2,||true,
+                |_,_|panic!("cancelled fetch"),|_,_|panic!("cancelled apply"),|_,_|panic!("cancelled publish")).unwrap(),0);
+            // No duplicate apply if Explorer fails after durable advance.
+            // Use a shared local borrow because callbacks are sequential.
+            let native=std::cell::RefCell::new(&mut session);
+            let applied=std::cell::Cell::new(0);
+            assert!(sync.blackchpok_run_native(&mut host,&history_identities,2,||false,
+                &mut exchange,|before,payload|{
+                    applied.set(applied.get()+1);
+                    native.borrow_mut().blackchpok_request(BLACKCHPOK_ROLE_HISTORY,before,payload)
+                        .ok_or(std::io::ErrorKind::UnexpectedEof.into())
+                },|receipt,accepted|{
+                    let revision=receipt.revision.to_be_bytes();
+                    let snapshot=native.borrow_mut().blackchpok_request(BLACKCHPOK_ROLE_EXPLORER,accepted,&revision).unwrap();
+                    assert_eq!(native.borrow_mut().blackchpok_request(BLACKCHPOK_ROLE_EXPLORER,accepted,&revision).unwrap(),snapshot);
+                    Err(std::io::ErrorKind::Other.into())
+                }).is_err());
+            assert_eq!(applied.get(),1);
+            let receipt=host.blackchpok_receipt(history_hash).unwrap();
+            assert_eq!(receipt,BlackChpokHistoryReceipt{revision:4,floor:final_floor});
+            assert_eq!(sync.blackchpok_retained(),Some(final_floor));
+            assert_eq!(sync.blackchpok_run_native(&mut host,&history_identities,2,||false,
+                |_,_|panic!("completed plan fetch"),|_,_|panic!("completed plan apply"),|_,_|panic!("completed plan publish")).unwrap(),0);
+            drop(native);
+            drop(exchange);
+            gates[0].blackchpok_configure_optional(false).unwrap();
             let stale=(receipt.revision-2).to_be_bytes();
             assert_eq!(session.blackchpok_request(BLACKCHPOK_ROLE_EXPLORER,final_identity,&stale),None);
             session.blackchpok_exit(4);

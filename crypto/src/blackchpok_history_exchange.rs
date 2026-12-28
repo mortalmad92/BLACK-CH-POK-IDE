@@ -8,7 +8,7 @@
 #![forbid(unsafe_code)]
 use std::io::{self, Read, Write};
 use blackchpok_crypto::{
-    blackchpok_public_archive::{BlackChpokPublicBundle, BLACKCHPOK_PUBLIC_MAX_BYTES, BLACKCHPOK_CATCHUP_MAX_BLOCKS},
+    blackchpok_public_archive::{BlackChpokPublicBundle, BlackChpokSyncPlan, BLACKCHPOK_PUBLIC_MAX_BYTES, BLACKCHPOK_CATCHUP_MAX_BLOCKS},
     blackchpok_storage_lease::{
         blackchpok_phase_block_store::{BlackChpokPhaseArchiveFloor,BlackChpokPhaseBlockIdentity,BlackChpokPhaseScheduler,BlackChpokPhaseSignerFloor},
         blackchpok_recovery_anchor_store::{BlackChpokHistoryReceipt,BlackChpokHistoryRetention},
@@ -300,18 +300,93 @@ impl BlackChpokHistorySync{
         if Some(prior.floor)!=self.retained||prior.floor.height.checked_add(1)!=Some(target.height){
             return Err(io::ErrorKind::PermissionDenied.into());
         }
+        self.blackchpok_advance_durable(retention,target,exchange,|payload|
+            Self::blackchpok_native_apply(prior,expected,payload,apply))
+    }
+
+    fn blackchpok_native_apply(prior:BlackChpokHistoryReceipt,expected:BlackChpokPhaseBlockIdentity,
+        payload:&[u8],apply:impl FnOnce(&[u8])->io::Result<Vec<u8>>)
+        ->io::Result<BlackChpokPhaseArchiveFloor>{
+        let target=BlackChpokPhaseArchiveFloor::blackchpok_from_identity(expected);
         let next=BlackChpokHistoryReceipt{revision:prior.revision.checked_add(2)
             .ok_or(io::ErrorKind::InvalidInput)?,floor:target};
-        let expected_reply=blackchpok_history_receipt_line(next,expected);
-        self.blackchpok_advance_durable(retention,target,exchange,|payload|{
-            let mut command=Vec::with_capacity(8+payload.len());
-            command.extend_from_slice(&prior.revision.to_be_bytes());
-            command.extend_from_slice(payload);
-            if apply(&command)?!=expected_reply{
-                return Err(io::ErrorKind::InvalidData.into());
-            }
-            Ok(target)
-        })
+        let mut command=Vec::with_capacity(8+payload.len());
+        command.extend_from_slice(&prior.revision.to_be_bytes());
+        command.extend_from_slice(payload);
+        if apply(&command)?!=blackchpok_history_receipt_line(next,expected){
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(target)
+    }
+
+    /// Run an independently pinned contiguous native synchronization plan.
+    /// Validate the whole plan before any effects. Each advance uses the
+    /// existing durable one-block path. Cancellation is checked between
+    /// blocks, never by interrupting a committing local mutation. An
+    /// Explorer failure stops this cycle after the verified commit, not
+    /// before it, and must not cause another application of that block.
+    pub(crate) fn blackchpok_run_native(&mut self,retention:&mut BlackChpokHistoryRetention,
+        identities:&[BlackChpokPhaseBlockIdentity],max_steps:usize,
+        mut stop:impl FnMut()->bool,
+        mut exchange:impl FnMut(&BlackChpokHistoryRequest,usize)->io::Result<Vec<u8>>,
+        mut apply:impl FnMut(BlackChpokPhaseBlockIdentity,&[u8])->io::Result<Vec<u8>>,
+        mut published:impl FnMut(BlackChpokHistoryReceipt,BlackChpokPhaseBlockIdentity)->io::Result<()>)
+        ->io::Result<usize>{
+        let floors:Vec<_>=identities.iter().copied().map(BlackChpokPhaseArchiveFloor::blackchpok_from_identity).collect();
+        let plan=BlackChpokSyncPlan::blackchpok_new(&floors).map_err(|_|io::ErrorKind::InvalidInput)?;
+        if max_steps==0||floors.iter().any(|f|f.record_digest==[0;48])
+            ||floors.windows(2).any(|p|p[0].height.checked_add(1)!=Some(p[1].height)){
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let mut floor=self.retained.ok_or(io::ErrorKind::PermissionDenied)?;
+        if retention.blackchpok_receipt(self.config).map_err(|_|io::ErrorKind::PermissionDenied)?.floor!=floor{
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        let mut steps=0;
+        while let Some(range)=plan.blackchpok_next(floor).map_err(|_|io::ErrorKind::PermissionDenied)?{
+            if steps>=max_steps||stop(){break;}
+            let index=floors.binary_search_by_key(&floor.height,|f|f.height).map_err(|_|io::ErrorKind::InvalidData)?;
+            let prior=identities[index];
+            let expected=identities[index+1];
+            self.blackchpok_advance_native(retention,expected,|r,a|exchange(r,a),|payload|apply(prior,payload))?;
+            let receipt=retention.blackchpok_receipt(self.config).map_err(|_|io::ErrorKind::PermissionDenied)?;
+            plan.blackchpok_confirm(range,receipt.floor).map_err(|_|io::ErrorKind::InvalidData)?;
+            floor=receipt.floor;
+            steps+=1;
+            published(receipt,expected)?;
+        }
+        Ok(steps)
+    }
+
+    /// Resume a supervisor intent created before the native command was
+    /// delivered. The caller owns one exclusively leased native session
+    /// reopened at the exact prior receipt; its initial reply is checked
+    /// before any fetch/apply. Never resume if the supervisor is complete
+    /// or the native state is uncertain. Existing reconciliation handles
+    /// already committed native state instead.
+    pub(crate) fn blackchpok_resume_native(root:&std::path::Path,native_root:&std::path::Path,
+        archive:&std::path::Path,anchor:&std::path::Path,config:[u8;48],profile:[u8;48],
+        genesis:BlackChpokPhaseArchiveFloor,prior:BlackChpokHistoryReceipt,
+        prior_identity:BlackChpokPhaseBlockIdentity,expected:BlackChpokPhaseBlockIdentity,
+        consent:bool,prior_reply:&[u8],
+        exchange:impl FnMut(&BlackChpokHistoryRequest,usize)->io::Result<Vec<u8>>,
+        apply:impl FnOnce(&[u8])->io::Result<Vec<u8>>)
+        ->io::Result<(Self,BlackChpokHistoryRetention)>{
+        if BlackChpokPhaseArchiveFloor::blackchpok_from_identity(prior_identity)!=prior.floor{
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let target=BlackChpokPhaseArchiveFloor::blackchpok_from_identity(expected);
+        let retention=BlackChpokHistoryRetention::blackchpok_recover_supervised(
+            root,native_root,archive,anchor,config,profile,genesis,prior,target,consent,
+            |_,pending|{
+                if !pending||prior_reply!=blackchpok_history_receipt_line(prior,prior_identity).as_slice(){
+                    return Err(());
+                }
+                let mut sync=Self::blackchpok_new(config,prior.floor).map_err(|_|())?;
+                sync.blackchpok_advance(target,exchange,|payload|
+                    Self::blackchpok_native_apply(prior,expected,payload,apply),|_|Ok(())).map_err(|_|())
+            }).map_err(|_|io::ErrorKind::PermissionDenied)?;
+        Ok((Self::blackchpok_new(config,target)?,retention))
     }
 
     /// Reconcile the supervisor only after the owned native role verifies

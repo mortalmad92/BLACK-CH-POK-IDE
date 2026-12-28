@@ -1092,6 +1092,10 @@ fn blackchpok_session(args: &[OsString], role: BlackChpokArchiveRole,
                     // non-durable review batch capability. This makes
                     // each interrupted local anchor CAS recoverable.
                     if bundles.len()!=1||prior.height.checked_add(1)!=Some(target.height){return Err(E::Arguments);}
+                    // Reject an inconsistent range/digest before making
+                    // even the independent intent durable. Full certificate
+                    // validation still occurs at canonical publication.
+                    observer.blackchpok_check_history_range(target,&bundles)?;
                     retention.blackchpok_begin(hash,target).map_err(|_|E::Archive)?;
                     let identity=observer.blackchpok_catch_up(target,&bundles)?;
                     let receipt=retention.blackchpok_complete(BlackChpokPhaseArchiveFloor::blackchpok_from_identity(identity))

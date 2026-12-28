@@ -248,9 +248,14 @@ impl BlackChpokPublicObserver {
     /// mutation, then independently verify and durably publish each block.
     /// Not a multi-block transaction: a later storage/verification failure
     /// preserves any already retained prefix for explicit reconciliation.
+    pub fn blackchpok_check_history_range(&self,target:BlackChpokPhaseArchiveFloor,bundles:&[Vec<u8>])
+        ->Result<(),BlackChpokPublicError>{
+        self.archive.blackchpok_check_batch(target,bundles).map_err(BlackChpokPublicError::Archive)
+    }
+
     pub fn blackchpok_catch_up(&mut self, target: BlackChpokPhaseArchiveFloor, bundles: &[Vec<u8>])
         -> Result<BlackChpokPhaseBlockIdentity, BlackChpokPublicError> {
-        self.archive.blackchpok_check_batch(target, bundles).map_err(BlackChpokPublicError::Archive)?;
+        self.blackchpok_check_history_range(target,bundles)?;
         for bytes in bundles { self.blackchpok_ingest(bytes)?; }
         let identity = self.blackchpok_identity()?;
         if BlackChpokPhaseArchiveFloor::blackchpok_from_identity(identity) != target {
