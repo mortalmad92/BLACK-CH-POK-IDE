@@ -968,12 +968,20 @@ fn blackchpok_session(args: &[OsString], role: BlackChpokArchiveRole,
     input: &mut impl Read, output: &mut impl Write) -> Result<(), BlackChpokProcessError> {
     use BlackChpokProcessError as E;
     let history=args[0]=="history-session";
-    if role == BlackChpokArchiveRole::Review || args.len() != 7
+    if role == BlackChpokArchiveRole::Review || !(args.len()==7||history&&args.len()==8)
         ||history&&role!=BlackChpokArchiveRole::LightNode { return Err(E::Arguments); }
     let config = Path::new(&args[1]);
     let archive = Path::new(&args[3]);
     let anchor = Path::new(&args[4]);
     if [config, archive, anchor].iter().any(|path| !path.is_absolute()) { return Err(E::Arguments); }
+    // Optional cache root comes only from explicit local provisioning,
+    // never from the TLS envelope or a session command. Validate before
+    // opening any mutable authority. Existing seven-argument mode is read-only for Explorer.
+    let cache=args.get(7).map(Path::new);
+    if let Some(root)=cache{
+        blackchpok_explorer_cache::blackchpok_check_paths(root,archive,anchor,config).map_err(|_|E::Arguments)?;
+    }
+    let mut cached=None;
     let hash = blackchpok_hex(blackchpok_text(&args[2])?)?;
     let floor = BlackChpokPhaseArchiveFloor {
         height: blackchpok_number(blackchpok_text(&args[5])?)?,
@@ -1006,7 +1014,24 @@ fn blackchpok_session(args: &[OsString], role: BlackChpokArchiveRole,
                 let bundles=request.blackchpok_read_local_response(&mut &payload[56..]).map_err(|_|E::Input)?;
                 blackchpok_head_line(observer.blackchpok_catch_up(target,&bundles)?).into_bytes()
             }
-            BLACKCHPOK_ROLE_EXPLORER if history&&payload.is_empty()=>blackchpok_explorer_snapshot(&observer,&hash)?,
+            BLACKCHPOK_ROLE_EXPLORER if history&&payload.is_empty()=>{
+                let bytes=blackchpok_explorer_snapshot(&observer,&hash)?;
+                if let Some(root)=cache{
+                    let expected:[u8;48]=aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA384,&bytes)
+                        .as_ref().try_into().map_err(|_|E::Archive)?;
+                    if cached==Some(identity){
+                        // A repeated unchanged view verifies existing bytes
+                        // without publishing or issuing another sync write.
+                        if blackchpok_explorer_cache::blackchpok_read(root,hash,identity.head.height,expected)
+                            .map_err(|_|E::Archive)?!=bytes{return Err(E::Archive);}
+                    }else{
+                        blackchpok_explorer_cache::blackchpok_publish(root,archive,anchor,config,&hash,
+                            identity.head.height,&bytes).map_err(|_|E::Archive)?;
+                        cached=Some(identity);
+                    }
+                }
+                bytes
+            }
             BLACKCHPOK_ROLE_INGEST if !history => {
                 // Commit only independently verified finality. The next
                 // request must acknowledge the exact newly retained receipt.

@@ -625,26 +625,63 @@ impl BlackChpokVerifiedSegmentSource<'_>{
             .map(BlackChpokPhaseArchiveFloor::blackchpok_from_identity).ok_or(E::Scope)
     }
     pub fn blackchpok_export_range(&self,prior:BlackChpokPhaseArchiveFloor,end:u64)->Result<Vec<Vec<u8>>,E>{
-        let count=end.checked_sub(prior.height).ok_or(E::Scope)?;
-        if !(1..=4).contains(&count)||end>self.blackchpok_identity()?.head.height
-            ||self.blackchpok_floor_at(prior.height)?!=prior{return Err(E::Scope);}
-        let mut output=Vec::with_capacity(count as usize);
-        for entry in &self.archive.archive.index{
-            if entry.next.floor.height<=prior.height||entry.prior.floor.height>=end{continue;}
-            self.reservation.blackchpok_check().map_err(E::Resources)?;
-            let bytes=blackchpok_read_candidate_bounded(&self.archive.archive.lease.root,entry.next.revision,
-                BLACKCHPOK_SEGMENT_MAX_BYTES).map_err(E::Storage)?;
-            let (next,bundles)=blackchpok_segment_decode(self.archive.archive.genesis,entry.prior,&bytes)?;
-            if next!=entry.next{return Err(E::Conflict);}
-            for (index,bundle) in bundles.into_iter().enumerate(){
-                let height=entry.prior.floor.height+index as u64+1;
-                if height>prior.height&&height<=end{output.push(bundle.to_vec());}
-            }
+        blackchpok_segment_export_checked(self.archive,&self.history,&self.reservation,prior,end)
+    }
+}
+
+
+fn blackchpok_segment_export_checked(archive:&BlackChpokChainAdaptiveArchive,
+    history:&[BlackChpokPhaseBlockIdentity],reservation:&BlackChpokResourceLease<'_>,
+    prior:BlackChpokPhaseArchiveFloor,end:u64)->Result<Vec<Vec<u8>>,E>{
+    let check=||->Result<BlackChpokPhaseBlockIdentity,E>{
+        reservation.blackchpok_check().map_err(E::Resources)?;
+        let identity=*history.last().ok_or(E::Conflict)?;
+        if archive.blackchpok_head()?.floor!=BlackChpokPhaseArchiveFloor::blackchpok_from_identity(identity){
+            return Err(E::Conflict);
         }
-        if output.len()!=count as usize{return Err(E::Conflict);}
-        self.reservation.blackchpok_check().map_err(E::Resources)?;
-        self.blackchpok_identity()?;
-        Ok(output)
+        Ok(identity)
+    };
+    let count=end.checked_sub(prior.height).ok_or(E::Scope)?;
+    if !(1..=4).contains(&count)||end>check()?.head.height
+        ||history.get(usize::try_from(prior.height).map_err(|_|E::Scope)?).copied()
+            .map(BlackChpokPhaseArchiveFloor::blackchpok_from_identity)!=Some(prior){return Err(E::Scope);}
+    let mut output=Vec::with_capacity(count as usize);
+    for entry in &archive.archive.index{
+        if entry.next.floor.height<=prior.height||entry.prior.floor.height>=end{continue;}
+        reservation.blackchpok_check().map_err(E::Resources)?;
+        let bytes=blackchpok_read_candidate_bounded(&archive.archive.lease.root,entry.next.revision,
+            BLACKCHPOK_SEGMENT_MAX_BYTES).map_err(E::Storage)?;
+        let (next,bundles)=blackchpok_segment_decode(archive.archive.genesis,entry.prior,&bytes)?;
+        if next!=entry.next{return Err(E::Conflict);}
+        for (index,bundle) in bundles.into_iter().enumerate(){
+            let height=entry.prior.floor.height+index as u64+1;
+            if height>prior.height&&height<=end{output.push(bundle.to_vec());}
+        }
+    }
+    if output.len()!=count as usize{return Err(E::Conflict);}
+    check()?;
+    Ok(output)
+}
+
+/// A bounded verified export owns only immutable public proofs and an
+/// optional reservation from the host's existing gate, not a scheduler
+/// borrow or storage lease. Priority demand revokes disclosure while
+/// capacity remains charged until the buffer is actually dropped.
+pub struct BlackChpokPreparedHistory<'a>{
+    prior:BlackChpokPhaseArchiveFloor,
+    target:BlackChpokPhaseArchiveFloor,
+    bundles:Vec<Vec<u8>>,
+    reservation:BlackChpokResourceLease<'a>,
+}
+impl BlackChpokPreparedHistory<'_>{
+    pub fn blackchpok_check(&self)->Result<(),E>{
+        self.reservation.blackchpok_check().map_err(E::Resources)
+    }
+    pub fn blackchpok_floors(&self)->(BlackChpokPhaseArchiveFloor,BlackChpokPhaseArchiveFloor){
+        (self.prior,self.target)
+    }
+    pub fn blackchpok_bundles(&self)->Result<&[Vec<u8>],E>{
+        self.blackchpok_check()?;Ok(&self.bundles)
     }
 }
 
@@ -736,6 +773,20 @@ impl BlackChpokSegmentPhaseAuthority{
         self.blackchpok_head()?;
         self.replay.history.get(usize::try_from(height).map_err(|_|E::Scope)?).copied()
             .map(BlackChpokPhaseArchiveFloor::blackchpok_from_identity).ok_or(E::Scope)
+    }
+    pub(super) fn blackchpok_prepare_history<'a>(&self,gate:&'a BlackChpokResourceGate,
+        prior:BlackChpokPhaseArchiveFloor,target:BlackChpokPhaseArchiveFloor)
+        ->Result<BlackChpokPreparedHistory<'a>,E>{
+        // The trusted host must use the very same gate as consensus.
+        // A second independent quota could evade priority revocation.
+        if !std::ptr::eq(gate,self.gate.as_ref()){return Err(E::Scope);}
+        self.blackchpok_head()?;
+        let reservation=gate.blackchpok_reserve(BlackChpokResourceLane::Optional,BLACKCHPOK_SEGMENT_WORK_BYTES)
+            .map_err(E::Resources)?;
+        if self.blackchpok_floor_at(target.height)?!=target{return Err(E::Conflict);}
+        let bundles=blackchpok_segment_export_checked(&self.archive,&self.replay.history,&reservation,prior,target.height)?;
+        reservation.blackchpok_check().map_err(E::Resources)?;
+        Ok(BlackChpokPreparedHistory{prior,target,bundles,reservation})
     }
     pub(super) fn blackchpok_export_range(&self,prior:BlackChpokPhaseArchiveFloor,end:u64)->Result<Vec<Vec<u8>>,E>{
         self.blackchpok_head()?;

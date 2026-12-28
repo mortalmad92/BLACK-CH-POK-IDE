@@ -466,7 +466,7 @@ impl BlackChpokLegacyPhaseArchiveAuthority {
     }
 }
 
-use super::blackchpok_adaptive_archive::{BlackChpokAdaptiveError,BlackChpokAdaptiveHead,BlackChpokSegmentPhaseAuthority};
+use super::blackchpok_adaptive_archive::{BlackChpokAdaptiveError,BlackChpokAdaptiveHead,BlackChpokPreparedHistory,BlackChpokSegmentPhaseAuthority};
 // Adaptive export errors already contain a public archive error, which
 // itself contains this authority error. Flatten at the backend boundary
 // rather than introduce a recursive value type or heap-boxed error.
@@ -1015,6 +1015,28 @@ where S: FnMut(&[u8]) -> Result<[u8;BLACKCHPOK_ML_DSA_SIGNATURE_BYTES], ()>,
         let bundles=archive.blackchpok_export_range(prior,target.height).map_err(map)?;
         if self.blackchpok_floor()?!=confirmed{return Err(E::Signer(BlackChpokPhaseSignerError::FloorMismatch));}
         Ok(bundles)
+    }
+    /// Prepare an exact retained history response without retaining a
+    /// borrow of the scheduler. The host can resume consensus while the
+    /// separate transport owns the revocable, still-accounted proof bytes.
+    pub fn blackchpok_prepare_history<'a>(&self,gate:&'a BlackChpokResourceGate,
+        confirmed:BlackChpokPhaseSignerFloor,segment:BlackChpokAdaptiveHead,
+        prior:BlackChpokPhaseArchiveFloor,target:BlackChpokPhaseArchiveFloor)
+        ->Result<BlackChpokPreparedHistory<'a>,BlackChpokPhaseSchedulerError>{
+        use BlackChpokPhaseSchedulerError as E;
+        let map=|error|E::Signer(BlackChpokPhaseSignerError::Archive(error));
+        if self.blackchpok_floor()?!=confirmed||self.blackchpok_segment_head()?!=Some(segment){
+            return Err(E::Signer(BlackChpokPhaseSignerError::FloorMismatch));
+        }
+        let BlackChpokPhaseArchiveBackend::Segmented(archive)=&self.authority.archive.backend else{
+            return Err(map(BlackChpokPhaseArchiveError::AnchorMismatch));
+        };
+        let prepared=archive.blackchpok_prepare_history(gate,prior,target)
+            .map_err(blackchpok_segment_authority_error).map_err(map)?;
+        if self.blackchpok_floor()?!=confirmed||self.blackchpok_segment_head()?!=Some(segment){
+            return Err(E::Signer(BlackChpokPhaseSignerError::FloorMismatch));
+        }
+        Ok(prepared)
     }
     pub fn blackchpok_segment_head(&self)->Result<Option<BlackChpokAdaptiveHead>,BlackChpokPhaseSchedulerError>{
         self.blackchpok_floor()?;

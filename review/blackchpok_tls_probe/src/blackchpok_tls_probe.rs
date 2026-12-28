@@ -4123,12 +4123,13 @@ mod blackchpok_tests {
             let initial=observer.blackchpok_identity().unwrap();
             blackchpok_success(blackchpok_child_with_prefix(&exe,&["review"],"initialize",
                 &config,&hash,&root.0,&anchor.0,None,&[],None),&blackchpok_head(initial));
+            let cache=BlackChpokPinTestDir::blackchpok_new();
             let extra=[std::ffi::OsString::from(initial.head.height.to_string()),
-                blackchpok_hex(&initial.record_digest).into()];
+                blackchpok_hex(&initial.record_digest).into(),cache.0.as_os_str().to_owned()];
             let session=BlackChpokRoleChild::blackchpok_spawn_mode(&exe,"history-session",
                 &config,&hash,&root.0,&anchor.0,&extra);
             assert_eq!(session.blackchpok_receive().unwrap(),blackchpok_head(initial).into_bytes());
-            (exe,root,anchor,provision,config,hash,session)
+            (exe,root,anchor,provision,config,hash,cache,session)
         });
         let (history_client,history_server)=blackchpok_channel_pair();
         let deadline=std::time::Instant::now()+std::time::Duration::from_secs(60);
@@ -4302,39 +4303,65 @@ mod blackchpok_tests {
             let segment=schedulers[0].blackchpok_segment_head().unwrap().unwrap();
             let query=request.blackchpok_query_frame().unwrap();
             let mut probe=Cursor::new(query.clone());
-            assert!(request.blackchpok_serve_retained(&mut probe,&schedulers[0],confirmed,segment).is_err());
+            assert!(request.blackchpok_serve_retained(&mut probe,&schedulers[0],&gates[0],confirmed,segment).is_err());
             assert_eq!(probe.into_inner(),query);
             gates[0].blackchpok_configure_optional(true).unwrap();
             let mut stale=segment;stale.digest[0]^=1;
             let mut probe=Cursor::new(query.clone());
-            assert!(request.blackchpok_serve_retained(&mut probe,&schedulers[0],confirmed,stale).is_err());
+            assert!(request.blackchpok_serve_retained(&mut probe,&schedulers[0],&gates[0],confirmed,stale).is_err());
             assert_eq!(probe.into_inner(),query);
             let mut probe=Cursor::new(query.clone());
-            assert!(request.blackchpok_serve_retained(&mut probe,&schedulers[0],last_priors[0],segment).is_err());
+            assert!(request.blackchpok_serve_retained(&mut probe,&schedulers[0],&gates[0],last_priors[0],segment).is_err());
             assert_eq!(probe.into_inner(),query);
             let mut wrong_query=query.clone();
             *wrong_query.last_mut().unwrap()^=1;
             let mut probe=Cursor::new(wrong_query.clone());
-            assert!(request.blackchpok_serve_retained(&mut probe,&schedulers[0],confirmed,segment).is_err());
+            assert!(request.blackchpok_serve_retained(&mut probe,&schedulers[0],&gates[0],confirmed,segment).is_err());
             assert_eq!(probe.into_inner(),wrong_query);
+            // A different quota cannot bypass the scheduler's gate.
+            assert!(request.blackchpok_prepare_retained(&schedulers[0],&gates[1],confirmed,segment).is_err());
+            let revoked=request.blackchpok_prepare_retained(&schedulers[0],&gates[0],confirmed,segment).unwrap();
+            assert_eq!(gates[0].blackchpok_snapshot().unwrap().optional.slots,1);
+            let priority=gates[0].blackchpok_reserve(BlackChpokResourceLane::Priority,1).unwrap();
+            let mut denied=Vec::new();
+            assert!(request.blackchpok_write_prepared(&mut denied,&revoked).is_err());
+            assert!(denied.is_empty());
+            assert_eq!(gates[0].blackchpok_snapshot().unwrap().optional.slots,1);
+            drop(priority);
+            gates[0].blackchpok_configure_optional(true).unwrap();
+            assert!(request.blackchpok_write_prepared(&mut denied,&revoked).is_err());
+            drop(revoked);
+            assert_eq!(gates[0].blackchpok_snapshot().unwrap().optional.slots,0);
             let deadline=std::time::Instant::now()+std::time::Duration::from_secs(30);
             history_source.deadline=deadline;history_sink.deadline=deadline;
             let envelope=std::thread::scope(|threads|{
                 let sink=&mut history_sink;let request_ref=&request;
                 let fetch=threads.spawn(move||request_ref.blackchpok_fetch_envelope(sink).unwrap());
-                request.blackchpok_serve_retained(&mut history_source,&schedulers[0],confirmed,segment).unwrap();
+                request.blackchpok_read_query(&mut history_source).unwrap();
+                let prepared=request.blackchpok_prepare_retained(&schedulers[0],&gates[0],confirmed,segment).unwrap();
+                // Network I/O no longer borrows the scheduler. The host
+                // may take a mutable scheduler reference while the proof
+                // remains charged to the independent optional gate.
+                let scheduler=&mut schedulers[0];
+                assert_eq!(scheduler.blackchpok_floor().unwrap(),confirmed);
+                request.blackchpok_write_prepared(&mut history_source,&prepared).unwrap();
+                drop(prepared);
                 fetch.join().unwrap()
             });
             gates[0].blackchpok_configure_optional(false).unwrap();
             let bundles=request.blackchpok_read_local_response(&mut envelope.as_slice()).unwrap();
             assert_eq!(bundles,vec![encoded.clone()]);
-            if let Some((_,_,_,_,_,_,session))=native_history.as_mut(){
+            if let Some((_,_,_,_,_,_,cache,session))=native_history.as_mut(){
                 let mut payload=target.height.to_be_bytes().to_vec();
                 payload.extend_from_slice(&target.record_digest);
                 payload.extend_from_slice(&envelope);
                 assert_eq!(session.blackchpok_request(BLACKCHPOK_ROLE_HISTORY,before,&payload).unwrap(),
                     blackchpok_head(accepted).into_bytes());
                 let snapshot=session.blackchpok_request(BLACKCHPOK_ROLE_EXPLORER,accepted,&[]).unwrap();
+                let again=session.blackchpok_request(BLACKCHPOK_ROLE_EXPLORER,accepted,&[]).unwrap();
+                assert_eq!(again,snapshot);
+                let cache_file=cache.0.join(format!("blackchpok_review_{:016x}.bin",target.height+2));
+                assert_eq!(std::fs::read(cache_file).unwrap(),snapshot);
                 let snapshot=std::str::from_utf8(&snapshot).unwrap();
                 assert!(snapshot.contains("\"freshness\":\"retained-only\",\"live\":false"));
                 assert!(snapshot.contains(&format!("\"height\":{},",target.height)));
@@ -4353,11 +4380,16 @@ mod blackchpok_tests {
         }
         let final_identity = observer.blackchpok_identity().unwrap();
         assert_eq!(final_identity.head.height, 2);
-        if let Some((exe,root,anchor,_,config,hash,session))=native_history.as_mut(){
+        if let Some((exe,root,anchor,_,config,hash,cache,session))=native_history.as_mut(){
             let snapshot=session.blackchpok_request(BLACKCHPOK_ROLE_EXPLORER,final_identity,&[]).unwrap();
             assert_eq!(session.blackchpok_request(BLACKCHPOK_ROLE_STOP,final_identity,&[]).unwrap(),BLACKCHPOK_ROLE_STOPPED);
             session.blackchpok_exit(0);
             let final_floor=BlackChpokPhaseArchiveFloor::blackchpok_from_identity(final_identity);
+            let expected=blackchpok_hex(aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA384,&snapshot).as_ref());
+            let cached=std::process::Command::new(&*exe).args(["review","explorer-cache-read"])
+                .arg(&cache.0).arg(&*hash).arg(final_floor.height.to_string()).arg(expected).output().unwrap();
+            assert!(cached.status.success()&&cached.stderr.is_empty());
+            assert_eq!(cached.stdout,snapshot);
             blackchpok_success(blackchpok_child_with_prefix(exe,&["review"],"explorer-snapshot",
                 config,hash,&root.0,&anchor.0,Some(final_floor),&[],None),
                 std::str::from_utf8(&snapshot).unwrap());

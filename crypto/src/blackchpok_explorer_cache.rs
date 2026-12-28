@@ -40,7 +40,7 @@ fn blackchpok_storage_error(error: BlackChpokCheckpointError) -> io::Error {
     kind.into()
 }
 
-fn blackchpok_check_paths(root: &Path, archive: &Path, anchor: &Path, config: &Path) -> io::Result<()> {
+pub(crate) fn blackchpok_check_paths(root: &Path, archive: &Path, anchor: &Path, config: &Path) -> io::Result<()> {
     if ![root, archive, anchor, config].iter().all(|p| p.is_absolute()) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
