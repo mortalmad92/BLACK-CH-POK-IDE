@@ -30,7 +30,7 @@ fn blackchpok_model_path(path:&Path)->bool{
     let parts:Vec<_>=name.split(['-','_','.']).collect();
     // Historical model_hub.py separates projectors even when the
     // component suffix follows the model name. Do not load a projector.
-    !parts.contains(&"projector")&&!parts.windows(2).any(|p|p==["vision","proj"])
+    !parts.contains(&"projector")&&!parts.windows(2).any(|p|p[0]=="vision"&&p[1]=="proj")
         &&!parts.contains(&"visionproj")
 }
 impl BlackChpokModelHub{

@@ -335,7 +335,7 @@ mod blackchpok_tests{
         struct BlackChpokCounted{inner:Cursor<Vec<u8>>,read_bytes:usize}
         impl Read for BlackChpokCounted{
             fn read(&mut self,b:&mut [u8])->io::Result<usize>{
-                let n=self.inner.blackchpok_read_bytes(b)?;self.read_bytes+=n;Ok(n)
+                let n=self.inner.read(b)?;self.read_bytes+=n;Ok(n)
             }
         }
         let mut b=blackchpok_fixture();b[16..24].copy_from_slice(&9u64.to_le_bytes());
@@ -379,6 +379,31 @@ mod blackchpok_tests{
         let mut b=blackchpok_fixture();b[16..24].copy_from_slice(&9u64.to_le_bytes());
         blackchpok_field(&mut b,"general.alignment",4);b.extend(3u32.to_le_bytes());
         assert!(blackchpok_read_metadata(b.as_slice(),b.len() as u64).is_err());
+    }
+    #[test]
+    fn blackchpok_inspect_regular_file_preserves_bytes(){
+        use std::{io::Write,sync::atomic::{AtomicU64,Ordering}};
+        static BLACKCHPOK_TEST_SEQ:AtomicU64=AtomicU64::new(0);
+        let root=std::env::temp_dir().canonicalize().unwrap().join(format!("blackchpok_gguf_{}_{}",
+            std::process::id(),BLACKCHPOK_TEST_SEQ.fetch_add(1,Ordering::Relaxed)));
+        std::fs::create_dir(&root).unwrap();
+        struct BlackChpokTemp(std::path::PathBuf);
+        impl Drop for BlackChpokTemp{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+        let temp=BlackChpokTemp(root);
+        let file=temp.0.join("model.gguf");
+        let bytes=blackchpok_layout_fixture(160,18,256,"second");
+        let mut handle=std::fs::OpenOptions::new().write(true).create_new(true).open(&file).unwrap();
+        handle.write_all(&bytes).unwrap();
+        drop(handle);
+        let layout=blackchpok_inspect_layout(&file).unwrap();
+        assert_eq!(layout.tensor_data_bytes,230);
+        assert_eq!(std::fs::read(&file).unwrap(),bytes);
+        assert!(blackchpok_inspect_layout(&temp.0).is_err());
+        #[cfg(unix)]{
+            let link=temp.0.join("link.gguf");
+            std::os::unix::fs::symlink(&file,&link).unwrap();
+            assert!(blackchpok_inspect_layout(&link).is_err());
+        }
     }
     #[test]
     fn blackchpok_metadata_and_gqa_without_loading_tensors(){
