@@ -31,7 +31,7 @@ pub(crate) struct BlackChpokCompilerReceipt{
 /// binds the exact compiler, toolchain, OS sandbox and policy. Never implement
 /// this using a model response or an unconfined rustc/cargo process.
 /// Return Uncertain if containment or termination cannot be established.
-/// No actual adapter is activated in this revision.
+/// Native adapters remain explicitly host-admitted; no product activation.
 pub(crate) trait BlackChpokCompilerBackend{
     fn blackchpok_profile(&self)->&str;
     fn blackchpok_check_metadata(&mut self,source:&str,stop:&AtomicBool)->Result<Vec<u8>,BlackChpokCompilerError>;

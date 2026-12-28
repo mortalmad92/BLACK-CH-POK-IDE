@@ -23,6 +23,9 @@ mod blackchpok_model_hub;
 mod blackchpok_exact_edit;
 mod blackchpok_verification;
 mod blackchpok_verification_compiler;
+#[cfg(all(target_os="linux",target_arch="x86_64"))]
+#[allow(unsafe_code)] // Narrow native sandbox kernel ABI; no product execution caller.
+mod blackchpok_linux_compiler;
 mod blackchpok_editor;
 mod blackchpok_autonomous_policy;
 mod blackchpok_durable;

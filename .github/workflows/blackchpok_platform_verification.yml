@@ -177,6 +177,9 @@ jobs:
           assert len(pathlib.Path(os.environ["POINT_EDIT_FIXTURES"]).read_bytes().splitlines()) == 7489
           PY
           cargo +1.88.0-${{ matrix.target }} check --target "${{ matrix.target }}" --locked --all-targets
+          if [[ "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]; then
+            export BLACKCHPOK_TEST_RUSTC_SYSROOT="$(rustc +1.88.0-${{ matrix.target }} --print sysroot)"
+          fi
           cargo +1.88.0-${{ matrix.target }} test --target "${{ matrix.target }}" --locked --all-targets
           log="${RUNNER_TEMP}/blackchpok_ide_host_query.log"
           cargo +1.88.0-${{ matrix.target }} test --target "${{ matrix.target }}" --locked --test blackchpok_ide_process blackchpok_ide_process_refuses_duplicate_and_invalid_review_query -- --exact --ignored --nocapture | tee "$log"

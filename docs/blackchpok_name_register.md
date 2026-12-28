@@ -281,3 +281,5 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 - `BlackChpok Queue` / `blackchpok_queue`, `blackchpok_autonomous_policy`, `blackchpok_durable`, `blackchpok_queue_panel`: inherited first-party durable scheduler/receipt store with explicit IDE queue management and Guardian scoped read authority. No independent novelty or trademark claim; no automatic agent dispatch in S53.
 
 - `blackchpok_runtime_bundle`, `blackchpok_os_sha256`, `blackchpok_native_bridge`: complete pinned inventory, OS cryptography and inherited V5 C ABI session candidate. No new trademark/novelty claim; no automatic execution.
+
+- `blackchpok_linux_compiler`: Linux x86_64 OS-native Guardian metadata isolation candidate, no novel security primitive or acceptance claim.
