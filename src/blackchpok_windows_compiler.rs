@@ -553,6 +553,14 @@ mod blackchpok_tests{
         let invalid=BlackChpokSidAndAttributes{sid:null_mut(),attributes:0};
         assert!(matches!(blackchpok_check_loopback_entries(&sid,&[invalid]),Err(BlackChpokCompilerError::Approval)));
     }
+    // Actual OS API rehearsal, not a synthetic SID-list check. This
+    // performs no profile creation, firewall edits or child execution.
+    // A missing service or dedicated SID exemption fails the gate.
+    #[test]
+    fn blackchpok_windows_system_loopback_query(){
+        let sid=blackchpok_sid().expect("derive dedicated compiler SID");
+        blackchpok_require_no_loopback(&sid).expect("read-only FirewallAPI policy admission failed");
+    }
     #[test]
     fn blackchpok_windows_refuses_malformed_admission(){
         let p=Path::new("invalid");

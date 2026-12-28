@@ -216,3 +216,15 @@ Reference: [S53 TLS run 52384553935](https://github.com/mortalmad92/BLACK-CH-POK
 | [RustSec](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/52384553935/artifacts/18087158062) | 364f35b0a8f73c854c1c04ba941de41ffbc615b3a04b101fa7a215f157f8c631 | 2027-01-11 21:01:11 |
 
 Archives not downloaded or independently verified here. Reviewer should retain and verify exact archives before expiry. Security review must cover pinned provider, native ABI/link graph, key lifecycle, pin admission/revocation, TLS 1.3 hybrid exchange, no resumption/early data, resource bounds and finality separation. Legal review must reconcile actual linked inputs and notice obligations. Separate signer/pin/retention authority must establish independent administrative/storage domain and freshness/recovery; no private keys or live credentials in Git or CI. Independent review and physical acceptance remain mandatory before operational listener and service admission. No new full candidate, dependency, cap or production change.
+
+## S66 exact independent-review materials (2026-12-29)
+
+Exact S66 feaeeae1c9c60af603f23ed5b103654dd72b9806 Platform 52402781957 3/3 success: Linux IDE 162095178093 117 passed, Windows x64 IDE 162095178044 119 passed, 2 ignored physical LPAC/V5, 3 integration tests plus two explicitly executed process checks passed; Crypto 162095177659 success. Windows Job Object ABI/limits, exact stdin, malformed admission and synthetic loopback SID denial passed. TLS 52402782076 2/2: native 162095178416 74 Debug + 74 Release, real-retention-and-exact-recovery passed twice, established session and pending handshake stopped on simulated lost durable CAS acknowledgement and no queued vote applied. Audit 162095177870 1698 advisories, 36 TLS and 62 scanner packages with zero vulnerability/informational findings. No independent security/physical acceptance.
+
+| Existing S66 artifact | Archive SHA-256 (GitHub metadata) | Expires UTC |
+|---|---|---|
+| [Native build/link](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/52402782076/artifacts/18094862097) | cfcb3d16547a848ec5b40d0a1a8e44dd46b2d691c0b8155c35dd958495036f2e | 2027-01-11 22:54:26 |
+| [Notices](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/52402782076/artifacts/18095526403) | 9b1bd0ec226cf28e4edaf25f1adfbb4879f8189b0e4c94437900f7662ebe48fa | 2027-01-11 22:51:27 |
+| [RustSec](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/52402782076/artifacts/18093929829) | 8a9133144dbed9d1942afc708a115207a61d7421755f290098c90cc5415b696d | 2027-01-11 22:51:53 |
+
+Archive bytes not downloaded or independently verified. Retain/verify before expiry; independent FFI/security/legal review and separate authority are still required. No approval inferred from CI.

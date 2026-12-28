@@ -149,6 +149,9 @@ pub(crate) unsafe fn blackchpok_open_admitted_model(mut bundle:BlackChpokVerifie
     blackchpok_check(stop)?;
     let library=unsafe{BlackChpokLibrary::blackchpok_open(&bundle.blackchpok_bridge())}?;
     let api=BlackChpokApi::blackchpok_bind(&library)?;
+    // Binding may have taken time. Do not begin another blocking model
+    // load if cancellation was requested while the library was opening.
+    blackchpok_check(stop)?;
     let handle=unsafe{(api.open)(folder.as_ptr(),model_name.as_ptr(),context,0,0,0,1,false,0,false,0)};
     if handle.is_null(){return Err(BlackChpokModelError::Unavailable);}
     let window=unsafe{(api.context)(handle)};
@@ -255,6 +258,15 @@ mod blackchpok_acceptance_tests{
     use crate::{blackchpok_agent::{BlackChpokAgentAction,BlackChpokAgentPrompt,BlackChpokLocalModel},
         blackchpok_verification::BlackChpokPermissionMode,
         blackchpok_runtime_bundle::{blackchpok_verify_bundle,blackchpok_verify_model}};
+    // Validate the real first-party lease without loading any DLL or
+    // reading a model. Physical inference remains a separate gate.
+    #[test]
+    fn blackchpok_v5_exclusive_session_lease_releases(){
+        let lease=BlackChpokSessionLease::blackchpok_claim().unwrap();
+        assert!(matches!(BlackChpokSessionLease::blackchpok_claim(),Err(BlackChpokModelError::Unavailable)));
+        drop(lease);
+        let _next=BlackChpokSessionLease::blackchpok_claim().unwrap();
+    }
     // Explicit physical-host acceptance only. This cannot be run by
     // ordinary CI, Model Hub discovery or an AI-generated tool action.
     #[test]
