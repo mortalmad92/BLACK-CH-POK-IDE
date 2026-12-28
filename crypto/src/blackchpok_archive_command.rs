@@ -159,6 +159,27 @@ fn blackchpok_run(args: &[OsString], role: BlackChpokArchiveRole) -> Result<Vec<
         if role!=BlackChpokArchiveRole::Chain{return Err(E::Arguments);}
         return blackchpok_device_command(args,mode);
     }
+    if mode=="history-retention-init"{
+        if role!=BlackChpokArchiveRole::LightNode||args.len()!=8||args[7]!="provision-history-retention"{
+            return Err(E::Arguments);
+        }
+        use blackchpok_crypto::blackchpok_storage_lease::{
+            blackchpok_phase_block_store::BlackChpokPhaseBlockStore,
+            blackchpok_recovery_anchor_store::BlackChpokHistoryRetention};
+        let config=Path::new(&args[1]);let archive=Path::new(&args[3]);let anchor=Path::new(&args[4]);
+        let root=Path::new(&args[5]);
+        blackchpok_explorer_cache::blackchpok_check_paths(root,archive,anchor,config).map_err(|_|E::Arguments)?;
+        let hash=blackchpok_hex(blackchpok_text(&args[2])?)?;
+        let profile=blackchpok_hex(blackchpok_text(&args[6])?)?;
+        let genesis=blackchpok_role_genesis(&blackchpok_read_file(config,BLACKCHPOK_BOOTSTRAP_MAX)?,hash)?;
+        let initial=BlackChpokPhaseBlockStore::blackchpok_initial(&genesis).map_err(|_|E::Genesis)?;
+        let floor=BlackChpokPhaseArchiveFloor::blackchpok_from_identity(initial);
+        let observer=BlackChpokPublicObserver::blackchpok_claim(archive,anchor,genesis,floor)?;
+        let retention=BlackChpokHistoryRetention::blackchpok_initialize(root,archive,anchor,hash,profile,floor,true)
+            .map_err(|_|E::Archive)?;
+        return Ok(blackchpok_history_receipt_line(retention.blackchpok_receipt(hash).map_err(|_|E::Archive)?,
+            observer.blackchpok_identity()?));
+    }
     if matches!(mode,"history-reconcile"|"history-resume-stdin"){
         if role!=BlackChpokArchiveRole::LightNode{return Err(E::Arguments);}
         return blackchpok_history_recovery(args,mode=="history-resume-stdin");
@@ -996,16 +1017,27 @@ fn blackchpok_history_recovery(args:&[OsString],resume:bool)->Result<Vec<u8>,Bla
         hash,profile,genesis,prior,target,bundles.as_deref(),true).map_err(|_|E::Archive)?;
     let receipt=retention.blackchpok_receipt(hash).map_err(|_|E::Archive)?;
     let identity=observer.blackchpok_identity()?;
-    Ok(format!("BLACKCHPOK_HISTORY_RECEIPT_V1 {} {} {}\n{}",receipt.revision,receipt.floor.height,
-        blackchpok_hex_string(&receipt.floor.record_digest),blackchpok_head_line(identity)).into_bytes())
+    Ok(blackchpok_history_receipt_line(receipt,identity))
+}
+fn blackchpok_history_receipt_line(
+    receipt:blackchpok_crypto::blackchpok_storage_lease::blackchpok_recovery_anchor_store::BlackChpokHistoryReceipt,
+    identity:BlackChpokPhaseBlockIdentity)->Vec<u8>{
+    format!("BLACKCHPOK_HISTORY_RECEIPT_V1 {} {} {}\n{}",receipt.revision,receipt.floor.height,
+        blackchpok_hex_string(&receipt.floor.record_digest),blackchpok_head_line(identity)).into_bytes()
 }
 
 fn blackchpok_session(args: &[OsString], role: BlackChpokArchiveRole,
     input: &mut impl Read, output: &mut impl Write) -> Result<(), BlackChpokProcessError> {
     use BlackChpokProcessError as E;
-    let history=args[0]=="history-session";
-    if role == BlackChpokArchiveRole::Review || !(args.len()==7||history&&args.len()==8)
-        ||history&&role!=BlackChpokArchiveRole::LightNode { return Err(E::Arguments); }
+    use blackchpok_crypto::blackchpok_storage_lease::{
+        blackchpok_phase_block_store::BlackChpokPhaseBlockStore,
+        blackchpok_recovery_anchor_store::{BlackChpokHistoryReceipt,BlackChpokHistoryRetention}};
+    let durable=args[0]=="history-retained-session";
+    let history=durable||args[0]=="history-session";
+    let valid=if durable{matches!(args.len(),10|11)}else{args.len()==7||history&&args.len()==8};
+    if role==BlackChpokArchiveRole::Review||!valid||history&&role!=BlackChpokArchiveRole::LightNode{
+        return Err(E::Arguments);
+    }
     let config = Path::new(&args[1]);
     let archive = Path::new(&args[3]);
     let anchor = Path::new(&args[4]);
@@ -1013,7 +1045,7 @@ fn blackchpok_session(args: &[OsString], role: BlackChpokArchiveRole,
     // Optional cache root comes only from explicit local provisioning,
     // never from the TLS envelope or a session command. Validate before
     // opening any mutable authority. Existing seven-argument mode is read-only for Explorer.
-    let cache=args.get(7).map(Path::new);
+    let cache=args.get(if durable{10}else{7}).map(Path::new);
     if let Some(root)=cache{
         blackchpok_explorer_cache::blackchpok_check_paths(root,archive,anchor,config).map_err(|_|E::Arguments)?;
     }
@@ -1025,18 +1057,46 @@ fn blackchpok_session(args: &[OsString], role: BlackChpokArchiveRole,
     };
     let bytes = blackchpok_read_file(config, BLACKCHPOK_BOOTSTRAP_MAX)?;
     let genesis = blackchpok_role_genesis(&bytes, hash)?;
+    let mut retention=if durable{
+        let root=Path::new(&args[7]);
+        blackchpok_explorer_cache::blackchpok_check_paths(root,archive,anchor,config).map_err(|_|E::Arguments)?;
+        if let Some(cache)=cache{
+            blackchpok_explorer_cache::blackchpok_check_paths(cache,archive,anchor,root).map_err(|_|E::Arguments)?;
+        }
+        let profile=blackchpok_hex(blackchpok_text(&args[8])?)?;
+        let revision=blackchpok_number(blackchpok_text(&args[9])?)?;
+        let initial=BlackChpokPhaseBlockStore::blackchpok_initial(&genesis).map_err(|_|E::Genesis)?;
+        Some(BlackChpokHistoryRetention::blackchpok_claim(root,archive,anchor,hash,profile,
+            BlackChpokPhaseArchiveFloor::blackchpok_from_identity(initial),
+            BlackChpokHistoryReceipt{revision,floor}).map_err(|_|E::Archive)?)
+    }else{None};
     let mut observer = BlackChpokPublicObserver::blackchpok_claim(archive, anchor, genesis, floor)?;
     let identity = observer.blackchpok_identity()?;
-    blackchpok_write_session_frame(output, blackchpok_head_line(identity).as_bytes(),history).map_err(|_| E::Output)?;
+    let head=if let Some(retention)=&retention{
+        blackchpok_history_receipt_line(retention.blackchpok_receipt(hash).map_err(|_|E::Archive)?,identity)
+    }else{blackchpok_head_line(identity).into_bytes()};
+    blackchpok_write_session_frame(output,&head,history).map_err(|_| E::Output)?;
     for _ in 0..BLACKCHPOK_ROLE_COMMAND_LIMIT {
         let Some(frame) = blackchpok_read_session_frame(input,history).map_err(|_| E::Input)? else { return Ok(()); };
         let header = 1 + BLACKCHPOK_ROLE_RECEIPT_BYTES;
         if frame.len() < header { return Err(E::Input); }
         let identity = observer.blackchpok_identity()?;
         if frame[1..header] != blackchpok_role_receipt(identity) { return Err(E::Archive); }
-        let payload = &frame[header..];
+        let mut payload = &frame[header..];
+        // The independently retained revision must accompany every
+        // durable command. A stale supervisor may not advance or query.
+        let receipt=if let Some(retention)=&retention{
+            let receipt=retention.blackchpok_receipt(hash).map_err(|_|E::Archive)?;
+            if payload.len()<8||payload[..8]!=receipt.revision.to_be_bytes()
+                ||receipt.floor!=BlackChpokPhaseArchiveFloor::blackchpok_from_identity(identity){return Err(E::Archive);}
+            payload=&payload[8..];
+            Some(receipt)
+        }else{None};
         let response = match frame[0] {
-            BLACKCHPOK_ROLE_HEAD if payload.is_empty() => blackchpok_head_line(identity).into_bytes(),
+            BLACKCHPOK_ROLE_HEAD if payload.is_empty() => match receipt{
+                Some(receipt)=>blackchpok_history_receipt_line(receipt,identity),
+                None=>blackchpok_head_line(identity).into_bytes(),
+            },
             BLACKCHPOK_ROLE_EXPORT if role == BlackChpokArchiveRole::Chain && payload.is_empty() =>
                 observer.blackchpok_export_latest()?,
             BLACKCHPOK_ROLE_HISTORY if history&&payload.len()>56=>{
@@ -1045,7 +1105,17 @@ fn blackchpok_session(args: &[OsString], role: BlackChpokArchiveRole,
                 // supervisor input, never derived from the TLS response.
                 let (target,bundles)=BlackChpokHistoryRequest::blackchpok_decode_apply(hash,prior,payload)
                     .map_err(|error|if error.kind()==io::ErrorKind::InvalidInput{E::Arguments}else{E::Input})?;
-                blackchpok_head_line(observer.blackchpok_catch_up(target,&bundles)?).into_bytes()
+                if let Some(retention)=retention.as_mut(){
+                    // One durable block at a time; preserve existing
+                    // non-durable review batch capability. This makes
+                    // each interrupted local anchor CAS recoverable.
+                    if bundles.len()!=1||prior.height.checked_add(1)!=Some(target.height){return Err(E::Arguments);}
+                    retention.blackchpok_begin(hash,target).map_err(|_|E::Archive)?;
+                    let identity=observer.blackchpok_catch_up(target,&bundles)?;
+                    let receipt=retention.blackchpok_complete(BlackChpokPhaseArchiveFloor::blackchpok_from_identity(identity))
+                        .map_err(|_|E::Archive)?;
+                    blackchpok_history_receipt_line(receipt,identity)
+                }else{blackchpok_head_line(observer.blackchpok_catch_up(target,&bundles)?).into_bytes()}
             }
             BLACKCHPOK_ROLE_EXPLORER if history&&payload.is_empty()=>{
                 let bytes=blackchpok_explorer_snapshot(&observer,&hash)?;
@@ -1091,7 +1161,7 @@ fn blackchpok_session(args: &[OsString], role: BlackChpokArchiveRole,
 }
 
 pub(crate) fn blackchpok_main(args: &[OsString], role: BlackChpokArchiveRole) -> std::process::ExitCode {
-    let result = if args.first().is_some_and(|arg| arg == "session"||arg=="history-session") {
+    let result = if args.first().is_some_and(|arg| arg == "session"||arg=="history-session"||arg=="history-retained-session") {
         blackchpok_session(args, role, &mut io::stdin().lock(), &mut io::stdout().lock())
     } else { blackchpok_run(args, role).and_then(|response| {
         // A failed response is not an undo of a completed archive operation.

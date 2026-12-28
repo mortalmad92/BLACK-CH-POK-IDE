@@ -138,7 +138,7 @@ impl BlackChpokRoleChild {
     pub(crate) fn blackchpok_spawn_mode(exe:&Path,mode:&str,config:&Path,hash:&str,archive:&Path,anchor:&Path,
         extra:&[OsString])->Self{
         use blackchpok_role_protocol::*;
-        assert!(matches!(mode,"session"|"segmented-session"|"history-session"));
+        assert!(matches!(mode,"session"|"segmented-session"|"history-session"|"history-retained-session"));
         let history=mode!="session";
         let mut child = Command::new(exe).args(["review", mode])
             .arg(config).arg(hash).arg(archive).arg(anchor).args(extra)

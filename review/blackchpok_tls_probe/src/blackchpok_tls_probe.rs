@@ -4150,6 +4150,7 @@ mod blackchpok_tests {
         let mut history_receipt=history_retention.blackchpok_receipt(history_hash).unwrap();
         let mut history_prior_receipt=history_receipt;
         let mut history_sync=BlackChpokHistorySync::blackchpok_new(history_hash,history_genesis).unwrap();
+        let mut history_identities=vec![observer.blackchpok_identity().unwrap()];
         let deadline=std::time::Instant::now()+std::time::Duration::from_secs(60);
         let mut history_source=BlackChpokReviewTlsIo{channel:history_server,deadline};
         let mut history_sink=BlackChpokReviewTlsIo{channel:history_client,deadline};
@@ -4299,6 +4300,7 @@ mod blackchpok_tests {
             let received = blackchpok_testnet_public_transfer(&mut exporter, &mut consumer, &encoded);
             assert_eq!(received, encoded);
             let accepted = observer.blackchpok_ingest(&received).unwrap();
+            history_identities.push(accepted);
             // An exact old frame must not mutate the new head.
             assert!(observer.blackchpok_ingest(&received).is_err());
             assert_eq!(observer.blackchpok_identity().unwrap(), accepted);
@@ -4488,15 +4490,22 @@ mod blackchpok_tests {
                 blackchpok_hex(&prior.floor.record_digest).into(),target.height.to_string().into(),
                 blackchpok_hex(&target.record_digest).into(),"reconcile-history-intent".into()]};
         if let Some((exe,root,anchor,_,config,hash,_,_))=native_history.as_ref(){
+            // The primary record and both independent pins survive;
+            // simulate loss of the local archive anchor as well.
+            let local_completion=anchor.0.join(format!("blackchpok_review_{:016x}.bin",final_floor.height+1));
+            let local_exact=std::fs::read(&local_completion).unwrap();
+            std::fs::remove_file(&local_completion).unwrap();
             let args=recovery_args(&retention_root.0,history_prior_receipt,final_floor);
             let mut wrong=args.clone();wrong[6]=blackchpok_hex(&[93;48]).into();
             blackchpok_failure(blackchpok_child_with_prefix(exe,&["review"],"history-reconcile",config,hash,
                 &root.0,&anchor.0,None,&wrong,None),4);
             assert!(!completion.exists());
+            assert!(!local_completion.exists());
             for _ in 0..2{
                 blackchpok_success(blackchpok_child_with_prefix(exe,&["review"],"history-reconcile",config,hash,
                     &root.0,&anchor.0,None,&args,None),&receipt_line(history_receipt,final_identity));
                 assert_eq!(std::fs::read(&completion).unwrap(),exact);
+                assert_eq!(std::fs::read(&local_completion).unwrap(),local_exact);
             }
             let resume_root=BlackChpokPinTestDir::blackchpok_new();
             let resume_anchor=BlackChpokPinTestDir::blackchpok_new();
@@ -4532,6 +4541,59 @@ mod blackchpok_tests {
                 &resume_root.0,&resume_anchor.0,None,&args,Some(&envelope)),4);
             blackchpok_success(blackchpok_child_with_prefix(exe,&["review"],"history-reconcile",config,hash,
                 &resume_root.0,&resume_anchor.0,None,&args,None),&receipt_line(next,final_identity));
+            // A real native retained session owns the same independent
+            // intent store for both advancements and Explorer responses.
+            let durable_root=BlackChpokPinTestDir::blackchpok_new();
+            let durable_anchor=BlackChpokPinTestDir::blackchpok_new();
+            let durable_retention=BlackChpokPinTestDir::blackchpok_new();
+            let durable_cache=BlackChpokPinTestDir::blackchpok_new();
+            let initial=history_identities[0];
+            blackchpok_success(blackchpok_child_with_prefix(exe,&["review"],"initialize",config,hash,
+                &durable_root.0,&durable_anchor.0,None,&[],None),&blackchpok_head(initial));
+            let initial_receipt=BlackChpokHistoryReceipt{revision:0,floor:history_genesis};
+            let provision=[durable_retention.0.as_os_str().to_owned(),blackchpok_hex(&profile).into(),
+                "provision-history-retention".into()];
+            blackchpok_success(blackchpok_child_with_prefix(exe,&["review"],"history-retention-init",config,hash,
+                &durable_root.0,&durable_anchor.0,None,&provision,None),&receipt_line(initial_receipt,initial));
+            let extra=|receipt:BlackChpokHistoryReceipt|->Vec<std::ffi::OsString>{vec![
+                receipt.floor.height.to_string().into(),blackchpok_hex(&receipt.floor.record_digest).into(),
+                durable_retention.0.as_os_str().to_owned(),blackchpok_hex(&profile).into(),
+                receipt.revision.to_string().into(),durable_cache.0.as_os_str().to_owned()]};
+            let mut session=BlackChpokRoleChild::blackchpok_spawn_mode(exe,"history-retained-session",
+                config,hash,&durable_root.0,&durable_anchor.0,&extra(initial_receipt));
+            assert_eq!(session.blackchpok_receive().unwrap(),receipt_line(initial_receipt,initial).into_bytes());
+            let mut receipt=initial_receipt;
+            for pair in history_identities.windows(2){
+                let before=pair[0];let accepted=pair[1];
+                let target=BlackChpokPhaseArchiveFloor::blackchpok_from_identity(accepted);
+                let request=BlackChpokHistoryRequest::blackchpok_new(history_hash,receipt.floor,target).unwrap();
+                let bundles=observer.blackchpok_export_range(receipt.floor,target.height).unwrap();
+                let mut framed=Vec::new();
+                for bundle in &bundles{
+                    super::blackchpok_archive_child::blackchpok_role_protocol::blackchpok_write_session_frame(
+                        &mut framed,bundle,true).unwrap();
+                }
+                let mut envelope=Vec::new();
+                request.blackchpok_write_response(&mut envelope,&framed).unwrap();
+                let mut payload=receipt.revision.to_be_bytes().to_vec();
+                payload.extend_from_slice(&request.blackchpok_apply_payload(&envelope).unwrap());
+                let next=BlackChpokHistoryReceipt{revision:receipt.revision+2,floor:target};
+                assert_eq!(session.blackchpok_request(BLACKCHPOK_ROLE_HISTORY,before,&payload).unwrap(),
+                    receipt_line(next,accepted).into_bytes());
+                receipt=next;
+                let revision=receipt.revision.to_be_bytes();
+                let snapshot=session.blackchpok_request(BLACKCHPOK_ROLE_EXPLORER,accepted,&revision).unwrap();
+                assert_eq!(session.blackchpok_request(BLACKCHPOK_ROLE_EXPLORER,accepted,&revision).unwrap(),snapshot);
+            }
+            let stale=(receipt.revision-2).to_be_bytes();
+            assert_eq!(session.blackchpok_request(BLACKCHPOK_ROLE_EXPLORER,final_identity,&stale),None);
+            session.blackchpok_exit(4);
+            let mut session=BlackChpokRoleChild::blackchpok_spawn_mode(exe,"history-retained-session",
+                config,hash,&durable_root.0,&durable_anchor.0,&extra(receipt));
+            assert_eq!(session.blackchpok_receive().unwrap(),receipt_line(receipt,final_identity).into_bytes());
+            assert_eq!(session.blackchpok_request(BLACKCHPOK_ROLE_STOP,final_identity,&receipt.revision.to_be_bytes()).unwrap(),
+                BLACKCHPOK_ROLE_STOPPED);
+            session.blackchpok_exit(0);
         }else{
             drop(observer);
             for _ in 0..2{

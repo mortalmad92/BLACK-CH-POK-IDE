@@ -378,9 +378,12 @@ impl BlackChpokHistoryRetention{
         let complete=blackchpok_history_stable(next);
         let observed=retention.blackchpok_head(&scope)?;
         if observed!=pending&&(observed!=complete||bundles.is_some()){return Err(E::FloorMismatch);}
-        let selected=if bundles.is_some(){prior.floor}else{target};
-        let mut observer=BlackChpokPublicObserver::blackchpok_claim(archive,anchor,genesis,selected)
-            .map_err(|_|E::FloorMismatch)?;
+        let mut observer=if bundles.is_some(){
+            BlackChpokPublicObserver::blackchpok_claim(archive,anchor,genesis,prior.floor)
+        }else{
+            BlackChpokPublicObserver::blackchpok_recover_public_target(
+                archive,anchor,genesis,prior.floor,target,observed==pending)
+        }.map_err(|_|E::FloorMismatch)?;
         if observer.blackchpok_floor_at(prior.floor.height).map_err(|_|E::FloorMismatch)?!=prior.floor{
             return Err(E::FloorMismatch);
         }

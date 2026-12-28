@@ -200,6 +200,13 @@ impl BlackChpokPublicObserver {
         Ok(Self { archive })
     }
 
+    pub(crate) fn blackchpok_recover_public_target(root:&Path,anchor:&Path,genesis:BlackChpokReviewBlocks,
+        prior:BlackChpokPhaseArchiveFloor,target:BlackChpokPhaseArchiveFloor,allow_repair:bool)
+        ->Result<Self,BlackChpokPublicError>{
+        Ok(Self{archive:BlackChpokPhaseArchiveAuthority::blackchpok_recover_public_target(
+            root,anchor,genesis,prior,target,allow_repair).map_err(BlackChpokPublicError::Archive)?})
+    }
+
     pub fn blackchpok_ingest(&mut self, bytes: &[u8])
         -> Result<BlackChpokPhaseBlockIdentity, BlackChpokPublicError> {
         let bundle = BlackChpokPublicBundle::blackchpok_decode(bytes)?;

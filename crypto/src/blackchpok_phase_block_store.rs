@@ -442,6 +442,49 @@ impl BlackChpokLegacyPhaseArchiveAuthority {
             .map_err(BlackChpokPhaseArchiveError::Archive)
     }
 
+    /// Called only with the separately retained history intent held.
+    /// Independently replay the entire exact target, and repair at most
+    /// one missing local anchor CAS. Never choose a disk-derived floor.
+    fn blackchpok_recover_public_target(root:&Path,anchor:&Path,blocks:BlackChpokReviewBlocks,
+        prior:BlackChpokPhaseArchiveFloor,target:BlackChpokPhaseArchiveFloor,allow_repair:bool)
+        ->Result<Self,BlackChpokPhaseArchiveError>{
+        use BlackChpokPhaseArchiveError as E;
+        if target.height<=prior.height||target.height>BLACKCHPOK_PHASE_STORE_MAX_HEIGHT{return Err(E::Capacity);}
+        let (root,anchor_root)=blackchpok_phase_roots(root,anchor)?;
+        for path in [&root,&anchor_root]{
+            std::fs::symlink_metadata(path.join(super::BLACKCHPOK_LEASE_NAME)).map_err(|e|E::Root(e.kind()))?;
+        }
+        let initial=BlackChpokPhaseBlockStore::blackchpok_initial(&blocks).map_err(E::Archive)?;
+        let scope=blackchpok_phase_anchor_scope(initial);
+        let mut anchor=BlackChpokRecoveryAnchorStore::blackchpok_claim_scoped(&anchor_root,scope,
+            BlackChpokPhaseArchiveFloor::blackchpok_from_identity(initial).blackchpok_retained(),
+            prior.blackchpok_retained()).map_err(E::Anchor)?;
+        let observed=anchor.blackchpok_head(&scope).map_err(E::Anchor)?;
+        let next=target.blackchpok_retained();
+        let repair=observed!=next;
+        if repair&&(!allow_repair||observed!=prior.blackchpok_retained()
+            ||prior.height.checked_add(1)!=Some(target.height)){return Err(E::AnchorMismatch);}
+        let archive=BlackChpokPhaseBlockStore::blackchpok_claim_retained(&root,blocks,target.height,target.record_digest)
+            .map_err(E::Archive)?;
+        if BlackChpokPhaseArchiveFloor::blackchpok_from_identity(
+            archive.blackchpok_history_identity(prior.height).map_err(E::Archive)?)!=prior{return Err(E::AnchorMismatch);}
+        if repair{
+            use blackchpok_chain_core::blackchpok_checkpoint_store::blackchpok_resync_candidate;
+            let bytes=blackchpok_read_candidate_bounded(&root,target.height,BLACKCHPOK_PHASE_RECORD_MAX)
+                .map_err(|e|E::Archive(BlackChpokPhaseBlockStoreError::Storage(e)))?;
+            // The replay above verified this record; recheck its exact
+            // linked digest before the explicit durability barrier.
+            let previous=archive.blackchpok_history_identity(prior.height).map_err(E::Archive)?;
+            let record=blackchpok_phase_decode_record(archive.scope,previous,&bytes).map_err(E::Archive)?;
+            if record.digest!=target.record_digest{return Err(E::AnchorMismatch);}
+            blackchpok_resync_candidate(&root,target.height,&bytes)
+                .map_err(|e|E::Archive(BlackChpokPhaseBlockStoreError::Storage(e)))?;
+            anchor.blackchpok_compare_and_set(&scope,observed,next).map_err(|_|E::RetentionUncertain)?;
+        }
+        if anchor.blackchpok_head(&scope).map_err(E::Anchor)?!=next{return Err(E::AnchorMismatch);}
+        Ok(Self{archive,anchor,scope,poisoned:false})
+    }
+
     /// Local archive sync, then scoped monotonic retention and readback.
     /// No receipt or read-only executor escapes after uncertain retention.
     /// There is no distributed atomicity: preserve the unconfirmed suffix
@@ -505,6 +548,12 @@ impl BlackChpokPhaseArchiveAuthority{
         ->Result<Self,BlackChpokPhaseArchiveError>{
         Ok(Self{backend:BlackChpokPhaseArchiveBackend::Legacy(
             BlackChpokLegacyPhaseArchiveAuthority::blackchpok_claim(root,anchor,blocks,floor)?)})
+    }
+    pub(crate) fn blackchpok_recover_public_target(root:&Path,anchor:&Path,blocks:BlackChpokReviewBlocks,
+        prior:BlackChpokPhaseArchiveFloor,target:BlackChpokPhaseArchiveFloor,allow_repair:bool)
+        ->Result<Self,BlackChpokPhaseArchiveError>{
+        Ok(Self{backend:BlackChpokPhaseArchiveBackend::Legacy(
+            BlackChpokLegacyPhaseArchiveAuthority::blackchpok_recover_public_target(root,anchor,blocks,prior,target,allow_repair)?)})
     }
     /// New, separately provisioned validator roots only; no migration.
     pub fn blackchpok_initialize_segmented(root:&Path,anchor:&Path,blocks:BlackChpokReviewBlocks,
