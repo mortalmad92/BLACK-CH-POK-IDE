@@ -510,3 +510,85 @@ impl BlackChpokHistoryRetention{
         Ok(retention)
     }
 }
+
+// BLACKCHPOK_AI: BOUNDARY=BLACKCHPOK-TRANSPORT-PIN-RETENTION; STATE=IMPLEMENTED_UNVERIFIED
+// Reuse the existing scoped anchor store for the TLS review owner's exact
+// signed pin record digest. Authority-side storage, not authentication,
+// signing, a remote API or operational admission.
+const BLACKCHPOK_TRANSPORT_PIN_SCOPE_DOMAIN:&[u8]=b"BLACKCHPOK:TRANSPORT:PIN-RETENTION:SCOPE:v1\0";
+const BLACKCHPOK_TRANSPORT_PIN_INITIAL_DOMAIN:&[u8]=b"BLACKCHPOK:TRANSPORT:PIN-RETENTION:INITIAL:v1\0";
+
+/// Trusted caller validates the complete signed pin record before CAS,
+/// holds primary storage ownership and independently retains exact receipts.
+/// Only Linux/macOS file+directory synchronization; no file-only fallback
+/// or physical power-loss claim. Administrative separation is external.
+pub struct BlackChpokTransportPinRetention {
+    anchor:BlackChpokRecoveryAnchorStore,
+    scope:[u8;48],
+    initial:BlackChpokRecoveryJournalHead,
+}
+fn blackchpok_transport_pin_scope(network:[u8;32],policy:[u8;32],
+    authority:&[u8;crate::BLACKCHPOK_ML_DSA_PUBLIC_BYTES])
+    ->Result<([u8;48],BlackChpokRecoveryJournalHead),BlackChpokAnchorStoreError>{
+    use BlackChpokAnchorStoreError as E;
+    if network==[0;32]||policy==[0;32]||authority.iter().all(|&b|b==0){return Err(E::Scope);}
+    let scope=blackchpok_history_hash(BLACKCHPOK_TRANSPORT_PIN_SCOPE_DOMAIN,&[&network,&policy,authority]);
+    let initial=BlackChpokRecoveryJournalHead{revision:0,
+        digest:blackchpok_history_hash(BLACKCHPOK_TRANSPORT_PIN_INITIAL_DOMAIN,&[&scope])};
+    Ok((scope,initial))
+}
+fn blackchpok_transport_pin_root(root:&Path,primary:&Path)->Result<std::path::PathBuf,BlackChpokAnchorStoreError>{
+    use BlackChpokAnchorStoreError as E;
+    if !cfg!(any(target_os="linux",target_os="macos")){return Err(E::Io(io::ErrorKind::Unsupported));}
+    let root=super::blackchpok_checked_root(root).map_err(|e|E::Io(e.kind()))?;
+    let primary=super::blackchpok_checked_root(primary).map_err(|e|E::Io(e.kind()))?;
+    if root.starts_with(&primary)||primary.starts_with(&root){return Err(E::Scope);}
+    Ok(root)
+}
+impl BlackChpokTransportPinRetention{
+    pub fn blackchpok_initialize(root:&Path,primary:&Path,network:[u8;32],policy:[u8;32],
+        authority:&[u8;crate::BLACKCHPOK_ML_DSA_PUBLIC_BYTES],consent:bool)
+        ->Result<Self,BlackChpokAnchorStoreError>{
+        use BlackChpokAnchorStoreError as E;
+        if !consent{return Err(E::Scope);}
+        let root=blackchpok_transport_pin_root(root,primary)?;
+        let (scope,initial)=blackchpok_transport_pin_scope(network,policy,authority)?;
+        let anchor=BlackChpokRecoveryAnchorStore::blackchpok_initialize_scoped(&root,scope,initial)?;
+        let out=Self{anchor,scope,initial};
+        out.blackchpok_head()?;
+        Ok(out)
+    }
+    /// No implicit provisioning or adoption of a newer suffix. Require
+    /// the separately retained exact current receipt, including digest.
+    pub fn blackchpok_claim(root:&Path,primary:&Path,network:[u8;32],policy:[u8;32],
+        authority:&[u8;crate::BLACKCHPOK_ML_DSA_PUBLIC_BYTES],
+        expected:Option<BlackChpokRecoveryJournalHead>)->Result<Self,BlackChpokAnchorStoreError>{
+        use BlackChpokAnchorStoreError as E;
+        let root=blackchpok_transport_pin_root(root,primary)?;
+        super::blackchpok_require_existing_root(&root).map_err(|e|E::Io(e.kind()))?;
+        let (scope,initial)=blackchpok_transport_pin_scope(network,policy,authority)?;
+        if expected.is_some_and(|head|head.revision==0){return Err(E::FloorMismatch);}
+        let exact=expected.unwrap_or(initial);
+        let anchor=BlackChpokRecoveryAnchorStore::blackchpok_claim_scoped(&root,scope,initial,exact)?;
+        let out=Self{anchor,scope,initial};
+        if out.blackchpok_head()?!=expected{return Err(E::FloorMismatch);}
+        Ok(out)
+    }
+    pub fn blackchpok_head(&self)->Result<Option<BlackChpokRecoveryJournalHead>,BlackChpokAnchorStoreError>{
+        if self.anchor.blackchpok_sync_level()?!=BlackChpokCheckpointSync::FileAndDirectorySynced{
+            return Err(BlackChpokAnchorStoreError::Io(io::ErrorKind::Unsupported));
+        }
+        let head=self.anchor.blackchpok_head(&self.scope)?;
+        Ok(if head==self.initial{None}else{Some(head)})
+    }
+    /// Consecutive revisions only; volatile TLS fixture policy unchanged.
+    /// Failed writes poison the underlying store; never retry blindly.
+    pub fn blackchpok_compare_and_set(&mut self,prior:Option<BlackChpokRecoveryJournalHead>,
+        next:BlackChpokRecoveryJournalHead)->Result<(),BlackChpokAnchorStoreError>{
+        use BlackChpokAnchorStoreError as E;
+        if self.blackchpok_head()?!=prior{return Err(E::FloorMismatch);}
+        self.anchor.blackchpok_compare_and_set(&self.scope,prior.unwrap_or(self.initial),next)?;
+        if self.blackchpok_head()?!=Some(next){return Err(E::FloorMismatch);}
+        Ok(())
+    }
+}

@@ -6613,6 +6613,67 @@ mod blackchpok_tests {
         assert!(restored.pins.as_ref().unwrap().blackchpok_is_current(&ticket));
     }
 
+    #[cfg(any(target_os="linux",target_os="macos"))]
+    #[test]
+    fn blackchpok_tls_pin_commit_real_retention_and_exact_recovery() {
+        use aws_lc_rs::signature::KeyPair;
+        use blackchpok_crypto::blackchpok_storage_lease::{
+            blackchpok_recovery_anchor_store::{BlackChpokTransportPinRetention,BlackChpokAnchorStoreError},
+            blackchpok_recovery_journal::BlackChpokRecoveryJournalHead,
+        };
+        use BlackChpokPinCommitFailure as F;
+        let primary=BlackChpokPinTestDir::blackchpok_new();
+        let retained=BlackChpokPinTestDir::blackchpok_new();
+        let network=[1;32];let policy=[2;32];let peer=[3;32];
+        let key=PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap();
+        let public=key.public_key().as_ref().try_into().unwrap();
+        let (_,pin)=blackchpok_ephemeral_identity();
+        let entries=[(peer,pin)];
+        let first=primary.0.join("blackchpok_pin_1.bin");
+        let second=primary.0.join("blackchpok_pin_2.bin");
+        let convert=|p:BlackChpokPinAnchor|BlackChpokRecoveryJournalHead{revision:p.revision,digest:p.digest};
+        let restore=|p:BlackChpokRecoveryJournalHead|BlackChpokPinAnchor{revision:p.revision,digest:p.digest};
+        assert!(BlackChpokTransportPinRetention::blackchpok_initialize(&retained.0,&primary.0,network,policy,&public,false).is_err());
+        assert!(BlackChpokTransportPinRetention::blackchpok_initialize(&primary.0,&primary.0,network,policy,&public,true).is_err());
+        let mut store=BlackChpokTransportPinRetention::blackchpok_initialize(&retained.0,&primary.0,network,policy,&public,true).unwrap();
+        assert_eq!(store.blackchpok_head().unwrap(),None);
+        let mut host=BlackChpokTestHost::blackchpok_new_anchored(5000,network,policy,public).unwrap();
+        let signed=blackchpok_sign_pin_fixture(&key,policy,network,1,&entries);
+        host.blackchpok_commit_signed_pins(&first,network,1,&entries,&signed,
+            ||std::fs::File::open(&primary.0)?.sync_all(),
+            |prior,next|store.blackchpok_compare_and_set(prior.map(convert),convert(next))
+                .map_err(|_|BlackChpokPinPublishError::Uncertain)).unwrap();
+        let old=store.blackchpok_head().unwrap().unwrap();
+        assert_eq!(old,convert(blackchpok_pin_record_anchor(1,&std::fs::read(&first).unwrap())));
+        assert_eq!(store.blackchpok_compare_and_set(None,old),Err(BlackChpokAnchorStoreError::FloorMismatch));
+        assert_eq!(store.blackchpok_compare_and_set(Some(old),BlackChpokRecoveryJournalHead{revision:3,digest:[8;48]}),
+            Err(BlackChpokAnchorStoreError::Transition));
+        drop(store);
+        let mut store=BlackChpokTransportPinRetention::blackchpok_claim(&retained.0,&primary.0,network,policy,&public,Some(old)).unwrap();
+        let revoke=blackchpok_sign_pin_fixture(&key,policy,network,2,&[]);
+        // Real persistent CAS succeeds; acknowledgement deliberately lost.
+        let failure=host.blackchpok_commit_signed_pins(&second,network,2,&[],&revoke,
+            ||std::fs::File::open(&primary.0)?.sync_all(),
+            |prior,next|{
+                store.blackchpok_compare_and_set(prior.map(convert),convert(next)).unwrap();
+                Err(BlackChpokPinPublishError::Uncertain)
+            }).unwrap_err();
+        assert!(matches!(failure,F::Unconfirmed{cause:BlackChpokPinPublishError::Uncertain,..}));
+        assert!(host.stopped);
+        let next=store.blackchpok_head().unwrap().unwrap();
+        assert_eq!(next,convert(blackchpok_pin_record_anchor(2,&std::fs::read(&second).unwrap())));
+        drop(store);
+        assert!(BlackChpokTransportPinRetention::blackchpok_claim(&retained.0,&primary.0,network,policy,&public,Some(old)).is_err());
+        assert!(BlackChpokTransportPinRetention::blackchpok_claim(&retained.0,&primary.0,network,[9;32],&public,Some(next)).is_err());
+        let store=BlackChpokTransportPinRetention::blackchpok_claim(&retained.0,&primary.0,network,policy,&public,Some(next)).unwrap();
+        assert!(BlackChpokTestHost::blackchpok_restore_signed_pins(5000,network,policy,public,
+            restore(next),std::fs::File::open(&first).unwrap()).is_err());
+        let restored=BlackChpokTestHost::blackchpok_restore_signed_pins(5000,network,policy,public,
+            restore(next),std::fs::File::open(&second).unwrap()).unwrap();
+        assert!(restored.pins.as_ref().unwrap().blackchpok_lookup(network,peer).is_none());
+        assert_eq!(store.blackchpok_head().unwrap(),Some(next));
+    }
+
     #[test]
     fn blackchpok_tls_pin_commit_uncertain_publication_stops_owner_and_recovers_exact_record() {
         use aws_lc_rs::signature::KeyPair;

@@ -293,3 +293,5 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 - BlackChpok RAG (`blackchpok_rag`): scoped local reference retrieval/revalidation.
 - `blackchpok_model_json`: bounded existing first-party strict JSON action codec, not a novel JSON standard.
 - Existing V5 C bridge inherits `bc_*` exported ABI identifiers, private C implementation names and build macros from historical STABLE `rust/native_engine_bridge.c`; historical spellings recorded for compatibility review, not an exception for newly authored first-party internal helpers. A future private-name cleanup must preserve exported ABI and be verified against reviewed headers/archives. Standard Rust trait names and OS FFI symbols remain unchanged.
+
+- `BlackChpokTransportPinRetention`: existing BlackChpok Recovery Anchor Store adapter for exact signed TLS pin record retention; implemented-unverified, no independent authority or novel crypto claim.
