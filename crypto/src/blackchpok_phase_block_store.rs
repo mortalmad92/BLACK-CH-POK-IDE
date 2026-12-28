@@ -697,6 +697,66 @@ fn blackchpok_signer_anchor_head(scope: [u8;48], floor: BlackChpokPhaseSignerFlo
     BlackChpokRecoveryJournalHead { revision: floor.revision, digest: result }
 }
 
+impl BlackChpokPhaseArchiveAuthority {
+    /// Explicit offline repair of only the final signer-anchor CAS after
+    /// the segment and its independent anchor are already durable.
+    /// The host supplies the exact prior signer tuple and independently
+    /// retained successor segment. No signer or signing capability is
+    /// accepted or returned. Retain the returned tuple independently,
+    /// then reopen using the ordinary exact signer claim.
+    pub fn blackchpok_reconcile_segmented_advance(&self,genesis:BlackChpokReviewBlocks,index:u16,
+        anchor_root:&Path,prior_phase_root:&Path,next_phase_root:&Path,
+        confirmed:BlackChpokPhaseSignerFloor,expected_segment:BlackChpokAdaptiveHead,consent:bool)
+        ->Result<BlackChpokPhaseSignerFloor,BlackChpokPhaseSignerError>{
+        use BlackChpokPhaseSignerError as E;
+        if !consent||confirmed.revision>=BLACKCHPOK_RECOVERY_JOURNAL_MAX{return Err(E::FloorMismatch);}
+        let BlackChpokPhaseArchiveBackend::Segmented(archive)=&self.backend else{return Err(E::FloorMismatch);};
+        if self.blackchpok_segment_head().map_err(E::Archive)?!=Some(expected_segment)
+            ||confirmed.archive.head.height.checked_add(1)!=Some(expected_segment.floor.height){
+            return Err(E::FloorMismatch);
+        }
+        let scope=blackchpok_signer_scope(self,index)?;
+        let root=blackchpok_signer_root(self,anchor_root,None)?;
+        let prior_root=blackchpok_signer_root(self,prior_phase_root,Some(&root))?;
+        let next_root=blackchpok_signer_root(self,next_phase_root,Some(&root))?;
+        if next_root.starts_with(&prior_root)||prior_root.starts_with(&next_root){return Err(E::RootOverlap);}
+        // The scheduler preflights the next root before archive publication.
+        // No missing marker or authority root is recreated by recovery.
+        for path in [&root,&prior_root,&next_root]{
+            std::fs::symlink_metadata(path.join(super::BLACKCHPOK_LEASE_NAME)).map_err(|e|E::Root(e.kind()))?;
+        }
+        let (replay,reservation)=archive.blackchpok_replay_prior(genesis,confirmed.archive)
+            .map_err(|error|E::Archive(blackchpok_segment_authority_error(error)))?;
+        let blocks=replay.blackchpok_blocks();
+        if confirmed.revision==0&&(confirmed.archive.head.height!=0
+            ||confirmed.phase!=BlackChpokPhaseLock::blackchpok_initial(blocks,index).map_err(E::Lock)?){
+            return Err(E::FloorMismatch);
+        }
+        let prior=blackchpok_signer_anchor_head(scope,confirmed);
+        let mut anchor=BlackChpokRecoveryAnchorStore::blackchpok_claim_scoped(&root,scope,
+            BlackChpokRecoveryJournalHead{revision:0,digest:scope},prior).map_err(E::Anchor)?;
+        let prior_lock=BlackChpokPhaseLock::blackchpok_claim(&prior_root,blocks,index,confirmed.phase).map_err(E::Lock)?;
+        let current=self.blackchpok_blocks().map_err(E::Archive)?;
+        let next=BlackChpokPhaseSignerFloor{revision:confirmed.revision+1,
+            archive:self.blackchpok_identity().map_err(E::Archive)?,
+            phase:BlackChpokPhaseLock::blackchpok_initial(current,index).map_err(E::Lock)?};
+        // An already used successor phase root is NOT an interrupted
+        // advancement. Hold both leases until the exact CAS is retained.
+        let next_lock=BlackChpokPhaseLock::blackchpok_claim(&next_root,current,index,next.phase).map_err(E::Lock)?;
+        let retained=blackchpok_signer_anchor_head(scope,next);
+        let observed=anchor.blackchpok_head(&scope).map_err(E::Anchor)?;
+        if observed!=prior&&observed!=retained{return Err(E::FloorMismatch);}
+        reservation.blackchpok_check().map_err(|error|E::Archive(BlackChpokPhaseArchiveError::Resources(error)))?;
+        if observed==prior{
+            anchor.blackchpok_compare_and_set(&scope,prior,retained).map_err(|_|E::RetentionUncertain)?;
+        }
+        if anchor.blackchpok_head(&scope).map_err(E::Anchor)?!=retained{return Err(E::RetentionUncertain);}
+        anchor.blackchpok_sync_level().map_err(E::Anchor)?;
+        drop(next_lock);drop(prior_lock);
+        Ok(next)
+    }
+}
+
 fn blackchpok_signer_root(archive: &BlackChpokPhaseArchiveAuthority, root: &Path,
     signer_root: Option<&Path>) -> Result<std::path::PathBuf, BlackChpokPhaseSignerError> {
     use BlackChpokPhaseSignerError as E;

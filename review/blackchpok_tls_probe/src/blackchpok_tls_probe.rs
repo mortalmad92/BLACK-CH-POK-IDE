@@ -4002,6 +4002,7 @@ mod blackchpok_tests {
             BlackChpokResourceLimit{bytes:2*BLACKCHPOK_SEGMENT_WORK_BYTES,slots:2},
             BlackChpokResourceLimit{bytes:BLACKCHPOK_SEGMENT_WORK_BYTES,slots:1}).unwrap())).collect();
         let mut schedulers = Vec::new();
+        let mut last_priors=Vec::new();
         for i in 0..3 {
             let archive = A::blackchpok_initialize_segmented(&roots[i][0].0, &roots[i][1].0,
                 blackchpok_test_genesis(&actor, &keys),32*1024*1024,1024*1024,gates[i].clone()).unwrap();
@@ -4114,8 +4115,10 @@ mod blackchpok_tests {
             let expected_head = reference.blackchpok_accept(&proposal, 0,
                 &prevotes[0], &precommits[0]).unwrap();
             let mut retained = Vec::new();
+            last_priors.clear();
             for (i, scheduler) in schedulers.iter_mut().enumerate() {
                 let floor = scheduler.blackchpok_floor().unwrap();
+                last_priors.push(floor);
                 // A live optional lease cannot consume the priority reserve.
                 gates[i].blackchpok_configure_optional(true).unwrap();
                 let optional=gates[i].blackchpok_reserve(BlackChpokResourceLane::Optional,BLACKCHPOK_SEGMENT_WORK_BYTES).unwrap();
@@ -4220,6 +4223,31 @@ mod blackchpok_tests {
             gates[i].blackchpok_configure_optional(true).unwrap();
             let exported=archive.blackchpok_export_range(archive.blackchpok_floor_at(0).unwrap(),2).unwrap();
             assert_eq!(exported,observer.blackchpok_export_range(observer.blackchpok_floor_at(0).unwrap(),2).unwrap());
+            if i==0{
+                // Test-only fault injection: lose the final signer CAS,
+                // preserving the fully verified segment and both phase logs.
+                let path=roots[i][2].0.join(format!("blackchpok_review_{:016x}.bin",floors[i].revision+1));
+                let exact=std::fs::read(&path).unwrap();
+                std::fs::remove_file(&path).unwrap();
+                let recover=|prior,segment,old_root:&std::path::Path,new_root:&std::path::Path,consent|
+                    archive.blackchpok_reconcile_segmented_advance(blackchpok_test_genesis(&actor,&keys),i as u16,
+                        &roots[i][2].0,old_root,new_root,prior,segment,consent);
+                assert!(recover(last_priors[i],segment_heads[i],&roots[i][4].0,&roots[i][5].0,false).is_err());
+                assert!(recover(last_priors[i],stale,&roots[i][4].0,&roots[i][5].0,true).is_err());
+                let mut wrong=last_priors[i];wrong.phase.digest[0]^=1;
+                assert!(recover(wrong,segment_heads[i],&roots[i][4].0,&roots[i][5].0,true).is_err());
+                assert!(recover(last_priors[i],segment_heads[i],&roots[i][4].0,&roots[i][4].0,true).is_err());
+                let missing=BlackChpokPinTestDir::blackchpok_new();
+                assert!(recover(last_priors[i],segment_heads[i],&roots[i][4].0,&missing.0,true).is_err());
+                assert_eq!(std::fs::read_dir(&missing.0).unwrap().count(),0);
+                assert!(!path.exists());
+                let recovered=recover(last_priors[i],segment_heads[i],&roots[i][4].0,&roots[i][5].0,true).unwrap();
+                assert_eq!(recovered,floors[i]);
+                assert_eq!(std::fs::read(&path).unwrap(),exact);
+                assert_eq!(recover(last_priors[i],segment_heads[i],&roots[i][4].0,&roots[i][5].0,true).unwrap(),recovered);
+                assert_eq!(std::fs::read(&path).unwrap(),exact);
+                assert_eq!(archive.blackchpok_segment_head().unwrap(),Some(segment_heads[i]));
+            }
             let key = &keys[i];
             let signer = S::blackchpok_claim(archive, i as u16, &roots[i][2].0, &roots[i][5].0,
                 floors[i], move |message: &[u8]| Ok(blackchpok_testnet_sign(key, message))).unwrap();

@@ -411,7 +411,7 @@ impl BlackChpokChainAdaptiveArchive{
 
 /// A volatile canonical replay used only inside an operation. The segment
 /// store is the only block-data store in this explicit review mode.
-struct BlackChpokCanonicalReplay{
+pub(super) struct BlackChpokCanonicalReplay{
     review:BlackChpokPhaseReview,scope:[u8;48],history:Vec<BlackChpokPhaseBlockIdentity>,
 }
 impl BlackChpokCanonicalReplay{
@@ -420,8 +420,11 @@ impl BlackChpokCanonicalReplay{
         let review=BlackChpokPhaseReview::blackchpok_new(genesis).map_err(|_|E::Scope)?;
         Ok(Self{review,scope:initial.record_digest,history:vec![initial]})
     }
-    fn blackchpok_identity(&self)->BlackChpokPhaseBlockIdentity{
+    pub(super) fn blackchpok_identity(&self)->BlackChpokPhaseBlockIdentity{
         *self.history.last().expect("genesis is retained")
+    }
+    pub(super) fn blackchpok_blocks(&self)->&BlackChpokReviewBlocks{
+        self.review.blackchpok_blocks()
     }
     fn blackchpok_floor(&self)->BlackChpokPhaseArchiveFloor{
         BlackChpokPhaseArchiveFloor::blackchpok_from_identity(self.blackchpok_identity())
@@ -443,9 +446,20 @@ impl BlackChpokAdaptiveArchive{
     fn blackchpok_replay_canonical(&self,genesis:BlackChpokReviewBlocks,
         reservation:&BlackChpokResourceLease<'_>)->Result<BlackChpokCanonicalReplay,E>{
         let expected=self.blackchpok_head()?;
+        self.blackchpok_replay_prefix(genesis,reservation,expected.floor)
+    }
+    // The target must be an exact retained segment boundary. This is
+    // in-memory verification, never publication of a second archive.
+    fn blackchpok_replay_prefix(&self,genesis:BlackChpokReviewBlocks,
+        reservation:&BlackChpokResourceLease<'_>,target:BlackChpokPhaseArchiveFloor)
+        ->Result<BlackChpokCanonicalReplay,E>{
+        let expected=self.blackchpok_head()?;
+        if target.height>expected.floor.height{return Err(E::Scope);}
         let mut replay=BlackChpokCanonicalReplay::blackchpok_new(genesis)?;
         if replay.blackchpok_floor()!=self.genesis{return Err(E::Scope);}
         for entry in &self.index{
+            if replay.blackchpok_floor()==target{break;}
+            if entry.next.floor.height>target.height{return Err(E::Scope);}
             reservation.blackchpok_check().map_err(E::Resources)?;
             if replay.blackchpok_floor()!=entry.prior.floor{return Err(E::Conflict);}
             let bytes=blackchpok_read_candidate_bounded(&self.lease.root,entry.next.revision,
@@ -458,7 +472,7 @@ impl BlackChpokAdaptiveArchive{
             }
             if replay.blackchpok_floor()!=next.floor{return Err(E::Conflict);}
         }
-        if replay.blackchpok_floor()!=expected.floor{return Err(E::Conflict);}
+        if replay.blackchpok_floor()!=target{return Err(E::Conflict);}
         reservation.blackchpok_check().map_err(E::Resources)?;
         Ok(replay)
     }
@@ -667,6 +681,23 @@ impl BlackChpokSegmentPhaseAuthority{
     }
     pub(super) fn blackchpok_identity(&self)->Result<BlackChpokPhaseBlockIdentity,E>{
         self.blackchpok_head()?;Ok(self.replay.blackchpok_identity())
+    }
+    /// Reconstruct the previous finalized parent under priority admission.
+    /// The caller retains the reservation through signer-anchor reconciliation.
+    pub(super) fn blackchpok_replay_prior(&self,genesis:BlackChpokReviewBlocks,prior:BlackChpokPhaseBlockIdentity)
+        ->Result<(BlackChpokCanonicalReplay,BlackChpokResourceLease<'_>),E>{
+        let head=self.blackchpok_head()?;
+        if prior.head.height.checked_add(1)!=Some(head.floor.height)
+            ||head.revision!=head.floor.height
+            ||self.replay.history.get(usize::try_from(prior.head.height).map_err(|_|E::Scope)?)!=Some(&prior){
+            return Err(E::Scope);
+        }
+        let reservation=self.gate.blackchpok_reserve(BlackChpokResourceLane::Priority,BLACKCHPOK_SEGMENT_WORK_BYTES)
+            .map_err(E::Resources)?;
+        let replay=self.archive.archive.blackchpok_replay_prefix(genesis,&reservation,
+            BlackChpokPhaseArchiveFloor::blackchpok_from_identity(prior))?;
+        if replay.blackchpok_identity()!=prior{return Err(E::Conflict);}
+        Ok((replay,reservation))
     }
     pub(super) fn blackchpok_scope(&self)->[u8;48]{self.replay.scope}
     pub(super) fn blackchpok_roots(&self)->(&Path,&Path){
