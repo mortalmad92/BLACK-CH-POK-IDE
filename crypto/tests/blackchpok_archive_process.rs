@@ -1740,6 +1740,39 @@ fn blackchpok_native_roles_scenario(protected: bool) {
     // Canonical segmented review mode with no per-block archive root.
     // Exercise actual native entrypoint, full quorum validation and exact
     // target, then export the same certified history as the original.
+    // Automatic create-only profile provisioning with synthetic public
+    // authority, independently pinned genesis and private fixture roots.
+    let provision_profile=BlackChpokProcessDir::blackchpok_new();
+    let provision_registry=BlackChpokProcessDir::blackchpok_new();
+    let provision_policy=BlackChpokProcessDir::blackchpok_new();
+    let provision_progress=BlackChpokProcessDir::blackchpok_new();
+    let provision_operator=blackchpok_key();
+    let mut provision_args:Vec<OsString>=vec![provision_policy.0.clone().into_os_string(),
+        provision_progress.0.clone().into_os_string(),blackchpok_hex(&[2;32]).into(),
+        "33554432".into(),blackchpok_hex(&blackchpok_public(&provision_operator)).into(),
+        "provision-device-profile".into()];
+    let provision=|exe:&Path,extra:&[OsString]|blackchpok_child_with_prefix(exe,&["review"],
+        "device-profile-provision",&config,&config_hash,&provision_profile.0,&provision_registry.0,None,extra,None);
+    blackchpok_failure(provision(light,&provision_args),2);
+    provision_args[5]="unconfirmed".into();
+    blackchpok_failure(provision(chain,&provision_args),2);
+    assert_eq!(std::fs::read_dir(&provision_profile.0).unwrap().count(),0);
+    provision_args[5]="provision-device-profile".into();
+    let result=provision(chain,&provision_args);
+    assert!(result.status.success()&&result.stderr.is_empty(),"{:?}",result);
+    let output=std::str::from_utf8(&result.stdout).unwrap();
+    let mut lines=output.lines();
+    let pin=lines.next().unwrap().strip_prefix("BLACKCHPOK_DEVICE_PROFILE_V1 ").unwrap();
+    let provision_status=format!("{}\n",lines.next().unwrap());
+    assert!(lines.next().is_none());
+    let prepared=provision_profile.0.join("blackchpok_review_0000000000000001.bin");
+    let exact=std::fs::read(&prepared).unwrap();
+    assert_eq!(blackchpok_hex(digest(&SHA384,&exact).as_ref()),pin);
+    blackchpok_success(blackchpok_child_with_prefix(chain,&["review"],"device-status",&prepared,pin,
+        &provision_registry.0,&provision_policy.0,None,&[provision_progress.0.clone().into_os_string()],None),
+        &provision_status);
+    blackchpok_failure(provision(chain,&provision_args),4);
+    assert_eq!(std::fs::read(&prepared).unwrap(),exact);
     // Actual native Device Service profile/status/revocation exchange.
     // Only synthetic operator material and private temporary roots.
     let registry=BlackChpokProcessDir::blackchpok_new();

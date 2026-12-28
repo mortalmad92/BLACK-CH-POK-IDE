@@ -257,3 +257,5 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 - BlackChpok Reconnect Policy (`blackchpok_device_reconnect.rs`, `BlackChpokReconnectPolicy`, `BLACKCHPOK:DEVICE:RECONNECT:v1`): independently retained finite signed reconnect generation with terminal revocation. Implemented-unverified, host scheduler and independent retention required.
 
 - BlackChpok Anchored Reconnect (`BlackChpokAnchoredReconnect`, `BLACKCHPOK:DEVICE:RECONNECT:ANCHOR:v1`): separate durable reconnect authority and one bounded scheduler tick, implemented-unverified.
+
+- BlackChpok Device Profile (`blackchpok_device_profile.rs`, `BlackChpokProfileReceipt`, `BLACKCHPOK_DEVICE_PROFILE_V1`): create-only native host profile provisioner, independently pinned authority and initial state. Implemented-unverified.

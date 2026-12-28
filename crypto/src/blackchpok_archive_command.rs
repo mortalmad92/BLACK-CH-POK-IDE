@@ -136,6 +136,10 @@ fn blackchpok_run(args: &[OsString], role: BlackChpokArchiveRole) -> Result<Vec<
     // ingest-stdin CONFIG CONFIG_SHA384 ARCHIVE ANCHOR HEIGHT RECORD_SHA384
     // balance CONFIG CONFIG_SHA384 ARCHIVE ANCHOR HEIGHT RECORD_SHA384 ASSET ACCOUNT
     let mode = args.first().ok_or(E::Arguments).and_then(blackchpok_text)?;
+    if mode=="device-profile-provision"{
+        if role!=BlackChpokArchiveRole::Chain||args.len()!=11||args[10]!="provision-device-profile"{return Err(E::Arguments);}
+        return blackchpok_profile_provision(args);
+    }
     if matches!(mode,"device-key-create"|"device-key-recover"){
         let action=if mode=="device-key-create"{"create-dedicated-operator"}else{"recover-dedicated-operator"};
         if role!=BlackChpokArchiveRole::Chain||args.len()!=3||args[2]!=action{return Err(E::Arguments);}
@@ -389,6 +393,37 @@ fn blackchpok_run(args: &[OsString], role: BlackChpokArchiveRole) -> Result<Vec<
 /// Provisioned device authority only. Profile is independently pinned;
 /// it holds public key and local association metadata, never private keys.
 /// No USB operation or automatic provisioning from the GUI.
+/// Explicit local provisioner for the existing immutable host profile.
+fn blackchpok_profile_provision(args:&[OsString])->Result<Vec<u8>,BlackChpokProcessError>{
+    use BlackChpokProcessError as E;
+    use blackchpok_crypto::{BLACKCHPOK_ML_DSA_PUBLIC_BYTES,
+        blackchpok_storage_lease::{blackchpok_device_manager::blackchpok_device_profile::blackchpok_provision_device_profile,
+            blackchpok_phase_block_store::BlackChpokPhaseBlockStore}};
+    let paths=[1,3,4,5,6].map(|i|Path::new(&args[i]));
+    if paths.iter().any(|p|!p.is_absolute()){return Err(E::Arguments);}
+    let mut canonical=Vec::new();
+    for path in paths{canonical.push(path.canonicalize().map_err(|_|E::Input)?);}
+    for i in 0..canonical.len(){for j in i+1..canonical.len(){
+        if canonical[i].starts_with(&canonical[j])||canonical[j].starts_with(&canonical[i]){return Err(E::Arguments);}
+    }}
+    // Scan is advisory, not an OS permission check or disk attestation.
+    let volumes=blackchpok_crypto::blackchpok_native_media::blackchpok_scan().map_err(|_|E::Archive)?;
+    for path in &canonical{
+        if volumes.iter().any(|v|path.starts_with(v.blackchpok_mount())){return Err(E::Arguments);}
+    }
+    let config=blackchpok_read_file(paths[0],BLACKCHPOK_BOOTSTRAP_MAX)?;
+    let genesis=blackchpok_role_genesis(&config,blackchpok_hex(blackchpok_text(&args[2])?)?)?;
+    let initial=BlackChpokPhaseBlockStore::blackchpok_initial(&genesis).map_err(|_|E::Archive)?;
+    let receipt=blackchpok_provision_device_profile(paths[1],[paths[2],paths[3],paths[4]],
+        BlackChpokPhaseArchiveFloor::blackchpok_from_identity(initial),blackchpok_hex(blackchpok_text(&args[7])?)?,
+        blackchpok_number(blackchpok_text(&args[8])?)?,blackchpok_hex::<BLACKCHPOK_ML_DSA_PUBLIC_BYTES>(blackchpok_text(&args[9])?)?,true)
+        .map_err(|_|E::Archive)?;
+    Ok(format!("BLACKCHPOK_DEVICE_PROFILE_V1 {}\nBLACKCHPOK_DEVICE_STATUS_V1 {} {} {} {} {}\n",
+        blackchpok_hex_string(&receipt.digest),receipt.status.registry.revision,
+        blackchpok_hex_string(&receipt.status.registry.digest),receipt.status.progress.height,
+        blackchpok_hex_string(&receipt.status.progress.record_digest),blackchpok_text(&args[8])?).into_bytes())
+}
+
 fn blackchpok_device_command(args:&[OsString],mode:&str)->Result<Vec<u8>,BlackChpokProcessError>{
     use BlackChpokProcessError as E;
     use aws_lc_rs::digest::{digest,SHA384};
@@ -399,8 +434,7 @@ fn blackchpok_device_command(args:&[OsString],mode:&str)->Result<Vec<u8>,BlackCh
                 BlackChpokDeviceOperation,BlackChpokDeviceOutcome}},
         blackchpok_resource_gate::{BlackChpokResourceGate,BlackChpokResourceLimit}};
     const BLACKCHPOK_PROFILE_DOMAIN:&[u8]=b"BLACKCHPOK:DEVICE:HOST-PROFILE:v1\0";
-    const BLACKCHPOK_PROFILE_BYTES:usize=BLACKCHPOK_PROFILE_DOMAIN.len()+48+48+32+8+48
-        +BLACKCHPOK_ML_DSA_PUBLIC_BYTES+8+48+8+48;
+    use blackchpok_crypto::blackchpok_storage_lease::blackchpok_device_manager::blackchpok_device_profile::BLACKCHPOK_PROFILE_BYTES;
     fn blackchpok_take<const N:usize>(rest:&mut &[u8])->Result<[u8;N],BlackChpokProcessError>{
         let (head,tail)=rest.split_at_checked(N).ok_or(E::Input)?;
         *rest=tail;head.try_into().map_err(|_|E::Input)
@@ -509,6 +543,12 @@ fn blackchpok_reconnect_command(
         service.blackchpok_anchored_reconnect_status(policy,anchor,expected).map_err(|_|E::Archive)?
     };
     let current=service.blackchpok_status().map_err(|_|E::Archive)?;
+    if head.revision==1&&current.registry==approved.registry
+        &&(current.progress.height<approved.progress.height||current.progress.height>target.height
+            ||current.progress.height==target.height&&current.progress!=target
+            ||current.progress.height==approved.progress.height&&current.progress!=approved.progress){
+        return Err(E::Archive);
+    }
     let mut state=if head.revision==2{"revoked"}else if current.registry!=approved.registry{"disabled"}
         else if current.progress==target{"complete"}else{"ready"};
     if mode=="device-reconnect-tick"&&state=="ready"{
@@ -524,6 +564,13 @@ fn blackchpok_reconnect_command(
         else{
             if matched.len()!=1{return Err(E::Archive);}
             for path in paths{canonical.push(path.canonicalize().map_err(|_|E::Input)?);}
+            // Protect the entire observed USB mount, not merely the
+            // selected archive subdirectory. A sibling directory could
+            // otherwise hold a primary source or independent authority.
+            let mount=matched[0].blackchpok_mount();
+            for (index,path) in canonical.iter().enumerate(){
+                if index!=2&&path.starts_with(mount){return Err(E::Arguments);}
+            }
             for i in 0..canonical.len(){for j in i+1..canonical.len(){
                 if canonical[i].starts_with(&canonical[j])||canonical[j].starts_with(&canonical[i]){
                     return Err(E::Arguments);

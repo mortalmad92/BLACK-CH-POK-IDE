@@ -511,3 +511,6 @@ impl BlackChpokDeviceRegistry{
 
 #[path = "blackchpok_device_service.rs"]
 pub mod blackchpok_device_service;
+
+#[path = "blackchpok_device_profile.rs"]
+pub mod blackchpok_device_profile;
