@@ -182,6 +182,17 @@ impl BlackChpokDeviceService{
         let progress=self.progress.blackchpok_head(&self.progress_scope).map_err(blackchpok_service_anchor_error)?;
         Ok(BlackChpokDeviceStatus{registry,progress:BlackChpokPhaseArchiveFloor{height:progress.revision,record_digest:progress.digest}})
     }
+    fn blackchpok_service_media_root(&self,root:&Path,volume:Option<&BlackChpokNativeVolume>)
+        ->Result<(PathBuf,Option<BlackChpokNativeVolume>),BlackChpokDeviceError>{
+        use BlackChpokDeviceError as E;
+        let root=BlackChpokPublicMedia::blackchpok_open(root)?.blackchpok_root().to_path_buf();
+        let volume=volume.map(|v|v.blackchpok_refresh(&root).map_err(|e|E::Io(e.kind()))).transpose()?;
+        let boundary=volume.as_ref().map(|v|v.blackchpok_mount()).unwrap_or(root.as_path());
+        for protected in [&self.registry.lease.root,self.policy.blackchpok_root(),self.progress.blackchpok_root()]{
+            blackchpok_media_disjoint(boundary,protected)?;
+        }
+        Ok((root,volume))
+    }
     /// Prepare one exact request for external approval. A new preparation
     /// invalidates the previous challenge. The UI must show the operation,
     /// selected path, budget and target before obtaining the signature.
@@ -197,12 +208,7 @@ impl BlackChpokDeviceService{
             if root.is_some()||volume.is_some(){return Err(E::Scope);}
             (None,None)
         }else{
-            let media=BlackChpokPublicMedia::blackchpok_open(root.ok_or(E::Scope)?)?;
-            let root=media.blackchpok_root().to_path_buf();
-            for protected in [&self.registry.lease.root,self.policy.blackchpok_root(),self.progress.blackchpok_root()]{
-                if root.starts_with(protected)||protected.starts_with(&root){return Err(E::Scope);}
-            }
-            let volume=volume.map(|v|v.blackchpok_refresh(&root).map_err(|e|E::Io(e.kind()))).transpose()?;
+            let (root,volume)=self.blackchpok_service_media_root(root.ok_or(E::Scope)?,volume)?;
             if operation==BlackChpokDeviceOperation::Eject&&volume.is_none(){return Err(E::Denied);}
             (Some(root),volume)
         };
@@ -372,7 +378,8 @@ impl BlackChpokDeviceService{
             Some(crate::blackchpok_host_storage::BlackChpokHostStorageLease::blackchpok_claim().map_err(|e|E::Io(e.kind()))?)
         }else{None};
         let root=request.root.ok_or(E::Scope)?;
-        if BlackChpokPublicMedia::blackchpok_open(&root)?.blackchpok_root()!=root{return Err(E::Scope);}
+        let (current,_)=self.blackchpok_service_media_root(&root,request.volume.as_ref())?;
+        if current!=root{return Err(E::Scope);}
         let progress=&mut self.progress;let scope=self.progress_scope;
         let mut grant=match &request.volume{
             Some(volume)=>self.registry.blackchpok_select_native(&root,&self.binding,volume,true)?,

@@ -30,6 +30,31 @@ pub enum BlackChpokDeviceError {
     Archive(BlackChpokPublicError),Resources(BlackChpokResourceError),
     Adaptive(super::blackchpok_adaptive_archive::BlackChpokAdaptiveError),
 }
+// Check the entire observed mount, not only the chosen archive folder.
+// Inputs are canonical paths from the existing protected-root/OS adapters.
+// This is a path boundary, not an attestation against a hostile OS.
+fn blackchpok_media_disjoint(media:&Path,protected:&Path)->Result<(),BlackChpokDeviceError>{
+    if media.starts_with(protected)||protected.starts_with(media){
+        return Err(BlackChpokDeviceError::Scope);
+    }
+    Ok(())
+}
+#[cfg(test)]
+mod blackchpok_media_scope_tests{
+    use super::*;
+    #[test]
+    fn blackchpok_authority_sibling_on_selected_mount_is_denied(){
+        let mount=Path::new("fixture").join("usb");
+        let archive=mount.join("archive");
+        let authority=mount.join("registry");
+        // Disjoint folders do not imply independent storage.
+        assert!(blackchpok_media_disjoint(&archive,&authority).is_ok());
+        assert_eq!(blackchpok_media_disjoint(&mount,&authority),Err(BlackChpokDeviceError::Scope));
+        assert_eq!(blackchpok_media_disjoint(&mount,&mount),Err(BlackChpokDeviceError::Scope));
+        assert_eq!(blackchpok_media_disjoint(&mount,Path::new("fixture")),Err(BlackChpokDeviceError::Scope));
+        assert!(blackchpok_media_disjoint(&mount,&Path::new("fixture").join("usb_other")).is_ok());
+    }
+}
 // Sealed: a caller cannot substitute an arbitrary fabricated source.
 mod blackchpok_certified_source_seal{
     pub trait BlackChpokSealed{}
@@ -565,6 +590,7 @@ impl BlackChpokDeviceRegistry{
         volume:&BlackChpokNativeVolume,consent:bool)->Result<BlackChpokRegisteredGrant<'a>,BlackChpokDeviceError>{
         if !consent{return Err(BlackChpokDeviceError::Denied);}
         let observed=volume.blackchpok_refresh(root).map_err(|e|BlackChpokDeviceError::Io(e.kind()))?;
+        blackchpok_media_disjoint(observed.blackchpok_mount(),&self.lease.root)?;
         let mut grant=self.blackchpok_select(root,binding,true)?;
         grant.grant.native=Some(observed);
         Ok(grant)

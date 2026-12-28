@@ -53,12 +53,7 @@ fn blackchpok_reconnect_message(scope:[u8;48],status:BlackChpokDeviceStatus,targ
 }
 impl BlackChpokDeviceService{
     fn blackchpok_reconnect_root(&self,root:&Path,volume:Option<&BlackChpokNativeVolume>)->Result<(PathBuf,Option<BlackChpokNativeVolume>),E>{
-        let root=BlackChpokPublicMedia::blackchpok_open(root)?.blackchpok_root().to_path_buf();
-        for p in [&self.registry.lease.root,self.policy.blackchpok_root(),self.progress.blackchpok_root()]{
-            if root.starts_with(p)||p.starts_with(&root){return Err(E::Scope);}
-        }
-        let volume=volume.map(|v|v.blackchpok_refresh(&root).map_err(|e|E::Io(e.kind()))).transpose()?;
-        Ok((root,volume))
+        self.blackchpok_service_media_root(root,volume)
     }
     /// Host must display exact destination and ceiling, and obtain explicit
     /// independent approval. Native observation is mandatory in real host
@@ -92,7 +87,8 @@ impl BlackChpokDeviceService{
             ||self.blackchpok_status()?!=approval.status{return Err(E::Denied);}
         blackchpok_verify_mldsa65(&self.authority,&approval.message,signature).map_err(|_|E::Denied)?;
         let (root,volume)=self.blackchpok_reconnect_root(&approval.root,approval.volume.as_ref())?;
-        let lease=self.blackchpok_reconnect_lease(policy_root,&root)?;
+        let boundary=volume.as_ref().map(|v|v.blackchpok_mount()).unwrap_or(root.as_path());
+        let lease=self.blackchpok_reconnect_lease(policy_root,boundary)?;
         if blackchpok_candidate_count(&lease.root,2).map_err(E::Directory)?!=0{return Err(E::Conflict);}
         let mut bytes=approval.message;bytes.extend_from_slice(signature);
         let head=BlackChpokReconnectHead{revision:1,digest:blackchpok_reconnect_hash(&bytes)};
@@ -109,7 +105,8 @@ impl BlackChpokDeviceService{
         ->Result<BlackChpokReconnectPolicy,E>{
         let (root,volume)=self.blackchpok_reconnect_root(root,volume)?;
         std::fs::symlink_metadata(policy_root.join(crate::blackchpok_storage_lease::BLACKCHPOK_LEASE_NAME)).map_err(|e|E::Io(e.kind()))?;
-        let lease=self.blackchpok_reconnect_lease(policy_root,&root)?;
+        let boundary=volume.as_ref().map(|v|v.blackchpok_mount()).unwrap_or(root.as_path());
+        let lease=self.blackchpok_reconnect_lease(policy_root,boundary)?;
         if expected.revision!=1||blackchpok_candidate_count(&lease.root,2).map_err(E::Directory)?!=1{
             return Err(E::Denied);
         }
@@ -145,6 +142,8 @@ impl BlackChpokDeviceService{
             ||source.blackchpok_source_floor(policy.target.height)?!=policy.target{return Err(E::Denied);}
         if status.progress==policy.target{return Ok(None);}
         let (root,volume)=self.blackchpok_reconnect_root(&policy.root,policy.volume.as_ref())?;
+        let boundary=volume.as_ref().map(|v|v.blackchpok_mount()).unwrap_or(root.as_path());
+        blackchpok_media_disjoint(boundary,&policy.lease.root)?;
         let target=source.blackchpok_source_floor(policy.target.height.min(status.progress.height+4))?;
         let request=BlackChpokPendingDevice{operation:BlackChpokDeviceOperation::Sync(target),root:Some(root),
             volume,status,message:Vec::new(),issued:Instant::now()};
@@ -212,8 +211,9 @@ impl BlackChpokDeviceService{
         if approval.issued.elapsed()>=BLACKCHPOK_DEVICE_CHALLENGE_LIFETIME
             ||self.blackchpok_status()?!=approval.status{return Err(E::Denied);}
         blackchpok_verify_mldsa65(&self.authority,&approval.message,signature).map_err(|_|E::Denied)?;
-        let (media,_)=self.blackchpok_reconnect_root(&approval.root,approval.volume.as_ref())?;
-        let (policy_root,anchor_root,scope)=self.blackchpok_reconnect_anchor_roots(policy_root,anchor_root,Some(&media))?;
+        let (media,volume)=self.blackchpok_reconnect_root(&approval.root,approval.volume.as_ref())?;
+        let boundary=volume.as_ref().map(|v|v.blackchpok_mount()).unwrap_or(media.as_path());
+        let (policy_root,anchor_root,scope)=self.blackchpok_reconnect_anchor_roots(policy_root,anchor_root,Some(boundary))?;
         let initial=blackchpok_reconnect_initial(scope);
         let mut anchor=BlackChpokRecoveryAnchorStore::blackchpok_initialize_scoped(&anchor_root,scope,initial)
             .map_err(blackchpok_service_anchor_error)?;
@@ -228,7 +228,8 @@ impl BlackChpokDeviceService{
         expected:BlackChpokReconnectHead)->Result<BlackChpokAnchoredReconnect,E>{
         if expected.revision!=1{return Err(E::Denied);}
         let (media,volume)=self.blackchpok_reconnect_root(media,volume)?;
-        let (policy_root,anchor_root,scope)=self.blackchpok_reconnect_anchor_roots(policy_root,anchor_root,Some(&media))?;
+        let boundary=volume.as_ref().map(|v|v.blackchpok_mount()).unwrap_or(media.as_path());
+        let (policy_root,anchor_root,scope)=self.blackchpok_reconnect_anchor_roots(policy_root,anchor_root,Some(boundary))?;
         std::fs::symlink_metadata(anchor_root.join(crate::blackchpok_storage_lease::BLACKCHPOK_LEASE_NAME))
             .map_err(|e|E::Io(e.kind()))?;
         let retained=blackchpok_reconnect_anchor_head(expected);
@@ -313,6 +314,9 @@ impl BlackChpokAnchoredReconnect{
         ->Result<Option<BlackChpokDeviceOutcome>,E>{
         let result=(||{
             if self.blackchpok_head()?.revision!=1{return Err(E::Denied);}
+            let (root,volume)=service.blackchpok_reconnect_root(&self.policy.root,self.policy.volume.as_ref())?;
+            let boundary=volume.as_ref().map(|v|v.blackchpok_mount()).unwrap_or(root.as_path());
+            blackchpok_media_disjoint(boundary,self.anchor.blackchpok_root())?;
             service.blackchpok_reconnect_next(&self.policy,source,gate,available)
         })();
         if result.is_err(){self.policy.poisoned=true;}
