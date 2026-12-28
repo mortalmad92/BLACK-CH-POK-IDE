@@ -2383,6 +2383,7 @@ mod blackchpok_tests {
         child: std::process::Child,
         channel: Option<BlackChpokReviewTlsIo>,
         floor: Vec<u8>,
+        segment_head: Option<blackchpok_crypto::blackchpok_storage_lease::blackchpok_adaptive_archive::BlackChpokAdaptiveHead>,
         root: BlackChpokPinTestDir,
     }
     impl Drop for BlackChpokTlsValidatorChild {
@@ -2427,7 +2428,7 @@ mod blackchpok_tests {
                 .env("BLACKCHPOK_TLS_CHILD_RECOVERY_MESH", if recovery_mesh { "1" } else { "0" })
                 .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::inherit()).spawn().unwrap();
             // Install cleanup before any fallible handshake or provisioning.
-            let mut owner = Self { child, channel: None, floor: Vec::new(), root };
+            let mut owner = Self { child, channel: None, floor: Vec::new(), segment_head: None, root };
             let deadline = Instant::now() + Duration::from_secs(10);
             let pin_path = owner.root.0.join("child.spki");
             while !pin_path.is_file() {
@@ -2529,6 +2530,56 @@ mod blackchpok_tests {
         let bytes = super::blackchpok_validator_protocol::blackchpok_floor_bytes(floor);
         blackchpok_mesh_write(io, &bytes);
         assert_eq!(blackchpok_mesh_read(io), bytes, "External floor acknowledgment required");
+    }
+
+    // Retain the exact segment receipt separately from the existing signer
+    // tuple. Never derive a segment digest from the primary directory.
+    fn blackchpok_mesh_retain_segments(nodes:&mut [BlackChpokTlsValidatorChild]){
+        use blackchpok_crypto::blackchpok_storage_lease::{
+            blackchpok_adaptive_archive::BlackChpokAdaptiveHead,
+            blackchpok_phase_block_store::BlackChpokPhaseArchiveFloor};
+        for node in nodes{
+            let bytes=blackchpok_mesh_read(node.channel.as_mut().unwrap());
+            assert_eq!(bytes.len(),112);
+            let head=BlackChpokAdaptiveHead{
+                revision:u64::from_be_bytes(bytes[..8].try_into().unwrap()),
+                floor:BlackChpokPhaseArchiveFloor{
+                    height:u64::from_be_bytes(bytes[8..16].try_into().unwrap()),
+                    record_digest:bytes[16..64].try_into().unwrap()},
+                digest:bytes[64..112].try_into().unwrap(),
+            };
+            assert_ne!(head.digest,[0;48]);
+            assert_eq!(head.revision,node.segment_head.map_or(1,|prior|prior.revision+1));
+            // One finalized block per segment in the scheduler backend.
+            assert_eq!(head.revision,head.floor.height);
+            assert_eq!(&node.floor[8..16],&bytes[8..16]);
+            assert_eq!(&node.floor[112..160],&bytes[16..64]);
+            node.segment_head=Some(head);
+            blackchpok_mesh_write(node.channel.as_mut().unwrap(),&bytes);
+        }
+    }
+
+    fn blackchpok_mesh_reopen_segment(node:&BlackChpokTlsValidatorChild,
+        genesis: blackchpok_crypto::blackchpok_review_block::BlackChpokReviewBlocks,
+        expected:blackchpok_crypto::blackchpok_storage_lease::blackchpok_phase_block_store::BlackChpokPhaseBlockIdentity)
+        ->blackchpok_crypto::blackchpok_storage_lease::blackchpok_phase_block_store::BlackChpokPhaseArchiveAuthority{
+        use blackchpok_crypto::{blackchpok_resource_gate::{BlackChpokResourceGate,BlackChpokResourceLimit},
+            blackchpok_storage_lease::{blackchpok_adaptive_archive::BLACKCHPOK_SEGMENT_WORK_BYTES,
+                blackchpok_phase_block_store::{BlackChpokPhaseArchiveAuthority,BlackChpokPhaseArchiveFloor}}};
+        let retained=node.segment_head.expect("Independently acknowledged segment receipt");
+        assert_eq!(retained.floor,BlackChpokPhaseArchiveFloor::blackchpok_from_identity(expected));
+        let gate=Arc::new(BlackChpokResourceGate::blackchpok_new(
+            BlackChpokResourceLimit{bytes:2*BLACKCHPOK_SEGMENT_WORK_BYTES,slots:2},
+            BlackChpokResourceLimit{bytes:BLACKCHPOK_SEGMENT_WORK_BYTES,slots:1}).unwrap());
+        let root=node.root.0.join("blackchpok_store_0");
+        let anchor=node.root.0.join("blackchpok_store_1");
+        let archive=BlackChpokPhaseArchiveAuthority::blackchpok_claim_segmented(
+            &root,&anchor,genesis,64*1024*1024,1024*1024,retained,gate.clone()).unwrap();
+        assert_eq!(archive.blackchpok_identity().unwrap(),expected);
+        assert_eq!(archive.blackchpok_segment_head().unwrap(),Some(retained));
+        assert_eq!(std::fs::read_dir(root).unwrap().count(),retained.revision as usize+1);
+        gate.blackchpok_configure_optional(true).unwrap();
+        archive
     }
 
     fn blackchpok_mesh_channels(index: usize, listeners: &[Option<std::net::TcpListener>],
@@ -2815,9 +2866,16 @@ mod blackchpok_tests {
                 prevote: &prevote, precommit: &precommit }.blackchpok_encode().unwrap();
             let accepted = scheduler.blackchpok_advance(receipt.floor, &roots[height + 4],
                 decoded.proposal, 0, &prevote, &precommit).unwrap();
-            assert_eq!(scheduler.blackchpok_segment_head().unwrap().unwrap().floor,
+            let segment=scheduler.blackchpok_segment_head().unwrap().unwrap();
+            assert_eq!(segment.floor,
                 blackchpok_crypto::blackchpok_storage_lease::blackchpok_phase_block_store::BlackChpokPhaseArchiveFloor::blackchpok_from_identity(accepted.floor.archive));
             blackchpok_mesh_ack(control, accepted.floor);
+            let mut retained=segment.revision.to_be_bytes().to_vec();
+            retained.extend_from_slice(&segment.floor.height.to_be_bytes());
+            retained.extend_from_slice(&segment.floor.record_digest);
+            retained.extend_from_slice(&segment.digest);
+            blackchpok_mesh_write(control,&retained);
+            assert_eq!(blackchpok_mesh_read(control),retained,"External segment acknowledgment required");
             // Evidence is exported only after the node has independently
             // assembled both certificates and retained the block.
             blackchpok_mesh_write(control, &bundle);
@@ -3028,6 +3086,7 @@ mod blackchpok_tests {
                 blackchpok_mesh_write(node.channel.as_mut().unwrap(), if index == proposer { frame } else { &[1] });
             }
             for _ in 0..3 { acknowledge(&mut nodes); }
+            blackchpok_mesh_retain_segments(&mut nodes);
             let bundles: Vec<_> = nodes.iter_mut().map(|node| node.blackchpok_receive()).collect();
             assert!(bundles.iter().all(|bundle| bundle == &bundles[0]));
             let previous = observer.blackchpok_identity().unwrap();
@@ -3049,15 +3108,17 @@ mod blackchpok_tests {
         assert_eq!(final_identity.head.height, 9);
         let floor = BlackChpokPhaseArchiveFloor::blackchpok_from_identity(final_identity);
         for node in &nodes {
-            let restored = BlackChpokPublicObserver::blackchpok_claim(
-                &node.root.0.join("blackchpok_store_0"), &node.root.0.join("blackchpok_store_1"),
-                genesis(), floor).unwrap();
-            assert_eq!(restored.blackchpok_identity().unwrap(), final_identity);
+            let restored=blackchpok_mesh_reopen_segment(node,genesis(),final_identity);
+            let ledger=restored.blackchpok_blocks().unwrap().blackchpok_ledger();
+            assert!(ledger.blackchpok_asset(asset).is_some());
             for &(actor, amount) in &expected {
-                assert_eq!(restored.blackchpok_balance(asset, actor).unwrap().unwrap().amount, amount);
+                assert_eq!(ledger.blackchpok_balance(asset,actor),amount);
             }
+            let prior=restored.blackchpok_floor_at(floor.height-1).unwrap();
+            assert_eq!(restored.blackchpok_export_range(prior,floor.height).unwrap(),
+                observer.blackchpok_export_range(prior,floor.height).unwrap());
             if treasury_mode {
-                let native = restored.blackchpok_native_asset().unwrap().unwrap();
+                let native = ledger.blackchpok_asset(BlackChpokAssetId::Native).unwrap();
                 assert_eq!(native.lifetime_issued, issued);
                 assert_eq!(native.burned, burned);
                 assert_eq!(native.blackchpok_circulating().unwrap(), issued-burned);
@@ -3719,13 +3780,15 @@ mod blackchpok_tests {
                 let retained = observer.blackchpok_identity().unwrap();
                 assert_eq!(retained.head.height, 1);
                 for node in &nodes {
-                    let recovered = BlackChpokPublicObserver::blackchpok_claim(
-                        &node.root.0.join("blackchpok_store_0"), &node.root.0.join("blackchpok_store_1"),
-                        super::blackchpok_review_bootstrap::blackchpok_genesis(&config, hash, None).unwrap(),
-                        BlackChpokPhaseArchiveFloor::blackchpok_from_identity(retained)).unwrap();
-                    assert_eq!(recovered.blackchpok_identity().unwrap(), retained);
-                    assert_eq!(recovered.blackchpok_balance(asset, [1;32]).unwrap().unwrap().amount, 100);
-                    assert_eq!(recovered.blackchpok_balance(asset, [2;32]).unwrap().unwrap().amount, 0);
+                    let recovered=blackchpok_mesh_reopen_segment(node,
+                        super::blackchpok_review_bootstrap::blackchpok_genesis(&config,hash,None).unwrap(),retained);
+                    let ledger=recovered.blackchpok_blocks().unwrap().blackchpok_ledger();
+                    assert!(ledger.blackchpok_asset(asset).is_some());
+                    assert_eq!(ledger.blackchpok_balance(asset,[1;32]),100);
+                    assert_eq!(ledger.blackchpok_balance(asset,[2;32]),0);
+                    let prior=recovered.blackchpok_floor_at(0).unwrap();
+                    assert_eq!(recovered.blackchpok_export_range(prior,1).unwrap(),
+                        observer.blackchpok_export_range(prior,1).unwrap());
                 }
                 return;
             }
@@ -3735,6 +3798,7 @@ mod blackchpok_tests {
             // Only durable floor receipts and acknowledgments travel on the
             // control plane while consensus data flows directly between peers.
             for _ in 0..3 { acknowledge(&mut nodes); }
+            blackchpok_mesh_retain_segments(&mut nodes);
             let bundles: Vec<_> = nodes.iter_mut().map(|node| node.blackchpok_receive()).collect();
             assert!(bundles.iter().all(|bundle| bundle == &bundles[0]));
             let previous = observer.blackchpok_identity().unwrap();
@@ -3807,6 +3871,16 @@ mod blackchpok_tests {
         for node in &mut nodes {
             assert_eq!(node.blackchpok_receive(), [7]);
             blackchpok_mesh_wait_exit(node);
+        }
+        // Reopen the actual validator storage in the normal/reconnect
+        // scenario as well, using only the supervisor's retained receipt.
+        let final_identity=observer.blackchpok_identity().unwrap();
+        for node in &nodes{
+            let recovered=blackchpok_mesh_reopen_segment(node,
+                super::blackchpok_review_bootstrap::blackchpok_genesis(&config,hash,None).unwrap(),final_identity);
+            let prior=recovered.blackchpok_floor_at(0).unwrap();
+            assert_eq!(recovered.blackchpok_export_range(prior,final_identity.head.height).unwrap(),
+                observer.blackchpok_export_range(prior,final_identity.head.height).unwrap());
         }
         if let Some(roles) = roles {
             assert!(nodes.iter_mut().all(|node| node.child.try_wait().unwrap().is_some()));
