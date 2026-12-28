@@ -68,7 +68,9 @@ mod blackchpok_platform{
         if previous==BLACKCHPOK_SIG_ERR{return Err(io::Error::last_os_error());}
         if previous!=0{
             // Never take over an existing custom/ignored disposition.
-            // SAFETY: restore precisely the disposition returned by libc.
+            // SAFETY: restore the handler returned by libc. The
+            // dedicated host must exit on rejection; signal() does not
+            // preserve arbitrary previous sigaction flags or masks.
             let restored=unsafe{signal(signum,previous)};
             if restored==BLACKCHPOK_SIG_ERR{return Err(io::Error::last_os_error());}
             return Err(io::ErrorKind::AlreadyExists.into());
@@ -222,6 +224,10 @@ mod blackchpok_platform{
             scm.blackchpok_work(argc)
         })).unwrap_or_else(|_|Err(io::ErrorKind::Other.into()));
         let mut result=result;
+        // Hold the result slot across STOPPED publication. The dispatcher
+        // may return as soon as SCM observes STOPPED, before ServiceMain
+        // has returned; the caller must not see a transient empty slot.
+        let Ok(mut slot)=scm.result.lock()else{return;};
         if !scm.handle.load(Ordering::Acquire).is_null(){
             let final_report=(||->io::Result<()>{
                 let mut state=scm.state.lock().map_err(|_|io::ErrorKind::Other)?;
@@ -231,7 +237,7 @@ mod blackchpok_platform{
             })();
             if let Err(error)=final_report{result=Err(error);}
         }
-        if let Ok(mut slot)=scm.result.lock(){*slot=Some(result);}
+        *slot=Some(result);
     }
     pub(super) fn blackchpok_run(role:BlackChpokSystemRole,work:BlackChpokServiceWork)->io::Result<()>{
         let name=match role{BlackChpokSystemRole::Chain=>"BlackChpok.Chain",BlackChpokSystemRole::LightNode=>"BlackChpok.LightNode"};
