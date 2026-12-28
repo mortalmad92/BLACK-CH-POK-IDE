@@ -439,8 +439,33 @@ fn blackchpok_independent_archive_process_verifies_two_blocks_and_restarts() {
     let pending=service.blackchpok_prepare(DeviceOp::Revoke,None,None).unwrap();
     service.blackchpok_cancel();
     assert_eq!(service.blackchpok_execute(&blackchpok_sign(&operator,&pending),None,&quota,0),Err(BlackChpokDeviceError::Denied));
-    let pending=service.blackchpok_prepare(DeviceOp::Revoke,None,None).unwrap();
-    assert!(matches!(service.blackchpok_execute(&blackchpok_sign(&operator,&pending),None,&quota,0).unwrap(),DeviceResult::Revoked(_)));
+    // Dual-authorized rotation to fresh immutable roots. Neither old nor
+    // new secret is taken from a real OS vault in hosted CI.
+    let new_profile=BlackChpokProcessDir::blackchpok_new();
+    let new_registry=BlackChpokProcessDir::blackchpok_new();
+    let new_policy=BlackChpokProcessDir::blackchpok_new();
+    let new_progress=BlackChpokProcessDir::blackchpok_new();
+    let new_operator=blackchpok_key();
+    let new_roots=[new_registry.0.as_path(),new_policy.0.as_path(),new_progress.0.as_path()];
+    assert!(service.blackchpok_prepare_rotation(&new_profile.0,new_roots,blackchpok_public(&operator)).is_err());
+    assert!(service.blackchpok_prepare_rotation(&policy_root.0,new_roots,blackchpok_public(&new_operator)).is_err());
+    let approval=service.blackchpok_prepare_rotation(&new_profile.0,new_roots,blackchpok_public(&new_operator)).unwrap();
+    let old_sig=blackchpok_sign(&operator,approval.blackchpok_message());
+    let wrong_sig=blackchpok_sign(&actor,approval.blackchpok_message());
+    assert!(service.blackchpok_commit_rotation(approval,&old_sig,&wrong_sig,true).is_err());
+    assert_eq!(service.blackchpok_status().unwrap(),copied);
+    assert_eq!(std::fs::read_dir(&new_profile.0).unwrap().count(),0);
+    let approval=service.blackchpok_prepare_rotation(&new_profile.0,new_roots,blackchpok_public(&new_operator)).unwrap();
+    let old_sig=blackchpok_sign(&operator,approval.blackchpok_message());
+    let new_sig=blackchpok_sign(&new_operator,approval.blackchpok_message());
+    let receipt=service.blackchpok_commit_rotation(approval,&old_sig,&new_sig,true).unwrap();
+    assert_eq!(receipt.predecessor.progress,copied.progress);
+    assert_eq!(receipt.predecessor.registry.revision,2);
+    assert_eq!(receipt.successor.status.progress,initial_floor);
+    let new_bytes=std::fs::read(new_profile.0.join("blackchpok_review_0000000000000001.bin")).unwrap();
+    assert_eq!(digest(&SHA384,&new_bytes).as_ref(),receipt.successor.digest);
+    assert_eq!(std::fs::read_dir(&new_profile.0).unwrap().count(),3);
+    assert!(service.blackchpok_prepare_rotation(&new_profile.0,new_roots,blackchpok_public(&new_operator)).is_err());
     let revoked_service=service.blackchpok_status().unwrap();
     drop(service);
     let mut service=BlackChpokDeviceService::blackchpok_open(roots,service_binding(),blackchpok_public(&operator),copied).unwrap();

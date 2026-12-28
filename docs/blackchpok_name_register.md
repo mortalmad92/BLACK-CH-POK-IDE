@@ -261,3 +261,5 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 - BlackChpok Device Profile (`blackchpok_device_profile.rs`, `BlackChpokProfileReceipt`, `BLACKCHPOK_DEVICE_PROFILE_V1`): create-only native host profile provisioner, independently pinned authority and initial state. Implemented-unverified.
 
 - BlackChpok Device Setup (`--device-setup`, `device-profile-provision-native`, `BlackChpokDeviceSetupReceipt`): explicit supervised setup wizard for native credential and immutable profile, implemented-unverified.
+
+- BlackChpok Device Rotation (`blackchpok_device_rotation.rs`, `BlackChpokRotationApproval`, `BLACKCHPOK:DEVICE:ROTATION:v1`): dual-authorized successor-generation handover, implemented-unverified; old generation terminal before new initialization.

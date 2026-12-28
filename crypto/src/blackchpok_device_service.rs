@@ -461,3 +461,6 @@ pub mod blackchpok_device_ipc;
 
 #[path="blackchpok_device_reconnect.rs"]
 pub mod blackchpok_device_reconnect;
+
+#[path="blackchpok_device_rotation.rs"]
+pub mod blackchpok_device_rotation;

@@ -16,11 +16,11 @@ const BLACKCHPOK_PROFILE_DOMAIN:&[u8]=b"BLACKCHPOK:DEVICE:HOST-PROFILE:v1\0";
 pub const BLACKCHPOK_PROFILE_BYTES:usize=BLACKCHPOK_PROFILE_DOMAIN.len()+48+48+32+8+48
     +BLACKCHPOK_ML_DSA_PUBLIC_BYTES+8+48+8+48;
 
-fn blackchpok_profile_initial(binding:&BlackChpokDeviceBinding)->Result<BlackChpokDeviceStatus,E>{
+pub(super) fn blackchpok_profile_initial(binding:&BlackChpokDeviceBinding)->Result<BlackChpokDeviceStatus,E>{
     let bytes=blackchpok_registry_record(binding.blackchpok_digest()?,false,[0;48]);
     Ok(BlackChpokDeviceStatus{registry:blackchpok_registry_head(1,&bytes),progress:binding.genesis})
 }
-fn blackchpok_profile_encode(binding:&BlackChpokDeviceBinding,authority:&[u8;BLACKCHPOK_ML_DSA_PUBLIC_BYTES])
+pub(super) fn blackchpok_profile_encode(binding:&BlackChpokDeviceBinding,authority:&[u8;BLACKCHPOK_ML_DSA_PUBLIC_BYTES])
     ->Result<Vec<u8>,E>{
     if *authority==[0;BLACKCHPOK_ML_DSA_PUBLIC_BYTES]{return Err(E::Denied);}
     let initial=blackchpok_profile_initial(binding)?;
