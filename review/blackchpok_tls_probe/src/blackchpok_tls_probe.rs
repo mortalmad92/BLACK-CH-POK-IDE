@@ -4602,6 +4602,34 @@ mod blackchpok_tests {
             assert_eq!(std::fs::read(&native_completion).unwrap(),native_exact);
             assert_eq!(std::fs::read(&local_completion).unwrap(),local_exact);
             drop(retained);
+            // The compiled recovery lifecycle must keep the actual
+            // native process and its leases, not repair in a one-shot
+            // child and reopen in an unrelated session.
+            use super::blackchpok_history_exchange::BlackChpokRetainedRole;
+            for file in [&completion,&native_completion,&local_completion]{
+                std::fs::remove_file(file).unwrap();
+            }
+            let recover=|consent|BlackChpokRetainedRole::blackchpok_recover(exe,config,&root.0,&anchor.0,
+                &native_retention.0,Some(&cache.0),history_hash,native_profile,&retention_root.0,profile,
+                history_genesis,history_prior_receipt,history_identities[1],final_identity,consent,
+                |_,_|panic!("committed target must not be fetched"));
+            assert!(recover(false).is_err());
+            assert!(!completion.exists()&&!native_completion.exists()&&!local_completion.exists());
+            for _ in 0..2{
+                let (mut role,sync,retained)=recover(true).unwrap();
+                assert_eq!(sync.blackchpok_retained(),Some(final_floor));
+                assert_eq!(retained.blackchpok_receipt(history_hash).unwrap(),history_receipt);
+                // Exclusive native role ownership is retained throughout.
+                blackchpok_failure(blackchpok_child_with_prefix(exe,&["review"],"explorer-snapshot",
+                    config,hash,&root.0,&anchor.0,Some(final_floor),&[],None),6);
+                role.blackchpok_verify(&retained).unwrap();
+                let snapshot=role.blackchpok_snapshot(&retained).unwrap();
+                assert!(std::str::from_utf8(&snapshot).unwrap().contains("\"freshness\":\"retained-only\""));
+                role.blackchpok_stop(&retained).unwrap();
+                assert_eq!(std::fs::read(&completion).unwrap(),exact);
+                assert_eq!(std::fs::read(&native_completion).unwrap(),native_exact);
+                assert_eq!(std::fs::read(&local_completion).unwrap(),local_exact);
+            }
             let resume_root=BlackChpokPinTestDir::blackchpok_new();
             let resume_anchor=BlackChpokPinTestDir::blackchpok_new();
             let resume_retention=BlackChpokPinTestDir::blackchpok_new();
@@ -4691,12 +4719,19 @@ mod blackchpok_tests {
             assert!(BlackChpokHistorySync::blackchpok_resume_native(&durable_supervisor.0,&durable_retention.0,
                 &durable_root.0,&durable_anchor.0,history_hash,supervisor_profile,history_genesis,initial_receipt,
                 initial,first,true,&wrong,|_,_|panic!("wrong prior reply fetch"),|_|panic!("wrong prior reply apply")).is_err());
-            let (mut sync,mut host)=BlackChpokHistorySync::blackchpok_resume_native(&durable_supervisor.0,&durable_retention.0,
-                &durable_root.0,&durable_anchor.0,history_hash,supervisor_profile,history_genesis,initial_receipt,
-                initial,first,true,&initial_reply,&mut exchange,|payload|
-                    session.blackchpok_request(BLACKCHPOK_ROLE_HISTORY,initial,payload)
-                        .ok_or(std::io::ErrorKind::UnexpectedEof.into())).unwrap();
+            // Keep the explicit prior-resume regression for a bad
+            // reply above; the actual recovery now uses the compiled
+            // driver and its independently verified prior admission.
+            session.blackchpok_stop(initial,&initial_receipt.revision.to_be_bytes());
+            drop(session);
+            let (role,mut sync,mut host)=BlackChpokRetainedRole::blackchpok_recover(exe,config,&durable_root.0,
+                &durable_anchor.0,&durable_retention.0,Some(&durable_cache.0),history_hash,profile,
+                &durable_supervisor.0,supervisor_profile,history_genesis,initial_receipt,initial,first,true,&mut exchange).unwrap();
             let first_receipt=host.blackchpok_receipt(history_hash).unwrap();
+            role.blackchpok_stop(&host).unwrap();
+            let mut session=BlackChpokRoleChild::blackchpok_spawn_mode(exe,"history-retained-session",
+                config,hash,&durable_root.0,&durable_anchor.0,&extra(first_receipt));
+            assert_eq!(session.blackchpok_receive().unwrap(),receipt_line(first_receipt,first).into_bytes());
             assert_eq!(first_receipt,BlackChpokHistoryReceipt{revision:2,floor:first_floor});
             // A stable host does not permit another pre-delivery resume.
             drop(host);
@@ -4730,7 +4765,6 @@ mod blackchpok_tests {
             // after the native and supervisor receipts both advance.
             session.blackchpok_stop(first,&first_receipt.revision.to_be_bytes());
             drop(session);
-            use super::blackchpok_history_exchange::BlackChpokRetainedRole;
             let open=|consent|BlackChpokRetainedRole::blackchpok_open(exe,config,&durable_root.0,
                 &durable_anchor.0,&durable_retention.0,Some(&durable_cache.0),history_hash,profile,
                 &host,first,consent);

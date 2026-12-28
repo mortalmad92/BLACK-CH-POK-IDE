@@ -480,6 +480,20 @@ impl<'a> BlackChpokRetainedRole<'a>{
         }
         Ok((receipt,identity))
     }
+    fn blackchpok_spawn_at(&self,receipt:BlackChpokHistoryReceipt,recover:Option<BlackChpokPhaseArchiveFloor>)
+        ->io::Result<BlackChpokRoleProcess>{
+        let mut extra:Vec<OsString>=vec![receipt.floor.height.to_string().into(),
+            blackchpok_hex_string(&receipt.floor.record_digest).into(),self.native_root.as_os_str().to_owned(),
+            blackchpok_hex_string(&self.profile).into(),receipt.revision.to_string().into()];
+        let mode=if let Some(target)=recover{
+            extra.extend([target.height.to_string().into(),blackchpok_hex_string(&target.record_digest).into(),
+                "reconcile-history-intent".into()]);
+            "history-recovery-session"
+        }else{"history-retained-session"};
+        if let Some(cache)=self.cache{extra.push(cache.as_os_str().to_owned());}
+        BlackChpokRoleProcess::blackchpok_spawn(self.exe,mode,self.config_path,
+            &blackchpok_hex_string(&self.config),self.archive,self.anchor,&extra)
+    }
     fn blackchpok_capacity(&mut self,commands:usize)->io::Result<()>{
         let (receipt,identity)=self.blackchpok_current()?;
         // Reserve STOP. No rollover after an uncertain local mutation.
@@ -487,15 +501,76 @@ impl<'a> BlackChpokRetainedRole<'a>{
         if let Some(mut process)=self.process.take(){
             process.blackchpok_stop(identity,&receipt.revision.to_be_bytes())?;
         }
-        let mut extra:Vec<OsString>=vec![receipt.floor.height.to_string().into(),
-            blackchpok_hex_string(&receipt.floor.record_digest).into(),self.native_root.as_os_str().to_owned(),
-            blackchpok_hex_string(&self.profile).into(),receipt.revision.to_string().into()];
-        if let Some(cache)=self.cache{extra.push(cache.as_os_str().to_owned());}
-        let mut process=BlackChpokRoleProcess::blackchpok_spawn(self.exe,"history-retained-session",
-            self.config_path,&blackchpok_hex_string(&self.config),self.archive,self.anchor,&extra)?;
+        let mut process=self.blackchpok_spawn_at(receipt,None)?;
         process.blackchpok_expect_initial(&blackchpok_history_receipt_line(receipt,identity))?;
         self.process=Some(process);
         Ok(())
+    }
+
+    /// Recover into the actual owned native session while its exclusive
+    /// archive/anchor/retention leases remain held. A completed host
+    /// requires ordinary exact native admission; no repair is permitted.
+    /// A pending host first tries exact target recovery. Only an observed
+    /// native archive rejection (exit 4, no initial reply) permits trying
+    /// exact prior admission. That second admission must independently
+    /// replay the unchanged prior and have no pending native intent.
+    /// Never retry a native mutation after an ambiguous response.
+    pub fn blackchpok_recover(exe:&'a Path,config_path:&'a Path,archive:&'a Path,anchor:&'a Path,
+        native_root:&'a Path,cache:Option<&'a Path>,config:[u8;48],native_profile:[u8;48],
+        supervisor_root:&Path,supervisor_profile:[u8;48],genesis:BlackChpokPhaseArchiveFloor,
+        prior:BlackChpokHistoryReceipt,prior_identity:BlackChpokPhaseBlockIdentity,
+        expected:BlackChpokPhaseBlockIdentity,consent:bool,
+        mut exchange:impl FnMut(&BlackChpokHistoryRequest,usize)->io::Result<Vec<u8>>)
+        ->io::Result<(Self,BlackChpokHistorySync,BlackChpokHistoryRetention)>{
+        if !consent||native_profile==[0;48]||config==[0;48]||!native_root.is_absolute()
+            ||cache.is_some_and(|p|!p.is_absolute())
+            ||BlackChpokPhaseArchiveFloor::blackchpok_from_identity(prior_identity)!=prior.floor{
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        let target=BlackChpokPhaseArchiveFloor::blackchpok_from_identity(expected);
+        let mut role=Self{exe,config_path,archive,anchor,native_root,cache,config,profile:native_profile,
+            current:None,process:None};
+        let retention=BlackChpokHistoryRetention::blackchpok_recover_supervised(
+            supervisor_root,native_root,archive,anchor,config,supervisor_profile,genesis,prior,target,consent,
+            |next,pending|{
+                let result=(||->io::Result<()>{
+                    if !pending{
+                        let mut process=role.blackchpok_spawn_at(next,None)?;
+                        process.blackchpok_expect_initial(&blackchpok_history_receipt_line(next,expected))?;
+                        role.current=Some((next,expected));role.process=Some(process);
+                        return Ok(());
+                    }
+                    let mut process=role.blackchpok_spawn_at(prior,Some(target))?;
+                    match process.blackchpok_initial()?{
+                        Some(reply)=>{
+                            if reply!=blackchpok_history_receipt_line(next,expected){
+                                return Err(io::ErrorKind::InvalidData.into());
+                            }
+                            role.current=Some((next,expected));role.process=Some(process);
+                            Ok(())
+                        }
+                        None=>{
+                            // Only a definite rejection can enter the
+                            // exact prior admission path. No fallback on
+                            // timeout, corrupt output, wrong scope or
+                            // other exit status without native replay.
+                            process.blackchpok_exit(4)?;
+                            drop(process);
+                            let mut process=role.blackchpok_spawn_at(prior,None)?;
+                            process.blackchpok_expect_initial(&blackchpok_history_receipt_line(prior,prior_identity))?;
+                            role.current=Some((prior,prior_identity));role.process=Some(process);
+                            let mut sync=BlackChpokHistorySync::blackchpok_new(config,prior.floor)?;
+                            sync.blackchpok_advance(target,&mut exchange,|payload|
+                                BlackChpokHistorySync::blackchpok_native_apply(prior,expected,payload,|command|
+                                    role.blackchpok_apply(prior_identity,expected,command)),|_|Ok(()))
+                        }
+                    }
+                })();
+                result.map_err(|_|())
+            }).map_err(|_|io::ErrorKind::PermissionDenied)?;
+        let receipt=retention.blackchpok_receipt(config).map_err(|_|io::ErrorKind::PermissionDenied)?;
+        if role.blackchpok_current()? !=(receipt,expected){return Err(io::ErrorKind::InvalidData.into());}
+        Ok((role,BlackChpokHistorySync::blackchpok_new(config,target)?,retention))
     }
     fn blackchpok_command(&mut self,command:u8,identity:BlackChpokPhaseBlockIdentity,payload:&[u8])->io::Result<Vec<u8>>{
         let result=self.process.as_mut().ok_or(io::ErrorKind::NotConnected)?
