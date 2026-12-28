@@ -469,9 +469,26 @@ fn blackchpok_independent_archive_process_verifies_two_blocks_and_restarts() {
     assert_eq!(recovered.predecessor,receipt.predecessor);
     assert_eq!(recovered.successor.digest,receipt.successor.digest);
     assert_eq!(recovered.successor.status,receipt.successor.status);
+    // The independent predecessor terminal digest now commits to the
+    // complete dual-signed proof. Simulate loss of only the successor's
+    // final initial CAS before first exposure, preserving its initial roots.
+    let successor_cas=new_policy.0.join("blackchpok_review_0000000000000002.bin");
+    let cas=std::fs::read(&successor_cas).unwrap();
+    std::fs::remove_file(&successor_cas).unwrap();
+    assert!(service.blackchpok_recover_rotation_receipt(&new_profile.0,new_roots,true).is_err());
+    assert!(service.blackchpok_resume_rotation(&new_profile.0,new_roots,false).is_err());
+    assert!(!successor_cas.exists());
+    let resumed=service.blackchpok_resume_rotation(&new_profile.0,new_roots,true).unwrap();
+    assert_eq!(resumed.predecessor,receipt.predecessor);
+    assert_eq!(resumed.successor.digest,receipt.successor.digest);
+    assert_eq!(std::fs::read(&successor_cas).unwrap(),cas);
+    assert_eq!(service.blackchpok_resume_rotation(&new_profile.0,new_roots,true).unwrap().successor.digest,
+        receipt.successor.digest);
     assert!(service.blackchpok_recover_rotation_receipt(&new_profile.0,new_roots,false).is_err());
     let missing=BlackChpokProcessDir::blackchpok_new();
     assert!(service.blackchpok_recover_rotation_receipt(&new_profile.0,
+        [missing.0.as_path(),new_roots[1],new_roots[2]],true).is_err());
+    assert!(service.blackchpok_resume_rotation(&new_profile.0,
         [missing.0.as_path(),new_roots[1],new_roots[2]],true).is_err());
     assert_eq!(std::fs::read_dir(&missing.0).unwrap().count(),0);
     let proof_path=new_profile.0.join("blackchpok_review_0000000000000002.bin");
@@ -479,6 +496,7 @@ fn blackchpok_independent_archive_process_verifies_two_blocks_and_restarts() {
     let mut damaged=proof.clone();let last=damaged.len()-1;damaged[last]^=1;
     std::fs::write(&proof_path,&damaged).unwrap();
     assert!(service.blackchpok_recover_rotation_receipt(&new_profile.0,new_roots,true).is_err());
+    assert!(service.blackchpok_resume_rotation(&new_profile.0,new_roots,true).is_err());
     assert_eq!(std::fs::read(&proof_path).unwrap(),damaged);
     // Test fixture only; restore exact original proof for remaining checks.
     std::fs::write(&proof_path,&proof).unwrap();

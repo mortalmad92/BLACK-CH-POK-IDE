@@ -410,6 +410,25 @@ fn blackchpok_registry_record(binding:[u8;48],revoked:bool,prior:[u8;48])->Vec<u
     bytes.extend_from_slice(&binding);bytes.push(u8::from(revoked));bytes.extend_from_slice(&prior);
     bytes
 }
+const BLACKCHPOK_DEVICE_SUCCESSOR_DOMAIN:&[u8]=b"BLACKCHPOK:DEVICE:SUCCESSOR:v1\0";
+const BLACKCHPOK_DEVICE_TERMINAL_MAX:usize=BLACKCHPOK_DEVICE_REGISTRY_BYTES+BLACKCHPOK_DEVICE_SUCCESSOR_DOMAIN.len()+48;
+/// Preserve ordinary revocation bytes; a rotation terminal record adds
+/// a domain-separated exact successor proof commitment.
+fn blackchpok_registry_terminal(binding:[u8;48],prior:[u8;48],successor:Option<[u8;48]>)->Vec<u8>{
+    let mut bytes=blackchpok_registry_record(binding,true,prior);
+    if let Some(commitment)=successor{
+        bytes.extend_from_slice(BLACKCHPOK_DEVICE_SUCCESSOR_DOMAIN);
+        bytes.extend_from_slice(&commitment);
+    }
+    bytes
+}
+fn blackchpok_registry_terminal_valid(bytes:&[u8],binding:[u8;48],prior:[u8;48])->bool{
+    let base=blackchpok_registry_terminal(binding,prior,None);
+    let Some(rest)=bytes.strip_prefix(base.as_slice())else{return false;};
+    if rest.is_empty(){return true;}
+    rest.strip_prefix(BLACKCHPOK_DEVICE_SUCCESSOR_DOMAIN)
+        .is_some_and(|commitment|commitment.len()==48&&commitment.iter().any(|&b|b!=0))
+}
 fn blackchpok_registry_head(revision:u64,bytes:&[u8])->BlackChpokDeviceRegistryHead{
     BlackChpokDeviceRegistryHead{revision,digest:digest(&SHA384,bytes).as_ref().try_into().expect("SHA-384 width")}
 }
@@ -460,7 +479,11 @@ impl BlackChpokDeviceRegistry{
             return Err(E::Scope);
         }
         let first_head=blackchpok_registry_head(1,&first);
-        let last=if expected.revision==1{first}else{blackchpok_registry_record(binding,true,first_head.digest)};
+        let last=if expected.revision==1{first}else{
+            let bytes=blackchpok_read_candidate_bounded(&lease.root,2,BLACKCHPOK_DEVICE_TERMINAL_MAX).map_err(E::Storage)?;
+            if !blackchpok_registry_terminal_valid(&bytes,binding,first_head.digest){return Err(E::Scope);}
+            bytes
+        };
         if blackchpok_registry_head(expected.revision,&last)!=expected{return Err(E::Scope);}
         blackchpok_resync_candidate(&lease.root,expected.revision,&last).map_err(E::Storage)?;
         Ok(Self{lease,binding,head:expected,poisoned:false})
@@ -470,9 +493,14 @@ impl BlackChpokDeviceRegistry{
     }
     pub fn blackchpok_revoke(&mut self,retain:impl FnOnce(BlackChpokDeviceRegistryHead)->Result<(),()>)
         ->Result<BlackChpokDeviceRegistryHead,BlackChpokDeviceError>{
+        self.blackchpok_revoke_with_successor(None,retain)
+    }
+    fn blackchpok_revoke_with_successor(&mut self,successor:Option<[u8;48]>,
+        retain:impl FnOnce(BlackChpokDeviceRegistryHead)->Result<(),()>)
+        ->Result<BlackChpokDeviceRegistryHead,BlackChpokDeviceError>{
         use BlackChpokDeviceError as E;
-        if self.blackchpok_head()?.revision!=1{return Err(E::Denied);}
-        let bytes=blackchpok_registry_record(self.binding,true,self.head.digest);
+        if self.blackchpok_head()?.revision!=1||successor==Some([0;48]){return Err(E::Denied);}
+        let bytes=blackchpok_registry_terminal(self.binding,self.head.digest,successor);
         let next=blackchpok_registry_head(2,&bytes);
         self.poisoned=true;
         blackchpok_store_candidate(&self.lease.root,2,&bytes).map_err(E::Storage)?;

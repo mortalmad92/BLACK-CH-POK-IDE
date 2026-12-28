@@ -55,7 +55,7 @@ fn blackchpok_device_worker(args:&[OsString],prior:Option<BlackChpokStatus>,acti
         Some(BlackChpokReconnectAction::Stop)=>"device-reconnect-stop",
         Some(BlackChpokReconnectAction::RecoverProfile)=>"device-profile-recover",
         Some(BlackChpokReconnectAction::Rotate)=>"device-rotate-native",
-        Some(BlackChpokReconnectAction::RecoverRotation)=>"device-rotation-receipt",
+        Some(BlackChpokReconnectAction::RecoverRotation)=>"device-rotation-resume",
         None if native=>"device-revoke-native",None if prior.is_some()=>"device-revoke",None=>"device-status"})
         .args(&args[1..6]);
     let reconnect=matches!(action,Some(BlackChpokReconnectAction::Status|BlackChpokReconnectAction::Tick|BlackChpokReconnectAction::Stop));
@@ -66,7 +66,7 @@ fn blackchpok_device_worker(args:&[OsString],prior:Option<BlackChpokStatus>,acti
         if native{command.arg(&args[6]);}
         if rotating{
             command.args(&args[7..12]).arg(if action==Some(BlackChpokReconnectAction::Rotate){
-                "rotate-dedicated-operator"}else{"recover-dedicated-rotation"});
+                "rotate-dedicated-operator"}else{"resume-dedicated-rotation"});
         }
     }
     }

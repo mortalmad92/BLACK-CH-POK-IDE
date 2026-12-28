@@ -12,6 +12,11 @@ use super::super::blackchpok_device_profile::{blackchpok_profile_initial,blackch
 use BlackChpokDeviceError as E;
 const BLACKCHPOK_ROTATION_DOMAIN:&[u8]=b"BLACKCHPOK:DEVICE:ROTATION:v1\0";
 const BLACKCHPOK_ROTATION_PROOF_MAX:usize=32768;
+fn blackchpok_rotation_commitment(proof:&[u8])->[u8;48]{
+    let mut bytes=b"BLACKCHPOK:DEVICE:ROTATION:COMMITMENT:v1\0".to_vec();
+    bytes.extend_from_slice(proof);
+    digest(&SHA384,&bytes).as_ref().try_into().expect("SHA-384 width")
+}
 
 pub struct BlackChpokRotationApproval{
     scope:[u8;48],status:BlackChpokDeviceStatus,authority:[u8;BLACKCHPOK_ML_DSA_PUBLIC_BYTES],
@@ -114,7 +119,11 @@ impl BlackChpokDeviceService{
         blackchpok_resync_candidate(&lease.root,2,&proof).map_err(E::Storage)?;
         let prior=blackchpok_service_registry(approval.status.registry);
         let policy=&mut self.policy;let scope=self.policy_scope;
-        self.registry.blackchpok_revoke(|head|
+        // The independent predecessor authority retains exactly this
+        // terminal record digest, binding both signatures and the successor
+        // profile/roots. A different valid proof cannot replace it.
+        let commitment=blackchpok_rotation_commitment(&proof);
+        self.registry.blackchpok_revoke_with_successor(Some(commitment),|head|
             policy.blackchpok_compare_and_set(&scope,prior,blackchpok_service_registry(head)).map_err(|_|()))?;
         let predecessor=self.blackchpok_status()?;
         if predecessor.registry.revision!=2||predecessor.progress!=approval.status.progress{return Err(E::Conflict);}
@@ -124,18 +133,27 @@ impl BlackChpokDeviceService{
         if status!=expected{return Err(E::Conflict);}
         Ok(BlackChpokRotationReceipt{predecessor,successor:BlackChpokProfileReceipt{digest:pin,status}})
     }
-    /// Recover only the receipt of a fully initialized successor. The
-    /// terminal predecessor record does not uniquely commit to a successor,
-    /// so this method MUST NOT initialize or repair missing authority roots.
-    /// No secret retrieval, new records or new grant.
+    /// Recover a completed receipt without creating new logical records.
+    /// Legacy unbound terminal records remain readable, never resumable.
     pub fn blackchpok_recover_rotation_receipt(&self,profile:&Path,roots:[&Path;3],consent:bool)
+        ->Result<BlackChpokRotationReceipt,E>{
+        self.blackchpok_reconcile_rotation(profile,roots,consent,false)
+    }
+    /// Explicit recovery of the exact successor's final initial policy CAS.
+    /// All original authority roots and their initial records must exist.
+    /// Missing roots are not proof that initialization never occurred.
+    pub fn blackchpok_resume_rotation(&self,profile:&Path,roots:[&Path;3],consent:bool)
+        ->Result<BlackChpokRotationReceipt,E>{
+        self.blackchpok_reconcile_rotation(profile,roots,consent,true)
+    }
+    fn blackchpok_reconcile_rotation(&self,profile:&Path,roots:[&Path;3],consent:bool,resume:bool)
         ->Result<BlackChpokRotationReceipt,E>{
         if !consent{return Err(E::Denied);}
         let predecessor=self.blackchpok_status()?;
         let scope=self.binding.blackchpok_digest()?;
         let prior=blackchpok_registry_head(1,&blackchpok_registry_record(scope,false,[0;48]));
-        let terminal=blackchpok_registry_head(2,&blackchpok_registry_record(scope,true,prior.digest));
-        if predecessor.registry!=terminal{return Err(E::Denied);}
+        let legacy=blackchpok_registry_head(2,&blackchpok_registry_terminal(scope,prior.digest,None));
+        if predecessor.registry.revision!=2{return Err(E::Denied);}
         let paths=self.blackchpok_rotation_roots(profile,roots,false)?;
         for path in &paths{
             fs::symlink_metadata(path.join(crate::blackchpok_storage_lease::BLACKCHPOK_LEASE_NAME))
@@ -167,9 +185,16 @@ impl BlackChpokDeviceService{
         if !rest.is_empty(){return Err(E::Layout);}
         blackchpok_verify_mldsa65(&self.authority,&message,&old).map_err(|_|E::Denied)?;
         blackchpok_verify_mldsa65(&authority,&message,&new).map_err(|_|E::Denied)?;
+        let committed=blackchpok_registry_head(2,&blackchpok_registry_terminal(scope,prior.digest,
+            Some(blackchpok_rotation_commitment(&proof))));
+        if predecessor.registry!=committed&&(resume||predecessor.registry!=legacy){return Err(E::Denied);}
         let expected=blackchpok_profile_initial(&binding)?;
-        let successor=Self::blackchpok_open([paths[1].as_path(),paths[2].as_path(),paths[3].as_path()],
-            binding,authority,expected)?;
+        let roots=[paths[1].as_path(),paths[2].as_path(),paths[3].as_path()];
+        // Resume is deliberately narrower than initial provisioning. The
+        // independent anchor must name this exact proof, and reconcile_initial
+        // refuses missing, progressed, revoked or divergent authority records.
+        let successor=if resume{Self::blackchpok_reconcile_initial(roots,binding,authority,expected,true)?}
+            else{Self::blackchpok_open(roots,binding,authority,expected)?};
         if successor.blackchpok_status()?!=expected{return Err(E::Conflict);}
         Ok(BlackChpokRotationReceipt{predecessor,successor:BlackChpokProfileReceipt{
             digest:digest(&SHA384,&bytes).as_ref().try_into().expect("SHA-384 width"),status:expected}})

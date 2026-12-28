@@ -124,5 +124,5 @@ blackchpok_device_rotation_title=Rotate Device Service authority
 blackchpok_device_rotation_boundary=The existing dedicated successor key and private roots are required. Rotation permanently revokes the old generation; history is preserved. Fresh media enrollment is required.
 blackchpok_device_rotation_confirm=I verified the successor roots and authorize this operation.
 blackchpok_device_rotation_run=Rotate with both dedicated keys
-blackchpok_device_rotation_recover=Recover completed rotation receipt
-blackchpok_device_rotation_uncertain=Refresh the old registry status. Recover only an already completed handover; never retry or recreate an uncertain successor automatically.
+blackchpok_device_rotation_recover=Reconcile committed rotation (existing initial records only)
+blackchpok_device_rotation_uncertain=Refresh the old registry status. Recovery requires the exact committed successor and existing initial records; missing authority records cannot be recreated.
