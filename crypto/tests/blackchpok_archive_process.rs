@@ -1678,6 +1678,60 @@ fn blackchpok_native_roles_scenario(protected: bool) {
     blackchpok_failure(call_light("head", Some(initial_floor), &[], None), 6);
     blackchpok_success(call_chain("head", Some(initial_floor), &[], None), &blackchpok_head(first));
     drop(light_lease);
+    // Actual product entrypoint; no network, registration or extra role.
+    use blackchpok_crypto::blackchpok_storage_lease::blackchpok_recovery_anchor_store::BlackChpokHistoryRetention;
+    let native=BlackChpokProcessDir::blackchpok_new();
+    let host=BlackChpokProcessDir::blackchpok_new();
+    let retained_cache=BlackChpokProcessDir::blackchpok_new();
+    let native_profile=[81;48];let host_profile=[82;48];
+    for (root,profile) in [(&native.0,native_profile),(&host.0,host_profile)]{
+        BlackChpokHistoryRetention::blackchpok_initialize(root,&light_archive.0,&light_anchor.0,
+            scope,profile,initial_floor,true).unwrap();
+    }
+    let service=|exe:&Path|{
+        let mut command=std::process::Command::new(exe);
+        command.args(["service","retained-offline"]).arg(&config).arg(&config_hash)
+            .arg(&light_archive.0).arg(&light_anchor.0).arg("0").arg(blackchpok_hex(&initial_floor.record_digest))
+            .arg(&native.0).arg(blackchpok_hex(&native_profile)).arg("0")
+            .arg(&host.0).arg(blackchpok_hex(&host_profile)).arg(&retained_cache.0)
+            .arg("confirm-retained-offline");
+        command
+    };
+    assert_eq!(service(chain).output().unwrap().status.code(),Some(2));
+    #[cfg(windows)]
+    {
+        // Not launched by SCM; must not fall back to a console process.
+        assert_eq!(service(light).output().unwrap().status.code(),Some(7));
+        assert!(std::fs::read_dir(&retained_cache.0).unwrap().next().is_none());
+    }
+    #[cfg(any(target_os="linux",target_os="macos"))]
+    {
+        let mut child=service(light).stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
+        let snapshot=retained_cache.0.join("blackchpok_review_0000000000000002.bin");
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(30);
+        while !snapshot.is_file(){
+            if child.try_wait().unwrap().is_some()||std::time::Instant::now()>=deadline{
+                let _=child.kill();let _=child.wait();panic!("retained service failed admission");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let contender=call_light("head",Some(initial_floor),&[],None);
+        let signalled=std::process::Command::new("/bin/kill").arg("-TERM").arg(child.id().to_string()).status();
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(10);
+        let status=loop{
+            if let Some(status)=child.try_wait().unwrap(){break status;}
+            if std::time::Instant::now()>=deadline{
+                let _=child.kill();let _=child.wait();panic!("retained service stop timeout");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        blackchpok_failure(contender,6);
+        assert!(signalled.unwrap().success()&&status.success());
+        let bytes=std::fs::read(snapshot).unwrap();
+        assert!(std::str::from_utf8(&bytes).unwrap().contains("\"live\":false"));
+        blackchpok_success(call_light("head",Some(initial_floor),&[],None),&blackchpok_head(first));
+    }
     blackchpok_failure(call_chain("export", Some(initial_floor), &[], None), 4);
     blackchpok_failure(call_light("export", Some(initial_floor), &[], None), 2);
     // No implicit activation and no production-scope bootstrap.

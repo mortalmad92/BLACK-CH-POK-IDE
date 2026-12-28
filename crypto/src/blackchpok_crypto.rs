@@ -90,6 +90,8 @@ pub mod blackchpok_role_process;
 #[cfg(feature = "chain-admission")]
 pub mod blackchpok_history_exchange;
 #[cfg(feature = "chain-admission")]
+pub mod blackchpok_explorer_cache;
+#[cfg(feature = "chain-admission")]
 #[allow(unsafe_code)] // Narrow native service-control FFI, no transport or storage authority.
 pub mod blackchpok_service_control;
 

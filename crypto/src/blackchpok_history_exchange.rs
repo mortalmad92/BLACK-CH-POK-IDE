@@ -8,8 +8,10 @@
 #![forbid(unsafe_code)]
 use std::{io::{self, Read, Write},path::Path,ffi::OsString};
 use blackchpok_crypto::blackchpok_role_process::BlackChpokRoleProcess;
+use crate::{blackchpok_explorer_cache,blackchpok_review_block::BlackChpokReviewBlocks};
+use blackchpok_crypto::blackchpok_storage_lease::blackchpok_phase_block_store::BlackChpokPhaseBlockStore;
 use blackchpok_crypto::{
-    blackchpok_public_archive::{BlackChpokPublicBundle, BlackChpokSyncPlan, BLACKCHPOK_PUBLIC_MAX_BYTES, BLACKCHPOK_CATCHUP_MAX_BLOCKS},
+    blackchpok_public_archive::{BlackChpokPublicBundle, BlackChpokPublicObserver, BlackChpokSyncPlan, BLACKCHPOK_PUBLIC_MAX_BYTES, BLACKCHPOK_CATCHUP_MAX_BLOCKS},
     blackchpok_storage_lease::{
         blackchpok_phase_block_store::{BlackChpokPhaseArchiveFloor,BlackChpokPhaseBlockIdentity,BlackChpokPhaseScheduler,BlackChpokPhaseSignerFloor},
         blackchpok_recovery_anchor_store::{BlackChpokHistoryReceipt,BlackChpokHistoryRetention},
@@ -459,11 +461,72 @@ impl BlackChpokHistorySync{
 /// Trusted, explicitly configured retained Light Node lifecycle. This
 /// uses the existing native pipe protocol and durable synchronization
 /// coordinator; no network endpoint or signing authority is exposed.
+pub fn blackchpok_explorer_snapshot(observer: &BlackChpokPublicObserver, config_digest: &[u8;48])
+    -> io::Result<Vec<u8>> {
+    use io::ErrorKind as E;
+    let identity = observer.blackchpok_identity().map_err(|_|E::InvalidData)?;
+    let native = observer.blackchpok_native_asset().map_err(|_|E::InvalidData)?.ok_or(E::InvalidData)?;
+    let circulating = native.blackchpok_circulating().map_err(|_| E::InvalidData)?;
+    if native.symbol != "CHPOK" || native.mintable || native.issuer.is_some()
+        || blackchpok_chain_core::blackchpok_native_cap(native.decimals).ok() != Some(native.maximum_issuance)
+        || native.lifetime_issued > native.maximum_issuance {
+        return Err(E::InvalidData.into());
+    }
+    // No escaping ambiguity: all dynamic fields are validated integer
+    // values or lowercase hex; symbol/schema/freshness are literals.
+    let json = format!(concat!(
+        "{{\"schema\":\"blackchpok-explorer-review-v1\",",
+        "\"freshness\":\"retained-only\",\"live\":false,",
+        "\"genesis_sha384\":\"{}\",\"height\":{},",
+        "\"block_sha384\":\"{}\",\"state_sha384\":\"{}\",\"record_sha384\":\"{}\",",
+        "\"native\":{{\"symbol\":\"CHPOK\",\"decimals\":{},\"maximum_units\":\"{}\",",
+        "\"issued_units\":\"{}\",\"burned_units\":\"{}\",\"circulating_units\":\"{}\",",
+        "\"mintable\":false}}}}\n"),
+        blackchpok_hex_string(config_digest), identity.head.height,
+        blackchpok_hex_string(&identity.head.block), blackchpok_hex_string(&identity.head.state),
+        blackchpok_hex_string(&identity.record_digest), native.decimals, native.maximum_issuance,
+        native.lifetime_issued, native.burned, circulating);
+    if json.len() > blackchpok_explorer_cache::BLACKCHPOK_EXPLORER_CACHE_MAX { return Err(E::InvalidData.into()); }
+    Ok(json.into_bytes())
+}
+
+/// The single retained mutation boundary used by native IPC and direct
+/// in-process services. Full certificate validation stays in the
+/// canonical observer. Intent is written only after range precheck.
+pub fn blackchpok_apply_retained(observer:&mut BlackChpokPublicObserver,retention:&mut BlackChpokHistoryRetention,
+    config:[u8;48],target:BlackChpokPhaseArchiveFloor,bundles:&[Vec<u8>],
+    pending:Option<BlackChpokPhaseArchiveFloor>)
+    ->io::Result<(BlackChpokHistoryReceipt,BlackChpokPhaseBlockIdentity)>{
+    use io::ErrorKind as E;
+    let prior=BlackChpokPhaseArchiveFloor::blackchpok_from_identity(
+        observer.blackchpok_identity().map_err(|_|E::InvalidData)?);
+    if bundles.len()!=1||prior.height.checked_add(1)!=Some(target.height){
+        return Err(E::InvalidInput.into());
+    }
+    observer.blackchpok_check_history_range(target,bundles).map_err(|_|E::InvalidData)?;
+    if let Some(pinned)=pending{
+        if pinned!=target{return Err(E::PermissionDenied.into());}
+    }else{
+        retention.blackchpok_begin(config,target).map_err(|_|E::PermissionDenied)?;
+    }
+    let identity=observer.blackchpok_catch_up(target,bundles).map_err(|_|E::InvalidData)?;
+    let receipt=retention.blackchpok_complete(BlackChpokPhaseArchiveFloor::blackchpok_from_identity(identity))
+        .map_err(|_|E::InvalidData)?;
+    Ok((receipt,identity))
+}
+
+struct BlackChpokDirectRetained{
+    observer:BlackChpokPublicObserver,
+    retention:BlackChpokHistoryRetention,
+    cached:Option<BlackChpokPhaseBlockIdentity>,
+}
+
 pub struct BlackChpokRetainedRole<'a>{
-    exe:&'a Path,config_path:&'a Path,archive:&'a Path,anchor:&'a Path,
+    exe:Option<&'a Path>,config_path:&'a Path,archive:&'a Path,anchor:&'a Path,
     native_root:&'a Path,cache:Option<&'a Path>,config:[u8;48],profile:[u8;48],
     current:Option<(BlackChpokHistoryReceipt,BlackChpokPhaseBlockIdentity)>,
     process:Option<BlackChpokRoleProcess>,
+    direct:Option<BlackChpokDirectRetained>,
 }
 impl<'a> BlackChpokRetainedRole<'a>{
     pub fn blackchpok_open(exe:&'a Path,config_path:&'a Path,archive:&'a Path,anchor:&'a Path,
@@ -475,10 +538,42 @@ impl<'a> BlackChpokRetainedRole<'a>{
         if receipt.floor!=BlackChpokPhaseArchiveFloor::blackchpok_from_identity(identity){
             return Err(io::ErrorKind::PermissionDenied.into());
         }
-        let mut role=Self{exe,config_path,archive,anchor,native_root,cache,config,profile,
-            current:Some((receipt,identity)),process:None};
+        let mut role=Self{exe:Some(exe),config_path,archive,anchor,native_root,cache,config,profile,
+            current:Some((receipt,identity)),process:None,direct:None};
         role.blackchpok_capacity(1)?;
         Ok(role)
+    }
+    /// In-process admission for the actual native Light Node service.
+    /// The entrypoint already owns the per-host role lease. Never spawn
+    /// another instance of the same role. Both independently retained
+    /// completed receipts and the canonical observer must agree exactly.
+    /// No disk-selected floor or implicit repair/provisioning.
+    pub fn blackchpok_open_direct(config_path:&'a Path,archive:&'a Path,anchor:&'a Path,
+        native_root:&'a Path,cache:Option<&'a Path>,config:[u8;48],profile:[u8;48],
+        genesis:BlackChpokReviewBlocks,retention:&BlackChpokHistoryRetention,consent:bool)
+        ->io::Result<Self>{
+        use io::ErrorKind as E;
+        if !consent||config==[0;48]||profile==[0;48]{return Err(E::PermissionDenied.into());}
+        blackchpok_explorer_cache::blackchpok_check_paths(native_root,archive,anchor,config_path)?;
+        retention.blackchpok_check_peer_root(native_root)?;
+        if let Some(cache)=cache{
+            blackchpok_explorer_cache::blackchpok_check_paths(cache,archive,anchor,config_path)?;
+            blackchpok_explorer_cache::blackchpok_check_paths(cache,archive,anchor,native_root)?;
+            retention.blackchpok_check_peer_root(cache)?;
+        }
+        let receipt=retention.blackchpok_receipt(config).map_err(|_|E::PermissionDenied)?;
+        let initial=BlackChpokPhaseBlockStore::blackchpok_initial(&genesis).map_err(|_|E::InvalidData)?;
+        let native=BlackChpokHistoryRetention::blackchpok_claim(native_root,archive,anchor,config,profile,
+            BlackChpokPhaseArchiveFloor::blackchpok_from_identity(initial),receipt).map_err(|_|E::PermissionDenied)?;
+        let observer=BlackChpokPublicObserver::blackchpok_claim_existing(archive,anchor,genesis,receipt.floor)
+            .map_err(|_|E::InvalidData)?;
+        let identity=observer.blackchpok_identity().map_err(|_|E::InvalidData)?;
+        if BlackChpokPhaseArchiveFloor::blackchpok_from_identity(identity)!=receipt.floor{
+            return Err(E::InvalidData.into());
+        }
+        Ok(Self{exe:None,config_path,archive,anchor,native_root,cache,config,profile,
+            current:Some((receipt,identity)),process:None,
+            direct:Some(BlackChpokDirectRetained{observer,retention:native,cached:None})})
     }
     fn blackchpok_current(&self)->io::Result<(BlackChpokHistoryReceipt,BlackChpokPhaseBlockIdentity)>{
         self.current.ok_or(io::ErrorKind::PermissionDenied.into())
@@ -502,11 +597,12 @@ impl<'a> BlackChpokRetainedRole<'a>{
             if resume{"history-resume-session"}else{"history-recovery-session"}
         }else{"history-retained-session"};
         if let Some(cache)=self.cache{extra.push(cache.as_os_str().to_owned());}
-        BlackChpokRoleProcess::blackchpok_spawn(self.exe,mode,self.config_path,
+        BlackChpokRoleProcess::blackchpok_spawn(self.exe.ok_or(io::ErrorKind::NotConnected)?,mode,self.config_path,
             &blackchpok_hex_string(&self.config),self.archive,self.anchor,&extra)
     }
     fn blackchpok_capacity(&mut self,commands:usize)->io::Result<()>{
         let (receipt,identity)=self.blackchpok_current()?;
+        if self.direct.is_some(){return Ok(());}
         // Reserve STOP. No rollover after an uncertain local mutation.
         if self.process.as_ref().is_some_and(|p|p.blackchpok_remaining()>commands){return Ok(());}
         if let Some(mut process)=self.process.take(){
@@ -540,8 +636,8 @@ impl<'a> BlackChpokRetainedRole<'a>{
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         let target=BlackChpokPhaseArchiveFloor::blackchpok_from_identity(expected);
-        let mut role=Self{exe,config_path,archive,anchor,native_root,cache,config,profile:native_profile,
-            current:None,process:None};
+        let mut role=Self{exe:Some(exe),config_path,archive,anchor,native_root,cache,config,profile:native_profile,
+            current:None,process:None,direct:None};
         let retention=BlackChpokHistoryRetention::blackchpok_recover_supervised(
             supervisor_root,native_root,archive,anchor,config,supervisor_profile,genesis,prior,target,consent,
             |next,pending|{
@@ -601,6 +697,47 @@ impl<'a> BlackChpokRetainedRole<'a>{
         Ok((role,BlackChpokHistorySync::blackchpok_new(config,target)?,retention))
     }
     fn blackchpok_command(&mut self,command:u8,identity:BlackChpokPhaseBlockIdentity,payload:&[u8])->io::Result<Vec<u8>>{
+        if let Some(direct)=self.direct.as_mut(){
+            use io::ErrorKind as E;
+            let result=(||->io::Result<Vec<u8>>{
+                let receipt=direct.retention.blackchpok_receipt(self.config).map_err(|_|E::PermissionDenied)?;
+                if direct.observer.blackchpok_identity().map_err(|_|E::InvalidData)?!=identity
+                    ||receipt.floor!=BlackChpokPhaseArchiveFloor::blackchpok_from_identity(identity)
+                    ||payload.get(..8)!=Some(receipt.revision.to_be_bytes().as_slice()){
+                    return Err(E::PermissionDenied.into());
+                }
+                let payload=&payload[8..];
+                match command{
+                    BLACKCHPOK_ROLE_HEAD if payload.is_empty()=>Ok(blackchpok_history_receipt_line(receipt,identity)),
+                    BLACKCHPOK_ROLE_HISTORY=>{
+                        let (target,bundles)=BlackChpokHistoryRequest::blackchpok_decode_apply(self.config,receipt.floor,payload)?;
+                        let (receipt,identity)=blackchpok_apply_retained(&mut direct.observer,&mut direct.retention,
+                            self.config,target,&bundles,None)?;
+                        Ok(blackchpok_history_receipt_line(receipt,identity))
+                    }
+                    BLACKCHPOK_ROLE_EXPLORER if payload.is_empty()=>{
+                        let bytes=blackchpok_explorer_snapshot(&direct.observer,&self.config)?;
+                        if let Some(root)=self.cache{
+                            let expected:[u8;48]=aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA384,&bytes)
+                                .as_ref().try_into().map_err(|_|E::InvalidData)?;
+                            if direct.cached==Some(identity){
+                                if blackchpok_explorer_cache::blackchpok_read(root,self.config,identity.head.height,expected)?!=bytes{
+                                    return Err(E::InvalidData.into());
+                                }
+                            }else{
+                                blackchpok_explorer_cache::blackchpok_publish(root,self.archive,self.anchor,self.config_path,
+                                    &self.config,identity.head.height,&bytes)?;
+                                direct.cached=Some(identity);
+                            }
+                        }
+                        Ok(bytes)
+                    }
+                    _=>Err(E::InvalidInput.into())
+                }
+            })();
+            if result.is_err(){self.direct.take();}
+            return result;
+        }
         let result=self.process.as_mut().ok_or(io::ErrorKind::NotConnected)?
             .blackchpok_request(command,identity,payload).and_then(|v|v.ok_or(io::ErrorKind::UnexpectedEof.into()));
         if result.is_err(){self.process.take();}
@@ -611,7 +748,7 @@ impl<'a> BlackChpokRetainedRole<'a>{
         self.blackchpok_capacity(1)?;
         if self.blackchpok_command(BLACKCHPOK_ROLE_HEAD,identity,&receipt.revision.to_be_bytes())?
             !=blackchpok_history_receipt_line(receipt,identity){
-            self.current=None;self.process.take();return Err(io::ErrorKind::InvalidData.into());
+            self.current=None;self.process.take();self.direct.take();return Err(io::ErrorKind::InvalidData.into());
         }
         Ok(())
     }
@@ -650,7 +787,7 @@ impl<'a> BlackChpokRetainedRole<'a>{
         self.current=None;
         let reply=self.blackchpok_command(BLACKCHPOK_ROLE_HISTORY,before,payload)?;
         if reply!=blackchpok_history_receipt_line(next,expected){
-            self.process.take();return Err(io::ErrorKind::InvalidData.into());
+            self.process.take();self.direct.take();return Err(io::ErrorKind::InvalidData.into());
         }
         self.current=Some((next,expected));
         Ok(reply)
@@ -761,7 +898,7 @@ impl<'a> BlackChpokRetainedRole<'a>{
                 // a guessed receipt. Drop fences that owned process.
                 let stable=self.blackchpok_match(retention).ok().is_some_and(|(receipt,_)|
                     sync.blackchpok_retained()==Some(receipt.floor));
-                if stable&&self.process.is_some(){
+                if stable&&(self.process.is_some()||self.direct.is_some()){
                     self.blackchpok_stop(retention).map_err(|stop_error|io::Error::new(
                         stop_error.kind(),"retained service failed and clean stop was not acknowledged"))?;
                 }
@@ -772,7 +909,14 @@ impl<'a> BlackChpokRetainedRole<'a>{
 
     pub fn blackchpok_stop(mut self,retention:&BlackChpokHistoryRetention)->io::Result<()>{
         let (receipt,identity)=self.blackchpok_match(retention)?;
-        if let Some(mut process)=self.process.take(){process.blackchpok_stop(identity,&receipt.revision.to_be_bytes())?;}
+        if let Some(direct)=self.direct.take(){
+            if direct.retention.blackchpok_receipt(self.config).map_err(|_|io::ErrorKind::PermissionDenied)?!=receipt
+                ||direct.observer.blackchpok_identity().map_err(|_|io::ErrorKind::InvalidData)?!=identity{
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+        }else if let Some(mut process)=self.process.take(){
+            process.blackchpok_stop(identity,&receipt.revision.to_be_bytes())?;
+        }else if self.exe.is_none(){return Err(io::ErrorKind::NotConnected.into());}
         Ok(())
     }
 }

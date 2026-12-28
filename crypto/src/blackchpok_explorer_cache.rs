@@ -18,7 +18,7 @@ use blackchpok_crypto::blackchpok_storage_lease::{
     blackchpok_phase_block_store::BLACKCHPOK_PHASE_STORE_MAX_HEIGHT,
 };
 
-pub(crate) const BLACKCHPOK_EXPLORER_CACHE_MAX: usize = 1024;
+pub const BLACKCHPOK_EXPLORER_CACHE_MAX: usize = 1024;
 const BLACKCHPOK_CACHE_SCOPE: &[u8] = b"BLACKCHPOK:EXPLORER:CACHE:v1\0";
 
 // Height zero also has a snapshot. Cache records are independent of the
@@ -40,7 +40,7 @@ fn blackchpok_storage_error(error: BlackChpokCheckpointError) -> io::Error {
     kind.into()
 }
 
-pub(crate) fn blackchpok_check_paths(root: &Path, archive: &Path, anchor: &Path, config: &Path) -> io::Result<()> {
+pub fn blackchpok_check_paths(root: &Path, archive: &Path, anchor: &Path, config: &Path) -> io::Result<()> {
     if ![root, archive, anchor, config].iter().all(|p| p.is_absolute()) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
@@ -92,7 +92,7 @@ fn blackchpok_check_header(bytes: &[u8], genesis: &[u8;48], height: u64) -> io::
 /// verified observer, never accepted as a peer-provided cache write.
 /// Duplicate exact bytes may be re-synced, not rewritten. A conflict or
 /// partial file is retained untouched for explicit operator reconciliation.
-pub(crate) fn blackchpok_publish(root: &Path, archive: &Path, anchor: &Path, config: &Path,
+pub fn blackchpok_publish(root: &Path, archive: &Path, anchor: &Path, config: &Path,
     genesis: &[u8;48], height: u64, bytes: &[u8]) -> io::Result<()> {
     let revision = blackchpok_revision(height)?;
     if bytes.is_empty() || bytes.len() > BLACKCHPOK_EXPLORER_CACHE_MAX {
@@ -118,7 +118,7 @@ pub(crate) fn blackchpok_publish(root: &Path, archive: &Path, anchor: &Path, con
 /// Offline read: the full snapshot digest must have been independently
 /// retained from a trusted producer. It is not taken from the cache or
 /// a network response. An old deliberately selected pin remains historical.
-pub(crate) fn blackchpok_read(root: &Path, genesis: [u8;48], height: u64, expected: [u8;48]) -> io::Result<Vec<u8>> {
+pub fn blackchpok_read(root: &Path, genesis: [u8;48], height: u64, expected: [u8;48]) -> io::Result<Vec<u8>> {
     let revision = blackchpok_revision(height)?;
     if !root.is_absolute() || expected == [0;48] {
         return Err(io::ErrorKind::InvalidInput.into());

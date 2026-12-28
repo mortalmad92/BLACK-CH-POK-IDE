@@ -28,6 +28,24 @@ pub(crate) fn blackchpok_entry(role: BlackChpokArchiveRole) -> std::process::Exi
         eprintln!("BLACKCHPOK_REVIEW_ERROR_V1 2");
         return ExitCode::from(2);
     }
+    // Explicit service admission runs inside native SCM/Unix control,
+    // taking the real role lease inside that entrypoint, not spawning a
+    // second Light Node or pretending that review IPC is a network.
+    #[cfg(any(windows,target_os="linux",target_os="macos"))]
+    if args.first().is_some_and(|arg|arg=="service"){
+        if role!=BlackChpokArchiveRole::LightNode||args.len()!=15
+            ||args[1]!="retained-offline"||args[14]!="confirm-retained-offline"{
+            eprintln!("BLACKCHPOK_SERVICE_ERROR_V1 2");return ExitCode::from(2);
+        }
+        use blackchpok_crypto::blackchpok_service_control::{blackchpok_run_system_service,BlackChpokSystemRole};
+        use blackchpok_host_lease::{BlackChpokHostLease,BlackChpokHostRole};
+        let result=blackchpok_run_system_service(BlackChpokSystemRole::LightNode,move|control|{
+            let _lease=BlackChpokHostLease::blackchpok_claim(BlackChpokHostRole::LightNode)?;
+            blackchpok_archive_command::blackchpok_native_retained_service(&args[1..],control)
+        });
+        if result.is_ok(){return ExitCode::SUCCESS;}
+        eprintln!("BLACKCHPOK_SERVICE_ERROR_V1 7");return ExitCode::from(7);
+    }
     // No implicit initialization, unlocking, network or production mode.
     if args.first().map(|arg| arg.as_os_str()) != Some(OsStr::new("review")) {
         eprintln!("BLACKCHPOK_REVIEW_ERROR_V1 2");

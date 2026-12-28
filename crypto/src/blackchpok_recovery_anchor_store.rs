@@ -320,6 +320,14 @@ impl BlackChpokHistoryRetention{
         Ok(Self{anchor,scope,config,retained:Some(expected),pending:None})
     }
 
+    pub(crate) fn blackchpok_check_peer_root(&self,root:&Path)->std::io::Result<()>{
+        if !root.is_absolute(){return Err(std::io::ErrorKind::InvalidInput.into());}
+        let root=root.canonicalize()?;
+        let owned=&self.anchor.lease.root;
+        if root.starts_with(owned)||owned.starts_with(&root){return Err(std::io::ErrorKind::PermissionDenied.into());}
+        Ok(())
+    }
+
     pub fn blackchpok_receipt(&self,config:[u8;48])->Result<BlackChpokHistoryReceipt,BlackChpokAnchorStoreError>{
         use BlackChpokAnchorStoreError as E;
         if config!=self.config{return Err(E::Scope);}

@@ -9,8 +9,7 @@
 use std::{ffi::OsString, fs::File, io::{self, Read, Write}, path::Path};
 #[path = "blackchpok_role_protocol.rs"]
 mod blackchpok_role_protocol;
-#[path = "blackchpok_explorer_cache.rs"]
-mod blackchpok_explorer_cache;
+use blackchpok_crypto::blackchpok_explorer_cache;
 use blackchpok_role_protocol::*;
 use blackchpok_crypto::blackchpok_history_exchange::{BlackChpokHistoryRequest,blackchpok_hex_string,blackchpok_head_line,blackchpok_history_receipt_line,blackchpok_pending_history_line};
 use super::blackchpok_review_bootstrap::{blackchpok_genesis, blackchpok_role_genesis, BlackChpokProcessError, BLACKCHPOK_BOOTSTRAP_MAX};
@@ -927,33 +926,10 @@ fn blackchpok_adaptive_command(args:&[OsString],mode:&str)->Result<Vec<u8>,Black
 /// Fixed schema and canonical public values only, not arbitrary JSON strings.
 /// All monetary values are integer-unit strings to preserve u128 precision.
 /// This is a local observation at an exact receipt, never live freshness.
-fn blackchpok_explorer_snapshot(observer: &BlackChpokPublicObserver, config_digest: &[u8;48])
-    -> Result<Vec<u8>, BlackChpokProcessError> {
-    use BlackChpokProcessError as E;
-    let identity = observer.blackchpok_identity()?;
-    let native = observer.blackchpok_native_asset()?.ok_or(E::Archive)?;
-    let circulating = native.blackchpok_circulating().map_err(|_| E::Archive)?;
-    if native.symbol != "CHPOK" || native.mintable || native.issuer.is_some()
-        || blackchpok_chain_core::blackchpok_native_cap(native.decimals).ok() != Some(native.maximum_issuance)
-        || native.lifetime_issued > native.maximum_issuance {
-        return Err(E::Archive);
-    }
-    // No escaping ambiguity: all dynamic fields are validated integer
-    // values or lowercase hex; symbol/schema/freshness are literals.
-    let json = format!(concat!(
-        "{{\"schema\":\"blackchpok-explorer-review-v1\",",
-        "\"freshness\":\"retained-only\",\"live\":false,",
-        "\"genesis_sha384\":\"{}\",\"height\":{},",
-        "\"block_sha384\":\"{}\",\"state_sha384\":\"{}\",\"record_sha384\":\"{}\",",
-        "\"native\":{{\"symbol\":\"CHPOK\",\"decimals\":{},\"maximum_units\":\"{}\",",
-        "\"issued_units\":\"{}\",\"burned_units\":\"{}\",\"circulating_units\":\"{}\",",
-        "\"mintable\":false}}}}\n"),
-        blackchpok_hex_string(config_digest), identity.head.height,
-        blackchpok_hex_string(&identity.head.block), blackchpok_hex_string(&identity.head.state),
-        blackchpok_hex_string(&identity.record_digest), native.decimals, native.maximum_issuance,
-        native.lifetime_issued, native.burned, circulating);
-    if json.len() > blackchpok_explorer_cache::BLACKCHPOK_EXPLORER_CACHE_MAX { return Err(E::Output); }
-    Ok(json.into_bytes())
+fn blackchpok_explorer_snapshot(observer:&BlackChpokPublicObserver,config:&[u8;48])
+    ->Result<Vec<u8>,BlackChpokProcessError>{
+    blackchpok_crypto::blackchpok_history_exchange::blackchpok_explorer_snapshot(observer,config)
+        .map_err(|_|BlackChpokProcessError::Archive)
 }
 
 fn blackchpok_balance_response(observer: &BlackChpokPublicObserver, asset: BlackChpokAssetId,
@@ -1114,22 +1090,9 @@ fn blackchpok_session(args: &[OsString], role: BlackChpokArchiveRole,
                 let (target,bundles)=BlackChpokHistoryRequest::blackchpok_decode_apply(hash,prior,payload)
                     .map_err(|error|if error.kind()==io::ErrorKind::InvalidInput{E::Arguments}else{E::Input})?;
                 if let Some(retention)=retention.as_mut(){
-                    // One durable block at a time; preserve existing
-                    // non-durable review batch capability. This makes
-                    // each interrupted local anchor CAS recoverable.
-                    if bundles.len()!=1||prior.height.checked_add(1)!=Some(target.height){return Err(E::Arguments);}
-                    // Reject an inconsistent range/digest before making
-                    // even the independent intent durable. Full certificate
-                    // validation still occurs at canonical publication.
-                    observer.blackchpok_check_history_range(target,&bundles)?;
-                    if let Some((_,pinned))=pending_resume{
-                        if pinned!=target{return Err(E::Archive);}
-                    }else{
-                        retention.blackchpok_begin(hash,target).map_err(|_|E::Archive)?;
-                    }
-                    let identity=observer.blackchpok_catch_up(target,&bundles)?;
-                    let receipt=retention.blackchpok_complete(BlackChpokPhaseArchiveFloor::blackchpok_from_identity(identity))
-                        .map_err(|_|E::Archive)?;
+                    let (receipt,identity)=blackchpok_crypto::blackchpok_history_exchange::blackchpok_apply_retained(
+                        &mut observer,retention,hash,target,&bundles,pending_resume.map(|(_,target)|target))
+                        .map_err(|error|if error.kind()==io::ErrorKind::InvalidInput{E::Arguments}else{E::Archive})?;
                     pending_resume=None;
                     blackchpok_history_receipt_line(receipt,identity)
                 }else{blackchpok_head_line(observer.blackchpok_catch_up(target,&bundles)?).into_bytes()}
@@ -1175,6 +1138,45 @@ fn blackchpok_session(args: &[OsString], role: BlackChpokArchiveRole,
     }
     // Finite session; no implicit restart or retry.
     Ok(())
+}
+
+/// Explicit retained-only native service admission. No network endpoint
+/// until the existing transport approval gate is satisfied. This is the
+/// same direct retained-role engine and managed loop, not a second
+/// synchronization implementation or a fake online readiness report.
+pub(crate) fn blackchpok_native_retained_service(args:&[OsString],
+    control:blackchpok_crypto::blackchpok_service_control::BlackChpokServiceControl<'_>)->io::Result<()>{
+    use blackchpok_crypto::{blackchpok_history_exchange::{BlackChpokRetainedRole,BlackChpokHistorySync},
+        blackchpok_storage_lease::{blackchpok_phase_block_store::BlackChpokPhaseBlockStore,
+            blackchpok_recovery_anchor_store::{BlackChpokHistoryReceipt,BlackChpokHistoryRetention}}};
+    use io::ErrorKind as I;
+    if args.len()!=14||args[0]!="retained-offline"||args[13]!="confirm-retained-offline"{
+        return Err(I::InvalidInput.into());
+    }
+    let text=|index:usize|args[index].to_str().ok_or(I::InvalidInput);
+    let hash=blackchpok_hex::<48>(text(2)?).map_err(|_|I::InvalidInput)?;
+    let floor=BlackChpokPhaseArchiveFloor{
+        height:blackchpok_number(text(5)?).map_err(|_|I::InvalidInput)?,
+        record_digest:blackchpok_hex(text(6)?).map_err(|_|I::InvalidInput)?};
+    let native_profile=blackchpok_hex::<48>(text(8)?).map_err(|_|I::InvalidInput)?;
+    let receipt=BlackChpokHistoryReceipt{revision:blackchpok_number(text(9)?).map_err(|_|I::InvalidInput)?,floor};
+    let host_profile=blackchpok_hex::<48>(text(11)?).map_err(|_|I::InvalidInput)?;
+    if native_profile==host_profile{return Err(I::PermissionDenied.into());}
+    let config=Path::new(&args[1]);let archive=Path::new(&args[3]);let anchor=Path::new(&args[4]);
+    let native=Path::new(&args[7]);let host=Path::new(&args[10]);let cache=Path::new(&args[12]);
+    blackchpok_explorer_cache::blackchpok_check_paths(host,archive,anchor,config)?;
+    blackchpok_explorer_cache::blackchpok_check_paths(native,archive,anchor,host)?;
+    blackchpok_explorer_cache::blackchpok_check_paths(cache,archive,anchor,host)?;
+    let bytes=blackchpok_read_file(config,BLACKCHPOK_BOOTSTRAP_MAX).map_err(|_|I::InvalidData)?;
+    let genesis=blackchpok_role_genesis(&bytes,hash).map_err(|_|I::InvalidData)?;
+    let initial=BlackChpokPhaseBlockStore::blackchpok_initial(&genesis).map_err(|_|I::InvalidData)?;
+    let mut retention=BlackChpokHistoryRetention::blackchpok_claim(host,archive,anchor,hash,host_profile,
+        BlackChpokPhaseArchiveFloor::blackchpok_from_identity(initial),receipt).map_err(|_|I::PermissionDenied)?;
+    let role=BlackChpokRetainedRole::blackchpok_open_direct(config,archive,anchor,native,Some(cache),
+        hash,native_profile,genesis,&retention,true)?;
+    let mut sync=BlackChpokHistorySync::blackchpok_new(hash,floor)?;
+    role.blackchpok_serve_managed(&mut sync,&mut retention,control,std::time::Duration::from_secs(1),1,
+        |_,_|Ok(None),|_,_|Err(I::Unsupported.into()),|_,_,_|Ok(()))
 }
 
 pub(crate) fn blackchpok_main(args: &[OsString], role: BlackChpokArchiveRole) -> std::process::ExitCode {

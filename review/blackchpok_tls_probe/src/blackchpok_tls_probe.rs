@@ -4781,6 +4781,13 @@ mod blackchpok_tests {
                 exe,config,&pending_root.0,&pending_anchor.0,&pending_native.0,None,history_hash,profile,
                 &pending_host.0,supervisor_profile,history_genesis,initial_receipt,initial,first,true,
                 |_,_|panic!("completed native intent must not fetch")).unwrap();
+            // Switch the recovered consumer to the same in-process
+            // backend used by the native service entrypoint. No child
+            // role or duplicate per-host instance is needed.
+            role.blackchpok_stop(&service_retained).unwrap();
+            let role=BlackChpokRetainedRole::blackchpok_open_direct(config,&pending_root.0,&pending_anchor.0,
+                &pending_native.0,None,history_hash,profile,blackchpok_test_genesis(&actor,&keys),
+                &service_retained,true).unwrap();
             // The compiled long-lived driver begins from a recovered
             // receipt, observes idle and an independently pinned update,
             // uses the existing real authenticated connection, publishes
