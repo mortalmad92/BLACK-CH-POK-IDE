@@ -283,7 +283,7 @@ mod blackchpok_acceptance_tests{
         let tokens=native.blackchpok_prompt_tokens_for(&prompt,128).unwrap();
         assert!(tokens>0&&tokens+128<=native.blackchpok_context_window());
         stop.store(true,Ordering::Release);
-        assert_eq!(native.blackchpok_generate(&prompt,128,&stop),Err(BlackChpokModelError::Cancelled));
+        assert!(matches!(native.blackchpok_generate(&prompt,128,&stop),Err(BlackChpokModelError::Cancelled)));
         stop.store(false,Ordering::Release);
         for _ in 0..2{
             native.blackchpok_prompt_tokens_for(&prompt,128).unwrap();
