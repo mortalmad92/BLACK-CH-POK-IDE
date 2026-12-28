@@ -175,6 +175,37 @@ fn blackchpok_parse_receipt(doc:&BlackChpokJson,source:&str,profile:&str)->Resul
     Ok(BlackChpokCompilerReceipt{sha256:digest,profile:profile.into(),state,codes:codes.into_iter().collect(),locations:locations.into_iter().collect(),suggestions})
 }
 
+fn blackchpok_code(s:&str)->bool{s.len()==5&&s.starts_with('E')&&s.as_bytes()[1..].iter().all(u8::is_ascii_digit)}
+fn blackchpok_number(row:&BlackChpokJson,key:&str)->Option<u32>{match row.blackchpok_field(key)?{BlackChpokJson::Number(n)=>n.parse().ok(),_=>None}}
+pub(crate) fn blackchpok_native_receipt(profile:&str,source:&str,exit:Option<i32>,raw:&[u8],compiled:bool)->Result<Vec<u8>,BlackChpokCompilerError>{
+    if !blackchpok_valid_compiler_profile(profile)||raw.len()>256*1024{return Err(BlackChpokCompilerError::InvalidReceipt);}
+    let digest=blackchpok_source_digest(source.as_bytes())?;
+    let mut codes=BTreeSet::new();let mut locations=BTreeSet::new();let mut actual_error=false;
+    for line in raw.split(|&b|b==b'\n').filter(|l|!l.is_empty()){
+        let row=blackchpok_decode_json(line).map_err(|_|BlackChpokCompilerError::InvalidReceipt)?;
+        if row.blackchpok_field("$message_type").and_then(BlackChpokJson::blackchpok_text)!=Some("diagnostic"){continue;}
+        if row.blackchpok_field("level").and_then(BlackChpokJson::blackchpok_text)!=Some("error"){continue;}
+        let code=row.blackchpok_field("code").and_then(|v|v.blackchpok_field("code")).and_then(BlackChpokJson::blackchpok_text).filter(|s|blackchpok_code(s));
+        if let Some(spans)=row.blackchpok_field("spans").and_then(BlackChpokJson::blackchpok_rows){
+            for span in spans{
+                if span.blackchpok_field("is_primary")!=Some(&BlackChpokJson::Bool(true))||
+                    !matches!(span.blackchpok_field("file_name").and_then(BlackChpokJson::blackchpok_text),Some("<anon>"|"-")){continue;}
+                let (Some(l),Some(c))=(blackchpok_number(span,"line_start"),blackchpok_number(span,"column_start"))else{continue;};
+                if !(1..=65536).contains(&l)||!(1..=65536).contains(&c){continue;}
+                actual_error=true;
+                if let Some(code)=code{if codes.len()<32{codes.insert(code.to_owned());}}
+                if locations.len()<16{locations.insert((code.unwrap_or("syntax").to_owned(),l,c));}
+            }
+        }
+    }
+    let state=match (exit,compiled,actual_error){(Some(0),true,false)=>"compiled",(Some(1),false,true)=>"failed",_=>return Err(BlackChpokCompilerError::Unavailable)};
+    let codes=codes.iter().map(|c|format!("\"{c}\"")).collect::<Vec<_>>().join(",");
+    let locations=locations.iter().map(|(c,l,col)|format!(r#"{{"code":"{c}","line":{l},"column":{col}}}"#)).collect::<Vec<_>>().join(",");
+    // Only typed codes and bounded input spans; raw compiler messages,
+    // paths and suggested commands never reach the model.
+    Ok(format!(r#"{{"protocol":"blackchpok-native-metadata-v1","profile":"{profile}","sha256":"{digest}","state":"{state}","codes":[{codes}],"locations":[{locations}]}}"#).into_bytes())
+}
+
 #[cfg(test)]
 pub(crate) struct BlackChpokTestCompiler{pub profile:String,pub failed:bool,pub calls:usize,pub uncertain:bool}
 #[cfg(test)]

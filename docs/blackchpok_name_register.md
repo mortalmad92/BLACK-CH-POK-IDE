@@ -283,3 +283,5 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 - `blackchpok_runtime_bundle`, `blackchpok_os_sha256`, `blackchpok_native_bridge`: complete pinned inventory, OS cryptography and inherited V5 C ABI session candidate. No new trademark/novelty claim; no automatic execution.
 
 - `blackchpok_linux_compiler`: Linux x86_64 OS-native Guardian metadata isolation candidate, no novel security primitive or acceptance claim.
+
+- `blackchpok_windows_compiler`: Windows x64 LPAC + Job Object metadata backend candidate. No novel cryptography or security acceptance claim.

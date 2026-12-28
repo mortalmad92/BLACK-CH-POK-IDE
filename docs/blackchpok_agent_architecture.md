@@ -103,3 +103,7 @@ Explicit host configuration before dispatch binds a native compiler profile. Rus
 ## S59 Linux compiler backend (CI pending)
 
 Host-only Linux x86_64 candidate implements existing BlackChpokCompilerBackend; native metadata check feeds exact source SHA-256/profile and bounded diagnostic codes/locations into S58 review and repair loop. Fail closed for unsupported kernel, unknown toolchain, uncertain cleanup or abnormal compiler exit. No product UI load or compiler dispatch authority granted. Windows/macOS/ARM64 native sandbox and actual whole-project acceptance remain open.
+
+## S60 Windows LPAC (CI pending)
+
+Windows x64 backend candidate uses a preprovisioned host-admitted LPAC, atomic job assignment, exact suspended-token check, bounded pipe/metadata-only execution, durable fence and shared compiler receipt. Existing AI agent/compiler-required edit policy consumes same SHA-256 proof. Actual Windows build, profile/ACL/loopback and real isolation acceptance not yet established. No product activation.

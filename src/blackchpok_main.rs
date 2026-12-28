@@ -26,6 +26,9 @@ mod blackchpok_verification_compiler;
 #[cfg(all(target_os="linux",target_arch="x86_64"))]
 #[allow(unsafe_code)] // Narrow native sandbox kernel ABI; no product execution caller.
 mod blackchpok_linux_compiler;
+#[cfg(all(windows,target_arch="x86_64"))]
+#[allow(unsafe_code)] // Narrow LPAC/Job ABI, gated host-only execution.
+mod blackchpok_windows_compiler;
 mod blackchpok_editor;
 mod blackchpok_autonomous_policy;
 mod blackchpok_durable;

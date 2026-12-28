@@ -1,0 +1,405 @@
+//! First-party material under BCCL-1.0; see LICENSE. Third-party rights preserved.
+//! BLACKCHPOK_AI: MODULE=BLACKCHPOK-WINDOWS-COMPILER; STATE=IMPLEMENTED_UNVERIFIED
+//! PURPOSE: Windows x64 LPAC + Job Object native metadata-only compiler.
+//! HANDOFF: docs/blackchpok_handoff.md
+//! Historical bounded lifecycle: STABLE 40d155931fb66121775cc0b65c0cdcb255c8cdd8.
+//! No Docker, Python, shell, Cargo, ACL modification, profile provisioning,
+//! network capability, candidate execution or unconfined fallback.
+//! Exact Windows SDK ABI and physical isolation acceptance required.
+#![deny(unsafe_op_in_unsafe_fn)]
+use crate::{blackchpok_verification_compiler::{BlackChpokCompilerBackend,BlackChpokCompilerError,blackchpok_valid_compiler_profile,blackchpok_native_receipt},
+    blackchpok_verification::{blackchpok_open_read,blackchpok_same_revision,blackchpok_single_link,blackchpok_linked},
+    blackchpok_queue::BlackChpokWriterLease,blackchpok_os_sha256::blackchpok_sha256,
+    blackchpok_durable::blackchpok_sync_directory};
+use std::{ffi::c_void,fs::{self,File,OpenOptions},io::{Read,Write},
+    os::windows::{ffi::OsStrExt,io::{AsRawHandle,FromRawHandle,OwnedHandle}},
+    path::{Path,PathBuf},ptr::{null,null_mut},sync::atomic::{AtomicBool,Ordering},time::{Duration,Instant}};
+type BlackChpokResult<T>=Result<T,BlackChpokCompilerError>;
+type BlackChpokHandle=*mut c_void;
+const BLACKCHPOK_LIMIT:usize=64*1024;
+const BLACKCHPOK_DIAGNOSTICS:usize=256*1024;
+const BLACKCHPOK_MEMORY:usize=4*1024*1024*1024;
+const BLACKCHPOK_MONIKER:&str="BlackChpok.Guardian.Compiler";
+const BLACKCHPOK_FENCE:&str="blackchpok_queue.compiler.inflight";
+const BLACKCHPOK_INPUT:&str="blackchpok_queue.compiler.input";
+const BLACKCHPOK_OUTPUT:&str="candidate.rmeta";
+const BLACKCHPOK_JOB_FLAGS:u32=0x2000|0x8|0x2|0x100|0x200|0x400;
+const BLACKCHPOK_ATTR_SECURITY:usize=0x20009;
+const BLACKCHPOK_ATTR_HANDLES:usize=0x20002;
+const BLACKCHPOK_ATTR_JOB:usize=0x2000d;
+const BLACKCHPOK_ATTR_CHILD:usize=0x2000e;
+const BLACKCHPOK_ATTR_LPAC:usize=0x2000f;
+#[repr(C)]
+struct BlackChpokSecurityAttributes{length:u32,descriptor:*mut c_void,inherit:i32}
+#[repr(C)]
+struct BlackChpokSecurityCapabilities{sid:*mut c_void,capabilities:*mut c_void,count:u32,reserved:u32}
+#[repr(C)]
+struct BlackChpokStartupInfo{
+    cb:u32,reserved:*mut u16,desktop:*mut u16,title:*mut u16,
+    x:u32,y:u32,x_size:u32,y_size:u32,x_count:u32,y_count:u32,fill:u32,flags:u32,
+    show:u16,reserved2_count:u16,reserved2:*mut u8,
+    stdin:BlackChpokHandle,stdout:BlackChpokHandle,stderr:BlackChpokHandle,
+}
+#[repr(C)]
+struct BlackChpokStartupEx{startup:BlackChpokStartupInfo,attributes:*mut c_void}
+#[repr(C)]
+struct BlackChpokProcessInfo{process:BlackChpokHandle,thread:BlackChpokHandle,pid:u32,tid:u32}
+#[repr(C)]
+struct BlackChpokBasicLimits{
+    process_time:i64,job_time:i64,flags:u32,min_working:usize,max_working:usize,
+    active:u32,affinity:usize,priority:u32,scheduling:u32,
+}
+#[repr(C)]
+struct BlackChpokIoCounters{read_ops:u64,write_ops:u64,other_ops:u64,read_bytes:u64,write_bytes:u64,other_bytes:u64}
+#[repr(C)]
+struct BlackChpokExtendedLimits{
+    basic:BlackChpokBasicLimits,io:BlackChpokIoCounters,process_memory:usize,job_memory:usize,
+    peak_process:usize,peak_job:usize,
+}
+#[link(name="kernel32")]
+extern "system"{
+    fn CreateJobObjectW(attributes:*const c_void,name:*const u16)->BlackChpokHandle;
+    fn SetInformationJobObject(job:BlackChpokHandle,class:i32,data:*const c_void,len:u32)->i32;
+    fn QueryInformationJobObject(job:BlackChpokHandle,class:i32,data:*mut c_void,len:u32,returned:*mut u32)->i32;
+    fn IsProcessInJob(process:BlackChpokHandle,job:BlackChpokHandle,result:*mut i32)->i32;
+    fn TerminateJobObject(job:BlackChpokHandle,code:u32)->i32;
+    fn TerminateProcess(process:BlackChpokHandle,code:u32)->i32;
+    fn InitializeProcThreadAttributeList(list:*mut c_void,count:u32,flags:u32,size:*mut usize)->i32;
+    fn UpdateProcThreadAttribute(list:*mut c_void,flags:u32,key:usize,value:*mut c_void,size:usize,previous:*mut c_void,returned:*mut usize)->i32;
+    fn DeleteProcThreadAttributeList(list:*mut c_void);
+    fn CreateProcessW(app:*const u16,command:*mut u16,process_security:*const c_void,thread_security:*const c_void,
+        inherit:i32,flags:u32,environment:*const c_void,current_dir:*const u16,startup:*mut BlackChpokStartupInfo,info:*mut BlackChpokProcessInfo)->i32;
+    fn ResumeThread(thread:BlackChpokHandle)->u32;
+    fn WaitForSingleObject(handle:BlackChpokHandle,ms:u32)->u32;
+    fn GetExitCodeProcess(process:BlackChpokHandle,code:*mut u32)->i32;
+    fn GetCurrentProcess()->BlackChpokHandle;
+    fn DuplicateHandle(source_process:BlackChpokHandle,source:BlackChpokHandle,target_process:BlackChpokHandle,
+        target:*mut BlackChpokHandle,access:u32,inherit:i32,options:u32)->i32;
+    fn CreatePipe(read:*mut BlackChpokHandle,write:*mut BlackChpokHandle,attributes:*const BlackChpokSecurityAttributes,size:u32)->i32;
+    fn SetHandleInformation(handle:BlackChpokHandle,mask:u32,flags:u32)->i32;
+    fn PeekNamedPipe(pipe:BlackChpokHandle,buffer:*mut c_void,len:u32,read:*mut u32,available:*mut u32,left:*mut u32)->i32;
+    fn GetLastError()->u32;
+    fn GetWindowsDirectoryW(buffer:*mut u16,size:u32)->u32;
+    fn GetDriveTypeW(root:*const u16)->u32;
+}
+#[link(name="advapi32")]
+extern "system"{
+    fn OpenProcessToken(process:BlackChpokHandle,access:u32,token:*mut BlackChpokHandle)->i32;
+    fn GetTokenInformation(token:BlackChpokHandle,class:i32,out:*mut c_void,len:u32,returned:*mut u32)->i32;
+    fn EqualSid(a:*const c_void,b:*const c_void)->i32;
+    fn FreeSid(sid:*mut c_void)->*mut c_void;
+}
+#[link(name="userenv")]
+extern "system"{
+    fn DeriveAppContainerSidFromAppContainerName(name:*const u16,sid:*mut *mut c_void)->i32;
+}
+fn blackchpok_unavailable(_:std::io::Error)->BlackChpokCompilerError{BlackChpokCompilerError::Unavailable}
+fn blackchpok_handle(raw:BlackChpokHandle)->BlackChpokResult<OwnedHandle>{
+    if raw.is_null()||raw as isize == -1{return Err(BlackChpokCompilerError::Unavailable);}
+    // SAFETY: fresh non-null non-pseudo handle owned by caller.
+    Ok(unsafe{OwnedHandle::from_raw_handle(raw)})
+}
+fn blackchpok_wide(text:&std::ffi::OsStr)->BlackChpokResult<Vec<u16>>{
+    let mut out=text.encode_wide().collect::<Vec<_>>();
+    if out.is_empty()||out.len()>32760||out.contains(&0){return Err(BlackChpokCompilerError::Approval);}
+    out.push(0);Ok(out)
+}
+fn blackchpok_absent(path:&Path)->bool{matches!(fs::symlink_metadata(path),Err(e) if e.kind()==std::io::ErrorKind::NotFound)}
+fn blackchpok_local_path(path:&Path)->BlackChpokResult<PathBuf>{
+    let p=path.canonicalize().map_err(blackchpok_unavailable)?;
+    let text=p.to_str().filter(|s|s.is_ascii()&&!s.contains('"')).ok_or(BlackChpokCompilerError::Approval)?;
+    // Initial x64 profile supports only canonical local fixed-drive paths.
+    let drive=text.strip_prefix(r"\\?\").ok_or(BlackChpokCompilerError::Approval)?;
+    let bytes=drive.as_bytes();
+    if bytes.len()<4||!bytes[0].is_ascii_alphabetic()||&bytes[1..3]!=b":\\"{return Err(BlackChpokCompilerError::Approval);}
+    let root=blackchpok_wide(std::ffi::OsStr::new(&drive[..3]))?;
+    if unsafe{GetDriveTypeW(root.as_ptr())}!=3{return Err(BlackChpokCompilerError::Approval);}
+    if blackchpok_linked(&fs::symlink_metadata(path).map_err(blackchpok_unavailable)?){return Err(BlackChpokCompilerError::Approval);}
+    Ok(p)
+}
+fn blackchpok_directory(path:&Path)->BlackChpokResult<PathBuf>{
+    let p=blackchpok_local_path(path)?;
+    if !p.is_dir(){return Err(BlackChpokCompilerError::Approval);}Ok(p)
+}
+fn blackchpok_separate(a:&Path,b:&Path)->bool{
+    let a=PathBuf::from(a.to_string_lossy().to_ascii_lowercase());let b=PathBuf::from(b.to_string_lossy().to_ascii_lowercase());
+    !a.starts_with(&b)&&!b.starts_with(&a)
+}
+struct BlackChpokSid(*mut c_void);
+impl Drop for BlackChpokSid{fn drop(&mut self){unsafe{FreeSid(self.0);}}}
+fn blackchpok_sid()->BlackChpokResult<BlackChpokSid>{
+    let name=blackchpok_wide(std::ffi::OsStr::new(BLACKCHPOK_MONIKER))?;
+    let mut sid=null_mut();
+    if unsafe{DeriveAppContainerSidFromAppContainerName(name.as_ptr(),&mut sid)}<0||sid.is_null(){
+        return Err(BlackChpokCompilerError::Approval);
+    }
+    Ok(BlackChpokSid(sid))
+}
+struct BlackChpokAttributes{storage:Vec<usize>,initialized:bool}
+impl Drop for BlackChpokAttributes{
+    fn drop(&mut self){if self.initialized{unsafe{DeleteProcThreadAttributeList(self.storage.as_mut_ptr().cast());}}}
+}
+impl BlackChpokAttributes{
+    fn blackchpok_new()->BlackChpokResult<Self>{
+        let mut size=0usize;
+        unsafe{InitializeProcThreadAttributeList(null_mut(),5,0,&mut size);}
+        if size==0||size>65536{return Err(BlackChpokCompilerError::Unavailable);}
+        let mut out=Self{storage:vec![0;size.div_ceil(std::mem::size_of::<usize>())],initialized:false};
+        if unsafe{InitializeProcThreadAttributeList(out.storage.as_mut_ptr().cast(),5,0,&mut size)}==0{
+            return Err(BlackChpokCompilerError::Unavailable);
+        }
+        out.initialized=true;Ok(out)
+    }
+    // Values must stay alive until this attribute list is dropped.
+    unsafe fn blackchpok_add<T>(&mut self,key:usize,value:&mut T)->BlackChpokResult<()>{
+        if unsafe{UpdateProcThreadAttribute(self.storage.as_mut_ptr().cast(),0,key,(value as *mut T).cast(),std::mem::size_of::<T>(),null_mut(),null_mut())}==0{
+            return Err(BlackChpokCompilerError::Approval);
+        }
+        Ok(())
+    }
+}
+fn blackchpok_job()->BlackChpokResult<OwnedHandle>{
+    let job=blackchpok_handle(unsafe{CreateJobObjectW(null(),null())})?;
+    // SAFETY: integer-only repr(C) layout, zero is valid for each field.
+    let mut limits:BlackChpokExtendedLimits=unsafe{std::mem::zeroed()};
+    limits.basic.flags=BLACKCHPOK_JOB_FLAGS;limits.basic.process_time=20*10_000_000;
+    limits.basic.active=1;limits.process_memory=BLACKCHPOK_MEMORY;limits.job_memory=BLACKCHPOK_MEMORY;
+    let size=std::mem::size_of::<BlackChpokExtendedLimits>() as u32;
+    if unsafe{SetInformationJobObject(job.as_raw_handle(),9,(&limits as *const BlackChpokExtendedLimits).cast(),size)}==0{
+        return Err(BlackChpokCompilerError::Approval);
+    }
+    let mut observed:BlackChpokExtendedLimits=unsafe{std::mem::zeroed()};
+    if unsafe{QueryInformationJobObject(job.as_raw_handle(),9,(&mut observed as *mut BlackChpokExtendedLimits).cast(),size,null_mut())}==0||
+        observed.basic.flags!=BLACKCHPOK_JOB_FLAGS||observed.basic.active!=1||observed.basic.process_time!=20*10_000_000||
+        observed.process_memory!=BLACKCHPOK_MEMORY||observed.job_memory!=BLACKCHPOK_MEMORY{return Err(BlackChpokCompilerError::Approval);}
+    Ok(job)
+}
+fn blackchpok_inherit_read(file:&File)->BlackChpokResult<OwnedHandle>{
+    let process=unsafe{GetCurrentProcess()};let mut target=null_mut();
+    // Inherit exactly the access on the read-only source handle.
+    if unsafe{DuplicateHandle(process,file.as_raw_handle(),process,&mut target,0,1,2)}==0{
+        return Err(BlackChpokCompilerError::Unavailable);
+    }
+    blackchpok_handle(target)
+}
+fn blackchpok_pipe()->BlackChpokResult<(OwnedHandle,OwnedHandle)>{
+    let attrs=BlackChpokSecurityAttributes{length:std::mem::size_of::<BlackChpokSecurityAttributes>() as u32,descriptor:null_mut(),inherit:1};
+    let mut read=null_mut();let mut write=null_mut();
+    if unsafe{CreatePipe(&mut read,&mut write,&attrs,16384)}==0{return Err(BlackChpokCompilerError::Unavailable);}
+    let read=blackchpok_handle(read)?;let write=blackchpok_handle(write)?;
+    if unsafe{SetHandleInformation(read.as_raw_handle(),1,0)}==0{return Err(BlackChpokCompilerError::Unavailable);}
+    Ok((read,write))
+}
+fn blackchpok_token_buffer(token:BlackChpokHandle,class:i32)->BlackChpokResult<Vec<usize>>{
+    let mut bytes=0u32;
+    unsafe{GetTokenInformation(token,class,null_mut(),0,&mut bytes);}
+    if bytes==0||bytes>65536{return Err(BlackChpokCompilerError::Approval);}
+    let mut data=vec![0usize;(bytes as usize).div_ceil(std::mem::size_of::<usize>())];
+    if unsafe{GetTokenInformation(token,class,data.as_mut_ptr().cast(),bytes,&mut bytes)}==0{return Err(BlackChpokCompilerError::Approval);}
+    Ok(data)
+}
+fn blackchpok_token_dword(token:BlackChpokHandle,class:i32)->BlackChpokResult<u32>{
+    let mut value=0u32;let mut bytes=0;
+    if unsafe{GetTokenInformation(token,class,(&mut value as *mut u32).cast(),4,&mut bytes)}==0||bytes!=4{
+        return Err(BlackChpokCompilerError::Approval);
+    }
+    Ok(value)
+}
+fn blackchpok_validate_child(process:BlackChpokHandle,job:BlackChpokHandle,sid:&BlackChpokSid)->BlackChpokResult<()>{
+    let mut member=0;
+    if unsafe{IsProcessInJob(process,job,&mut member)}==0||member==0{return Err(BlackChpokCompilerError::Approval);}
+    let mut token=null_mut();
+    if unsafe{OpenProcessToken(process,8,&mut token)}==0{return Err(BlackChpokCompilerError::Approval);}
+    let token=blackchpok_handle(token)?;
+    if blackchpok_token_dword(token.as_raw_handle(),29)?!=1||blackchpok_token_dword(token.as_raw_handle(),46)?!=1{
+        return Err(BlackChpokCompilerError::Approval);
+    }
+    let capabilities=blackchpok_token_buffer(token.as_raw_handle(),30)?;
+    // TOKEN_GROUPS.GroupCount is first DWORD.
+    if capabilities[0] as u32!=0{return Err(BlackChpokCompilerError::Approval);}
+    let data=blackchpok_token_buffer(token.as_raw_handle(),31)?;
+    let actual=data[0] as *const c_void;
+    if actual.is_null()||unsafe{EqualSid(actual,sid.0)}==0{return Err(BlackChpokCompilerError::Approval);}
+    Ok(())
+}
+fn blackchpok_environment(scratch:&Path)->BlackChpokResult<Vec<u16>>{
+    let mut buffer=vec![0u16;32768];
+    let n=unsafe{GetWindowsDirectoryW(buffer.as_mut_ptr(),buffer.len() as u32)} as usize;
+    if n==0||n>=buffer.len(){return Err(BlackChpokCompilerError::Unavailable);}
+    let system=String::from_utf16(&buffer[..n]).map_err(|_|BlackChpokCompilerError::Approval)?;
+    let scratch=scratch.to_str().ok_or(BlackChpokCompilerError::Approval)?;
+    let mut block=format!("SystemRoot={system}\0TEMP={scratch}\0TMP={scratch}\0\0").encode_utf16().collect::<Vec<_>>();
+    if block.len()>32767{return Err(BlackChpokCompilerError::Approval);}block.shrink_to_fit();Ok(block)
+}
+fn blackchpok_stop_child(process:BlackChpokHandle,job:BlackChpokHandle)->BlackChpokResult<()>{
+    // TerminateProcess covers the unexpected missing-job-membership case.
+    unsafe{TerminateJobObject(job,1);TerminateProcess(process,1);}
+    if unsafe{WaitForSingleObject(process,5000)}!=0{return Err(BlackChpokCompilerError::Uncertain);}Ok(())
+}
+pub(crate) struct BlackChpokWindowsCompiler{
+    root:PathBuf,scratch:PathBuf,sysroot:PathBuf,rustc:PathBuf,pin:[u8;32],profile:String,_lease:BlackChpokWriterLease,
+}
+impl BlackChpokWindowsCompiler{
+    /// SAFETY: host must independently review complete immutable toolchain,
+    /// OS DLL loading, LPAC profile and ACLs (read/execute toolchain, private
+    /// low-integrity scratch, deny user/project files), no loopback exemptions,
+    /// no unapproved broker/ambient handles and trusted local storage. The
+    /// preprovisioned LPAC must be dedicated to this compiler. No profile or
+    /// ACL creation, elevation or product call site is provided here.
+    pub(crate) unsafe fn blackchpok_open(root:&Path,workspace:&Path,sysroot:&Path,scratch:&Path,pin:[u8;32],profile:&str)->BlackChpokResult<Self>{
+        if pin==[0;32]||!blackchpok_valid_compiler_profile(profile){return Err(BlackChpokCompilerError::Approval);}
+        let root=blackchpok_directory(root)?;let workspace=blackchpok_directory(workspace)?;
+        let sysroot=blackchpok_directory(sysroot)?;let scratch=blackchpok_directory(scratch)?;
+        let folders=[&root,&workspace,&sysroot,&scratch];
+        for i in 0..folders.len(){for j in i+1..folders.len(){if !blackchpok_separate(folders[i],folders[j]){return Err(BlackChpokCompilerError::Approval);}}}
+        let rustc=blackchpok_local_path(&sysroot.join("bin").join("rustc.exe"))?;
+        if rustc!=sysroot.join("bin").join("rustc.exe"){return Err(BlackChpokCompilerError::Approval);}
+        let lease=BlackChpokWriterLease::blackchpok_acquire_named(&root,"blackchpok_queue.compiler.writer").map_err(blackchpok_unavailable)?;
+        if !blackchpok_absent(&root.join(BLACKCHPOK_FENCE))||!blackchpok_absent(&root.join(BLACKCHPOK_INPUT))||
+            fs::read_dir(&scratch).map_err(blackchpok_unavailable)?.next().is_some(){return Err(BlackChpokCompilerError::Uncertain);}
+        let out=Self{root,scratch,sysroot,rustc,pin,profile:profile.into(),_lease:lease};
+        out.blackchpok_pinned_file()?;Ok(out)
+    }
+    fn blackchpok_pinned_file(&self)->BlackChpokResult<File>{
+        let before=fs::symlink_metadata(&self.rustc).map_err(blackchpok_unavailable)?;
+        if !before.is_file()||blackchpok_linked(&before)||before.len()>512*1024*1024{return Err(BlackChpokCompilerError::Approval);}
+        let mut file=blackchpok_open_read(&self.rustc).map_err(blackchpok_unavailable)?;
+        if !blackchpok_single_link(&file).map_err(blackchpok_unavailable)?||
+            !blackchpok_same_revision(&before,&file.metadata().map_err(blackchpok_unavailable)?)||
+            blackchpok_sha256(&mut file).map_err(blackchpok_unavailable)?!=self.pin||
+            !blackchpok_same_revision(&before,&fs::symlink_metadata(&self.rustc).map_err(blackchpok_unavailable)?){
+            return Err(BlackChpokCompilerError::Approval);
+        }
+        Ok(file)
+    }
+    fn blackchpok_run(&mut self,source:&str,stop:&AtomicBool)->BlackChpokResult<(i32,Vec<u8>,bool)>{
+        if source.is_empty()||source.len()>BLACKCHPOK_LIMIT||source.contains('\0'){return Err(BlackChpokCompilerError::Policy);}
+        if stop.load(Ordering::Acquire){return Err(BlackChpokCompilerError::Cancelled);}
+        let _compiler=self.blackchpok_pinned_file()?;
+        let fence=self.root.join(BLACKCHPOK_FENCE);let input=self.root.join(BLACKCHPOK_INPUT);
+        if !blackchpok_absent(&fence)||!blackchpok_absent(&input)||fs::read_dir(&self.scratch).map_err(blackchpok_unavailable)?.next().is_some(){
+            return Err(BlackChpokCompilerError::Uncertain);
+        }
+        let mut marker=OpenOptions::new().write(true).create_new(true).open(&fence).map_err(|_|BlackChpokCompilerError::Uncertain)?;
+        marker.write_all(b"BLACKCHPOK-WINDOWS-COMPILER-1\n").and_then(|_|marker.sync_all()).map_err(|_|BlackChpokCompilerError::Uncertain)?;
+        drop(marker);blackchpok_sync_directory(&self.root).map_err(|_|BlackChpokCompilerError::Uncertain)?;
+        let mut source_file=OpenOptions::new().write(true).create_new(true).open(&input).map_err(|_|BlackChpokCompilerError::Uncertain)?;
+        source_file.write_all(source.as_bytes()).and_then(|_|source_file.sync_all()).map_err(|_|BlackChpokCompilerError::Uncertain)?;
+        drop(source_file);
+        let file=blackchpok_open_read(&input).map_err(|_|BlackChpokCompilerError::Uncertain)?;
+        let result=self.blackchpok_spawn(&file,stop);drop(file);
+        if matches!(&result,Err(BlackChpokCompilerError::Uncertain)){return result;}
+        // Never recursively delete a provisioned profile or unknown output.
+        let artifact=self.scratch.join(BLACKCHPOK_OUTPUT);
+        for entry in fs::read_dir(&self.scratch).map_err(|_|BlackChpokCompilerError::Uncertain)?{
+            let entry=entry.map_err(|_|BlackChpokCompilerError::Uncertain)?;
+            if entry.path()!=artifact{return Err(BlackChpokCompilerError::Uncertain);}
+            let meta=fs::symlink_metadata(&artifact).map_err(|_|BlackChpokCompilerError::Uncertain)?;
+            if !meta.is_file()||blackchpok_linked(&meta){return Err(BlackChpokCompilerError::Uncertain);}
+            fs::remove_file(&artifact).map_err(|_|BlackChpokCompilerError::Uncertain)?;
+        }
+        fs::remove_file(&input).and_then(|_|blackchpok_sync_directory(&self.root))
+            .and_then(|_|fs::remove_file(&fence)).and_then(|_|blackchpok_sync_directory(&self.root))
+            .map_err(|_|BlackChpokCompilerError::Uncertain)?;
+        result
+    }
+    fn blackchpok_spawn(&self,input:&File,stop:&AtomicBool)->BlackChpokResult<(i32,Vec<u8>,bool)>{
+        let job=blackchpok_job()?;let sid=blackchpok_sid()?;
+        let stdin=blackchpok_inherit_read(input)?;let (reader,writer)=blackchpok_pipe()?;
+        let mut handles=[stdin.as_raw_handle(),writer.as_raw_handle()];
+        let mut jobs=[job.as_raw_handle()];
+        let mut caps=BlackChpokSecurityCapabilities{sid:sid.0,capabilities:null_mut(),count:0,reserved:0};
+        let mut child_policy=1u32;let mut lpac_policy=1u32;
+        let mut attrs=BlackChpokAttributes::blackchpok_new()?;
+        // SAFETY: all attribute values outlive attrs; exact Windows ABI.
+        unsafe{
+            attrs.blackchpok_add(BLACKCHPOK_ATTR_SECURITY,&mut caps)?;
+            attrs.blackchpok_add(BLACKCHPOK_ATTR_HANDLES,&mut handles)?;
+            attrs.blackchpok_add(BLACKCHPOK_ATTR_JOB,&mut jobs)?;
+            attrs.blackchpok_add(BLACKCHPOK_ATTR_CHILD,&mut child_policy)?;
+            attrs.blackchpok_add(BLACKCHPOK_ATTR_LPAC,&mut lpac_policy)?;
+        }
+        let application=blackchpok_wide(self.rustc.as_os_str())?;
+        let work=blackchpok_wide(self.scratch.as_os_str())?;
+        let mut command=blackchpok_wide(std::ffi::OsStr::new(&format!(
+            "\"{}\" --sysroot \"{}\" --crate-name blackchpok_candidate --crate-type=lib --edition=2021 --emit=metadata --error-format=json -o candidate.rmeta -",
+            self.rustc.display(),self.sysroot.display())))?;
+        let env=blackchpok_environment(&self.scratch)?;
+        let mut startup:BlackChpokStartupEx=unsafe{std::mem::zeroed()};
+        startup.startup.cb=std::mem::size_of::<BlackChpokStartupEx>() as u32;
+        startup.startup.flags=0x100;startup.startup.stdin=handles[0];startup.startup.stdout=handles[1];startup.startup.stderr=handles[1];
+        startup.attributes=attrs.storage.as_mut_ptr().cast();
+        let mut info:BlackChpokProcessInfo=unsafe{std::mem::zeroed()};
+        if stop.load(Ordering::Acquire){return Err(BlackChpokCompilerError::Cancelled);}
+        // Atomic job assignment and suspended start. No fallback creation flags.
+        let ok=unsafe{CreateProcessW(application.as_ptr(),command.as_mut_ptr(),null(),null(),1,0x00080000|0x4|0x400|0x08000000,
+            env.as_ptr().cast(),work.as_ptr(),&mut startup.startup,&mut info)};
+        drop(attrs);drop(stdin);drop(writer);
+        if ok==0{return Err(BlackChpokCompilerError::Uncertain);}
+        let process=blackchpok_handle(info.process).map_err(|_|BlackChpokCompilerError::Uncertain)?;
+        let primary=blackchpok_handle(info.thread).map_err(|_|BlackChpokCompilerError::Uncertain)?;
+        if blackchpok_validate_child(process.as_raw_handle(),job.as_raw_handle(),&sid).is_err(){
+            blackchpok_stop_child(process.as_raw_handle(),job.as_raw_handle())?;return Err(BlackChpokCompilerError::Approval);
+        }
+        if stop.load(Ordering::Acquire){
+            blackchpok_stop_child(process.as_raw_handle(),job.as_raw_handle())?;return Err(BlackChpokCompilerError::Cancelled);
+        }
+        if unsafe{ResumeThread(primary.as_raw_handle())}!=1{
+            blackchpok_stop_child(process.as_raw_handle(),job.as_raw_handle())?;return Err(BlackChpokCompilerError::Uncertain);
+        }
+        let mut reader=File::from(reader);let mut raw=Vec::new();let start=Instant::now();
+        let exit=loop{
+            if stop.load(Ordering::Acquire)||start.elapsed()>=Duration::from_secs(30){
+                blackchpok_stop_child(process.as_raw_handle(),job.as_raw_handle())?;
+                return Err(if stop.load(Ordering::Acquire){BlackChpokCompilerError::Cancelled}else{BlackChpokCompilerError::Unavailable});
+            }
+            let mut available=0u32;
+            let ok=unsafe{PeekNamedPipe(reader.as_raw_handle(),null_mut(),0,null_mut(),&mut available,null_mut())};
+            if ok==0&&unsafe{GetLastError()}!=109{
+                blackchpok_stop_child(process.as_raw_handle(),job.as_raw_handle())?;return Err(BlackChpokCompilerError::Unavailable);
+            }
+            if available>0{
+                let mut buffer=[0u8;8192];let take=buffer.len().min(available as usize);
+                let n=match reader.read(&mut buffer[..take]){
+                    Ok(n) if n>0=>n,_=>{blackchpok_stop_child(process.as_raw_handle(),job.as_raw_handle())?;return Err(BlackChpokCompilerError::Unavailable);}
+                };
+                if raw.len()+n>BLACKCHPOK_DIAGNOSTICS{
+                    blackchpok_stop_child(process.as_raw_handle(),job.as_raw_handle())?;return Err(BlackChpokCompilerError::Unavailable);
+                }
+                raw.extend_from_slice(&buffer[..n]);continue;
+            }
+            match unsafe{WaitForSingleObject(process.as_raw_handle(),10)}{
+                0 if ok==0=>{let mut code=0u32;if unsafe{GetExitCodeProcess(process.as_raw_handle(),&mut code)}==0{return Err(BlackChpokCompilerError::Uncertain);}break code as i32;}
+                0|258=>(),_=>{blackchpok_stop_child(process.as_raw_handle(),job.as_raw_handle())?;return Err(BlackChpokCompilerError::Uncertain);}
+            }
+        };
+        let artifact=self.scratch.join(BLACKCHPOK_OUTPUT);
+        let compiled=exit==0&&fs::symlink_metadata(&artifact).is_ok_and(|m|m.is_file()&&!blackchpok_linked(&m)&&m.len()>0&&m.len()<=16*1024*1024);
+        Ok((exit,raw,compiled))
+    }
+}
+impl BlackChpokCompilerBackend for BlackChpokWindowsCompiler{
+    fn blackchpok_profile(&self)->&str{&self.profile}
+    fn blackchpok_check_metadata(&mut self,source:&str,stop:&AtomicBool)->BlackChpokResult<Vec<u8>>{
+        let (exit,raw,compiled)=self.blackchpok_run(source,stop)?;
+        blackchpok_native_receipt(&self.profile,source,Some(exit),&raw,compiled)
+    }
+}
+#[cfg(test)]
+mod blackchpok_tests{
+    use super::*;
+    #[test]
+    fn blackchpok_windows_x64_sdk_layout_and_job_limits(){
+        assert_eq!(std::mem::size_of::<BlackChpokStartupInfo>(),104);
+        assert_eq!(std::mem::size_of::<BlackChpokStartupEx>(),112);
+        assert_eq!(std::mem::size_of::<BlackChpokSecurityCapabilities>(),24);
+        assert_eq!(std::mem::size_of::<BlackChpokExtendedLimits>(),144);
+        assert_eq!(std::mem::offset_of!(BlackChpokExtendedLimits,process_memory),112);
+        let _job=blackchpok_job().expect("Windows Job Object configuration must roundtrip");
+    }
+    #[test]
+    fn blackchpok_windows_refuses_malformed_admission(){
+        let p=Path::new("invalid");
+        assert!(matches!(unsafe{BlackChpokWindowsCompiler::blackchpok_open(p,p,p,p,[0;32],"invalid")},Err(BlackChpokCompilerError::Approval)));
+    }
+}

@@ -162,3 +162,7 @@ Pinned STABLE `40d155931fb66121775cc0b65c0cdcb255c8cdd8` `rust/blackchpok_verifi
 ## S59 native Guardian isolation inheritance
 
 Historical STABLE 40d155931fb66121775cc0b65c0cdcb255c8cdd8 `rust/blackchpok_verification_compiler.rs` lines 399–445 and 543–592 inspected: retain exact bounded input/output, timeout, durable pre-dispatch fence and verified termination, replace Docker invocation with Linux Landlock and seccomp native candidate. Kernel Landlock UAPI https://docs.kernel.org/userspace-api/landlock.html and Rust compiler metadata/JSON arguments https://doc.rust-lang.org/rustc/command-line-arguments.html consulted. Existing queue writer lease and OS SHA-256 reused. No old migration harness, container or runtime dependencies. No claim that source screening replaces isolation; OS and complete toolchain trust remain independent gates.
+
+## S60 Windows compiler inheritance
+
+Revisited historical STABLE `40d155931fb66121775cc0b65c0cdcb255c8cdd8` `rust/blackchpok_verification_compiler.rs` lines 420–445 bounded process I/O/cancel lifecycle and S59 native receipt/parser. Reuse current queue lease, durable fence, SHA-256 provider and typed receipt conversion. Windows native API contracts reviewed against Microsoft Learn AppContainer launch, UpdateProcThreadAttribute, CreateProcessW, token information and Job Object limits. Use LPAC with explicit handle/job list, not historical Docker, no copied container runner. No broad ACL or security exemption provisioning.

@@ -11,7 +11,7 @@ use crate::{blackchpok_verification_compiler::{BlackChpokCompilerBackend,BlackCh
     blackchpok_verification::{blackchpok_open_read,blackchpok_same_revision,blackchpok_single_link},
     blackchpok_queue::BlackChpokWriterLease,blackchpok_durable::blackchpok_sync_directory,
     blackchpok_os_sha256::{blackchpok_sha256,blackchpok_sha256_bytes,blackchpok_hex_sha256},
-    blackchpok_model_json::{BlackChpokJson,blackchpok_decode_json}};
+    blackchpok_verification_compiler::blackchpok_native_receipt};
 use std::{collections::BTreeSet,fs::{self,File,OpenOptions},io::{self,Read,Write},
     os::{fd::AsRawFd,unix::{fs::{DirBuilderExt,PermissionsExt,OpenOptionsExt,MetadataExt},process::CommandExt}},
     path::{Path,PathBuf},process::{Command,Stdio,ExitStatus},sync::atomic::{AtomicBool,Ordering},thread,time::{Duration,Instant}};
@@ -270,40 +270,11 @@ impl BlackChpokLinuxCompiler{
         Ok((status,raw,compiled))
     }
 }
-fn blackchpok_code(s:&str)->bool{s.len()==5&&s.starts_with('E')&&s.as_bytes()[1..].iter().all(u8::is_ascii_digit)}
-fn blackchpok_number(row:&BlackChpokJson,key:&str)->Option<u32>{match row.blackchpok_field(key)?{BlackChpokJson::Number(n)=>n.parse().ok(),_=>None}}
-fn blackchpok_receipt(profile:&str,source:&str,exit:Option<i32>,raw:&[u8],compiled:bool)->BlackChpokResult<Vec<u8>>{
-    let digest=blackchpok_hex_sha256(blackchpok_sha256_bytes(source.as_bytes()).map_err(blackchpok_unavailable)?);
-    let mut codes=BTreeSet::new();let mut locations=BTreeSet::new();let mut actual_error=false;
-    for line in raw.split(|&b|b==b'\n').filter(|l|!l.is_empty()){
-        let row=blackchpok_decode_json(line).map_err(|_|BlackChpokCompilerError::InvalidReceipt)?;
-        if row.blackchpok_field("$message_type").and_then(BlackChpokJson::blackchpok_text)!=Some("diagnostic"){continue;}
-        if row.blackchpok_field("level").and_then(BlackChpokJson::blackchpok_text)!=Some("error"){continue;}
-        let code=row.blackchpok_field("code").and_then(|v|v.blackchpok_field("code")).and_then(BlackChpokJson::blackchpok_text).filter(|s|blackchpok_code(s));
-        if let Some(spans)=row.blackchpok_field("spans").and_then(BlackChpokJson::blackchpok_rows){
-            for span in spans{
-                if span.blackchpok_field("is_primary")!=Some(&BlackChpokJson::Bool(true))||
-                    !matches!(span.blackchpok_field("file_name").and_then(BlackChpokJson::blackchpok_text),Some("<anon>"|"-")){continue;}
-                let (Some(l),Some(c))=(blackchpok_number(span,"line_start"),blackchpok_number(span,"column_start"))else{continue;};
-                if !(1..=65536).contains(&l)||!(1..=65536).contains(&c){continue;}
-                actual_error=true;
-                if let Some(code)=code{if codes.len()<32{codes.insert(code.to_owned());}}
-                if locations.len()<16{locations.insert((code.unwrap_or("syntax").to_owned(),l,c));}
-            }
-        }
-    }
-    let state=match (exit,compiled,actual_error){(Some(0),true,false)=>"compiled",(Some(1),false,true)=>"failed",_=>return Err(BlackChpokCompilerError::Unavailable)};
-    let codes=codes.iter().map(|c|format!("\"{c}\"")).collect::<Vec<_>>().join(",");
-    let locations=locations.iter().map(|(c,l,col)|format!(r#"{{"code":"{c}","line":{l},"column":{col}}}"#)).collect::<Vec<_>>().join(",");
-    // Only typed codes and bounded input spans; raw compiler messages,
-    // paths and suggested commands never reach the model.
-    Ok(format!(r#"{{"protocol":"blackchpok-native-metadata-v1","profile":"{profile}","sha256":"{digest}","state":"{state}","codes":[{codes}],"locations":[{locations}]}}"#).into_bytes())
-}
 impl BlackChpokCompilerBackend for BlackChpokLinuxCompiler{
     fn blackchpok_profile(&self)->&str{&self.profile}
     fn blackchpok_check_metadata(&mut self,source:&str,stop:&AtomicBool)->BlackChpokResult<Vec<u8>>{
         let (status,raw,compiled)=self.blackchpok_run(source,stop)?;
-        blackchpok_receipt(&self.profile,source,status.code(),&raw,compiled)
+        blackchpok_native_receipt(&self.profile,source,status.code(),&raw,compiled)
     }
 }
 #[cfg(test)]
@@ -342,11 +313,11 @@ mod blackchpok_tests{
     fn blackchpok_compiler_receipt_requires_real_exit_and_input_diagnostic(){
         let profile=format!("sha256:{}","a".repeat(64));
         let raw=br#"{"$message_type":"diagnostic","level":"error","code":{"code":"E0308"},"spans":[{"is_primary":true,"file_name":"<anon>","line_start":1,"column_start":12}],"message":"do not pass this raw message"}"#;
-        let data=blackchpok_receipt(&profile,"fn f() {}",Some(1),raw,false).unwrap();
+        let data=blackchpok_native_receipt(&profile,"fn f() {}",Some(1),raw,false).unwrap();
         let text=String::from_utf8(data).unwrap();assert!(text.contains("E0308")&&!text.contains("raw message"));
-        assert!(blackchpok_receipt(&profile,"fn f() {}",Some(1),b"",false).is_err());
-        assert!(blackchpok_receipt(&profile,"fn f() {}",Some(0),b"",false).is_err());
-        assert!(blackchpok_receipt(&profile,"fn f() {}",None,raw,false).is_err());
+        assert!(blackchpok_native_receipt(&profile,"fn f() {}",Some(1),b"",false).is_err());
+        assert!(blackchpok_native_receipt(&profile,"fn f() {}",Some(0),b"",false).is_err());
+        assert!(blackchpok_native_receipt(&profile,"fn f() {}",None,raw,false).is_err());
     }
     #[test]
     fn blackchpok_native_compiler_ci_rehearsal(){
@@ -372,8 +343,12 @@ mod blackchpok_tests{
         let mut compiler=unsafe{BlackChpokLinuxCompiler::blackchpok_open(&profile_root,&workspace,&sysroot,pin,&profile)}.unwrap();
         let stop=AtomicBool::new(false);
         use crate::blackchpok_verification_compiler::{blackchpok_verify_candidate,BlackChpokCompilerState};
-        let receipt=blackchpok_verify_candidate(&mut compiler,&profile,"pub fn f()->u32{42}",&stop).unwrap();
-        assert_eq!(receipt.blackchpok_state(),BlackChpokCompilerState::Compiled);
+        // Preserve failure and expose bounded diagnostics only for the
+        // public synthetic fixture. Never print real workspace source.
+        let source="pub fn f()->u32{42}";
+        let (status,raw,compiled)=compiler.blackchpok_run(source,&stop).expect("synthetic native spawn/cleanup failed");
+        let proof=blackchpok_native_receipt(&profile,source,status.code(),&raw,compiled);
+        assert!(proof.is_ok()&&compiled,"synthetic rustc exit={status:?}, metadata={compiled}, stderr={:?}",String::from_utf8_lossy(&raw[..raw.len().min(4096)]));
         let receipt=blackchpok_verify_candidate(&mut compiler,&profile,"pub fn f()->u32{false}",&stop).unwrap();
         assert_eq!(receipt.blackchpok_state(),BlackChpokCompilerState::Failed);
         assert!(receipt.blackchpok_codes().iter().any(|c|c=="E0308"));
