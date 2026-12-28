@@ -240,6 +240,25 @@ impl BlackChpokHistorySync{
         Ok(Self{config,retained:Some(retained)})
     }
     pub(crate) fn blackchpok_retained(&self)->Option<BlackChpokPhaseArchiveFloor>{self.retained}
+    /// Durable host integration. The existing retry coordinator validates
+    /// the entire envelope first; intent is retained before the local
+    /// mutation, completion after the exact local acknowledgement.
+    pub(crate) fn blackchpok_advance_durable(&mut self,
+        retention:&mut blackchpok_crypto::blackchpok_storage_lease::blackchpok_recovery_anchor_store::BlackChpokHistoryRetention,
+        target:BlackChpokPhaseArchiveFloor,
+        exchange:impl FnMut(&BlackChpokHistoryRequest,usize)->io::Result<Vec<u8>>,
+        apply:impl FnOnce(&[u8])->io::Result<BlackChpokPhaseArchiveFloor>)->io::Result<()>{
+        let config=self.config;
+        let receipt=retention.blackchpok_receipt(config).map_err(|_|io::ErrorKind::PermissionDenied)?;
+        if Some(receipt.floor)!=self.retained{return Err(io::ErrorKind::PermissionDenied.into());}
+        self.blackchpok_advance(target,exchange,|payload|{
+            retention.blackchpok_begin(config,target).map_err(|_|io::ErrorKind::Other)?;
+            let observed=apply(payload)?;
+            retention.blackchpok_complete(observed).map_err(|_|io::ErrorKind::Other)?;
+            Ok(observed)
+        },|_|Ok(()))
+    }
+
     /// Exchange receives attempt 0 for the existing connection, then at
     /// most two replacements. The authenticated transport owner must drop
     /// a failed stream, keep the original trust pins and enforce deadlines.

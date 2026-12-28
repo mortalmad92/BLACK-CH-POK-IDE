@@ -208,3 +208,169 @@ impl BlackChpokRecoveryAnchor for BlackChpokRecoveryAnchorStore {
         self.blackchpok_compare_and_set(scope, prior, next).map_err(|_| ())
     }
 }
+
+
+// BLACKCHPOK_AI: BOUNDARY=BLACKCHPOK-HISTORY-RETENTION; STATE=IMPLEMENTED_UNVERIFIED
+// Reuse the protected recovery anchor CAS. Separate intent and completion
+// records fence uncertain local application across process loss.
+use super::blackchpok_phase_block_store::{BlackChpokPhaseArchiveFloor,BLACKCHPOK_PHASE_STORE_MAX_HEIGHT};
+
+const BLACKCHPOK_HISTORY_RETENTION_DOMAIN:&[u8]=b"BLACKCHPOK:HISTORY:RETENTION:v1\0";
+const BLACKCHPOK_HISTORY_PENDING_DOMAIN:&[u8]=b"BLACKCHPOK:HISTORY:INTENT:v1\0";
+const BLACKCHPOK_HISTORY_RETAINED_DOMAIN:&[u8]=b"BLACKCHPOK:HISTORY:RETAINED:v1\0";
+
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct BlackChpokHistoryReceipt{
+    pub revision:u64,
+    pub floor:BlackChpokPhaseArchiveFloor,
+}
+
+/// Trusted host-owned independent commitment store, not a remote API or
+/// freshness oracle. Exact receipts must still be independently pinned.
+/// Separate physical/administrative failure domains are host requirements.
+pub struct BlackChpokHistoryRetention{
+    anchor:BlackChpokRecoveryAnchorStore,
+    scope:[u8;48],
+    config:[u8;48],
+    retained:Option<BlackChpokHistoryReceipt>,
+    pending:Option<(BlackChpokHistoryReceipt,BlackChpokPhaseArchiveFloor)>,
+}
+
+fn blackchpok_history_hash(domain:&[u8],parts:&[&[u8]])->[u8;48]{
+    let mut context=aws_lc_rs::digest::Context::new(&SHA384);
+    context.update(domain);
+    for part in parts{context.update(part);}
+    context.finish().as_ref().try_into().expect("SHA-384 width")
+}
+fn blackchpok_history_scope(config:[u8;48],profile:[u8;48],genesis:BlackChpokPhaseArchiveFloor)
+    ->Result<[u8;48],BlackChpokAnchorStoreError>{
+    if config==[0;48]||profile==[0;48]||genesis.height!=0||genesis.record_digest==[0;48]{
+        return Err(BlackChpokAnchorStoreError::Scope);
+    }
+    Ok(blackchpok_history_hash(BLACKCHPOK_HISTORY_RETENTION_DOMAIN,&[&config,&profile,&genesis.record_digest]))
+}
+fn blackchpok_history_stable(receipt:BlackChpokHistoryReceipt)->BlackChpokRecoveryJournalHead{
+    BlackChpokRecoveryJournalHead{revision:receipt.revision,
+        digest:blackchpok_history_hash(BLACKCHPOK_HISTORY_RETAINED_DOMAIN,
+            &[&receipt.revision.to_be_bytes(),&receipt.floor.height.to_be_bytes(),&receipt.floor.record_digest])}
+}
+fn blackchpok_history_transition(prior:BlackChpokHistoryReceipt,target:BlackChpokPhaseArchiveFloor)
+    ->Result<(BlackChpokRecoveryJournalHead,BlackChpokHistoryReceipt),BlackChpokAnchorStoreError>{
+    use BlackChpokAnchorStoreError as E;
+    let count=target.height.checked_sub(prior.floor.height).ok_or(E::Transition)?;
+    if !(1..=crate::blackchpok_public_archive::BLACKCHPOK_CATCHUP_MAX_BLOCKS as u64).contains(&count)
+        ||target.height>BLACKCHPOK_PHASE_STORE_MAX_HEIGHT||target.record_digest==[0;48]
+        ||target.record_digest==prior.floor.record_digest{return Err(E::Transition);}
+    let revision=prior.revision.checked_add(2).filter(|n|*n<=BLACKCHPOK_RECOVERY_JOURNAL_MAX)
+        .ok_or(E::Transition)?;
+    let pending=BlackChpokRecoveryJournalHead{revision:revision-1,
+        digest:blackchpok_history_hash(BLACKCHPOK_HISTORY_PENDING_DOMAIN,
+            &[&blackchpok_history_stable(prior).digest,&target.height.to_be_bytes(),&target.record_digest])};
+    Ok((pending,BlackChpokHistoryReceipt{revision,floor:target}))
+}
+fn blackchpok_history_validate_receipt(genesis:BlackChpokPhaseArchiveFloor,receipt:BlackChpokHistoryReceipt)
+    ->Result<(),BlackChpokAnchorStoreError>{
+    use BlackChpokAnchorStoreError as E;
+    let batches=receipt.revision/2;
+    if receipt.revision%2!=0||receipt.revision>BLACKCHPOK_RECOVERY_JOURNAL_MAX
+        ||receipt.floor.record_digest==[0;48]||receipt.floor.height>BLACKCHPOK_PHASE_STORE_MAX_HEIGHT
+        ||batches>receipt.floor.height
+        ||receipt.floor.height>batches*crate::blackchpok_public_archive::BLACKCHPOK_CATCHUP_MAX_BLOCKS as u64
+        ||(receipt.revision==0&&receipt.floor!=genesis){
+        return Err(E::FloorMismatch);
+    }
+    Ok(())
+}
+fn blackchpok_history_roots(root:&Path,archive:&Path,anchor:&Path)
+    ->Result<std::path::PathBuf,BlackChpokAnchorStoreError>{
+    use BlackChpokAnchorStoreError as E;
+    let checked=|path:&Path|super::blackchpok_checked_root(path).map_err(|e|E::Io(e.kind()));
+    let root=checked(root)?;
+    let archive=checked(archive)?;
+    let anchor=checked(anchor)?;
+    let overlap=|a:&Path,b:&Path|a.starts_with(b)||b.starts_with(a);
+    if overlap(&root,&archive)||overlap(&root,&anchor)||overlap(&archive,&anchor){return Err(E::Scope);}
+    Ok(root)
+}
+impl BlackChpokHistoryRetention{
+    pub fn blackchpok_initialize(root:&Path,archive:&Path,anchor:&Path,config:[u8;48],profile:[u8;48],
+        genesis:BlackChpokPhaseArchiveFloor,consent:bool)->Result<Self,BlackChpokAnchorStoreError>{
+        use BlackChpokAnchorStoreError as E;
+        if !consent{return Err(E::Scope);}
+        let root=blackchpok_history_roots(root,archive,anchor)?;
+        let scope=blackchpok_history_scope(config,profile,genesis)?;
+        let initial=BlackChpokHistoryReceipt{revision:0,floor:genesis};
+        let anchor=BlackChpokRecoveryAnchorStore::blackchpok_initialize_scoped(&root,scope,blackchpok_history_stable(initial))?;
+        Ok(Self{anchor,scope,config,retained:Some(initial),pending:None})
+    }
+
+    /// Ordinary restart accepts only the externally pinned completed
+    /// receipt. An extra intent or successor is not silently adopted.
+    pub fn blackchpok_claim(root:&Path,archive:&Path,anchor:&Path,config:[u8;48],profile:[u8;48],
+        genesis:BlackChpokPhaseArchiveFloor,expected:BlackChpokHistoryReceipt)->Result<Self,BlackChpokAnchorStoreError>{
+        use BlackChpokAnchorStoreError as E;
+        let root=blackchpok_history_roots(root,archive,anchor)?;
+        std::fs::symlink_metadata(root.join(super::BLACKCHPOK_LEASE_NAME)).map_err(|e|E::Io(e.kind()))?;
+        let scope=blackchpok_history_scope(config,profile,genesis)?;
+        blackchpok_history_validate_receipt(genesis,expected)?;
+        let initial=blackchpok_history_stable(BlackChpokHistoryReceipt{revision:0,floor:genesis});
+        let exact=blackchpok_history_stable(expected);
+        let anchor=BlackChpokRecoveryAnchorStore::blackchpok_claim_scoped(&root,scope,initial,exact)?;
+        if anchor.blackchpok_head(&scope)?!=exact{return Err(E::FloorMismatch);}
+        Ok(Self{anchor,scope,config,retained:Some(expected),pending:None})
+    }
+
+    pub fn blackchpok_receipt(&self,config:[u8;48])->Result<BlackChpokHistoryReceipt,BlackChpokAnchorStoreError>{
+        use BlackChpokAnchorStoreError as E;
+        if config!=self.config{return Err(E::Scope);}
+        let receipt=self.retained.ok_or(E::Poisoned)?;
+        if self.anchor.blackchpok_head(&self.scope)?!=blackchpok_history_stable(receipt){return Err(E::FloorMismatch);}
+        Ok(receipt)
+    }
+    /// Persist intent before invoking any possibly committing local API.
+    pub fn blackchpok_begin(&mut self,config:[u8;48],target:BlackChpokPhaseArchiveFloor)
+        ->Result<(),BlackChpokAnchorStoreError>{
+        let prior=self.blackchpok_receipt(config)?;
+        let (pending,_)=blackchpok_history_transition(prior,target)?;
+        self.retained=None;
+        self.anchor.blackchpok_compare_and_set(&self.scope,blackchpok_history_stable(prior),pending)?;
+        self.pending=Some((prior,target));
+        Ok(())
+    }
+    /// The trusted local host must supply the exact independently
+    /// verified committed floor, not a peer-supplied assertion.
+    pub fn blackchpok_complete(&mut self,observed:BlackChpokPhaseArchiveFloor)
+        ->Result<BlackChpokHistoryReceipt,BlackChpokAnchorStoreError>{
+        use BlackChpokAnchorStoreError as E;
+        let (prior,target)=self.pending.ok_or(E::Poisoned)?;
+        if observed!=target{return Err(E::FloorMismatch);}
+        let (pending,next)=blackchpok_history_transition(prior,target)?;
+        self.anchor.blackchpok_compare_and_set(&self.scope,pending,blackchpok_history_stable(next))?;
+        self.pending=None;
+        self.retained=Some(next);
+        self.blackchpok_receipt(self.config)
+    }
+
+    /// Explicit offline completion after the local archive is independently
+    /// verified at the exact intended target. No apply/replay callback.
+    /// Prior-only, partial or unrelated local states remain fenced.
+    pub fn blackchpok_reconcile(root:&Path,archive:&Path,anchor:&Path,config:[u8;48],profile:[u8;48],
+        genesis:BlackChpokPhaseArchiveFloor,prior:BlackChpokHistoryReceipt,target:BlackChpokPhaseArchiveFloor,
+        verified:BlackChpokPhaseArchiveFloor,consent:bool)->Result<Self,BlackChpokAnchorStoreError>{
+        use BlackChpokAnchorStoreError as E;
+        if !consent||verified!=target{return Err(E::FloorMismatch);}
+        let root=blackchpok_history_roots(root,archive,anchor)?;
+        std::fs::symlink_metadata(root.join(super::BLACKCHPOK_LEASE_NAME)).map_err(|e|E::Io(e.kind()))?;
+        let scope=blackchpok_history_scope(config,profile,genesis)?;
+        blackchpok_history_validate_receipt(genesis,prior)?;
+        let (pending,next)=blackchpok_history_transition(prior,target)?;
+        let initial=blackchpok_history_stable(BlackChpokHistoryReceipt{revision:0,floor:genesis});
+        let mut anchor=BlackChpokRecoveryAnchorStore::blackchpok_claim_scoped(&root,scope,initial,pending)?;
+        let complete=blackchpok_history_stable(next);
+        let observed=anchor.blackchpok_head(&scope)?;
+        if observed==pending{anchor.blackchpok_compare_and_set(&scope,pending,complete)?;}
+        else if observed!=complete{return Err(E::FloorMismatch);}
+        if anchor.blackchpok_head(&scope)?!=complete{return Err(E::FloorMismatch);}
+        Ok(Self{anchor,scope,config,retained:Some(next),pending:None})
+    }
+}

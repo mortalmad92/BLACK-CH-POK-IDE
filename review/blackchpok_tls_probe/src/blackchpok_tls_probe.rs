@@ -4137,8 +4137,19 @@ mod blackchpok_tests {
         let (history_server_key,history_server_pin)=blackchpok_ephemeral_identity();
         let (history_client,history_server,history_peer)=blackchpok_channel_pair_with_keys(
             history_client_key.clone(),history_client_pin.clone(),history_server_key.clone(),history_server_pin.clone());
-        let mut history_retained=BlackChpokPhaseArchiveFloor::blackchpok_from_identity(observer.blackchpok_identity().unwrap());
-        let mut history_sync=BlackChpokHistorySync::blackchpok_new(history_hash,history_retained).unwrap();
+        use blackchpok_crypto::blackchpok_storage_lease::blackchpok_recovery_anchor_store::BlackChpokHistoryRetention;
+        let history_genesis=BlackChpokPhaseArchiveFloor::blackchpok_from_identity(observer.blackchpok_identity().unwrap());
+        let retention_root=BlackChpokPinTestDir::blackchpok_new();
+        let retention_archive=native_history.as_ref().map(|entry|entry.1.0.clone()).unwrap_or_else(||observer_root.0.clone());
+        let retention_anchor=native_history.as_ref().map(|entry|entry.2.0.clone()).unwrap_or_else(||observer_anchor.0.clone());
+        let profile=[91;48]; // Synthetic independent profile, never a production credential.
+        assert!(BlackChpokHistoryRetention::blackchpok_initialize(&retention_archive,&retention_archive,&retention_anchor,
+            history_hash,profile,history_genesis,true).is_err());
+        let mut history_retention=BlackChpokHistoryRetention::blackchpok_initialize(&retention_root.0,
+            &retention_archive,&retention_anchor,history_hash,profile,history_genesis,true).unwrap();
+        let mut history_receipt=history_retention.blackchpok_receipt(history_hash).unwrap();
+        let mut history_prior_receipt=history_receipt;
+        let mut history_sync=BlackChpokHistorySync::blackchpok_new(history_hash,history_genesis).unwrap();
         let deadline=std::time::Instant::now()+std::time::Duration::from_secs(60);
         let mut history_source=BlackChpokReviewTlsIo{channel:history_server,deadline};
         let mut history_sink=BlackChpokReviewTlsIo{channel:history_client,deadline};
@@ -4341,7 +4352,8 @@ mod blackchpok_tests {
             assert_eq!(gates[0].blackchpok_snapshot().unwrap().optional.slots,0);
             let mut attempts=0;
             assert_eq!(history_sync.blackchpok_retained(),Some(prior));
-            history_sync.blackchpok_advance(target,|request,attempt|{
+            history_prior_receipt=history_receipt;
+            history_sync.blackchpok_advance_durable(&mut history_retention,target,|request,attempt|{
                 attempts+=1;
                 if attempt!=0{
                     let (client,server,peer)=blackchpok_channel_pair_with_keys(
@@ -4396,17 +4408,22 @@ mod blackchpok_tests {
                     return Err(std::io::ErrorKind::InvalidData.into());
                 }
                 Ok(target)
-            },|floor|{
-                // Independent synthetic supervisor receipt in RAM. Actual
-                // persistent retention is an explicit operational gate.
-                assert_eq!(history_retained,prior);
-                assert_eq!(floor,target);
-                history_retained=floor;
-                Ok(())
             }).unwrap();
             assert_eq!(attempts,height+1);
             assert_eq!(history_sync.blackchpok_retained(),Some(target));
-            assert_eq!(history_retained,target);
+            history_receipt=history_retention.blackchpok_receipt(history_hash).unwrap();
+            assert_eq!(history_receipt.floor,target);
+            assert_eq!(history_receipt.revision,(height as u64+1)*2);
+            // Restart the independent retention authority after each block.
+            // A stale external pin must not silently adopt the disk suffix.
+            drop(history_retention);
+            assert!(BlackChpokHistoryRetention::blackchpok_claim(&retention_root.0,&retention_archive,
+                &retention_anchor,history_hash,profile,history_genesis,history_prior_receipt).is_err());
+            assert!(BlackChpokHistoryRetention::blackchpok_claim(&retention_root.0,&retention_archive,
+                &retention_anchor,history_hash,[92;48],history_genesis,history_receipt).is_err());
+            history_retention=BlackChpokHistoryRetention::blackchpok_claim(&retention_root.0,&retention_archive,
+                &retention_anchor,history_hash,profile,history_genesis,history_receipt).unwrap();
+            history_sync=BlackChpokHistorySync::blackchpok_new(history_hash,history_receipt.floor).unwrap();
             gates[0].blackchpok_configure_optional(false).unwrap();
             if let Some((_,_,_,_,_,_,cache,session))=native_history.as_mut(){
                 let snapshot=session.blackchpok_request(BLACKCHPOK_ROLE_EXPLORER,accepted,&[]).unwrap();
@@ -4446,6 +4463,30 @@ mod blackchpok_tests {
                 config,hash,&root.0,&anchor.0,Some(final_floor),&[],None),
                 std::str::from_utf8(&snapshot).unwrap());
         }
+        // The actual native consumer has stopped and reopened at the
+        // exact final floor above. Simulate loss of the final host CAS
+        // only in this disposable test directory, leaving the intent.
+        drop(history_retention);
+        let final_floor=BlackChpokPhaseArchiveFloor::blackchpok_from_identity(final_identity);
+        let completion=retention_root.0.join(format!("blackchpok_review_{:016x}.bin",history_receipt.revision+1));
+        let exact=std::fs::read(&completion).unwrap();
+        std::fs::remove_file(&completion).unwrap();
+        assert!(BlackChpokHistoryRetention::blackchpok_claim(&retention_root.0,&retention_archive,
+            &retention_anchor,history_hash,profile,history_genesis,history_prior_receipt).is_err());
+        let reconcile=|observed,consent|BlackChpokHistoryRetention::blackchpok_reconcile(
+            &retention_root.0,&retention_archive,&retention_anchor,history_hash,profile,history_genesis,
+            history_prior_receipt,final_floor,observed,consent);
+        assert!(reconcile(history_prior_receipt.floor,true).is_err());
+        assert!(reconcile(final_floor,false).is_err());
+        assert!(!completion.exists());
+        let recovered=reconcile(final_floor,true).unwrap();
+        assert_eq!(recovered.blackchpok_receipt(history_hash).unwrap(),history_receipt);
+        assert_eq!(std::fs::read(&completion).unwrap(),exact);
+        drop(recovered);
+        let recovered=reconcile(final_floor,true).unwrap();
+        assert_eq!(recovered.blackchpok_receipt(history_hash).unwrap(),history_receipt);
+        assert_eq!(std::fs::read(&completion).unwrap(),exact);
+        drop(recovered);
         if let (Some(exe), Some((root, anchor, _, config, hash))) = (&executable, &child) {
             for (account, amount) in [([1; 32], 70u128), ([2; 32], 30u128)] {
                 let selector = format!("{}:0", blackchpok_hex(&[1; 32]));
