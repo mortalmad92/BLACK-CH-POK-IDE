@@ -235,6 +235,22 @@ mod blackchpok_tests {
         assert_eq!(index.blackchpok_source_count(),2);
     }
     #[test]
+    fn blackchpok_retrieval_rechecked_before_native_prompt_and_failed_search_retires_old_hits(){
+        let (_p,w,mut a,mut index,mut model)=blackchpok_setup();
+        a.blackchpok_index_context(&mut index,"a.rs",&mut model).unwrap();
+        assert_eq!(a.blackchpok_retrieve_context(&index,"alpha",4,&mut model),Ok(1));
+        model.fail=true;
+        assert_eq!(a.blackchpok_retrieve_context(&index,"alpha",4,&mut model),Err(BlackChpokRagError::Embedding));
+        assert!(!a.blackchpok_events().iter().any(|e|matches!(e,BlackChpokAgentEvent::Retrieved{..})));
+        model.fail=false;
+        assert_eq!(a.blackchpok_retrieve_context(&index,"alpha",4,&mut model),Ok(1));
+        fs::write(w.0.join("a.rs"),"changed after ranking").unwrap();
+        let mut native=crate::blackchpok_native_model::blackchpok_tests::blackchpok_fixture_model(r#"{"action":"final","text":"done"}"#);
+        assert_eq!(a.blackchpok_step(&mut native,128,&std::sync::atomic::AtomicBool::new(false)),
+            Ok(crate::blackchpok_agent::BlackChpokAgentStep::ResultReview));
+        assert!(!a.blackchpok_events().iter().any(|e|matches!(e,BlackChpokAgentEvent::Retrieved{..})));
+    }
+    #[test]
     fn blackchpok_model_and_chat_scope_and_utf8_chunk_boundaries() {
         let (_p,w,mut a,mut index,mut model)=blackchpok_setup();
         fs::write(w.0.join("long.rs"),format!("{}їalpha","a".repeat(BLACKCHPOK_CHUNK_BYTES-1))).unwrap();
@@ -246,6 +262,7 @@ mod blackchpok_tests {
         }
         model.id="other-model".into();
         assert_eq!(a.blackchpok_retrieve_context(&index,"alpha",4,&mut model),Err(BlackChpokRagError::ModelMismatch));
+        assert!(!a.blackchpok_events().iter().any(|e|matches!(e,BlackChpokAgentEvent::Retrieved{..})));
         model.id="test-embedding".into();
         let foreign=BlackChpokRagIndex::blackchpok_new("another-chat",&index.workspace,"test-embedding").unwrap();
         assert_eq!(a.blackchpok_retrieve_context(&foreign,"alpha",4,&mut model),Err(BlackChpokRagError::Scope));

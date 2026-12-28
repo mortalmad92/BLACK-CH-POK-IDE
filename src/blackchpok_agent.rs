@@ -176,12 +176,12 @@ impl BlackChpokAgent {
         use crate::blackchpok_rag::BlackChpokRagError;
         if self.phase!=BlackChpokAgentPhase::Running{return Err(BlackChpokRagError::Scope);}
         let ticket=self.blackchpok_ensure_live().map_err(|_|BlackChpokRagError::Scope)?;
+        // Retire prior retrieval before even a failed new search.
+        self.active.as_mut().ok_or(BlackChpokRagError::Scope)?.events
+            .retain(|e|!matches!(e,BlackChpokAgentEvent::Retrieved{..}));
         let hits=index.blackchpok_search(&self.tools,&self.queue,&ticket,query,top_k,embedder)?;
         let count=hits.len();
-        // Retrieval is optional current evidence, not accumulated authority.
-        // Remove previous retrieval even on an empty successful search.
         let active=self.active.as_mut().ok_or(BlackChpokRagError::Scope)?;
-        active.events.retain(|e|!matches!(e,BlackChpokAgentEvent::Retrieved{..}));
         if count>0{
             let event=BlackChpokAgentEvent::Retrieved{hits};
             let used=active.events.iter().map(blackchpok_event_bytes).fold(0usize,usize::saturating_add);
@@ -191,6 +191,27 @@ impl BlackChpokAgent {
         Ok(count)
     }
 
+    // Recheck exact retrieved excerpt ranges before model input, once per
+    // source. A hit is optional context, never edit authority.
+    fn blackchpok_revalidate_retrieval(&mut self,ticket:&BlackChpokTicket){
+        let Some(active)=self.active.as_mut()else{return;};
+        let Some(BlackChpokAgentEvent::Retrieved{hits})=active.events.last_mut()else{return;};
+        let mut groups=std::collections::BTreeMap::<&str,Vec<usize>>::new();
+        for (i,hit) in hits.iter().enumerate(){groups.entry(hit.path.as_str()).or_default().push(i);}
+        let mut valid=vec![false;hits.len()];
+        for (path,indices) in groups{
+            if let Ok(BlackChpokObservation::File{bytes})=self.tools.blackchpok_execute_for_task(
+                &self.queue,ticket,BlackChpokRequest::ReadFile{path}){
+                for i in indices{
+                    let hit=&hits[i];
+                    valid[i]=bytes.get(hit.start..hit.end)==Some(hit.text.as_bytes());
+                }
+            }
+        }
+        let mut i=0;
+        hits.retain(|_|{let keep=valid[i];i+=1;keep});
+        if hits.is_empty(){active.events.pop();}
+    }
     /// One foreground step; no sleeps, hidden retries, tool execution while
     /// waiting for approval, or automatic final acceptance. A context/model
     /// failure leaves the task active for host intervention or explicit stop.
@@ -210,6 +231,8 @@ impl BlackChpokAgent {
             BlackChpokAgentPhase::Idle => return Ok(BlackChpokAgentStep::Idle),
         }
         let ticket = self.blackchpok_ensure_live()?;
+        self.blackchpok_revalidate_retrieval(&ticket);
+        self.blackchpok_ensure_live()?;
         let a = self.active.as_ref().ok_or(BlackChpokAgentError::InvalidState)?;
         // Bound retained observations independently of a model's token accounting.
         // Do not silently drop an observation or reinterpret a truncated preimage.

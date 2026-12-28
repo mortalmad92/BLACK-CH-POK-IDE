@@ -11,7 +11,7 @@ use crate::{blackchpok_verification_compiler::{BlackChpokCompilerBackend,BlackCh
     blackchpok_verification::{blackchpok_open_read,blackchpok_same_revision,blackchpok_single_link,blackchpok_linked},
     blackchpok_queue::BlackChpokWriterLease,blackchpok_os_sha256::blackchpok_sha256,
     blackchpok_durable::blackchpok_sync_directory};
-use std::{ffi::c_void,fs::{self,File,OpenOptions},io::{Read,Write},
+use std::{ffi::c_void,fs::{self,File,OpenOptions},io::{Read,Write,Seek,SeekFrom},
     os::windows::{ffi::OsStrExt,io::{AsRawHandle,FromRawHandle,OwnedHandle}},
     path::{Path,PathBuf},ptr::{null,null_mut},sync::atomic::{AtomicBool,Ordering},time::{Duration,Instant}};
 type BlackChpokResult<T>=Result<T,BlackChpokCompilerError>;
@@ -174,6 +174,25 @@ fn blackchpok_job()->BlackChpokResult<OwnedHandle>{
         observed.process_memory!=BLACKCHPOK_MEMORY||observed.job_memory!=BLACKCHPOK_MEMORY{return Err(BlackChpokCompilerError::Approval);}
     Ok(job)
 }
+fn blackchpok_read_candidate(path:&Path,source:&[u8])->BlackChpokResult<File>{
+    if source.is_empty()||source.len()>BLACKCHPOK_LIMIT{return Err(BlackChpokCompilerError::Policy);}
+    let before=fs::symlink_metadata(path).map_err(|_|BlackChpokCompilerError::Uncertain)?;
+    if !before.is_file()||blackchpok_linked(&before)||before.len()!=source.len() as u64{
+        return Err(BlackChpokCompilerError::Uncertain);
+    }
+    let mut file=blackchpok_open_read(path).map_err(|_|BlackChpokCompilerError::Uncertain)?;
+    let opened=file.metadata().map_err(|_|BlackChpokCompilerError::Uncertain)?;
+    if !blackchpok_single_link(&file).map_err(|_|BlackChpokCompilerError::Uncertain)?||
+        !blackchpok_same_revision(&before,&opened){return Err(BlackChpokCompilerError::Uncertain);}
+    let mut bytes=Vec::with_capacity(source.len());
+    (&mut file).take((BLACKCHPOK_LIMIT+1) as u64).read_to_end(&mut bytes).map_err(|_|BlackChpokCompilerError::Uncertain)?;
+    if bytes!=source||!blackchpok_same_revision(&opened,&file.metadata().map_err(|_|BlackChpokCompilerError::Uncertain)?)||
+        !blackchpok_same_revision(&opened,&fs::symlink_metadata(path).map_err(|_|BlackChpokCompilerError::Uncertain)?){
+        return Err(BlackChpokCompilerError::Uncertain);
+    }
+    file.seek(SeekFrom::Start(0)).map_err(|_|BlackChpokCompilerError::Uncertain)?;
+    Ok(file)
+}
 fn blackchpok_inherit_read(file:&File)->BlackChpokResult<OwnedHandle>{
     let process=unsafe{GetCurrentProcess()};let mut target=null_mut();
     // Inherit exactly the access on the read-only source handle.
@@ -286,7 +305,7 @@ impl BlackChpokWindowsCompiler{
         let mut source_file=OpenOptions::new().write(true).create_new(true).open(&input).map_err(|_|BlackChpokCompilerError::Uncertain)?;
         source_file.write_all(source.as_bytes()).and_then(|_|source_file.sync_all()).map_err(|_|BlackChpokCompilerError::Uncertain)?;
         drop(source_file);
-        let file=blackchpok_open_read(&input).map_err(|_|BlackChpokCompilerError::Uncertain)?;
+        let file=blackchpok_read_candidate(&input,source.as_bytes())?;
         let result=self.blackchpok_spawn(&file,stop);drop(file);
         if matches!(&result,Err(BlackChpokCompilerError::Uncertain)){return result;}
         // Never recursively delete a provisioned profile or unknown output.
@@ -296,6 +315,12 @@ impl BlackChpokWindowsCompiler{
             if entry.path()!=artifact{return Err(BlackChpokCompilerError::Uncertain);}
             let meta=fs::symlink_metadata(&artifact).map_err(|_|BlackChpokCompilerError::Uncertain)?;
             if !meta.is_file()||blackchpok_linked(&meta){return Err(BlackChpokCompilerError::Uncertain);}
+            let file=blackchpok_open_read(&artifact).map_err(|_|BlackChpokCompilerError::Uncertain)?;
+            if !blackchpok_single_link(&file).map_err(|_|BlackChpokCompilerError::Uncertain)?||
+                !blackchpok_same_revision(&meta,&file.metadata().map_err(|_|BlackChpokCompilerError::Uncertain)?){
+                return Err(BlackChpokCompilerError::Uncertain);
+            }
+            drop(file);
             fs::remove_file(&artifact).map_err(|_|BlackChpokCompilerError::Uncertain)?;
         }
         fs::remove_file(&input).and_then(|_|blackchpok_sync_directory(&self.root))
@@ -396,6 +421,23 @@ mod blackchpok_tests{
         assert_eq!(std::mem::size_of::<BlackChpokExtendedLimits>(),144);
         assert_eq!(std::mem::offset_of!(BlackChpokExtendedLimits,process_memory),112);
         let _job=blackchpok_job().expect("Windows Job Object configuration must roundtrip");
+    }
+    #[test]
+    fn blackchpok_windows_candidate_stdin_exact_bytes(){
+        let root=std::env::temp_dir().join(format!("blackchpok_compiler_input_{}_{}",std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&root).unwrap();
+        struct BlackChpokCleanup(PathBuf);
+        impl Drop for BlackChpokCleanup{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+        let _cleanup=BlackChpokCleanup(root.clone());
+        let path=root.join("input");
+        fs::write(&path,b"fn f() {}").unwrap();
+        assert!(matches!(blackchpok_read_candidate(&path,b"fn g() {}"),Err(BlackChpokCompilerError::Uncertain)));
+        let mut file=blackchpok_read_candidate(&path,b"fn f() {}").unwrap();
+        let mut bytes=Vec::new();file.read_to_end(&mut bytes).unwrap();assert_eq!(bytes,b"fn f() {}");
+        drop(file);
+        fs::hard_link(&path,root.join("alias")).unwrap();
+        assert!(matches!(blackchpok_read_candidate(&path,b"fn f() {}"),Err(BlackChpokCompilerError::Uncertain)));
     }
     #[test]
     fn blackchpok_windows_refuses_malformed_admission(){

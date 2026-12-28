@@ -111,3 +111,7 @@ Windows x64 backend candidate uses a preprovisioned host-admitted LPAC, atomic j
 ## S61 receipt integrity (CI pending)
 
 Shared native compiler proof refuses error diagnostics even without a primary span on nominal success. Explicit recheck invalidates prior proof before backend dispatch; case-insensitive Rust file extensions use the same approval gate. Existing SHA-256 durable evidence and host review retained. Linux metadata rename is permitted only in private scratch; native acceptance remains pending exact CI. No Windows or Native V5 product activation.
+
+## S62 integrated compiler/agent rehearsal (CI pending)
+
+Existing Linux actual metadata-only fixture additionally feeds scripted native session JSON through real model adapter and agent review pipeline. Failed candidate uncommitted; corrected candidate recompiled, host approves edit and result, reopened private queue/evidence confirms full SHA-256 digest. No real V5 inference or project build claim. Prior retrieval retired before new search; exact byte ranges rechecked immediately before prompt. Windows stdin checks exact reviewed bytes and single-link identity; Windows-only validation pending. No UI execution activation.

@@ -405,6 +405,13 @@ mod blackchpok_tests{
         assert_eq!(receipt.blackchpok_state(),BlackChpokCompilerState::Failed);
         assert!(blackchpok_absent(&profile_root.join(BLACKCHPOK_FENCE)));
         assert!(blackchpok_absent(&profile_root.join(BLACKCHPOK_WORK)));
+        let queue_root=base.join("agent_queue");
+        fs::DirBuilder::new().mode(0o700).create(&queue_root).unwrap();
+        crate::blackchpok_native_model::blackchpok_tests::blackchpok_guardian_compiler_rehearsal(
+            &mut compiler,&profile,&queue_root,&workspace);
+        assert!(blackchpok_absent(&profile_root.join(BLACKCHPOK_FENCE)));
+        assert!(blackchpok_absent(&profile_root.join(BLACKCHPOK_WORK)));
         println!("BLACKCHPOK_NATIVE_COMPILER_CI_METADATA_READ_DENIAL_AND_SCOPED_REFER_OK");
+        println!("BLACKCHPOK_NATIVE_COMPILER_AGENT_DURABLE_EVIDENCE_OK");
     }
 }

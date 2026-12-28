@@ -96,7 +96,7 @@ impl<S:BlackChpokNativeSession> BlackChpokLocalModel for BlackChpokNativeModel<S
     }
 }
 #[cfg(test)]
-mod blackchpok_tests{
+pub(crate) mod blackchpok_tests{
     use super::*;
     use crate::blackchpok_verification::BlackChpokPermissionMode;
     use std::collections::VecDeque;
@@ -142,6 +142,63 @@ mod blackchpok_tests{
     }
     fn blackchpok_fixture()->BlackChpokFixture{
         BlackChpokFixture{position:0,scope:[1;48],output:vec![Some(9),None,Some(9),None].into(),piece:br#"{"action":"final","text":"ok"}"#.to_vec()}
+    }
+    /// Scripted native session only: actual adapter/agent path, not V5 inference.
+    pub(crate) fn blackchpok_fixture_model(raw:&str)->impl BlackChpokLocalModel+crate::blackchpok_rag::BlackChpokLocalEmbedder{
+        let mut session=blackchpok_fixture();
+        session.piece=raw.as_bytes().to_vec();
+        BlackChpokNativeModel::blackchpok_new(session).unwrap()
+    }
+    /// Called from the existing actual isolated compiler rehearsal.
+    pub(crate) fn blackchpok_guardian_compiler_rehearsal(
+        backend:&mut impl crate::blackchpok_verification_compiler::BlackChpokCompilerBackend,
+        profile:&str,queue_root:&std::path::Path,workspace:&std::path::Path){
+        use crate::{blackchpok_agent::{BlackChpokAgent,BlackChpokAgentStep,BlackChpokAgentEvent,BlackChpokAgentError},
+            blackchpok_verification::{BlackChpokToolCode,BlackChpokWorkspaceTools,BlackChpokEditObservation},
+            blackchpok_queue::{BlackChpokNativeQueue,BlackChpokTicket,BlackChpokOperationState},
+            blackchpok_autonomous_policy::BlackChpokTaskStatus,
+            blackchpok_verification_compiler::BlackChpokCompilerState};
+        use std::fs;
+        let original=b"pub fn f()->u32{1}";
+        let repaired=b"pub fn f()->u32{2}";
+        let path=workspace.join("agent_fixture.rs");
+        fs::write(&path,original).unwrap();
+        let mut agent=BlackChpokAgent::blackchpok_open(queue_root,workspace,BlackChpokPermissionMode::Workspace).unwrap();
+        agent.blackchpok_require_compiler(profile).unwrap();
+        agent.blackchpok_enqueue("native-proof".into(),"native-chat".into(),"repair fixture".into(),true,vec![]).unwrap();
+        assert!(agent.blackchpok_start_next("native-chat").unwrap());
+        let stop=AtomicBool::new(false);
+        let mut model=blackchpok_fixture_model(r#"{"action":"read","path":"agent_fixture.rs"}"#);
+        assert_eq!(agent.blackchpok_step(&mut model,128,&stop),Ok(BlackChpokAgentStep::BlackChpokObservation));
+        let mut model=blackchpok_fixture_model(r#"{"action":"edit_exact","path":"agent_fixture.rs","old":"{1}","new":"{false}","replace_all":false}"#);
+        assert_eq!(agent.blackchpok_step(&mut model,128,&stop),Ok(BlackChpokAgentStep::EditReview));
+        assert_eq!(agent.blackchpok_review_edit(true,[1;16],[2;16]),Err(BlackChpokAgentError::Tool(BlackChpokToolCode::PermissionDenied)));
+        assert_eq!(agent.blackchpok_verify_edit(backend,&stop),Ok(BlackChpokCompilerState::Failed));
+        assert!(matches!(agent.blackchpok_events().last(),Some(BlackChpokAgentEvent::CompilerDiagnostic{codes,..}) if codes.iter().any(|c|c=="E0308")));
+        assert_eq!(fs::read(&path).unwrap(),original);
+        assert!(agent.blackchpok_tasks()[0].blackchpok_receipts().unwrap().is_empty());
+        let mut model=blackchpok_fixture_model(r#"{"action":"edit_exact","path":"agent_fixture.rs","old":"{1}","new":"{2}","replace_all":false}"#);
+        assert_eq!(agent.blackchpok_step(&mut model,128,&stop),Ok(BlackChpokAgentStep::EditReview));
+        assert_eq!(agent.blackchpok_verify_edit(backend,&stop),Ok(BlackChpokCompilerState::Compiled));
+        assert_eq!(fs::read(&path).unwrap(),original);
+        let receipt=agent.blackchpok_review_edit(true,[1;16],[2;16]).unwrap().unwrap();
+        assert_ne!(receipt.evidence_sha256,[0;32]);
+        assert_eq!(fs::read(&path).unwrap(),repaired);
+        let mut model=blackchpok_fixture_model(r#"{"action":"final","text":"fixture repaired"}"#);
+        assert_eq!(agent.blackchpok_step(&mut model,128,&stop),Ok(BlackChpokAgentStep::ResultReview));
+        assert_eq!(agent.blackchpok_tasks()[0].status,BlackChpokTaskStatus::Active);
+        agent.blackchpok_review_result(true).unwrap();
+        let task=&agent.blackchpok_tasks()[0];
+        let ticket=BlackChpokTicket{id:task.spec.id.clone(),chat_id:task.spec.chat_id.clone(),
+            workspace:task.spec.workspace.clone(),attempt:task.attempt};
+        drop(agent);
+        let queue=BlackChpokNativeQueue::blackchpok_open(queue_root).unwrap();
+        let persisted=queue.blackchpok_edit_receipt(&ticket,[1;16]).unwrap();
+        assert_eq!(persisted.state,BlackChpokOperationState::ConfirmedEffect);
+        assert_eq!(persisted.evidence_sha256,Some(receipt.evidence_sha256));
+        let tools=BlackChpokWorkspaceTools::blackchpok_new(workspace).unwrap();
+        assert_eq!(tools.blackchpok_inspect_edit(&queue,&ticket,[1;16]),Ok(BlackChpokEditObservation::After));
+        assert_eq!(queue.blackchpok_tasks()[0].status,BlackChpokTaskStatus::Done);
     }
     #[test]
     fn blackchpok_strict_action_schema(){
