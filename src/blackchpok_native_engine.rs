@@ -13,6 +13,8 @@ const BLACKCHPOK_MAX_PROMPT_BYTES:usize=4*1024*1024;
 /// independently approved exact adapter/runtime bundle. No loader here.
 pub(crate) trait BlackChpokNativeSession{
     fn blackchpok_window(&self)->u32;
+    /// Exact host-admitted model/session configuration identity; zero is invalid.
+    fn blackchpok_cache_scope(&self)->[u8;48];
     fn blackchpok_tokenize(&mut self,system:&str,user:&str,stop:&AtomicBool)->BlackChpokResult<Vec<u32>>;
     fn blackchpok_position(&self)->BlackChpokResult<usize>;
     fn blackchpok_clear(&mut self)->BlackChpokResult<()>;
@@ -26,7 +28,7 @@ pub(crate) trait BlackChpokNativeSession{
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub(crate) struct BlackChpokCompletion{pub text:String,pub prompt_tokens:u32,pub generated_tokens:u32,pub cached_tokens:u32}
 pub(crate) struct BlackChpokNativeEngine<S:BlackChpokNativeSession>{
-    session:S,window:u32,cached:Vec<u32>,
+    session:S,window:u32,scope:[u8;48],cached:Vec<u32>,
 }
 fn blackchpok_check(stop:&AtomicBool)->BlackChpokResult<()>{
     if stop.load(Ordering::Acquire){Err(BlackChpokModelError::Cancelled)}else{Ok(())}
@@ -34,8 +36,9 @@ fn blackchpok_check(stop:&AtomicBool)->BlackChpokResult<()>{
 impl<S:BlackChpokNativeSession> BlackChpokNativeEngine<S>{
     pub(crate) fn blackchpok_new(session:S)->BlackChpokResult<Self>{
         let window=session.blackchpok_window();
-        if !(512..=131072).contains(&window){return Err(BlackChpokModelError::Unavailable);}
-        Ok(Self{session,window,cached:Vec::new()})
+        let scope=session.blackchpok_cache_scope();
+        if !(512..=131072).contains(&window)||scope==[0;48]{return Err(BlackChpokModelError::Unavailable);}
+        Ok(Self{session,window,scope,cached:Vec::new()})
     }
     pub(crate) fn blackchpok_window(&self)->u32{self.window}
     pub(crate) fn blackchpok_prepare(&mut self,system:&str,user:&str,stop:&AtomicBool)->BlackChpokResult<Vec<u32>>{
@@ -43,7 +46,7 @@ impl<S:BlackChpokNativeSession> BlackChpokNativeEngine<S>{
         if system.len().saturating_add(user.len())>BLACKCHPOK_MAX_PROMPT_BYTES||system.contains('\0')||user.contains('\0'){
             return Err(BlackChpokModelError::ContextUnavailable);
         }
-        if self.session.blackchpok_window()!=self.window{return Err(BlackChpokModelError::Unavailable);}
+        if self.session.blackchpok_window()!=self.window||self.session.blackchpok_cache_scope()!=self.scope{return Err(BlackChpokModelError::Unavailable);}
         let ids=self.session.blackchpok_tokenize(system,user,stop)?;
         blackchpok_check(stop)?;
         if ids.is_empty()||ids.len()>self.window as usize{return Err(BlackChpokModelError::ContextUnavailable);}
@@ -57,10 +60,10 @@ impl<S:BlackChpokNativeSession> BlackChpokNativeEngine<S>{
         if used==0||max==0||used.checked_add(max).is_none_or(|n|n>self.window){
             return Err(BlackChpokModelError::ContextUnavailable);
         }
-        if self.session.blackchpok_window()!=self.window{return Err(BlackChpokModelError::Unavailable);}
+        if self.session.blackchpok_window()!=self.window||self.session.blackchpok_cache_scope()!=self.scope{return Err(BlackChpokModelError::Unavailable);}
         // Cache belongs to the exclusively owned session; always regenerate
         // last prompt logits. This is the historical exact prefix algorithm.
-        let mut prefix=crate::blackchpok_context::blackchpok_common_prefix([0;48],[0;48],&cached,ids);
+        let mut prefix=crate::blackchpok_context::blackchpok_common_prefix(self.scope,self.session.blackchpok_cache_scope(),&cached,ids);
         if prefix==0||self.session.blackchpok_position()?!=cached.len()
             ||self.session.blackchpok_trim(prefix).is_err()||self.session.blackchpok_position()?!=prefix{
             self.session.blackchpok_clear()?;prefix=0;
@@ -98,6 +101,7 @@ impl<S:BlackChpokNativeSession> BlackChpokNativeEngine<S>{
         })();
         self.session.blackchpok_end_sampling();
         let (reply,committed)=result?;
+        if self.session.blackchpok_cache_scope()!=self.scope{return Err(BlackChpokModelError::Unavailable);}
         self.cached=committed;Ok(reply)
     }
 }

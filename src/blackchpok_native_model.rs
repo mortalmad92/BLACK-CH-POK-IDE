@@ -100,9 +100,10 @@ mod blackchpok_tests{
     use super::*;
     use crate::blackchpok_verification::BlackChpokPermissionMode;
     use std::collections::VecDeque;
-    struct BlackChpokFixture{position:usize,output:VecDeque<Option<u32>>,piece:Vec<u8>}
+    struct BlackChpokFixture{position:usize,scope:[u8;48],output:VecDeque<Option<u32>>,piece:Vec<u8>}
     impl BlackChpokNativeSession for BlackChpokFixture{
         fn blackchpok_window(&self)->u32{2048}
+        fn blackchpok_cache_scope(&self)->[u8;48]{self.scope}
         fn blackchpok_tokenize(&mut self,_:&str,_:&str,_:&AtomicBool)->BlackChpokResult<Vec<u32>>{Ok(vec![1,2,3])}
         fn blackchpok_position(&self)->BlackChpokResult<usize>{Ok(self.position)}
         fn blackchpok_clear(&mut self)->BlackChpokResult<()>{self.position=0;Ok(())}
@@ -116,7 +117,7 @@ mod blackchpok_tests{
         fn blackchpok_end_sampling(&mut self){}
     }
     fn blackchpok_fixture()->BlackChpokFixture{
-        BlackChpokFixture{position:0,output:vec![Some(9),None,Some(9),None].into(),piece:br#"{"action":"final","text":"ok"}"#.to_vec()}
+        BlackChpokFixture{position:0,scope:[1;48],output:vec![Some(9),None,Some(9),None].into(),piece:br#"{"action":"final","text":"ok"}"#.to_vec()}
     }
     #[test]
     fn blackchpok_strict_action_schema(){
@@ -142,6 +143,8 @@ mod blackchpok_tests{
     }
     #[test]
     fn blackchpok_native_prefix_and_budget_fence(){
+        let mut invalid=blackchpok_fixture();invalid.scope=[0;48];
+        assert!(BlackChpokNativeEngine::blackchpok_new(invalid).is_err());
         let mut engine=BlackChpokNativeEngine::blackchpok_new(blackchpok_fixture()).unwrap();
         let stop=AtomicBool::new(false);
         let first=engine.blackchpok_generate(&[1,2,3],10,&stop).unwrap();

@@ -23,15 +23,15 @@ impl BlackChpokNativeOptions{
         let value=|name:&str,default:&str|get(name).unwrap_or_else(||default.into());
         let boolean=|name:&str,default:&str|match value(name,default).as_str(){"0"=>Ok(false),"1"=>Ok(true),_=>Err(BlackChpokEngineError::InvalidConfig)};
         let o=Self{
-            context:value("BLACKCHPOK_NATIVE_CONTEXT","32768").blackchpok_parse().map_err(|_|BlackChpokEngineError::InvalidConfig)?,
-            layers:value("BLACKCHPOK_NATIVE_GPU_LAYERS","0").blackchpok_parse().map_err(|_|BlackChpokEngineError::InvalidConfig)?,
+            context:value("BLACKCHPOK_NATIVE_CONTEXT","32768").parse().map_err(|_|BlackChpokEngineError::InvalidConfig)?,
+            layers:value("BLACKCHPOK_NATIVE_GPU_LAYERS","0").parse().map_err(|_|BlackChpokEngineError::InvalidConfig)?,
             k:BlackChpokNativeCache::blackchpok_parse(&value("BLACKCHPOK_NATIVE_CACHE_K","q8_0"))?,
             v:BlackChpokNativeCache::blackchpok_parse(&value("BLACKCHPOK_NATIVE_CACHE_V","q8_0"))?,
             mapping:match value("BLACKCHPOK_NATIVE_MAPPING","mmap").as_str(){"mmap"=>BlackChpokNativeMapping::Mmap,"read"=>BlackChpokNativeMapping::Read,_=>return Err(BlackChpokEngineError::InvalidConfig)},
             kv_gpu:boolean("BLACKCHPOK_NATIVE_KV_GPU","0")?,
             flash:match value("BLACKCHPOK_NATIVE_FLASH","auto").as_str(){"auto"=>-1,"off"=>0,"on"=>1,_=>return Err(BlackChpokEngineError::InvalidConfig)},
             cpu_moe:boolean("BLACKCHPOK_NATIVE_CPU_MOE","0")?,
-            threads:value("BLACKCHPOK_NATIVE_THREADS","0").blackchpok_parse().map_err(|_|BlackChpokEngineError::InvalidConfig)?,
+            threads:value("BLACKCHPOK_NATIVE_THREADS","0").parse().map_err(|_|BlackChpokEngineError::InvalidConfig)?,
         };
         if !(512..=131072).contains(&o.context)||!(-1..=65536).contains(&o.layers)||o.threads>1024||
             (o.layers==0&&(o.kv_gpu||o.cpu_moe))||(o.v!=BlackChpokNativeCache::F16&&o.flash==0)||
