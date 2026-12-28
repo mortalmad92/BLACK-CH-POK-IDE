@@ -28,6 +28,40 @@ pub enum BlackChpokDeviceError {
     Denied,Scope,Layout,Budget,Conflict,Poisoned,Io(io::ErrorKind),
     Directory(BlackChpokRevisionError),Storage(BlackChpokCheckpointError),
     Archive(BlackChpokPublicError),Resources(BlackChpokResourceError),
+    Adaptive(super::blackchpok_adaptive_archive::BlackChpokAdaptiveError),
+}
+// Sealed: a caller cannot substitute an arbitrary fabricated source.
+mod blackchpok_certified_source_seal{
+    pub trait BlackChpokSealed{}
+    impl BlackChpokSealed for super::BlackChpokPublicObserver{}
+    impl BlackChpokSealed for super::super::blackchpok_adaptive_archive::BlackChpokVerifiedSegmentSource<'_>{}
+}
+pub trait BlackChpokCertifiedSource: blackchpok_certified_source_seal::BlackChpokSealed{
+    fn blackchpok_source_height(&self)->Result<u64,BlackChpokDeviceError>;
+    fn blackchpok_source_floor(&self,height:u64)->Result<BlackChpokPhaseArchiveFloor,BlackChpokDeviceError>;
+    fn blackchpok_source_export(&self,prior:BlackChpokPhaseArchiveFloor,end:u64)->Result<Vec<Vec<u8>>,BlackChpokDeviceError>;
+}
+impl BlackChpokCertifiedSource for BlackChpokPublicObserver{
+    fn blackchpok_source_height(&self)->Result<u64,BlackChpokDeviceError>{
+        Ok(self.blackchpok_identity().map_err(BlackChpokDeviceError::Archive)?.head.height)
+    }
+    fn blackchpok_source_floor(&self,height:u64)->Result<BlackChpokPhaseArchiveFloor,BlackChpokDeviceError>{
+        self.blackchpok_floor_at(height).map_err(BlackChpokDeviceError::Archive)
+    }
+    fn blackchpok_source_export(&self,prior:BlackChpokPhaseArchiveFloor,end:u64)->Result<Vec<Vec<u8>>,BlackChpokDeviceError>{
+        self.blackchpok_export_range(prior,end).map_err(BlackChpokDeviceError::Archive)
+    }
+}
+impl BlackChpokCertifiedSource for super::blackchpok_adaptive_archive::BlackChpokVerifiedSegmentSource<'_>{
+    fn blackchpok_source_height(&self)->Result<u64,BlackChpokDeviceError>{
+        Ok(self.blackchpok_identity().map_err(BlackChpokDeviceError::Adaptive)?.head.height)
+    }
+    fn blackchpok_source_floor(&self,height:u64)->Result<BlackChpokPhaseArchiveFloor,BlackChpokDeviceError>{
+        self.blackchpok_floor_at(height).map_err(BlackChpokDeviceError::Adaptive)
+    }
+    fn blackchpok_source_export(&self,prior:BlackChpokPhaseArchiveFloor,end:u64)->Result<Vec<Vec<u8>>,BlackChpokDeviceError>{
+        self.blackchpok_export_range(prior,end).map_err(BlackChpokDeviceError::Adaptive)
+    }
 }
 
 /// Local trusted cabinet policy, not an identity certificate. Deliberately
@@ -185,9 +219,9 @@ impl<'a> BlackChpokDeviceSession<'a>{
         }
         Ok(used)
     }
-    fn blackchpok_scope(&self,observer:&BlackChpokPublicObserver)->Result<(),BlackChpokDeviceError>{
+    fn blackchpok_scope(&self,observer:&dyn BlackChpokCertifiedSource)->Result<(),BlackChpokDeviceError>{
         use BlackChpokDeviceError as E;
-        if observer.blackchpok_floor_at(0).map_err(E::Archive)?.record_digest!=self.grant.genesis{
+        if observer.blackchpok_source_floor(0)?.record_digest!=self.grant.genesis{
             return Err(E::Scope);
         }
         Ok(())
@@ -196,25 +230,25 @@ impl<'a> BlackChpokDeviceSession<'a>{
     /// canonical source before a signed service batch. The optional extra
     /// candidate is not accepted here: it still requires exact recovery.
     /// One record at a time, bounded memory, no writes.
-    pub fn blackchpok_verify_prefix(&self,source:&BlackChpokPublicObserver,
+    pub fn blackchpok_verify_prefix(&self,source:&dyn BlackChpokCertifiedSource,
         expected:BlackChpokPhaseArchiveFloor,gate:&BlackChpokResourceGate,allow_orphan:bool)
         ->Result<(),BlackChpokDeviceError>{
         use BlackChpokDeviceError as E;
         self.blackchpok_check()?;self.blackchpok_scope(source)?;
         if expected.height>BLACKCHPOK_PHASE_STORE_MAX_HEIGHT
-            ||source.blackchpok_floor_at(expected.height).map_err(E::Archive)?!=expected{return Err(E::Scope);}
+            ||source.blackchpok_source_floor(expected.height)?!=expected{return Err(E::Scope);}
         let count=self.backend.blackchpok_count()?;
         if count!=expected.height+1&&(!allow_orphan||count!=expected.height+2){return Err(E::Conflict);}
         self.blackchpok_used(count)?;
         let reservation=gate.blackchpok_reserve(BlackChpokResourceLane::Optional,BLACKCHPOK_DEVICE_WORK_BYTES)
             .map_err(E::Resources)?;
-        let mut prior=source.blackchpok_floor_at(0).map_err(E::Archive)?;
+        let mut prior=source.blackchpok_source_floor(0)?;
         for height in 1..=expected.height{
             reservation.blackchpok_check().map_err(E::Resources)?;
-            let exact=source.blackchpok_export_range(prior,height).map_err(E::Archive)?;
+            let exact=source.blackchpok_source_export(prior,height)?;
             let actual=self.backend.blackchpok_read(height+1,BLACKCHPOK_PUBLIC_MAX_BYTES)?;
             if exact.as_slice()!=[actual].as_slice(){return Err(E::Conflict);}
-            prior=source.blackchpok_floor_at(height).map_err(E::Archive)?;
+            prior=source.blackchpok_source_floor(height)?;
         }
         self.blackchpok_check()?;
         reservation.blackchpok_check().map_err(E::Resources)?;
@@ -226,26 +260,26 @@ impl<'a> BlackChpokDeviceSession<'a>{
     /// and new readback; this receipt is not proof of full prefix integrity.
     /// A fresh trusted free-space observation is required per call. Budget
     /// counts logical payload bytes, not filesystem allocation overhead.
-    pub fn blackchpok_sync_next(&mut self,source:&BlackChpokPublicObserver,
+    pub fn blackchpok_sync_next(&mut self,source:&dyn BlackChpokCertifiedSource,
         prior:BlackChpokPhaseArchiveFloor,target:BlackChpokPhaseArchiveFloor,
         gate:&BlackChpokResourceGate,available:u64)->Result<BlackChpokDeviceCopy,BlackChpokDeviceError>{
         use BlackChpokDeviceError as E;
         self.blackchpok_check()?;self.blackchpok_scope(source)?;
         if prior.height.checked_add(1)!=Some(target.height)||target.height>BLACKCHPOK_PHASE_STORE_MAX_HEIGHT
-            ||source.blackchpok_floor_at(prior.height).map_err(E::Archive)?!=prior
-            ||source.blackchpok_floor_at(target.height).map_err(E::Archive)?!=target{return Err(E::Scope);}
+            ||source.blackchpok_source_floor(prior.height)?!=prior
+            ||source.blackchpok_source_floor(target.height)?!=target{return Err(E::Scope);}
         let count=self.backend.blackchpok_count()?;
         if count!=prior.height+1{return Err(E::Conflict);}
         let used=self.blackchpok_used(count)?;
         let reservation=gate.blackchpok_reserve(BlackChpokResourceLane::Optional,BLACKCHPOK_DEVICE_WORK_BYTES)
             .map_err(E::Resources)?;
         if prior.height!=0 {
-            let previous=source.blackchpok_floor_at(prior.height-1).map_err(E::Archive)?;
-            let previous_bytes=source.blackchpok_export_range(previous,prior.height).map_err(E::Archive)?;
+            let previous=source.blackchpok_source_floor(prior.height-1)?;
+            let previous_bytes=source.blackchpok_source_export(previous,prior.height)?;
             let stored=self.backend.blackchpok_read(count,BLACKCHPOK_PUBLIC_MAX_BYTES)?;
             if previous_bytes.as_slice()!=[stored].as_slice(){return Err(E::Conflict);}
         }
-        let mut bundles=source.blackchpok_export_range(prior,target.height).map_err(E::Archive)?;
+        let mut bundles=source.blackchpok_source_export(prior,target.height)?;
         let bytes=bundles.pop().ok_or(E::Layout)?;
         if !bundles.is_empty(){return Err(E::Layout);}
         let size=bytes.len() as u64;
@@ -263,27 +297,27 @@ impl<'a> BlackChpokDeviceSession<'a>{
     /// Explicit recovery of exactly one complete unretained suffix. The
     /// independent floor, certified source and new retention callback are
     /// mandatory; torn/extra/divergent records remain untouched.
-    pub fn blackchpok_recover_next(&mut self,source:&BlackChpokPublicObserver,
+    pub fn blackchpok_recover_next(&mut self,source:&dyn BlackChpokCertifiedSource,
         prior:BlackChpokPhaseArchiveFloor,target:BlackChpokPhaseArchiveFloor,
         gate:&BlackChpokResourceGate,retain:impl FnOnce(BlackChpokDeviceCopy)->Result<(),()>)
         ->Result<BlackChpokDeviceCopy,BlackChpokDeviceError>{
         use BlackChpokDeviceError as E;
         self.blackchpok_check()?;self.blackchpok_scope(source)?;
         if prior.height.checked_add(1)!=Some(target.height)||target.height>BLACKCHPOK_PHASE_STORE_MAX_HEIGHT
-            ||source.blackchpok_floor_at(prior.height).map_err(E::Archive)?!=prior
-            ||source.blackchpok_floor_at(target.height).map_err(E::Archive)?!=target{return Err(E::Scope);}
+            ||source.blackchpok_source_floor(prior.height)?!=prior
+            ||source.blackchpok_source_floor(target.height)?!=target{return Err(E::Scope);}
         let count=self.backend.blackchpok_count()?;
         if count!=target.height+1{return Err(E::Conflict);}
         self.blackchpok_used(count)?;
         let reservation=gate.blackchpok_reserve(BlackChpokResourceLane::Optional,BLACKCHPOK_DEVICE_WORK_BYTES)
             .map_err(E::Resources)?;
         if prior.height!=0{
-            let predecessor=source.blackchpok_floor_at(prior.height-1).map_err(E::Archive)?;
-            let exact=source.blackchpok_export_range(predecessor,prior.height).map_err(E::Archive)?;
+            let predecessor=source.blackchpok_source_floor(prior.height-1)?;
+            let exact=source.blackchpok_source_export(predecessor,prior.height)?;
             let actual=self.backend.blackchpok_read(count-1,BLACKCHPOK_PUBLIC_MAX_BYTES)?;
             if exact.as_slice()!=[actual].as_slice(){return Err(E::Conflict);}
         }
-        let exact=source.blackchpok_export_range(prior,target.height).map_err(E::Archive)?;
+        let exact=source.blackchpok_source_export(prior,target.height)?;
         let [bytes]=exact.as_slice()else{return Err(E::Layout);};
         self.blackchpok_check()?;
         reservation.blackchpok_check().map_err(E::Resources)?;
@@ -300,18 +334,18 @@ impl<'a> BlackChpokDeviceSession<'a>{
     /// receipt outside the media before exposing progress. On failure the
     /// caller resumes only from its independently retained floor; an
     /// uncertain suffix is never overwritten or automatically adopted.
-    pub fn blackchpok_sync_retained(&mut self,source:&BlackChpokPublicObserver,
+    pub fn blackchpok_sync_retained(&mut self,source:&dyn BlackChpokCertifiedSource,
         mut prior:BlackChpokPhaseArchiveFloor,target:BlackChpokPhaseArchiveFloor,
         gate:&BlackChpokResourceGate,mut available:impl FnMut()->Result<u64,BlackChpokDeviceError>,
         mut retain:impl FnMut(BlackChpokDeviceCopy)->Result<(),()>)
         ->Result<BlackChpokPhaseArchiveFloor,BlackChpokDeviceError>{
         use BlackChpokDeviceError as E;
         let count=target.height.checked_sub(prior.height).ok_or(E::Scope)?;
-        if count==0||count>4||source.blackchpok_floor_at(target.height).map_err(E::Archive)?!=target{
+        if count==0||count>4||source.blackchpok_source_floor(target.height)?!=target{
             return Err(E::Scope);
         }
         while prior.height<target.height{
-            let next=source.blackchpok_floor_at(prior.height+1).map_err(E::Archive)?;
+            let next=source.blackchpok_source_floor(prior.height+1)?;
             let receipt=self.blackchpok_sync_next(source,prior,next,gate,available()?)?;
             self.poisoned=true;
             retain(receipt).map_err(|_|E::Poisoned)?;

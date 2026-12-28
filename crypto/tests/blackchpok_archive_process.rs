@@ -369,15 +369,42 @@ fn blackchpok_independent_archive_process_verifies_two_blocks_and_restarts() {
     std::fs::write(&suffix,&exact).unwrap();
     let reconnect_root=BlackChpokProcessDir::blackchpok_new();
     let reconnect_anchor=BlackChpokProcessDir::blackchpok_new();
-    let approval=service.blackchpok_prepare_reconnect(&service_media.0,None,&reference,first).unwrap();
+    // Connect the existing segmented canonical history directly to the
+    // same signed reconnect path. No duplicate per-block source store.
+    use blackchpok_crypto::blackchpok_storage_lease::blackchpok_adaptive_archive::{
+        BlackChpokChainAdaptiveArchive,BLACKCHPOK_SEGMENT_WORK_BYTES};
+    let segment_root=BlackChpokProcessDir::blackchpok_new();
+    let segment_anchor=BlackChpokProcessDir::blackchpok_new();
+    let segment_gate=BlackChpokResourceGate::blackchpok_new(
+        BlackChpokResourceLimit{bytes:BLACKCHPOK_SEGMENT_WORK_BYTES+128*1024*1024,slots:3},
+        BlackChpokResourceLimit{bytes:32*1024*1024,slots:1}).unwrap();
+    segment_gate.blackchpok_configure_optional(true).unwrap();
+    let mut segments=BlackChpokChainAdaptiveArchive::blackchpok_initialize(&segment_root.0,&segment_anchor.0,
+        initial_floor,32*1024*1024,true).unwrap();
+    let bundles=reference.blackchpok_export_range(initial_floor,floor.height).unwrap();
+    segments.blackchpok_canonical_publish(blackchpok_genesis(&actor,&keys),floor,&bundles,&segment_gate,1).unwrap();
+    let segment_head=segments.blackchpok_head().unwrap();drop(segments);
+    let segments=BlackChpokChainAdaptiveArchive::blackchpok_open(&segment_root.0,&segment_anchor.0,
+        initial_floor,32*1024*1024,segment_head,&segment_gate).unwrap();
+    let view=segments.blackchpok_verified_source(blackchpok_genesis(&actor,&keys),&segment_gate).unwrap();
+    assert_eq!(view.blackchpok_floor_at(first.height).unwrap(),first);
+    assert_eq!(view.blackchpok_export_range(initial_floor,floor.height).unwrap(),bundles);
+    assert!(view.blackchpok_export_range(BlackChpokPhaseArchiveFloor{height:0,record_digest:[7;48]},1).is_err());
+    let approval=service.blackchpok_prepare_reconnect(&service_media.0,None,&view,first).unwrap();
     let signature=blackchpok_sign(&operator,approval.blackchpok_message());
     let policy=service.blackchpok_commit_anchored_reconnect(&reconnect_root.0,&reconnect_anchor.0,approval,&signature).unwrap();
     let head=policy.blackchpok_head().unwrap();drop(policy);
     let mut policy=service.blackchpok_open_anchored_reconnect(&reconnect_root.0,&reconnect_anchor.0,
         &service_media.0,None,original,first,head).unwrap();
-    assert_eq!(policy.blackchpok_tick(&mut service,&reference,&quota,0).unwrap(),Some(DeviceResult::Synced(first)));
-    assert_eq!(policy.blackchpok_tick(&mut service,&reference,&quota,0).unwrap(),None);
+    assert_eq!(policy.blackchpok_tick(&mut service,&view,&segment_gate,0).unwrap(),Some(DeviceResult::Synced(first)));
+    assert_eq!(policy.blackchpok_tick(&mut service,&view,&segment_gate,0).unwrap(),None);
     drop(policy);
+    // Priority demand invalidates the live source as well as copy work.
+    let priority=segment_gate.blackchpok_reserve(BlackChpokResourceLane::Priority,1).unwrap();
+    assert!(view.blackchpok_export_range(first,floor.height).is_err());
+    drop(priority);drop(view);
+    assert_eq!(segments.blackchpok_head().unwrap(),segment_head);
+    assert_eq!(std::fs::read_dir(&segment_root.0).unwrap().count(),2);
     assert_eq!(std::fs::read(&suffix).unwrap(),exact);
     // A malformed IPC reply consumes/cancels the prepared request.
     let mut challenge=Vec::new();

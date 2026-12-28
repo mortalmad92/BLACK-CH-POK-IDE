@@ -64,13 +64,13 @@ impl BlackChpokDeviceService{
     /// independent approval. Native observation is mandatory in real host
     /// integration; None is only a trusted review fixture.
     pub fn blackchpok_prepare_reconnect(&mut self,root:&Path,volume:Option<&BlackChpokNativeVolume>,
-        source:&BlackChpokPublicObserver,target:BlackChpokPhaseArchiveFloor)->Result<BlackChpokReconnectApproval,E>{
+        source:&dyn BlackChpokCertifiedSource,target:BlackChpokPhaseArchiveFloor)->Result<BlackChpokReconnectApproval,E>{
         self.blackchpok_stop_auto_sync();
         let status=self.blackchpok_status()?;
         let (root,volume)=self.blackchpok_reconnect_root(root,volume)?;
-        if source.blackchpok_floor_at(0).map_err(E::Archive)?!=self.binding.genesis
-            ||source.blackchpok_floor_at(status.progress.height).map_err(E::Archive)?!=status.progress
-            ||source.blackchpok_floor_at(target.height).map_err(E::Archive)?!=target{return Err(E::Scope);}
+        if source.blackchpok_source_floor(0)?!=self.binding.genesis
+            ||source.blackchpok_source_floor(status.progress.height)?!=status.progress
+            ||source.blackchpok_source_floor(target.height)?!=target{return Err(E::Scope);}
         let mut nonce=[0;48];SystemRandom::new().fill(&mut nonce).map_err(|_|E::Denied)?;
         let message=blackchpok_reconnect_message(self.policy_scope,status,target,&root,volume.as_ref(),nonce)?;
         Ok(BlackChpokReconnectApproval{message,issued:Instant::now(),status,target,root,volume})
@@ -129,7 +129,7 @@ impl BlackChpokDeviceService{
     /// Host controls scheduling and must stop on any error. No private key
     /// is accessed. No write or new challenge when the ceiling is reached.
     pub fn blackchpok_reconnect_next(&mut self,policy:&BlackChpokReconnectPolicy,
-        source:&BlackChpokPublicObserver,gate:&BlackChpokResourceGate,available:u64)
+        source:&dyn BlackChpokCertifiedSource,gate:&BlackChpokResourceGate,available:u64)
         ->Result<Option<BlackChpokDeviceOutcome>,E>{
         self.blackchpok_stop_auto_sync();
         if policy.poisoned||policy.head.revision!=1||policy.scope!=self.policy_scope{return Err(E::Denied);}
@@ -139,13 +139,13 @@ impl BlackChpokDeviceService{
         let status=self.blackchpok_status()?;
         if status.registry!=policy.status.registry||status.progress.height<policy.status.progress.height
             ||status.progress.height>policy.target.height
-            ||source.blackchpok_floor_at(0).map_err(E::Archive)?!=self.binding.genesis
-            ||source.blackchpok_floor_at(policy.status.progress.height).map_err(E::Archive)?!=policy.status.progress
-            ||source.blackchpok_floor_at(status.progress.height).map_err(E::Archive)?!=status.progress
-            ||source.blackchpok_floor_at(policy.target.height).map_err(E::Archive)?!=policy.target{return Err(E::Denied);}
+            ||source.blackchpok_source_floor(0)?!=self.binding.genesis
+            ||source.blackchpok_source_floor(policy.status.progress.height)?!=policy.status.progress
+            ||source.blackchpok_source_floor(status.progress.height)?!=status.progress
+            ||source.blackchpok_source_floor(policy.target.height)?!=policy.target{return Err(E::Denied);}
         if status.progress==policy.target{return Ok(None);}
         let (root,volume)=self.blackchpok_reconnect_root(&policy.root,policy.volume.as_ref())?;
-        let target=source.blackchpok_floor_at(policy.target.height.min(status.progress.height+4)).map_err(E::Archive)?;
+        let target=source.blackchpok_source_floor(policy.target.height.min(status.progress.height+4))?;
         let request=BlackChpokPendingDevice{operation:BlackChpokDeviceOperation::Sync(target),root:Some(root),
             volume,status,message:Vec::new(),issued:Instant::now()};
         self.blackchpok_execute_request(request,Some(source),gate,available).map(Some)
@@ -309,7 +309,7 @@ impl BlackChpokAnchoredReconnect{
     /// reconnect, but errors suspend the generation in this session until
     /// an explicit reopen; no busy-loop, idle writes or key retrieval.
     pub fn blackchpok_tick(&mut self,service:&mut BlackChpokDeviceService,
-        source:&BlackChpokPublicObserver,gate:&BlackChpokResourceGate,available:u64)
+        source:&dyn BlackChpokCertifiedSource,gate:&BlackChpokResourceGate,available:u64)
         ->Result<Option<BlackChpokDeviceOutcome>,E>{
         let result=(||{
             if self.blackchpok_head()?.revision!=1{return Err(E::Denied);}

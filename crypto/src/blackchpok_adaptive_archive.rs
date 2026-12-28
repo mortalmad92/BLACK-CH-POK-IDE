@@ -562,22 +562,51 @@ impl BlackChpokChainAdaptiveArchive{
     /// Verified canonical export without recreating the per-block archive.
     pub fn blackchpok_canonical_export(&self,genesis:BlackChpokReviewBlocks,
         prior:BlackChpokPhaseArchiveFloor,end:u64,gate:&BlackChpokResourceGate)->Result<Vec<Vec<u8>>,E>{
+        self.blackchpok_verified_source(genesis,gate)?.blackchpok_export_range(prior,end)
+    }
+    /// Verify once per scoped source session, retaining only canonical
+    /// identities and the storage/resource leases. Never duplicate history
+    /// on disk or replay the entire chain for each copied media block.
+    pub fn blackchpok_verified_source<'a>(&'a self,genesis:BlackChpokReviewBlocks,
+        gate:&'a BlackChpokResourceGate)->Result<BlackChpokVerifiedSegmentSource<'a>,E>{
         let reservation=gate.blackchpok_reserve(BlackChpokResourceLane::Optional,BLACKCHPOK_SEGMENT_WORK_BYTES)
             .map_err(E::Resources)?;
         let replay=self.blackchpok_replay_canonical(genesis,&reservation)?;
-        let count=end.checked_sub(prior.height).ok_or(E::Scope)?;
-        if !(1..=4).contains(&count)||end>replay.blackchpok_floor().height
-            ||replay.history.get(prior.height as usize).copied().map(BlackChpokPhaseArchiveFloor::blackchpok_from_identity)!=Some(prior){
-            return Err(E::Scope);
+        Ok(BlackChpokVerifiedSegmentSource{archive:self,history:replay.history,reservation})
+    }
+}
+/// Immutable leased view of an independently pinned, replayed segment
+/// history. Every export rechecks the retained segment digest and gate.
+pub struct BlackChpokVerifiedSegmentSource<'a>{
+    archive:&'a BlackChpokChainAdaptiveArchive,
+    history:Vec<BlackChpokPhaseBlockIdentity>,
+    reservation:BlackChpokResourceLease<'a>,
+}
+impl BlackChpokVerifiedSegmentSource<'_>{
+    pub fn blackchpok_identity(&self)->Result<BlackChpokPhaseBlockIdentity,E>{
+        self.reservation.blackchpok_check().map_err(E::Resources)?;
+        let identity=*self.history.last().ok_or(E::Conflict)?;
+        if self.archive.blackchpok_head()?.floor!=BlackChpokPhaseArchiveFloor::blackchpok_from_identity(identity){
+            return Err(E::Conflict);
         }
-        drop(replay);
+        Ok(identity)
+    }
+    pub fn blackchpok_floor_at(&self,height:u64)->Result<BlackChpokPhaseArchiveFloor,E>{
+        self.blackchpok_identity()?;
+        self.history.get(usize::try_from(height).map_err(|_|E::Scope)?).copied()
+            .map(BlackChpokPhaseArchiveFloor::blackchpok_from_identity).ok_or(E::Scope)
+    }
+    pub fn blackchpok_export_range(&self,prior:BlackChpokPhaseArchiveFloor,end:u64)->Result<Vec<Vec<u8>>,E>{
+        let count=end.checked_sub(prior.height).ok_or(E::Scope)?;
+        if !(1..=4).contains(&count)||end>self.blackchpok_identity()?.head.height
+            ||self.blackchpok_floor_at(prior.height)?!=prior{return Err(E::Scope);}
         let mut output=Vec::with_capacity(count as usize);
-        for entry in &self.archive.index{
+        for entry in &self.archive.archive.index{
             if entry.next.floor.height<=prior.height||entry.prior.floor.height>=end{continue;}
-            reservation.blackchpok_check().map_err(E::Resources)?;
-            let bytes=blackchpok_read_candidate_bounded(&self.archive.lease.root,entry.next.revision,
+            self.reservation.blackchpok_check().map_err(E::Resources)?;
+            let bytes=blackchpok_read_candidate_bounded(&self.archive.archive.lease.root,entry.next.revision,
                 BLACKCHPOK_SEGMENT_MAX_BYTES).map_err(E::Storage)?;
-            let (next,bundles)=blackchpok_segment_decode(self.archive.genesis,entry.prior,&bytes)?;
+            let (next,bundles)=blackchpok_segment_decode(self.archive.archive.genesis,entry.prior,&bytes)?;
             if next!=entry.next{return Err(E::Conflict);}
             for (index,bundle) in bundles.into_iter().enumerate(){
                 let height=entry.prior.floor.height+index as u64+1;
@@ -585,7 +614,8 @@ impl BlackChpokChainAdaptiveArchive{
             }
         }
         if output.len()!=count as usize{return Err(E::Conflict);}
-        reservation.blackchpok_check().map_err(E::Resources)?;
+        self.reservation.blackchpok_check().map_err(E::Resources)?;
+        self.blackchpok_identity()?;
         Ok(output)
     }
 }

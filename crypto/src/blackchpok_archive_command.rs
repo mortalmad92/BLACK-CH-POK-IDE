@@ -584,9 +584,15 @@ fn blackchpok_reconnect_command(
     if digest(&SHA384,&bytes).as_ref()!=blackchpok_hex::<48>(blackchpok_text(&args[1])?)?{return Err(E::Input);}
     let text=std::str::from_utf8(&bytes).map_err(|_|E::Input)?;
     let fields:Vec<_>=text.strip_suffix('\n').ok_or(E::Input)?.split('\n').collect();
-    let ["BLACKCHPOK_RECONNECT_PROFILE_V1",policy,anchor,media,config,config_pin,source,source_anchor,
+    let segmented=match (fields.first().copied(),fields.len()){
+        (Some("BLACKCHPOK_RECONNECT_PROFILE_V1"),16)=>None,
+        (Some("BLACKCHPOK_RECONNECT_PROFILE_V2"),19)=>Some((
+            blackchpok_number(fields[16])?,blackchpok_hex::<48>(fields[17])?,blackchpok_number(fields[18])?)),
+        _=>return Err(E::Input),
+    };
+    let [_,policy,anchor,media,config,config_pin,source,source_anchor,
         source_height,source_digest,registry_digest,approved_height,approved_digest,target_height,target_digest,grant_digest]
-        =fields.as_slice()else{return Err(E::Input);};
+        = &fields[..16]else{return Err(E::Input);};
     if fields.iter().any(|v|v.is_empty()||v.chars().any(char::is_control)){return Err(E::Input);}
     let [policy,anchor,media,config,source,source_anchor]=[*policy,*anchor,*media,*config,*source,*source_anchor].map(Path::new);
     if [policy,anchor,media,config,source,source_anchor].iter().any(|p|!p.is_absolute()){return Err(E::Arguments);}
@@ -644,15 +650,37 @@ fn blackchpok_reconnect_command(
             // No signer or consensus state is modified by this command.
             let bootstrap=blackchpok_read_file(config,BLACKCHPOK_BOOTSTRAP_MAX)?;
             let genesis=blackchpok_role_genesis(&bootstrap,blackchpok_hex(config_pin)?)?;
-            let observer=BlackChpokPublicObserver::blackchpok_claim(source,source_anchor,genesis,source_floor)?;
-            let mut grant=service.blackchpok_open_anchored_reconnect(policy,anchor,media,Some(&matched[0]),
-                approved,target,expected).map_err(|_|E::Archive)?;
+            use blackchpok_crypto::blackchpok_storage_lease::{
+                blackchpok_adaptive_archive::{BlackChpokAdaptiveHead,BlackChpokChainAdaptiveArchive,BLACKCHPOK_SEGMENT_WORK_BYTES},
+                blackchpok_phase_block_store::BlackChpokPhaseBlockStore};
+            // The segment view holds one optional lease throughout the
+            // batch; the copy gets its own bounded lease. Priority reserve
+            // is separate and cannot be borrowed.
             let gate=BlackChpokResourceGate::blackchpok_new(
-                BlackChpokResourceLimit{bytes:64*1024*1024,slots:2},
+                BlackChpokResourceLimit{bytes:BLACKCHPOK_SEGMENT_WORK_BYTES+64*1024*1024,slots:3},
                 BlackChpokResourceLimit{bytes:32*1024*1024,slots:1}).map_err(|_|E::Archive)?;
             gate.blackchpok_configure_optional(true).map_err(|_|E::Archive)?;
-            let outcome=grant.blackchpok_tick(service,&observer,&gate,matched[0].blackchpok_available())
+            let mut grant=service.blackchpok_open_anchored_reconnect(policy,anchor,media,Some(&matched[0]),
+                approved,target,expected).map_err(|_|E::Archive)?;
+            // Coordinate expensive source opening/replay with other
+            // cooperating processes. Release before the existing native
+            // copy path claims its own host slot; source lease stays held.
+            let slot=blackchpok_crypto::blackchpok_host_storage::BlackChpokHostStorageLease::blackchpok_claim()
                 .map_err(|_|E::Archive)?;
+            let outcome=if let Some((revision,segment_digest,budget))=segmented{
+                let initial=BlackChpokPhaseBlockStore::blackchpok_initial(&genesis).map_err(|_|E::Archive)?;
+                let archive=BlackChpokChainAdaptiveArchive::blackchpok_open(source,source_anchor,
+                    BlackChpokPhaseArchiveFloor::blackchpok_from_identity(initial),budget,
+                    BlackChpokAdaptiveHead{revision,floor:source_floor,digest:segment_digest},&gate)
+                    .map_err(|_|E::Archive)?;
+                let view=archive.blackchpok_verified_source(genesis,&gate).map_err(|_|E::Archive)?;
+                drop(slot);
+                grant.blackchpok_tick(service,&view,&gate,matched[0].blackchpok_available())
+            }else{
+                let observer=BlackChpokPublicObserver::blackchpok_claim(source,source_anchor,genesis,source_floor)?;
+                drop(slot);
+                grant.blackchpok_tick(service,&observer,&gate,matched[0].blackchpok_available())
+            }.map_err(|_|E::Archive)?;
             state=match outcome{Some(BlackChpokDeviceOutcome::Synced(f)) if f==target=>"complete",
                 Some(BlackChpokDeviceOutcome::Synced(_))=>"copied",None=>"complete",_=>return Err(E::Archive)};
         }

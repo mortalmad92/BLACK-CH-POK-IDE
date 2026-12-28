@@ -45,7 +45,7 @@ impl BlackChpokDeviceService{
     /// Automatic selection of the next bounded batch, with the same
     /// single-use signed approval as a manually selected operation.
     /// None means no new retained progress is required, not verified media.
-    pub fn blackchpok_exchange_latest(&mut self,source:&BlackChpokPublicObserver,root:&Path,
+    pub fn blackchpok_exchange_latest(&mut self,source:&dyn BlackChpokCertifiedSource,root:&Path,
         volume:Option<&BlackChpokNativeVolume>,input:&mut impl Read,output:&mut impl Write,
         gate:&BlackChpokResourceGate,available:u64)->Result<Option<BlackChpokDeviceOutcome>,BlackChpokDeviceError>{
         let result=(||{
@@ -56,7 +56,7 @@ impl BlackChpokDeviceService{
         result
     }
     fn blackchpok_exchange_prepared(&mut self,challenge:&[u8],input:&mut impl Read,output:&mut impl Write,
-        source:Option<&BlackChpokPublicObserver>,gate:&BlackChpokResourceGate,available:u64)
+        source:Option<&dyn BlackChpokCertifiedSource>,gate:&BlackChpokResourceGate,available:u64)
         ->Result<BlackChpokDeviceOutcome,BlackChpokDeviceError>{
         use BlackChpokDeviceError as E;
         blackchpok_ipc_write(output,1,challenge)?;
@@ -69,7 +69,7 @@ impl BlackChpokDeviceService{
     /// No command, path, key or retained floor is parsed from the client.
     pub fn blackchpok_exchange(&mut self,operation:BlackChpokDeviceOperation,root:Option<&Path>,
         volume:Option<&BlackChpokNativeVolume>,input:&mut impl Read,output:&mut impl Write,
-        source:Option<&BlackChpokPublicObserver>,gate:&BlackChpokResourceGate,available:u64)
+        source:Option<&dyn BlackChpokCertifiedSource>,gate:&BlackChpokResourceGate,available:u64)
         ->Result<BlackChpokDeviceOutcome,BlackChpokDeviceError>{
         let result=(||{
             let challenge=self.blackchpok_prepare(operation,root,volume)?;
