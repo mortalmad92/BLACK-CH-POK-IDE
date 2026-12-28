@@ -136,9 +136,12 @@ fn blackchpok_run(args: &[OsString], role: BlackChpokArchiveRole) -> Result<Vec<
     // ingest-stdin CONFIG CONFIG_SHA384 ARCHIVE ANCHOR HEIGHT RECORD_SHA384
     // balance CONFIG CONFIG_SHA384 ARCHIVE ANCHOR HEIGHT RECORD_SHA384 ASSET ACCOUNT
     let mode = args.first().ok_or(E::Arguments).and_then(blackchpok_text)?;
-    if mode=="device-profile-provision"{
-        if role!=BlackChpokArchiveRole::Chain||args.len()!=11||args[10]!="provision-device-profile"{return Err(E::Arguments);}
-        return blackchpok_profile_provision(args);
+    if matches!(mode,"device-profile-provision"|"device-profile-provision-native"){
+        if role!=BlackChpokArchiveRole::Chain||args.len()!=11{return Err(E::Arguments);}
+        let native=mode=="device-profile-provision-native";
+        if if native{args[10]!="create-dedicated-operator"&&args[10]!="recover-dedicated-operator"}
+            else{args[10]!="provision-device-profile"}{return Err(E::Arguments);}
+        return blackchpok_profile_provision(args,native);
     }
     if matches!(mode,"device-key-create"|"device-key-recover"){
         let action=if mode=="device-key-create"{"create-dedicated-operator"}else{"recover-dedicated-operator"};
@@ -394,15 +397,22 @@ fn blackchpok_run(args: &[OsString], role: BlackChpokArchiveRole) -> Result<Vec<
 /// it holds public key and local association metadata, never private keys.
 /// No USB operation or automatic provisioning from the GUI.
 /// Explicit local provisioner for the existing immutable host profile.
-fn blackchpok_profile_provision(args:&[OsString])->Result<Vec<u8>,BlackChpokProcessError>{
+fn blackchpok_profile_provision(args:&[OsString],native:bool)->Result<Vec<u8>,BlackChpokProcessError>{
     use BlackChpokProcessError as E;
     use blackchpok_crypto::{BLACKCHPOK_ML_DSA_PUBLIC_BYTES,
-        blackchpok_storage_lease::{blackchpok_device_manager::blackchpok_device_profile::blackchpok_provision_device_profile,
+        blackchpok_storage_lease::{blackchpok_device_manager::blackchpok_device_profile::{
+            blackchpok_provision_device_profile,blackchpok_preflight_device_profile},
+            blackchpok_device_key_vault::{blackchpok_create_device_key,blackchpok_recover_device_key},
             blackchpok_phase_block_store::BlackChpokPhaseBlockStore}};
     let paths=[1,3,4,5,6].map(|i|Path::new(&args[i]));
     if paths.iter().any(|p|!p.is_absolute()){return Err(E::Arguments);}
     let mut canonical=Vec::new();
     for path in paths{canonical.push(path.canonicalize().map_err(|_|E::Input)?);}
+    let vault=Path::new(&args[9]);
+    if native{
+        if !vault.is_absolute(){return Err(E::Arguments);}
+        canonical.push(vault.canonicalize().map_err(|_|E::Input)?);
+    }
     for i in 0..canonical.len(){for j in i+1..canonical.len(){
         if canonical[i].starts_with(&canonical[j])||canonical[j].starts_with(&canonical[i]){return Err(E::Arguments);}
     }}
@@ -414,9 +424,19 @@ fn blackchpok_profile_provision(args:&[OsString])->Result<Vec<u8>,BlackChpokProc
     let config=blackchpok_read_file(paths[0],BLACKCHPOK_BOOTSTRAP_MAX)?;
     let genesis=blackchpok_role_genesis(&config,blackchpok_hex(blackchpok_text(&args[2])?)?)?;
     let initial=BlackChpokPhaseBlockStore::blackchpok_initial(&genesis).map_err(|_|E::Archive)?;
-    let receipt=blackchpok_provision_device_profile(paths[1],[paths[2],paths[3],paths[4]],
-        BlackChpokPhaseArchiveFloor::blackchpok_from_identity(initial),blackchpok_hex(blackchpok_text(&args[7])?)?,
-        blackchpok_number(blackchpok_text(&args[8])?)?,blackchpok_hex::<BLACKCHPOK_ML_DSA_PUBLIC_BYTES>(blackchpok_text(&args[9])?)?,true)
+    let floor=BlackChpokPhaseArchiveFloor::blackchpok_from_identity(initial);
+    let account=blackchpok_hex(blackchpok_text(&args[7])?)?;
+    let budget=blackchpok_number(blackchpok_text(&args[8])?)?;
+    let roots=[paths[2],paths[3],paths[4]];
+    let authority=if native{
+        blackchpok_preflight_device_profile(paths[1],roots,vault,floor,account,budget).map_err(|_|E::Archive)?;
+        // Never automatically turn a failed recovery into a create.
+        // These are separate explicit operator decisions.
+        if args[10]=="create-dedicated-operator"{
+            blackchpok_create_device_key(vault,true)
+        }else{blackchpok_recover_device_key(vault,true)}.map_err(|_|E::Archive)?
+    }else{blackchpok_hex::<BLACKCHPOK_ML_DSA_PUBLIC_BYTES>(blackchpok_text(&args[9])?)?};
+    let receipt=blackchpok_provision_device_profile(paths[1],roots,floor,account,budget,authority,true)
         .map_err(|_|E::Archive)?;
     Ok(format!("BLACKCHPOK_DEVICE_PROFILE_V1 {}\nBLACKCHPOK_DEVICE_STATUS_V1 {} {} {} {} {}\n",
         blackchpok_hex_string(&receipt.digest),receipt.status.registry.revision,

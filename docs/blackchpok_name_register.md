@@ -259,3 +259,5 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 - BlackChpok Anchored Reconnect (`BlackChpokAnchoredReconnect`, `BLACKCHPOK:DEVICE:RECONNECT:ANCHOR:v1`): separate durable reconnect authority and one bounded scheduler tick, implemented-unverified.
 
 - BlackChpok Device Profile (`blackchpok_device_profile.rs`, `BlackChpokProfileReceipt`, `BLACKCHPOK_DEVICE_PROFILE_V1`): create-only native host profile provisioner, independently pinned authority and initial state. Implemented-unverified.
+
+- BlackChpok Device Setup (`--device-setup`, `device-profile-provision-native`, `BlackChpokDeviceSetupReceipt`): explicit supervised setup wizard for native credential and immutable profile, implemented-unverified.

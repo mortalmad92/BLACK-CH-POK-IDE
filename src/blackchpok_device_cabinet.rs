@@ -18,7 +18,10 @@ type BlackChpokStatus=BlackChpokCabinetDeviceStatus;
 enum BlackChpokDeviceClientError{Refused,Cancelled,Timeout,Transport}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 enum BlackChpokReconnectAction{Status,Tick,Stop,RecoverProfile}
-enum BlackChpokDeviceEvent{Challenge(String),Finished(Result<BlackChpokStatus,BlackChpokDeviceClientError>)}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+enum BlackChpokSetupAction{Create,Recover}
+enum BlackChpokDeviceResult{Status(BlackChpokStatus),Setup(BlackChpokDeviceSetupReceipt)}
+enum BlackChpokDeviceEvent{Challenge(String),Finished(Result<BlackChpokDeviceResult,BlackChpokDeviceClientError>)}
 struct BlackChpokDeviceJob{
     cancel:Arc<AtomicBool>,signature:mpsc::SyncSender<Vec<u8>>,events:mpsc::Receiver<BlackChpokDeviceEvent>,
     worker:thread::JoinHandle<()>,
@@ -28,15 +31,23 @@ fn blackchpok_device_bounded(input:impl Read)->std::io::Result<Vec<u8>>{
     if bytes.len()>512{return Err(std::io::ErrorKind::InvalidData.into());}Ok(bytes)
 }
 fn blackchpok_device_worker(args:&[OsString],prior:Option<BlackChpokStatus>,action:Option<BlackChpokReconnectAction>,
-    cancel:&AtomicBool,signature:mpsc::Receiver<Vec<u8>>,events:&mpsc::Sender<BlackChpokDeviceEvent>)
-    ->Result<BlackChpokStatus,BlackChpokDeviceClientError>{
+    setup:Option<BlackChpokSetupAction>,cancel:&AtomicBool,signature:mpsc::Receiver<Vec<u8>>,events:&mpsc::Sender<BlackChpokDeviceEvent>)
+    ->Result<BlackChpokDeviceResult,BlackChpokDeviceClientError>{
     use BlackChpokDeviceClientError as E;
     if cancel.load(Ordering::Acquire){return Err(E::Cancelled);}
     let exe=Path::new(&args[0]).canonicalize().map_err(|_|E::Transport)?;
     if !exe.is_file()||exe.file_name()!=Path::new(&args[0]).file_name(){return Err(E::Transport);}
     let mut command=Command::new(exe);
     let native=prior.is_some()&&args.len()>=7;
-    command.arg("review").arg(match action{
+    command.arg("review");
+    if let Some(setup)=setup{
+        if args.len()!=10||prior.is_some()||action.is_some(){return Err(E::Refused);}
+        command.arg("device-profile-provision-native").args(&args[1..7])
+            .arg(&args[8]).arg(&args[9]).arg(&args[7])
+            .arg(match setup{BlackChpokSetupAction::Create=>"create-dedicated-operator",
+                BlackChpokSetupAction::Recover=>"recover-dedicated-operator"});
+    }else{
+    command.arg(match action{
         Some(BlackChpokReconnectAction::Status)=>"device-reconnect-status",
         Some(BlackChpokReconnectAction::Tick)=>"device-reconnect-tick",
         Some(BlackChpokReconnectAction::Stop)=>"device-reconnect-stop",
@@ -50,6 +61,8 @@ fn blackchpok_device_worker(args:&[OsString],prior:Option<BlackChpokStatus>,acti
         command.arg(p.revision.to_string()).arg(&p.registry).arg(p.height.to_string()).arg(&p.record);
         if native{command.arg(&args[6]);}
     }
+    }
+    let reconnect=matches!(action,Some(BlackChpokReconnectAction::Status|BlackChpokReconnectAction::Tick|BlackChpokReconnectAction::Stop));
     let mut child=command.stdin(if prior.is_some()&&!native{Stdio::piped()}else{Stdio::null()})
         .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|_|E::Transport)?;
     let mut stdout=child.stdout.take().expect("owned stdout");
@@ -65,7 +78,7 @@ fn blackchpok_device_worker(args:&[OsString],prior:Option<BlackChpokStatus>,acti
     });
     let errors=thread::spawn(move||blackchpok_device_bounded(stderr).map_err(|_|E::Transport));
     let mut writer=None;let mut stdin=child.stdin.take();
-    let deadline=Instant::now()+Duration::from_secs(if revoke{125}else{30});
+    let deadline=Instant::now()+Duration::from_secs(if revoke||setup.is_some(){125}else{30});
     let outcome=loop{
         if cancel.load(Ordering::Acquire){break Err(E::Cancelled);}
         if Instant::now()>=deadline{break Err(E::Timeout);}
@@ -93,20 +106,28 @@ fn blackchpok_device_worker(args:&[OsString],prior:Option<BlackChpokStatus>,acti
     let status=outcome?;
     if !status.success(){return Err(E::Refused);}
     if !diagnostics?.is_empty()||written.is_some_and(|r|r.is_err()){return Err(E::Transport);}
-    let status=BlackChpokStatus::blackchpok_parse(&bytes?).map_err(|_|E::Transport)?;
+    let bytes=bytes?;
+    if setup.is_some(){
+        let budget=args[9].to_str().and_then(|v|v.parse::<u64>().ok()).ok_or(E::Refused)?;
+        return BlackChpokDeviceSetupReceipt::blackchpok_parse(&bytes,budget)
+            .map(BlackChpokDeviceResult::Setup).map_err(|_|E::Transport);
+    }
+    let status=BlackChpokStatus::blackchpok_parse(&bytes).map_err(|_|E::Transport)?;
     if prior.as_ref().is_some_and(|p|!status.blackchpok_revoked_from(p)){return Err(E::Refused);}
     if status.reconnect.is_some()!=reconnect
         ||action==Some(BlackChpokReconnectAction::RecoverProfile)&&(status.revision!=1||status.height!=0)
         ||action==Some(BlackChpokReconnectAction::Stop)&&status.reconnect.as_ref().is_none_or(|p|p.revision!=2){
         return Err(E::Refused);
     }
-    Ok(status)
+    Ok(BlackChpokDeviceResult::Status(status))
 }
 #[derive(Default)]
 pub(crate) struct BlackChpokDeviceCabinet{
     args:Option<Vec<OsString>>,status:Option<BlackChpokStatus>,job:Option<BlackChpokDeviceJob>,
     challenge:Option<String>,signature:String,confirm:bool,submitted:bool,error:Option<BlackChpokDeviceClientError>,
     auto_enabled:bool,auto_pending:bool,stop_confirm:bool,recover_confirm:bool,
+    setup_args:Option<Vec<OsString>>,setup_receipt:Option<BlackChpokDeviceSetupReceipt>,
+    setup_confirm:bool,setup_attempted:bool,setup_retained:bool,
 }
 impl BlackChpokDeviceCabinet{
     pub(crate) fn blackchpok_configure(&mut self,args:Vec<OsString>)->bool{
@@ -120,6 +141,24 @@ impl BlackChpokDeviceCabinet{
             return false;
         }
         self.args=Some(args);true
+    }
+    pub(crate) fn blackchpok_configure_setup(&mut self,args:Vec<OsString>)->bool{
+        let filename=if cfg!(windows){"blackchpok_chain.exe"}else{"blackchpok_chain"};
+        if args.len()!=10||[0,1,3,4,5,6,7].iter().any(|&i|!Path::new(&args[i]).is_absolute())
+            ||Path::new(&args[0]).file_name()!=Some(OsStr::new(filename))
+            ||!args[2].to_str().is_some_and(|s|blackchpok_device_hex(s,48)&&s.bytes().any(|b|b!=b'0'))
+            ||!args[8].to_str().is_some_and(|s|blackchpok_device_hex(s,32)&&s.bytes().any(|b|b!=b'0'))
+            ||!args[9].to_str().is_some_and(|s|s.parse::<u64>().is_ok_and(|n|n>0&&n.to_string()==s)){
+            return false;
+        }
+        self.setup_args=Some(args);true
+    }
+    fn blackchpok_start_setup(&mut self,action:BlackChpokSetupAction,ctx:&egui::Context){
+        if self.job.is_some()||!self.setup_confirm||self.setup_receipt.is_some()
+            ||action==BlackChpokSetupAction::Create&&self.setup_attempted{return;}
+        let Some(args)=self.setup_args.clone()else{return;};
+        self.setup_confirm=false;self.setup_attempted=true;self.error=None;
+        self.blackchpok_launch(args,None,None,Some(action),ctx);
     }
     fn blackchpok_start(&mut self,revoke:bool,ctx:&egui::Context){
         self.auto_enabled=false;self.auto_pending=false;
@@ -137,23 +176,28 @@ impl BlackChpokDeviceCabinet{
             match self.status.clone(){Some(p) if p.revision==1=>Some(p),_=>return}
         }else{None};
         self.status=None;self.challenge=None;self.signature.clear();self.confirm=false;self.submitted=false;self.error=None;
+        self.blackchpok_launch(args,prior,action,None,ctx);
+    }
+    fn blackchpok_launch(&mut self,args:Vec<OsString>,prior:Option<BlackChpokStatus>,
+        action:Option<BlackChpokReconnectAction>,setup:Option<BlackChpokSetupAction>,ctx:&egui::Context){
         let cancel=Arc::new(AtomicBool::new(false));let flag=cancel.clone();
         let (signature,input)=mpsc::sync_channel(1);let (send,events)=mpsc::channel();
         let ctx=ctx.clone();
         match thread::Builder::new().name("blackchpok_device_cabinet".into()).spawn(move||{
-            let result=blackchpok_device_worker(&args,prior,action,&flag,input,&send);
+            let result=blackchpok_device_worker(&args,prior,action,setup,&flag,input,&send);
             let _=send.send(BlackChpokDeviceEvent::Finished(result));ctx.request_repaint();
         }){
             Ok(worker)=>self.job=Some(BlackChpokDeviceJob{cancel,signature,events,worker}),
-            Err(_)=>self.error=Some(BlackChpokDeviceClientError::Transport),
+            Err(_)=>self.blackchpok_finish(Err(BlackChpokDeviceClientError::Transport)),
         }
     }
     pub(crate) fn blackchpok_media_changed(&mut self){
         if self.auto_enabled{self.auto_pending=true;}
     }
-    fn blackchpok_finish(&mut self,result:Result<BlackChpokStatus,BlackChpokDeviceClientError>){
+    fn blackchpok_finish(&mut self,result:Result<BlackChpokDeviceResult,BlackChpokDeviceClientError>){
         match result{
-            Ok(status)=>{
+            Ok(BlackChpokDeviceResult::Setup(receipt))=>{self.setup_receipt=Some(receipt);self.setup_retained=false;}
+            Ok(BlackChpokDeviceResult::Status(status))=>{
                 if self.auto_enabled{
                     match status.reconnect.as_ref().map(|r|r.state.as_str()){
                         Some("copied")=>self.auto_pending=true,
@@ -194,10 +238,54 @@ impl BlackChpokDeviceCabinet{
         if let Some(job)=&self.job{job.cancel.store(true,Ordering::Release);}
         self.challenge=None;self.signature.clear();self.confirm=false;
         self.auto_enabled=false;self.auto_pending=false;self.stop_confirm=false;self.recover_confirm=false;
+        self.setup_confirm=false;self.setup_retained=false;
+    }
+    fn blackchpok_show_setup(&mut self,ui:&mut egui::Ui,language:&BlackChpokLanguage){
+        let tr=|key:&str|language.blackchpok_text(key);
+        let Some(args)=self.setup_args.clone()else{return;};
+        ui.label(egui::RichText::new(tr("blackchpok_device_setup_title")).strong());
+        ui.label(tr("blackchpok_device_setup_boundary"));
+        for (index,key) in [(1,"blackchpok_device_setup_config"),(2,"blackchpok_device_setup_config_pin"),
+            (3,"blackchpok_device_setup_profile"),(4,"blackchpok_device_setup_registry"),
+            (5,"blackchpok_device_setup_policy"),(6,"blackchpok_device_setup_progress"),
+            (7,"blackchpok_device_setup_vault"),(8,"blackchpok_device_setup_account"),(9,"blackchpok_device_setup_budget")]{
+            ui.label(tr(key));ui.label(egui::RichText::new(args[index].to_string_lossy()).monospace().small());
+        }
+        if let Some(receipt)=self.setup_receipt.clone(){
+            ui.separator();ui.label(tr("blackchpok_device_setup_retain"));
+            ui.label(egui::RichText::new(&receipt.pin).monospace());
+            if ui.button(tr("blackchpok_device_setup_copy_pin")).clicked(){ui.ctx().copy_text(receipt.pin.clone());}
+            let path=Path::new(&args[3]).join("blackchpok_review_0000000000000001.bin");
+            ui.label(path.to_string_lossy());
+            ui.checkbox(&mut self.setup_retained,tr("blackchpok_device_setup_retained"));
+            if ui.add_enabled(self.setup_retained&&self.job.is_none(),egui::Button::new(tr("blackchpok_device_setup_open"))).clicked(){
+                let configured=vec![args[0].clone(),path.into_os_string(),receipt.pin.into(),
+                    args[4].clone(),args[5].clone(),args[6].clone(),args[7].clone()];
+                if self.blackchpok_configure(configured){
+                    self.status=Some(receipt.status);self.setup_args=None;self.setup_receipt=None;
+                }else{self.error=Some(BlackChpokDeviceClientError::Transport);}
+            }
+        }else{
+            ui.checkbox(&mut self.setup_confirm,tr("blackchpok_device_setup_confirm"));
+            if ui.add_enabled(self.setup_confirm&&!self.setup_attempted&&self.job.is_none(),
+                egui::Button::new(tr("blackchpok_device_setup_create"))).clicked(){
+                self.blackchpok_start_setup(BlackChpokSetupAction::Create,ui.ctx());
+            }
+            if ui.add_enabled(self.setup_confirm&&self.job.is_none(),
+                egui::Button::new(tr("blackchpok_device_setup_recover"))).clicked(){
+                self.blackchpok_start_setup(BlackChpokSetupAction::Recover,ui.ctx());
+            }
+        }
+        if self.job.is_some(){
+            ui.spinner();ui.label(tr("blackchpok_device_uncertain"));
+            if ui.button(tr("blackchpok_review_cancel")).clicked(){self.blackchpok_cancel();}
+        }
+        if self.error.is_some(){ui.label(tr("blackchpok_device_setup_failed"));}
     }
     pub(crate) fn blackchpok_show(&mut self,ui:&mut egui::Ui,language:&BlackChpokLanguage){
         let tr=|key:&str|language.blackchpok_text(key);
         ui.separator();ui.label(egui::RichText::new(tr("blackchpok_device_service_title")).strong());
+        if self.setup_args.is_some(){self.blackchpok_show_setup(ui,language);return;}
         if self.args.is_none(){ui.label(tr("blackchpok_device_service_unconfigured"));return;}
         let native=self.args.as_ref().is_some_and(|a|a.len()>=7);
         ui.label(tr(if native{"blackchpok_device_native_boundary"}else{"blackchpok_device_service_boundary"}));
@@ -292,6 +380,9 @@ mod blackchpok_tests{
     fn blackchpok_unconfigured_device_cabinet_never_launches(){
         let mut cabinet=BlackChpokDeviceCabinet::default();
         assert!(!cabinet.blackchpok_configure(vec![]));
+        assert!(!cabinet.blackchpok_configure_setup(vec![]));
+        cabinet.blackchpok_start_setup(BlackChpokSetupAction::Create,&egui::Context::default());
+        assert!(cabinet.job.is_none());
         cabinet.blackchpok_start(false,&egui::Context::default());assert!(cabinet.job.is_none());
     }
 }

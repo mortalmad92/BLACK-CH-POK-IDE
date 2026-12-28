@@ -1758,6 +1758,24 @@ fn blackchpok_native_roles_scenario(protected: bool) {
     blackchpok_failure(provision(chain,&provision_args),2);
     assert_eq!(std::fs::read_dir(&provision_profile.0).unwrap().count(),0);
     provision_args[5]="provision-device-profile".into();
+    // Native wizard preflight must reject a wrong action or overlapping
+    // vault before invoking any credential backend. Hosted CI never
+    // creates real DPAPI/Keychain/Secret Service material in this test.
+    let mut native_args=provision_args.clone();
+    native_args[4]=provision_profile.0.clone().into_os_string();
+    native_args[5]="unconfirmed".into();
+    let native_setup=|extra:&[OsString]|blackchpok_child_with_prefix(chain,&["review"],
+        "device-profile-provision-native",&config,&config_hash,&provision_profile.0,&provision_registry.0,None,extra,None);
+    blackchpok_failure(native_setup(&native_args),2);
+    native_args[5]="create-dedicated-operator".into();
+    blackchpok_failure(native_setup(&native_args),2);
+    assert_eq!(std::fs::read_dir(&provision_profile.0).unwrap().count(),0);
+    let blocked_vault=BlackChpokProcessDir::blackchpok_new();
+    native_args[4]=blocked_vault.0.clone().into_os_string();
+    let host_slot=blackchpok_crypto::blackchpok_host_storage::BlackChpokHostStorageLease::blackchpok_claim().unwrap();
+    blackchpok_failure(native_setup(&native_args),6);
+    drop(host_slot);
+    assert_eq!(std::fs::read_dir(&blocked_vault.0).unwrap().count(),0);
     let result=provision(chain,&provision_args);
     assert!(result.status.success()&&result.stderr.is_empty(),"{:?}",result);
     let output=std::str::from_utf8(&result.stdout).unwrap();

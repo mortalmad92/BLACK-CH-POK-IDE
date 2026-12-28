@@ -253,6 +253,7 @@ impl eframe::App for BlackChpokVisualFoundation {
 fn main() -> eframe::Result<()> {
     // Acquire before preferences, GUI, or future companion launches.
     let args: Vec<_> = std::env::args_os().skip(1).take(13).collect();
+    let device_setup = args.first().is_some_and(|arg| arg == "--device-setup");
     let device_view = args.first().is_some_and(|arg| arg == "--device-view");
     let query = args.first().is_some_and(|arg| arg == "--review-query");
     let view = args.first().is_some_and(|arg| arg == "--review-view");
@@ -263,7 +264,7 @@ fn main() -> eframe::Result<()> {
         Ok(lease) => lease,
         Err(error) if matches!(error.kind(), std::io::ErrorKind::AlreadyExists | std::io::ErrorKind::WouldBlock) => {
             eprintln!("BlackChpok IDE is already running.");
-            if query || view || device_view { std::process::exit(6); }
+            if query || view || device_view || device_setup { std::process::exit(6); }
             return Ok(());
         }
         Err(error) => {
@@ -303,7 +304,10 @@ fn main() -> eframe::Result<()> {
     if device_view && !cabinet.blackchpok_configure_device(args[1..].to_vec()) {
         eprintln!("BLACKCHPOK_IDE_DEVICE_PROFILE_ERROR_V1");std::process::exit(2);
     }
-    blackchpok_run(cabinet, view || device_view)
+    if device_setup && !cabinet.blackchpok_configure_device_setup(args[1..].to_vec()) {
+        eprintln!("BLACKCHPOK_IDE_DEVICE_PROFILE_ERROR_V1");std::process::exit(2);
+    }
+    blackchpok_run(cabinet, view || device_view || device_setup)
 }
 
 fn blackchpok_run(review_cabinet: BlackChpokReviewCabinet, review_open: bool) -> eframe::Result<()> {

@@ -54,7 +54,7 @@ pub(crate) fn blackchpok_entry(role: BlackChpokArchiveRole) -> std::process::Exi
         // A shared optional slot spans cooperating Chain maintenance and
         // native Device Service writes. Primary role startup never needs it.
         let _optional=if role==BlackChpokArchiveRole::Chain&&args.get(1).and_then(|a|a.to_str())
-            .is_some_and(|s|s.starts_with("adaptive-")||s.starts_with("segmented-")){
+            .is_some_and(|s|s.starts_with("adaptive-")||s.starts_with("segmented-")||s=="device-profile-provision-native"){
             match blackchpok_crypto::blackchpok_host_storage::BlackChpokHostStorageLease::blackchpok_claim(){
                 Ok(lease)=>Some(lease),
                 Err(error)=>{

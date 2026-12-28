@@ -118,6 +118,7 @@ impl BlackChpokReviewCabinet {
         ctx.request_repaint();
     }
     pub(crate) fn blackchpok_configure_device(&mut self,args:Vec<OsString>)->bool{self.device.blackchpok_configure(args)}
+    pub(crate) fn blackchpok_configure_device_setup(&mut self,args:Vec<OsString>)->bool{self.device.blackchpok_configure_setup(args)}
     pub(crate) fn blackchpok_cancel_device(&mut self){self.device.blackchpok_cancel();}
     pub(crate) fn blackchpok_poll(&mut self, ctx: &egui::Context) {
         self.device.blackchpok_poll(ctx);

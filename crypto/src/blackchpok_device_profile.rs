@@ -39,6 +39,24 @@ fn blackchpok_profile_encode(binding:&BlackChpokDeviceBinding,authority:&[u8;BLA
 pub struct BlackChpokProfileReceipt{
     pub digest:[u8;48],pub status:BlackChpokDeviceStatus,
 }
+/// Read-only preflight before native credential creation or recovery.
+    /// No marker or key is created. A separate trusted host provisions ACLs.
+pub fn blackchpok_preflight_device_profile(profile:&Path,roots:[&Path;3],vault:&Path,
+    genesis:BlackChpokPhaseArchiveFloor,account:BlackChpokAccountId,budget:u64)->Result<(),E>{
+    // Fixed nonsecret placeholders validate the same scope and budget
+    // invariants before consuming randomness or invoking a credential store.
+    BlackChpokDeviceBinding{id:[1;48],genesis,account,budget,salt:[2;48]}.blackchpok_digest()?;
+    let paths=[profile,roots[0],roots[1],roots[2],vault];
+    let canonical=paths.map(|path|blackchpok_checked_root(path).map_err(|e|E::Io(e.kind())));
+    let [a,b,c,d,v]=canonical;let paths=[a?,b?,c?,d?,v?];
+    for i in 0..paths.len(){for j in i+1..paths.len(){
+        if paths[i].starts_with(&paths[j])||paths[j].starts_with(&paths[i]){return Err(E::Scope);}
+    }}
+    for path in &paths[..4]{
+        if fs::read_dir(path).map_err(|e|E::Io(e.kind()))?.next().is_some(){return Err(E::Conflict);}
+    }
+    Ok(())
+}
 /// Explicit one-time trusted setup, no OS credential access. Profile root
 /// and all three authority roots must already exist and be private and
 /// empty. First write the immutable profile, then initialize the service.

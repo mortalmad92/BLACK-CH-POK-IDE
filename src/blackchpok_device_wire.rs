@@ -72,6 +72,25 @@ impl BlackChpokCabinetDeviceStatus{
             &&self.height==prior.height&&self.record==prior.record&&self.budget==prior.budget
     }
 }
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub struct BlackChpokDeviceSetupReceipt{
+    pub pin:String,pub status:BlackChpokCabinetDeviceStatus,
+}
+impl BlackChpokDeviceSetupReceipt{
+    pub fn blackchpok_parse(bytes:&[u8],budget:u64)->io::Result<Self>{
+        let bad=||io::Error::from(io::ErrorKind::InvalidData);
+        if bytes.len()>512{return Err(bad());}
+        let text=std::str::from_utf8(bytes).map_err(|_|bad())?;
+        let (header,body)=text.split_once('\n').ok_or_else(bad)?;
+        let pin=header.strip_prefix("BLACKCHPOK_DEVICE_PROFILE_V1 ").ok_or_else(bad)?;
+        if !blackchpok_device_hex(pin,48)||!pin.bytes().any(|b|b!=b'0'){return Err(bad());}
+        let status=BlackChpokCabinetDeviceStatus::blackchpok_parse(body.as_bytes())?;
+        if status.revision!=1||status.height!=0||status.budget!=budget||status.reconnect.is_some(){
+            return Err(bad());
+        }
+        Ok(Self{pin:pin.into(),status})
+    }
+}
 pub fn blackchpok_cabinet_read_challenge(input:&mut impl Read)->io::Result<Vec<u8>>{
     let mut domain=[0u8;BLACKCHPOK_DEVICE_IPC_DOMAIN.len()];input.read_exact(&mut domain)?;
     let mut header=[0u8;5];input.read_exact(&mut header)?;
@@ -103,6 +122,15 @@ pub fn blackchpok_cabinet_write_signature(output:&mut impl Write,signature:&[u8]
 #[cfg(test)]
 mod blackchpok_tests{
     use super::*;
+    #[test]
+    fn blackchpok_setup_receipt_is_exact(){
+        let body=format!("BLACKCHPOK_DEVICE_STATUS_V1 1 {} 0 {} 1024\n","11".repeat(48),"22".repeat(48));
+        let bytes=format!("BLACKCHPOK_DEVICE_PROFILE_V1 {}\n{body}","33".repeat(48));
+        assert!(BlackChpokDeviceSetupReceipt::blackchpok_parse(bytes.as_bytes(),1024).is_ok());
+        assert!(BlackChpokDeviceSetupReceipt::blackchpok_parse(bytes.as_bytes(),1025).is_err());
+        assert!(BlackChpokDeviceSetupReceipt::blackchpok_parse(bytes.replace(" 0 "," 1 ").as_bytes(),1024).is_err());
+        assert!(BlackChpokDeviceSetupReceipt::blackchpok_parse(format!("{bytes}extra\n").as_bytes(),1024).is_err());
+    }
     #[test]
     fn blackchpok_status_and_revoke_are_exact(){
         let line=format!("BLACKCHPOK_DEVICE_STATUS_V1 1 {} 2 {} 100\n","11".repeat(48),"22".repeat(48));
