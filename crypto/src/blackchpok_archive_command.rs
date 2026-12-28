@@ -14,7 +14,7 @@ mod blackchpok_explorer_cache;
 use blackchpok_role_protocol::*;
 #[path = "blackchpok_history_exchange.rs"]
 mod blackchpok_history_exchange;
-use blackchpok_history_exchange::BlackChpokHistoryRequest;
+use blackchpok_history_exchange::{BlackChpokHistoryRequest,blackchpok_hex_string,blackchpok_head_line,blackchpok_history_receipt_line};
 use super::blackchpok_review_bootstrap::{blackchpok_genesis, blackchpok_role_genesis, BlackChpokProcessError, BLACKCHPOK_BOOTSTRAP_MAX};
 use blackchpok_chain_core::{BlackChpokAccountId, BlackChpokAssetId};
 use blackchpok_crypto::{
@@ -78,15 +78,6 @@ fn blackchpok_hex<const N: usize>(value: &str) -> Result<[u8; N], BlackChpokProc
     Ok(out)
 }
 
-fn blackchpok_hex_string(bytes: &[u8]) -> String {
-    const BLACKCHPOK_HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for &byte in bytes {
-        out.push(BLACKCHPOK_HEX[(byte >> 4) as usize] as char);
-        out.push(BLACKCHPOK_HEX[(byte & 15) as usize] as char);
-    }
-    out
-}
 
 fn blackchpok_text(value: &OsString) -> Result<&str, BlackChpokProcessError> {
     value.to_str().ok_or(BlackChpokProcessError::Arguments)
@@ -108,11 +99,6 @@ fn blackchpok_asset(value: &str) -> Result<BlackChpokAssetId, BlackChpokProcessE
     Ok(BlackChpokAssetId::Issued { creator, nonce: blackchpok_number(nonce)? })
 }
 
-fn blackchpok_head_line(identity: BlackChpokPhaseBlockIdentity) -> String {
-    format!("BLACKCHPOK_REVIEW_HEAD_V1 {} {} {} {}\n", identity.head.height,
-        blackchpok_hex_string(&identity.head.block), blackchpok_hex_string(&identity.head.state),
-        blackchpok_hex_string(&identity.record_digest))
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BlackChpokArchiveRole { Review, Chain, LightNode }
@@ -174,7 +160,7 @@ fn blackchpok_run(args: &[OsString], role: BlackChpokArchiveRole) -> Result<Vec<
         let genesis=blackchpok_role_genesis(&blackchpok_read_file(config,BLACKCHPOK_BOOTSTRAP_MAX)?,hash)?;
         let initial=BlackChpokPhaseBlockStore::blackchpok_initial(&genesis).map_err(|_|E::Genesis)?;
         let floor=BlackChpokPhaseArchiveFloor::blackchpok_from_identity(initial);
-        let observer=BlackChpokPublicObserver::blackchpok_claim(archive,anchor,genesis,floor)?;
+        let observer=BlackChpokPublicObserver::blackchpok_claim_existing(archive,anchor,genesis,floor)?;
         let retention=BlackChpokHistoryRetention::blackchpok_initialize(root,archive,anchor,hash,profile,floor,true)
             .map_err(|_|E::Archive)?;
         return Ok(blackchpok_history_receipt_line(retention.blackchpok_receipt(hash).map_err(|_|E::Archive)?,
@@ -1019,12 +1005,6 @@ fn blackchpok_history_recovery(args:&[OsString],resume:bool)->Result<Vec<u8>,Bla
     let identity=observer.blackchpok_identity()?;
     Ok(blackchpok_history_receipt_line(receipt,identity))
 }
-fn blackchpok_history_receipt_line(
-    receipt:blackchpok_crypto::blackchpok_storage_lease::blackchpok_recovery_anchor_store::BlackChpokHistoryReceipt,
-    identity:BlackChpokPhaseBlockIdentity)->Vec<u8>{
-    format!("BLACKCHPOK_HISTORY_RECEIPT_V1 {} {} {}\n{}",receipt.revision,receipt.floor.height,
-        blackchpok_hex_string(&receipt.floor.record_digest),blackchpok_head_line(identity)).into_bytes()
-}
 
 fn blackchpok_session(args: &[OsString], role: BlackChpokArchiveRole,
     input: &mut impl Read, output: &mut impl Write) -> Result<(), BlackChpokProcessError> {
@@ -1070,8 +1050,10 @@ fn blackchpok_session(args: &[OsString], role: BlackChpokArchiveRole,
             BlackChpokPhaseArchiveFloor::blackchpok_from_identity(initial),
             BlackChpokHistoryReceipt{revision,floor}).map_err(|_|E::Archive)?)
     }else{None};
-    let mut observer = BlackChpokPublicObserver::blackchpok_claim(archive, anchor, genesis, floor)?;
-    let identity = observer.blackchpok_identity()?;
+    let mut observer=if durable{
+        BlackChpokPublicObserver::blackchpok_claim_existing(archive,anchor,genesis,floor)?
+    }else{BlackChpokPublicObserver::blackchpok_claim(archive,anchor,genesis,floor)?};
+    let identity=observer.blackchpok_identity()?;
     let head=if let Some(retention)=&retention{
         blackchpok_history_receipt_line(retention.blackchpok_receipt(hash).map_err(|_|E::Archive)?,identity)
     }else{blackchpok_head_line(identity).into_bytes()};

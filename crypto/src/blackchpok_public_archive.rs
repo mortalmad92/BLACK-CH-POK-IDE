@@ -200,6 +200,17 @@ impl BlackChpokPublicObserver {
         Ok(Self { archive })
     }
 
+    /// Retained native services may only reopen explicitly provisioned
+    /// roots. In particular, an empty genesis directory is not an archive.
+    pub fn blackchpok_claim_existing(root:&Path,anchor:&Path,genesis:BlackChpokReviewBlocks,
+        floor:BlackChpokPhaseArchiveFloor)->Result<Self,BlackChpokPublicError>{
+        let checked=|path:&Path|crate::blackchpok_storage_lease::blackchpok_require_existing_root(path)
+            .map_err(|error|BlackChpokPublicError::Archive(BlackChpokPhaseArchiveError::Root(error.kind())));
+        let root=checked(root)?;
+        let anchor=checked(anchor)?;
+        Self::blackchpok_claim(&root,&anchor,genesis,floor)
+    }
+
     pub(crate) fn blackchpok_recover_public_target(root:&Path,anchor:&Path,genesis:BlackChpokReviewBlocks,
         prior:BlackChpokPhaseArchiveFloor,target:BlackChpokPhaseArchiveFloor,allow_repair:bool)
         ->Result<Self,BlackChpokPublicError>{

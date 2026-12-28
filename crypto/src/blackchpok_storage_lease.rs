@@ -157,6 +157,17 @@ fn blackchpok_checked_root(root: &Path) -> io::Result<PathBuf> {
     root.canonicalize()
 }
 
+/// Ordinary retained service admission is never implicit provisioning.
+/// The subsequent exclusive lease validates the existing marker itself.
+pub(crate) fn blackchpok_require_existing_root(root:&Path)->io::Result<PathBuf>{
+    let root=blackchpok_checked_root(root)?;
+    let marker=fs::symlink_metadata(root.join(BLACKCHPOK_LEASE_NAME))?;
+    if !marker.is_file()||blackchpok_link(&marker)||marker.len()!=0{
+        return Err(blackchpok_invalid());
+    }
+    Ok(root)
+}
+
 fn blackchpok_options(write: bool) -> OpenOptions {
     let mut options = OpenOptions::new();
     options.read(true).write(write);

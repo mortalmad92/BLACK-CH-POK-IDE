@@ -10,7 +10,8 @@ use std::io::{self, Read, Write};
 use blackchpok_crypto::{
     blackchpok_public_archive::{BlackChpokPublicBundle, BLACKCHPOK_PUBLIC_MAX_BYTES, BLACKCHPOK_CATCHUP_MAX_BLOCKS},
     blackchpok_storage_lease::{
-        blackchpok_phase_block_store::{BlackChpokPhaseArchiveFloor,BlackChpokPhaseScheduler,BlackChpokPhaseSignerFloor},
+        blackchpok_phase_block_store::{BlackChpokPhaseArchiveFloor,BlackChpokPhaseBlockIdentity,BlackChpokPhaseScheduler,BlackChpokPhaseSignerFloor},
+        blackchpok_recovery_anchor_store::{BlackChpokHistoryReceipt,BlackChpokHistoryRetention},
         blackchpok_adaptive_archive::{BlackChpokAdaptiveHead,BlackChpokPreparedHistory}},
     blackchpok_resource_gate::BlackChpokResourceGate,
 };
@@ -21,6 +22,30 @@ use blackchpok_role_wire::{blackchpok_read_frame_bounded, blackchpok_write_frame
 const BLACKCHPOK_HISTORY_DOMAIN: &[u8] = b"BLACKCHPOK:HISTORY-REVIEW:v1\0";
 const BLACKCHPOK_HISTORY_REQUEST_BYTES: usize = BLACKCHPOK_HISTORY_DOMAIN.len() + 48 + 2 * (8 + 48);
 const BLACKCHPOK_HISTORY_DONE: &[u8] = b"BLACKCHPOK:HISTORY-END:v1\0";
+
+pub(crate) fn blackchpok_hex_string(bytes: &[u8]) -> String {
+    const BLACKCHPOK_HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &byte in bytes {
+        out.push(BLACKCHPOK_HEX[(byte >> 4) as usize] as char);
+        out.push(BLACKCHPOK_HEX[(byte & 15) as usize] as char);
+    }
+    out
+}
+
+pub(crate) fn blackchpok_head_line(identity: BlackChpokPhaseBlockIdentity) -> String {
+    format!("BLACKCHPOK_REVIEW_HEAD_V1 {} {} {} {}\n", identity.head.height,
+        blackchpok_hex_string(&identity.head.block), blackchpok_hex_string(&identity.head.state),
+        blackchpok_hex_string(&identity.record_digest))
+}
+
+pub(crate) fn blackchpok_history_receipt_line(
+    receipt:BlackChpokHistoryReceipt,
+    identity:BlackChpokPhaseBlockIdentity)->Vec<u8>{
+    format!("BLACKCHPOK_HISTORY_RECEIPT_V1 {} {} {}\n{}",receipt.revision,receipt.floor.height,
+        blackchpok_hex_string(&receipt.floor.record_digest),blackchpok_head_line(identity)).into_bytes()
+}
+
 
 pub(crate) struct BlackChpokHistoryRequest {
     bytes: Vec<u8>,
@@ -259,6 +284,36 @@ impl BlackChpokHistorySync{
         },|_|Ok(()))
     }
 
+    /// Bridge an independently retained supervisor to a native retained
+    /// Light Node. The two retention authorities must be separately
+    /// provisioned; the host owns their configuration and process handle.
+    /// Only the authenticated read is retried. Before issuing the native
+    /// command, the host records its own exact intent. The native reply
+    /// must match the expected revision AND full independently verified
+    /// identity, byte for byte, before the host completes its CAS.
+    pub(crate) fn blackchpok_advance_native(&mut self,retention:&mut BlackChpokHistoryRetention,
+        expected:BlackChpokPhaseBlockIdentity,
+        exchange:impl FnMut(&BlackChpokHistoryRequest,usize)->io::Result<Vec<u8>>,
+        apply:impl FnOnce(&[u8])->io::Result<Vec<u8>>)->io::Result<()>{
+        let prior=retention.blackchpok_receipt(self.config).map_err(|_|io::ErrorKind::PermissionDenied)?;
+        let target=BlackChpokPhaseArchiveFloor::blackchpok_from_identity(expected);
+        if Some(prior.floor)!=self.retained||prior.floor.height.checked_add(1)!=Some(target.height){
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        let next=BlackChpokHistoryReceipt{revision:prior.revision.checked_add(2)
+            .ok_or(io::ErrorKind::InvalidInput)?,floor:target};
+        let expected_reply=blackchpok_history_receipt_line(next,expected);
+        self.blackchpok_advance_durable(retention,target,exchange,|payload|{
+            let mut command=Vec::with_capacity(8+payload.len());
+            command.extend_from_slice(&prior.revision.to_be_bytes());
+            command.extend_from_slice(payload);
+            if apply(&command)?!=expected_reply{
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            Ok(target)
+        })
+    }
+
     /// Exchange receives attempt 0 for the existing connection, then at
     /// most two replacements. The authenticated transport owner must drop
     /// a failed stream, keep the original trust pins and enforce deadlines.
@@ -427,6 +482,20 @@ mod blackchpok_tests {
             assert_eq!(sync.blackchpok_retained(),None);
             assert!(sync.blackchpok_advance(target,|_,_|panic!("uncertain fetch"),|_|panic!("uncertain apply"),|_|panic!("uncertain retain")).is_err());
         }
+    }
+    #[test]
+    fn blackchpok_history_native_receipt_requires_exact_full_identity(){
+        let expected=BlackChpokPhaseBlockIdentity{
+            head:blackchpok_crypto::blackchpok_review_block::BlackChpokBlockHead{
+                height:2,block:[4;48],state:[5;48]},
+            record_digest:[2;48]};
+        let receipt=BlackChpokHistoryReceipt{revision:2,floor:BlackChpokPhaseArchiveFloor::blackchpok_from_identity(expected)};
+        let bytes=blackchpok_history_receipt_line(receipt,expected);
+        let mut wrong=expected;wrong.head.state[0]^=1;
+        assert_ne!(bytes,blackchpok_history_receipt_line(receipt,wrong));
+        let mut wrong=receipt;wrong.revision+=2;
+        assert_ne!(bytes,blackchpok_history_receipt_line(wrong,expected));
+        assert!(bytes.starts_with(b"BLACKCHPOK_HISTORY_RECEIPT_V1 2 2 "));
     }
     #[test]
     fn blackchpok_history_rejects_empty_oversize_and_extra_local_frames() {
