@@ -108,7 +108,7 @@ impl BlackChpokDeviceService{
         approved:BlackChpokDeviceStatus,target:BlackChpokPhaseArchiveFloor,expected:BlackChpokReconnectHead)
         ->Result<BlackChpokReconnectPolicy,E>{
         let (root,volume)=self.blackchpok_reconnect_root(root,volume)?;
-        std::fs::symlink_metadata(policy_root.join(super::super::BLACKCHPOK_LEASE_NAME)).map_err(|e|E::Io(e.kind()))?;
+        std::fs::symlink_metadata(policy_root.join(crate::blackchpok_storage_lease::BLACKCHPOK_LEASE_NAME)).map_err(|e|E::Io(e.kind()))?;
         let lease=self.blackchpok_reconnect_lease(policy_root,&root)?;
         if expected.revision!=1||blackchpok_candidate_count(&lease.root,2).map_err(E::Directory)?!=1{
             return Err(E::Denied);
@@ -165,5 +165,144 @@ impl BlackChpokReconnectPolicy{
         blackchpok_resync_candidate(&self.lease.root,2,&bytes).map_err(E::Storage)?;
         retain(head).map_err(|_|E::Poisoned)?;
         self.head=head;self.poisoned=false;Ok(head)
+    }
+}
+
+
+/// Protected, separately provisioned authority for one reconnect generation.
+/// The caller still needs an independently pinned minimum head. Separate
+/// directories do not establish physical independence or stop host rollback.
+pub struct BlackChpokAnchoredReconnect{
+    policy:BlackChpokReconnectPolicy,anchor:BlackChpokRecoveryAnchorStore,scope:[u8;48],
+}
+fn blackchpok_reconnect_anchor_head(head:BlackChpokReconnectHead)->BlackChpokRecoveryJournalHead{
+    BlackChpokRecoveryJournalHead{revision:head.revision,digest:head.digest}
+}
+fn blackchpok_reconnect_initial(scope:[u8;48])->BlackChpokRecoveryJournalHead{
+    let mut bytes=b"BLACKCHPOK:DEVICE:RECONNECT:INITIAL:v1\0".to_vec();
+    bytes.extend_from_slice(&scope);
+    BlackChpokRecoveryJournalHead{revision:0,digest:blackchpok_reconnect_hash(&bytes)}
+}
+fn blackchpok_reconnect_revocation(head:BlackChpokReconnectHead)->Vec<u8>{
+    let mut bytes=BLACKCHPOK_RECONNECT_REVOKE.to_vec();bytes.extend_from_slice(&head.digest);bytes
+}
+impl BlackChpokDeviceService{
+    fn blackchpok_reconnect_anchor_roots(&self,policy_root:&Path,anchor_root:&Path,media:Option<&Path>)
+        ->Result<(PathBuf,PathBuf,[u8;48]),E>{
+        let policy=blackchpok_checked_root(policy_root).map_err(|e|E::Io(e.kind()))?;
+        let anchor=blackchpok_checked_root(anchor_root).map_err(|e|E::Io(e.kind()))?;
+        if anchor.starts_with(&policy)||policy.starts_with(&anchor){return Err(E::Scope);}
+        for path in [self.registry.lease.root.as_path(),self.policy.blackchpok_root(),self.progress.blackchpok_root()]
+            .into_iter().chain(media){
+            if anchor.starts_with(path)||path.starts_with(&anchor)
+                ||policy.starts_with(path)||path.starts_with(&policy){return Err(E::Scope);}
+        }
+        let mut scoped=b"BLACKCHPOK:DEVICE:RECONNECT:ANCHOR:v1\0".to_vec();
+        scoped.extend_from_slice(&self.policy_scope);
+        scoped.extend_from_slice(policy.as_os_str().as_encoded_bytes());
+        let scope=blackchpok_reconnect_hash(&scoped);
+        Ok((policy,anchor,scope))
+    }
+    /// Explicit generation creation; a failed publication leaves an
+    /// unprovisioned or incomplete generation, never an active permission.
+    pub fn blackchpok_commit_anchored_reconnect(&mut self,policy_root:&Path,anchor_root:&Path,
+        approval:BlackChpokReconnectApproval,signature:&[u8;BLACKCHPOK_ML_DSA_SIGNATURE_BYTES])
+        ->Result<BlackChpokAnchoredReconnect,E>{
+        self.blackchpok_stop_auto_sync();
+        if approval.issued.elapsed()>=BLACKCHPOK_DEVICE_CHALLENGE_LIFETIME
+            ||self.blackchpok_status()?!=approval.status{return Err(E::Denied);}
+        blackchpok_verify_mldsa65(&self.authority,&approval.message,signature).map_err(|_|E::Denied)?;
+        let (media,_)=self.blackchpok_reconnect_root(&approval.root,approval.volume.as_ref())?;
+        let (policy_root,anchor_root,scope)=self.blackchpok_reconnect_anchor_roots(policy_root,anchor_root,Some(&media))?;
+        let initial=blackchpok_reconnect_initial(scope);
+        let mut anchor=BlackChpokRecoveryAnchorStore::blackchpok_initialize_scoped(&anchor_root,scope,initial)
+            .map_err(blackchpok_service_anchor_error)?;
+        let policy=self.blackchpok_commit_reconnect(&policy_root,approval,signature,|head|
+            anchor.blackchpok_compare_and_set(&scope,initial,blackchpok_reconnect_anchor_head(head)).map_err(|_|()))?;
+        Ok(BlackChpokAnchoredReconnect{policy,anchor,scope})
+    }
+    /// Exact retained active generation only. A newer trusted revoked
+    /// anchor denies even if the old policy bytes were restored.
+    pub fn blackchpok_open_anchored_reconnect(&self,policy_root:&Path,anchor_root:&Path,media:&Path,
+        volume:Option<&BlackChpokNativeVolume>,approved:BlackChpokDeviceStatus,target:BlackChpokPhaseArchiveFloor,
+        expected:BlackChpokReconnectHead)->Result<BlackChpokAnchoredReconnect,E>{
+        if expected.revision!=1{return Err(E::Denied);}
+        let (media,volume)=self.blackchpok_reconnect_root(media,volume)?;
+        let (policy_root,anchor_root,scope)=self.blackchpok_reconnect_anchor_roots(policy_root,anchor_root,Some(&media))?;
+        std::fs::symlink_metadata(anchor_root.join(crate::blackchpok_storage_lease::BLACKCHPOK_LEASE_NAME))
+            .map_err(|e|E::Io(e.kind()))?;
+        let retained=blackchpok_reconnect_anchor_head(expected);
+        let anchor=BlackChpokRecoveryAnchorStore::blackchpok_claim_scoped(&anchor_root,scope,
+            blackchpok_reconnect_initial(scope),retained).map_err(blackchpok_service_anchor_error)?;
+        if anchor.blackchpok_head(&scope).map_err(blackchpok_service_anchor_error)?!=retained{return Err(E::Denied);}
+        let policy=self.blackchpok_open_reconnect(&policy_root,&media,volume.as_ref(),approved,target,expected)?;
+        Ok(BlackChpokAnchoredReconnect{policy,anchor,scope})
+    }
+    /// Trusted local stop while the USB is absent. Revocation may be
+    /// retried after a lost acknowledgement, but only for the exact old
+    /// pinned generation and exact terminal record. No signing key needed.
+    pub fn blackchpok_revoke_anchored_reconnect(&mut self,policy_root:&Path,anchor_root:&Path,
+        expected:BlackChpokReconnectHead,consent:bool)->Result<BlackChpokReconnectHead,E>{
+        self.blackchpok_stop_auto_sync();
+        if !consent||expected.revision!=1||expected.digest==[0;48]{return Err(E::Denied);}
+        let (policy_root,anchor_root,scope)=self.blackchpok_reconnect_anchor_roots(policy_root,anchor_root,None)?;
+        for root in [&policy_root,&anchor_root]{
+            std::fs::symlink_metadata(root.join(crate::blackchpok_storage_lease::BLACKCHPOK_LEASE_NAME))
+                .map_err(|e|E::Io(e.kind()))?;
+        }
+        let prior=blackchpok_reconnect_anchor_head(expected);
+        let mut anchor=BlackChpokRecoveryAnchorStore::blackchpok_claim_scoped(&anchor_root,scope,
+            blackchpok_reconnect_initial(scope),prior).map_err(blackchpok_service_anchor_error)?;
+        let lease=BlackChpokStorageLease::blackchpok_claim(&policy_root).map_err(|e|E::Io(e.kind()))?;
+        let count=blackchpok_candidate_count(&lease.root,2).map_err(E::Directory)?;
+        if !(1..=2).contains(&count){return Err(E::Conflict);}
+        let original=blackchpok_read_candidate_bounded(&lease.root,1,BLACKCHPOK_RECONNECT_MAX).map_err(E::Storage)?;
+        if blackchpok_reconnect_hash(&original)!=expected.digest{return Err(E::Conflict);}
+        let rest=original.strip_prefix(BLACKCHPOK_RECONNECT_DOMAIN).ok_or(E::Layout)?;
+        if rest.get(..48)!=Some(self.policy_scope.as_slice()){return Err(E::Scope);}
+        let split=original.len().checked_sub(BLACKCHPOK_ML_DSA_SIGNATURE_BYTES).ok_or(E::Layout)?;
+        let signature=original[split..].try_into().map_err(|_|E::Layout)?;
+        blackchpok_verify_mldsa65(&self.authority,&original[..split],signature).map_err(|_|E::Denied)?;
+        let bytes=blackchpok_reconnect_revocation(expected);
+        let head=BlackChpokReconnectHead{revision:2,digest:blackchpok_reconnect_hash(&bytes)};
+        let next=blackchpok_reconnect_anchor_head(head);
+        let current=anchor.blackchpok_head(&scope).map_err(blackchpok_service_anchor_error)?;
+        if current!=prior&&current!=next{return Err(E::Conflict);}
+        if count==1{
+            if current!=prior{return Err(E::Conflict);}
+            blackchpok_store_candidate(&lease.root,2,&bytes).map_err(E::Storage)?;
+        }
+        blackchpok_resync_candidate(&lease.root,2,&bytes).map_err(E::Storage)?;
+        if current==prior{
+            anchor.blackchpok_compare_and_set(&scope,prior,next).map_err(blackchpok_service_anchor_error)?;
+        }
+        Ok(head)
+    }
+}
+impl BlackChpokAnchoredReconnect{
+    pub fn blackchpok_head(&self)->Result<BlackChpokReconnectHead,E>{
+        let head=self.policy.blackchpok_head()?;
+        if self.anchor.blackchpok_head(&self.scope).map_err(blackchpok_service_anchor_error)?
+            !=blackchpok_reconnect_anchor_head(head){return Err(E::Conflict);}
+        Ok(head)
+    }
+    /// Single bounded scheduler tick. The host may call on a verified
+    /// reconnect, but errors suspend the generation in this session until
+    /// an explicit reopen; no busy-loop, idle writes or key retrieval.
+    pub fn blackchpok_tick(&mut self,service:&mut BlackChpokDeviceService,
+        source:&BlackChpokPublicObserver,gate:&BlackChpokResourceGate,available:u64)
+        ->Result<Option<BlackChpokDeviceOutcome>,E>{
+        let result=(||{
+            if self.blackchpok_head()?.revision!=1{return Err(E::Denied);}
+            service.blackchpok_reconnect_next(&self.policy,source,gate,available)
+        })();
+        if result.is_err(){self.policy.poisoned=true;}
+        result
+    }
+    pub fn blackchpok_revoke(&mut self)->Result<BlackChpokReconnectHead,E>{
+        let prior=blackchpok_reconnect_anchor_head(self.blackchpok_head()?);
+        let anchor=&mut self.anchor;let scope=self.scope;
+        self.policy.blackchpok_revoke(|head|
+            anchor.blackchpok_compare_and_set(&scope,prior,blackchpok_reconnect_anchor_head(head)).map_err(|_|()))
     }
 }

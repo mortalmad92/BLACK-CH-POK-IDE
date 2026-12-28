@@ -308,24 +308,34 @@ fn blackchpok_independent_archive_process_verifies_two_blocks_and_restarts() {
     assert_eq!(std::fs::read_dir(&service_media.0).unwrap().count(),0);
     let message=service.blackchpok_prepare(DeviceOp::Enroll,Some(&service_media.0),None).unwrap();
     assert_eq!(service.blackchpok_execute(&blackchpok_sign(&operator,&message),None,&quota,32*1024*1024).unwrap(),DeviceResult::Enrolled);
-    // Persistent signed exact-target permission, independently retained.
+    // Persistent signed permission with concrete separate durable anchor.
     let reconnect_root=BlackChpokProcessDir::blackchpok_new();
+    let reconnect_anchor=BlackChpokProcessDir::blackchpok_new();
     let approval=service.blackchpok_prepare_reconnect(&service_media.0,None,&reference,first).unwrap();
     let signature=blackchpok_sign(&operator,approval.blackchpok_message());
-    let mut retained=None;
-    let policy=service.blackchpok_commit_reconnect(&reconnect_root.0,approval,&signature,
-        |head|{retained=Some(head);Ok(())}).unwrap();
-    let head=retained.unwrap();
+    assert!(service.blackchpok_open_anchored_reconnect(&reconnect_root.0,&reconnect_root.0,
+        &service_media.0,None,original,first,
+        blackchpok_crypto::blackchpok_storage_lease::blackchpok_device_manager::blackchpok_device_service::blackchpok_device_reconnect::BlackChpokReconnectHead{revision:1,digest:[1;48]}).is_err());
+    let policy=service.blackchpok_commit_anchored_reconnect(&reconnect_root.0,&reconnect_anchor.0,approval,&signature).unwrap();
+    let head=policy.blackchpok_head().unwrap();
     drop(policy);drop(service);
     let mut service=BlackChpokDeviceService::blackchpok_open(roots,service_binding(),blackchpok_public(&operator),original).unwrap();
-    let mut policy=service.blackchpok_open_reconnect(&reconnect_root.0,&service_media.0,None,original,first,head).unwrap();
+    let policy=service.blackchpok_open_anchored_reconnect(&reconnect_root.0,&reconnect_anchor.0,
+        &service_media.0,None,original,first,head).unwrap();
     assert_eq!(policy.blackchpok_head().unwrap(),head);
-    assert!(service.blackchpok_open_reconnect(&reconnect_root.0,&service_media.0,None,original,floor,head).is_err());
-    let revoked=policy.blackchpok_revoke(|head|{retained=Some(head);Ok(())}).unwrap();
-    assert_eq!(revoked.revision,2);
-    assert!(service.blackchpok_reconnect_next(&policy,&reference,&quota,32*1024*1024).is_err());
     drop(policy);
-    assert!(service.blackchpok_open_reconnect(&reconnect_root.0,&service_media.0,None,original,first,head).is_err());
+    assert!(service.blackchpok_open_anchored_reconnect(&reconnect_root.0,&reconnect_anchor.0,
+        &service_media.0,None,original,floor,head).is_err());
+    assert!(service.blackchpok_revoke_anchored_reconnect(&reconnect_root.0,&reconnect_anchor.0,head,false).is_err());
+    let revoked=service.blackchpok_revoke_anchored_reconnect(&reconnect_root.0,&reconnect_anchor.0,head,true).unwrap();
+    assert_eq!(revoked.revision,2);
+    assert_eq!(service.blackchpok_revoke_anchored_reconnect(&reconnect_root.0,&reconnect_anchor.0,head,true).unwrap(),revoked);
+    // Simulate rollback of ONLY the untrusted policy suffix; the trusted
+    // independent revoked anchor still refuses old active policy.
+    std::fs::remove_file(reconnect_root.0.join("blackchpok_review_0000000000000002.bin")).unwrap();
+    assert!(service.blackchpok_open_anchored_reconnect(&reconnect_root.0,&reconnect_anchor.0,
+        &service_media.0,None,original,first,head).is_err());
+    assert!(service.blackchpok_revoke_anchored_reconnect(&reconnect_root.0,&reconnect_anchor.0,head,true).is_err());
     assert_eq!(std::fs::read_dir(&service_media.0).unwrap().count(),1);
     // Signed, bounded volatile permission does not expose a private key
     // or write any history before the authorized worker is invoked.
@@ -355,15 +365,15 @@ fn blackchpok_independent_archive_process_verifies_two_blocks_and_restarts() {
     // Only the test fixture may replace the damaged candidate.
     std::fs::write(&suffix,&exact).unwrap();
     let reconnect_root=BlackChpokProcessDir::blackchpok_new();
+    let reconnect_anchor=BlackChpokProcessDir::blackchpok_new();
     let approval=service.blackchpok_prepare_reconnect(&service_media.0,None,&reference,first).unwrap();
     let signature=blackchpok_sign(&operator,approval.blackchpok_message());
-    let mut retained=None;
-    let policy=service.blackchpok_commit_reconnect(&reconnect_root.0,approval,&signature,
-        |head|{retained=Some(head);Ok(())}).unwrap();
-    let head=retained.unwrap();drop(policy);
-    let policy=service.blackchpok_open_reconnect(&reconnect_root.0,&service_media.0,None,original,first,head).unwrap();
-    assert_eq!(service.blackchpok_reconnect_next(&policy,&reference,&quota,0).unwrap(),Some(DeviceResult::Synced(first)));
-    assert_eq!(service.blackchpok_reconnect_next(&policy,&reference,&quota,0).unwrap(),None);
+    let policy=service.blackchpok_commit_anchored_reconnect(&reconnect_root.0,&reconnect_anchor.0,approval,&signature).unwrap();
+    let head=policy.blackchpok_head().unwrap();drop(policy);
+    let mut policy=service.blackchpok_open_anchored_reconnect(&reconnect_root.0,&reconnect_anchor.0,
+        &service_media.0,None,original,first,head).unwrap();
+    assert_eq!(policy.blackchpok_tick(&mut service,&reference,&quota,0).unwrap(),Some(DeviceResult::Synced(first)));
+    assert_eq!(policy.blackchpok_tick(&mut service,&reference,&quota,0).unwrap(),None);
     drop(policy);
     assert_eq!(std::fs::read(&suffix).unwrap(),exact);
     // A malformed IPC reply consumes/cancels the prepared request.

@@ -255,3 +255,5 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 - BlackChpok Device Key Vault (`blackchpok_device_key_vault.rs`, `BLACKCHPOK:DEVICE:LOCAL-KEY:v1`): dedicated native credential-store operator identity, current-user protection, no wallet authority. Implemented-unverified.
 
 - BlackChpok Reconnect Policy (`blackchpok_device_reconnect.rs`, `BlackChpokReconnectPolicy`, `BLACKCHPOK:DEVICE:RECONNECT:v1`): independently retained finite signed reconnect generation with terminal revocation. Implemented-unverified, host scheduler and independent retention required.
+
+- BlackChpok Anchored Reconnect (`BlackChpokAnchoredReconnect`, `BLACKCHPOK:DEVICE:RECONNECT:ANCHOR:v1`): separate durable reconnect authority and one bounded scheduler tick, implemented-unverified.
