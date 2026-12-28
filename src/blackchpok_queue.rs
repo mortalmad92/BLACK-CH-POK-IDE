@@ -1,0 +1,1056 @@
+//! First-party material under BCCL-1.0; see LICENSE. Third-party rights are preserved.
+//! BLACKCHPOK_AI: MODULE=BLACKCHPOK-QUEUE; STATE=IMPLEMENTED_UNVERIFIED
+//! PURPOSE: Durable scoped tasks, single writer, operation receipts and restart fences.
+//! HANDOFF: docs/blackchpok_handoff.md
+//! Provenance: STABLE 40d155931fb66121775cc0b65c0cdcb255c8cdd8, rust/blackchpok_queue.rs.
+//! Native queue persistence candidate, isolated from legacy queue.json.
+//! Single cooperative writer in a trusted local blackchpok_profile directory. No tool
+//! execution or Guardian authorization here. Durable operation claims and
+//! receipts are local bookkeeping, not independent evidence of external effects.
+//! OS-managed writer lifetime, Unix directory fsync and Windows write-through
+//! replacement. Physical power-loss guarantees still require hardware blackchpok_tests.
+#![forbid(unsafe_code)]
+
+use crate::blackchpok_autonomous_policy::{blackchpok_next_ready, BlackChpokQueueGate, BlackChpokQueueTask, BlackChpokTaskStatus};
+use crate::blackchpok_durable::{blackchpok_lock_writer, blackchpok_unlock_writer, blackchpok_publish_replace, blackchpok_sync_directory, blackchpok_writer_options};
+use std::{collections::HashSet, fs::{self, File, OpenOptions}, io::{self, Read, Write},
+    path::{Path, PathBuf}};
+
+const BLACKCHPOK_MAGIC_V1: &[u8] = b"BCPQNEW01";
+const BLACKCHPOK_MAGIC: &[u8] = b"BCPQNEW02";
+const BLACKCHPOK_MAX_OPERATIONS: usize = 4096;
+const BLACKCHPOK_MAX_BYTES: usize = 64 * 1024 * 1024;
+const BLACKCHPOK_MAX_TASKS: usize = 16384;
+const BLACKCHPOK_MAX_FIELD: usize = 1024 * 1024;
+const BLACKCHPOK_MAX_ID: usize = 256;
+const BLACKCHPOK_MAX_DEPS: usize = 8192;
+const BLACKCHPOK_SNAPSHOT: &str = "blackchpok_queue.v1";
+const BLACKCHPOK_STAGED: &str = "blackchpok_queue.v1.staged";
+const BLACKCHPOK_LOCK: &str = "blackchpok_queue.v1.writer";
+const BLACKCHPOK_LOCK_MARKER: &[u8] = b"BLACKCHPOK-QUEUE-LEASE-1\n";
+const BLACKCHPOK_RECOVERY_STAGE: &str = "blackchpok_queue.v1.recovery";
+
+fn blackchpok_invalid(msg: &'static str) -> io::Error { io::Error::new(io::ErrorKind::InvalidData, msg) }
+fn blackchpok_denied(msg: &'static str) -> io::Error { io::Error::new(io::ErrorKind::PermissionDenied, msg) }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlackChpokNewTask {
+    pub id: String,
+    pub chat_id: String,
+    /// Canonical workspace identity supplied by the trusted caller.
+    pub workspace: String,
+    pub goal: String,
+    pub from_user: bool,
+    pub dependencies: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlackChpokTask {
+    pub spec: BlackChpokNewTask,
+    pub status: BlackChpokTaskStatus,
+    pub recovery_required: bool,
+    pub attempt: u64,
+    pub result: String,
+    // None denotes legacy/uninitialized evidence, never an empty verified journal.
+    journal: Option<Vec<BlackChpokOperationReceipt>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlackChpokTicket {
+    pub id: String,
+    pub chat_id: String,
+    pub workspace: String,
+    pub attempt: u64,
+}
+
+/// Opaque locally bound identity; the trusted host assigns it to an exact
+/// Guardian-approved operation. Never use model arguments, paths or secrets.
+pub type BlackChpokOperationId = [u8; 16];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlackChpokOperationState { Pending, ConfirmedEffect, ConfirmedNoEffect, Uncertain }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlackChpokOperationReceipt {
+    pub id: BlackChpokOperationId,
+    pub binding: BlackChpokOperationId,
+    pub state: BlackChpokOperationState,
+    pub evidence: Option<BlackChpokOperationId>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlackChpokOperationClaim {
+    ticket: BlackChpokTicket,
+    id: BlackChpokOperationId,
+    binding: BlackChpokOperationId,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlackChpokOperationOutcome {
+    ConfirmedEffect(BlackChpokOperationId),
+    ConfirmedNoEffect(BlackChpokOperationId),
+    Uncertain,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BlackChpokJournalSummary {
+    pub pending: usize,
+    pub confirmed_effect: usize,
+    pub confirmed_no_effect: usize,
+    pub uncertain: usize,
+}
+impl BlackChpokJournalSummary {
+    fn blackchpok_resolved(self) -> bool { self.pending == 0 && self.uncertain == 0 }
+}
+fn blackchpok_opaque(id: &BlackChpokOperationId) -> bool { id.iter().any(|&b| b != 0) }
+impl BlackChpokOperationReceipt {
+    fn blackchpok_valid(&self) -> bool {
+        blackchpok_opaque(&self.id) && blackchpok_opaque(&self.binding) && match self.state {
+            BlackChpokOperationState::Pending | BlackChpokOperationState::Uncertain => self.evidence.is_none(),
+            _ => self.evidence.as_ref().is_some_and(blackchpok_opaque),
+        }
+    }
+}
+
+impl BlackChpokTask {
+    pub fn blackchpok_receipts(&self) -> Option<&[BlackChpokOperationReceipt]> { self.journal.as_deref() }
+    pub fn blackchpok_journal_summary(&self) -> Option<BlackChpokJournalSummary> {
+        let mut s = BlackChpokJournalSummary::default();
+        for receipt in self.blackchpok_receipts()? {
+            match receipt.state {
+                BlackChpokOperationState::Pending => s.pending += 1,
+                BlackChpokOperationState::ConfirmedEffect => s.confirmed_effect += 1,
+                BlackChpokOperationState::ConfirmedNoEffect => s.confirmed_no_effect += 1,
+                BlackChpokOperationState::Uncertain => s.uncertain += 1,
+            }
+        }
+        Some(s)
+    }
+    fn blackchpok_ticket(&self) -> BlackChpokTicket {
+        BlackChpokTicket { id: self.spec.id.clone(), chat_id: self.spec.chat_id.clone(),
+            workspace: self.spec.workspace.clone(), attempt: self.attempt }
+    }
+}
+
+/// Evidence from the trusted journal verifier, never from model output.
+/// This type is a contract, not cryptographic authentication.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlackChpokVerifiedOutcome { Completed, NoEffects, FailedSettled }
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct BlackChpokQueueState { generation: u64, paused: bool, tasks: Vec<BlackChpokTask> }
+
+fn blackchpok_valid_id(s: &str) -> bool { !s.trim().is_empty() && s.len() <= BLACKCHPOK_MAX_ID }
+fn blackchpok_valid_spec(s: &BlackChpokNewTask) -> bool {
+    blackchpok_valid_id(&s.id) && blackchpok_valid_id(&s.chat_id)
+        && !s.workspace.trim().is_empty() && s.workspace.len() <= BLACKCHPOK_MAX_FIELD
+        && !s.goal.trim().is_empty() && s.goal.len() <= BLACKCHPOK_MAX_FIELD
+        && s.dependencies.len() <= BLACKCHPOK_MAX_DEPS
+        && s.dependencies.iter().all(|d| blackchpok_valid_id(d) && d != &s.id)
+        && s.dependencies.iter().collect::<HashSet<_>>().len() == s.dependencies.len()
+}
+fn blackchpok_validate(state: &BlackChpokQueueState) -> io::Result<()> {
+    if state.tasks.len() > BLACKCHPOK_MAX_TASKS { return Err(blackchpok_invalid("Queue bounds")); }
+    use std::collections::HashMap;
+    let mut ids: HashMap<&str, (&str, &str)> = HashMap::new();
+    let mut chats: HashMap<&str, &str> = HashMap::new();
+    let mut active = 0;
+    for t in &state.tasks {
+        if !blackchpok_valid_spec(&t.spec) || ids.contains_key(t.spec.id.as_str()) || t.result.len() > BLACKCHPOK_MAX_FIELD
+            || t.attempt > state.generation
+            || (t.attempt == 0 && (t.status == BlackChpokTaskStatus::Active || t.recovery_required))
+            || (t.recovery_required && t.status != BlackChpokTaskStatus::Paused)
+        { return Err(blackchpok_invalid("Invalid queue task")); }
+        // The enqueue contract admits only existing, same-scope prerequisites.
+        // Validate the persisted graph too, rather than trusting its blackchpok_checksum.
+        let scope = (t.spec.chat_id.as_str(), t.spec.workspace.as_str());
+        if t.spec.dependencies.iter().any(|d| ids.get(d.as_str()).copied() != Some(scope)) {
+            return Err(blackchpok_invalid("Invalid persisted prerequisite"));
+        }
+        if chats.insert(scope.0, scope.1).is_some_and(|old| old != scope.1) {
+            return Err(blackchpok_invalid("Conflicting persisted workspace"));
+        }
+        ids.insert(t.spec.id.as_str(), scope);
+        if let Some(journal) = &t.journal {
+            if t.attempt == 0 || journal.len() > BLACKCHPOK_MAX_OPERATIONS
+                || journal.iter().any(|r| !r.blackchpok_valid())
+                || journal.iter().map(|r| r.id).collect::<HashSet<_>>().len() != journal.len()
+            { return Err(blackchpok_invalid("Invalid operation journal")); }
+            let summary = t.blackchpok_journal_summary().unwrap();
+            if summary.pending + summary.uncertain > 1
+                || (!summary.blackchpok_resolved() && t.status != BlackChpokTaskStatus::Active && !t.recovery_required)
+                || (t.status == BlackChpokTaskStatus::Pending && summary.confirmed_effect != 0)
+            { return Err(blackchpok_invalid("Invalid journal lifecycle")); }
+        }
+        if t.status == BlackChpokTaskStatus::Active { active += 1; }
+    }
+    if active > 1 { return Err(blackchpok_invalid("Multiple active tasks")); }
+    Ok(())
+}
+
+// Integrity check for accidental storage corruption, not authentication.
+pub(crate) fn blackchpok_checksum(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf29ce484222325u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x100000001b3))
+}
+fn blackchpok_put_num(out: &mut Vec<u8>, n: u64) -> io::Result<()> {
+    if out.len() > BLACKCHPOK_MAX_BYTES - 8 { return Err(blackchpok_invalid("Queue bytes")); }
+    out.extend_from_slice(&n.to_le_bytes()); Ok(())
+}
+fn blackchpok_put_text(out: &mut Vec<u8>, s: &str) -> io::Result<()> {
+    if s.len() > BLACKCHPOK_MAX_FIELD { return Err(blackchpok_invalid("Queue field")); }
+    blackchpok_put_num(out, s.len() as u64)?;
+    if s.len() > BLACKCHPOK_MAX_BYTES - out.len() { return Err(blackchpok_invalid("Queue bytes")); }
+    out.extend_from_slice(s.as_bytes()); Ok(())
+}
+fn blackchpok_status_code(s: BlackChpokTaskStatus) -> u64 {
+    match s { BlackChpokTaskStatus::Pending => 0, BlackChpokTaskStatus::Active => 1, BlackChpokTaskStatus::Done => 2,
+        BlackChpokTaskStatus::Failed => 3, BlackChpokTaskStatus::Paused => 4, BlackChpokTaskStatus::Cancelled => 5 }
+}
+fn blackchpok_encode(state: &BlackChpokQueueState) -> io::Result<Vec<u8>> {
+    blackchpok_validate(state)?;
+    let mut out = BLACKCHPOK_MAGIC.to_vec();
+    blackchpok_put_num(&mut out, state.generation)?;
+    blackchpok_put_num(&mut out, u64::from(state.paused))?;
+    blackchpok_put_num(&mut out, state.tasks.len() as u64)?;
+    for t in &state.tasks {
+        for s in [&t.spec.id, &t.spec.chat_id, &t.spec.workspace, &t.spec.goal, &t.result] {
+            blackchpok_put_text(&mut out, s)?;
+        }
+        blackchpok_put_num(&mut out, u64::from(t.spec.from_user))?;
+        blackchpok_put_num(&mut out, blackchpok_status_code(t.status))?;
+        blackchpok_put_num(&mut out, u64::from(t.recovery_required))?;
+        blackchpok_put_num(&mut out, t.attempt)?;
+        blackchpok_put_num(&mut out, t.spec.dependencies.len() as u64)?;
+        for dep in &t.spec.dependencies { blackchpok_put_text(&mut out, dep)?; }
+        blackchpok_put_num(&mut out, u64::from(t.journal.is_some()))?;
+        if let Some(journal) = &t.journal {
+            blackchpok_put_num(&mut out, journal.len() as u64)?;
+            for receipt in journal {
+                // Fixed-width blackchpok_opaque identifiers only.
+                if out.len() > BLACKCHPOK_MAX_BYTES - 64 { return Err(blackchpok_invalid("Queue bytes")); }
+                out.extend_from_slice(&receipt.id);
+                out.extend_from_slice(&receipt.binding);
+                blackchpok_put_num(&mut out, match receipt.state {
+                    BlackChpokOperationState::Pending => 0, BlackChpokOperationState::ConfirmedEffect => 1,
+                    BlackChpokOperationState::ConfirmedNoEffect => 2, BlackChpokOperationState::Uncertain => 3,
+                })?;
+                blackchpok_put_num(&mut out, u64::from(receipt.evidence.is_some()))?;
+                if let Some(id) = receipt.evidence { out.extend_from_slice(&id); }
+            }
+        }
+    }
+    let sum = blackchpok_checksum(&out);
+    blackchpok_put_num(&mut out, sum)?;
+    Ok(out)
+}
+struct BlackChpokQueueReader<'a>(&'a [u8]);
+impl<'a> BlackChpokQueueReader<'a> {
+    fn blackchpok_take(&mut self, n: usize) -> io::Result<&'a [u8]> {
+        if n > self.0.len() { return Err(blackchpok_invalid("Truncated queue")); }
+        let (head, tail) = self.0.split_at(n); self.0 = tail; Ok(head)
+    }
+    fn blackchpok_num(&mut self) -> io::Result<u64> {
+        Ok(u64::from_le_bytes(self.blackchpok_take(8)?.try_into().unwrap()))
+    }
+    fn blackchpok_count(&mut self, max: usize) -> io::Result<usize> {
+        let n = self.blackchpok_num()?;
+        if n > max as u64 { return Err(blackchpok_invalid("Queue count")); } Ok(n as usize)
+    }
+    fn blackchpok_text(&mut self) -> io::Result<String> {
+        let n = self.blackchpok_count(BLACKCHPOK_MAX_FIELD)?;
+        String::from_utf8(self.blackchpok_take(n)?.to_vec()).map_err(|_| blackchpok_invalid("Queue UTF-8"))
+    }
+    fn blackchpok_boolean(&mut self) -> io::Result<bool> {
+        match self.blackchpok_num()? { 0 => Ok(false), 1 => Ok(true), _ => Err(blackchpok_invalid("Queue bool")) }
+    }
+}
+fn blackchpok_decode(bytes: &[u8]) -> io::Result<BlackChpokQueueState> {
+    let legacy = bytes.starts_with(BLACKCHPOK_MAGIC_V1);
+    if bytes.len() > BLACKCHPOK_MAX_BYTES || bytes.len() < BLACKCHPOK_MAGIC.len()+32
+        || (!legacy && !bytes.starts_with(BLACKCHPOK_MAGIC)) {
+        return Err(blackchpok_invalid("Queue format"));
+    }
+    let (body, sum) = bytes.split_at(bytes.len()-8);
+    if blackchpok_checksum(body) != u64::from_le_bytes(sum.try_into().unwrap()) { return Err(blackchpok_invalid("Queue blackchpok_checksum")); }
+    let mut r = BlackChpokQueueReader(&body[BLACKCHPOK_MAGIC.len()..]);
+    let generation = r.blackchpok_num()?;
+    let paused = r.blackchpok_boolean()?;
+    let count = r.blackchpok_count(BLACKCHPOK_MAX_TASKS)?;
+    let mut tasks = Vec::with_capacity(count);
+    for _ in 0..count {
+        let id = r.blackchpok_text()?; let chat_id = r.blackchpok_text()?; let workspace = r.blackchpok_text()?;
+        let goal = r.blackchpok_text()?; let result = r.blackchpok_text()?;
+        let from_user = r.blackchpok_boolean()?;
+        let status = match r.blackchpok_num()? {
+            0 => BlackChpokTaskStatus::Pending, 1 => BlackChpokTaskStatus::Active, 2 => BlackChpokTaskStatus::Done,
+            3 => BlackChpokTaskStatus::Failed, 4 => BlackChpokTaskStatus::Paused, 5 => BlackChpokTaskStatus::Cancelled,
+            _ => return Err(blackchpok_invalid("Queue status")),
+        };
+        let recovery_required = r.blackchpok_boolean()?; let attempt = r.blackchpok_num()?;
+        let n = r.blackchpok_count(BLACKCHPOK_MAX_DEPS)?;
+        let mut dependencies = Vec::with_capacity(n);
+        for _ in 0..n { dependencies.push(r.blackchpok_text()?); }
+        let journal = if !legacy && r.blackchpok_boolean()? {
+            let count = r.blackchpok_count(BLACKCHPOK_MAX_OPERATIONS)?;
+            let mut receipts = Vec::with_capacity(count);
+            for _ in 0..count {
+                let id = r.blackchpok_take(16)?.try_into().unwrap();
+                let binding = r.blackchpok_take(16)?.try_into().unwrap();
+                let state = match r.blackchpok_num()? {
+                    0 => BlackChpokOperationState::Pending, 1 => BlackChpokOperationState::ConfirmedEffect,
+                    2 => BlackChpokOperationState::ConfirmedNoEffect, 3 => BlackChpokOperationState::Uncertain,
+                    _ => return Err(blackchpok_invalid("Operation state")),
+                };
+                let evidence = if r.blackchpok_boolean()? { Some(r.blackchpok_take(16)?.try_into().unwrap()) } else { None };
+                receipts.push(BlackChpokOperationReceipt { id, binding, state, evidence });
+            }
+            Some(receipts)
+        } else { None };
+        tasks.push(BlackChpokTask { spec: BlackChpokNewTask { id, chat_id, workspace, goal, from_user, dependencies },
+            status, recovery_required, attempt, result, journal });
+    }
+    if !r.0.is_empty() { return Err(blackchpok_invalid("Trailing queue data")); }
+    let state = BlackChpokQueueState { generation, paused, tasks }; blackchpok_validate(&state)?; Ok(state)
+}
+
+pub(crate) fn blackchpok_plain_file(path: &Path) -> io::Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(m) if m.is_file() && !m.file_type().is_symlink() => {
+            #[cfg(windows)] {
+                use std::os::windows::fs::MetadataExt;
+                if m.file_attributes() & 0x400 != 0 { return Err(blackchpok_denied("Queue reparse entry")); }
+            }
+            #[cfg(unix)] {
+                use std::os::unix::fs::MetadataExt;
+                if m.nlink() != 1 { return Err(blackchpok_denied("Queue hard link")); }
+            }
+            Ok(true)
+        }
+        Ok(_) => Err(blackchpok_denied("Queue path is not a plain file")),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+fn blackchpok_read_snapshot(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    if !blackchpok_plain_file(path)? { return Ok(None); }
+    let mut bytes = Vec::new();
+    let mut file=crate::blackchpok_verification::blackchpok_open_read(path)?;
+    if !crate::blackchpok_verification::blackchpok_single_link(&file)? || !file.metadata()?.is_file(){return Err(blackchpok_denied("Linked queue snapshot"));}
+    (&mut file).take((BLACKCHPOK_MAX_BYTES+1) as u64).read_to_end(&mut bytes)?;
+    if bytes.len() > BLACKCHPOK_MAX_BYTES { return Err(blackchpok_invalid("Queue bytes")); }
+    Ok(Some(bytes))
+}
+fn blackchpok_exclusive(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)] {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path)
+}
+
+// The permanent marker also fences older create_new-only binaries. Never
+// unlink it on Drop: the OS releases the actual lock when the File closes.
+pub(crate) struct BlackChpokWriterLease { _file: File }
+impl Drop for BlackChpokWriterLease {
+    fn drop(&mut self) { blackchpok_unlock_writer(&self._file); }
+}
+impl BlackChpokWriterLease {
+    fn blackchpok_acquire(root: &Path) -> io::Result<Self> {
+        Self::blackchpok_acquire_named(root, BLACKCHPOK_LOCK)
+    }
+
+    // Same OS-owned lock contract for other native private-blackchpok_profile stores.
+    pub(crate) fn blackchpok_acquire_named(root: &Path, name: &str) -> io::Result<Self> {
+        let path = root.join(name);
+        let (mut file, created) = match blackchpok_writer_options(true).open(&path) {
+            Ok(f) => (f, true),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                if !blackchpok_plain_file(&path)? { return Err(blackchpok_denied("Queue lease changed")); }
+                (blackchpok_writer_options(false).open(&path)?, false)
+            }
+            Err(e) => return Err(e),
+        };
+        if !crate::blackchpok_verification::blackchpok_single_link(&file)? || !file.metadata()?.is_file(){return Err(blackchpok_denied("Linked queue writer"));}
+        if !created && file.metadata()?.len() != BLACKCHPOK_LOCK_MARKER.len() as u64 {
+            // Empty legacy sentinel or interrupted initialization: do not
+            // infer that an older writer is dead or remove its lock.
+            return Err(blackchpok_denied("Legacy or incomplete writer lease requires review"));
+        }
+        blackchpok_lock_writer(&file)?;
+        if created {
+            file.write_all(BLACKCHPOK_LOCK_MARKER)?;
+            file.sync_all()?;
+            blackchpok_sync_directory(root)?;
+        } else {
+            let mut marker = Vec::new();
+            (&mut file).take((BLACKCHPOK_LOCK_MARKER.len()+1) as u64).read_to_end(&mut marker)?;
+            if marker != BLACKCHPOK_LOCK_MARKER { return Err(blackchpok_denied("Unknown queue writer marker")); }
+        }
+        Ok(Self { _file: file })
+    }
+}
+
+/// Private local recovery review: raw revisions are deliberately not exposed
+/// by Debug or serialization. Review/confirm is a trusted host operation.
+pub struct BlackChpokStagedReview {
+    root: PathBuf,
+    committed: Vec<u8>,
+    staged: Vec<u8>,
+    recovery: Option<Vec<u8>>,
+    pub committed_generation: u64,
+    pub staged_generation: Option<u64>,
+    pub staged_bytes: usize,
+    pub recovery_bytes: Option<usize>,
+}
+
+fn blackchpok_profile(root: &Path) -> io::Result<PathBuf> {
+    if !root.is_absolute() { return Err(blackchpok_denied("Absolute private queue profile required")); }
+    let before=fs::symlink_metadata(root)?;
+    if !before.is_dir() || before.file_type().is_symlink() { return Err(blackchpok_denied("Invalid queue profile")); }
+    #[cfg(windows)]{
+        use std::os::windows::fs::MetadataExt;
+        if before.file_attributes()&0x400!=0{return Err(blackchpok_denied("Linked queue profile"));}
+    }
+    let root=fs::canonicalize(root)?;
+    if root.parent().is_none() || !root.is_dir() { return Err(blackchpok_denied("Invalid queue profile")); }
+    Ok(root)
+}
+
+fn blackchpok_absent(path: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Err(blackchpok_denied("Staged queue requires reconciliation")),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+// Preserve exact bytes before allowing any recovery publication. A collision
+// is safe only when the previously archived evidence is byte-for-byte equal.
+fn blackchpok_archive(root: &Path, label: &str, bytes: &[u8]) -> io::Result<()> {
+    let path = root.join(format!("blackchpok_queue.blackchpok_archive.{label}.{:016x}", blackchpok_checksum(bytes)));
+    match blackchpok_exclusive(&path) {
+        Ok(mut f) => { f.write_all(bytes)?; f.sync_all()?; }
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
+        Err(e) => return Err(e),
+    }
+    if blackchpok_read_snapshot(&path)?.as_deref() != Some(bytes) {
+        return Err(blackchpok_denied("Recovery blackchpok_archive mismatch"));
+    }
+    OpenOptions::new().write(true).open(&path)?.sync_all()?;
+    blackchpok_sync_directory(root)
+}
+
+pub struct BlackChpokNativeQueue {
+    root: PathBuf,
+    _lease: BlackChpokWriterLease,
+    state: BlackChpokQueueState,
+    disk: Option<Vec<u8>>,
+    fault: bool,
+}
+
+impl BlackChpokNativeQueue {
+    /// Caller supplies an existing trusted private local blackchpok_profile. The OS
+    /// releases a current-format writer after process death, without deleting
+    /// the persistent marker. Old/unknown markers require explicit review.
+    pub fn blackchpok_open(root: &Path) -> io::Result<Self> {
+        let root = blackchpok_profile(root)?;
+        let lease = BlackChpokWriterLease::blackchpok_acquire(&root)?;
+        Self::blackchpok_open_locked(root, lease)
+    }
+
+    fn blackchpok_open_locked(root: PathBuf, lease: BlackChpokWriterLease) -> io::Result<Self> {
+        blackchpok_absent(&root.join(BLACKCHPOK_STAGED))?;
+        blackchpok_absent(&root.join(BLACKCHPOK_RECOVERY_STAGE))?;
+        let disk = blackchpok_read_snapshot(&root.join(BLACKCHPOK_SNAPSHOT))?;
+        let state = match &disk { Some(b) => blackchpok_decode(b)?, None => BlackChpokQueueState::default() };
+        let mut q = Self { root, _lease: lease, state, disk, fault: false };
+        if q.state.tasks.iter().any(|t| t.status == BlackChpokTaskStatus::Active) {
+            let mut next = q.state.clone();
+            for t in &mut next.tasks {
+                if t.status == BlackChpokTaskStatus::Active {
+                    t.status = BlackChpokTaskStatus::Paused; t.recovery_required = true;
+                }
+            }
+            q.blackchpok_commit(next)?;
+        }
+        Ok(q)
+    }
+
+    /// Read-only queue content inspection under the same OS writer lock.
+    /// An blackchpok_absent/corrupt committed snapshot is NOT automatically reconstructed
+    /// from a staged file, since it might lose prior external effects.
+    pub fn blackchpok_inspect_staged(root: &Path) -> io::Result<BlackChpokStagedReview> {
+        let root = blackchpok_profile(root)?;
+        let _lease = BlackChpokWriterLease::blackchpok_acquire(&root)?;
+        let committed = blackchpok_read_snapshot(&root.join(BLACKCHPOK_SNAPSHOT))?
+            .ok_or_else(|| blackchpok_denied("Committed queue missing; offline review required"))?;
+        let state = blackchpok_decode(&committed)?;
+        let staged = blackchpok_read_snapshot(&root.join(BLACKCHPOK_STAGED))?
+            .ok_or_else(|| blackchpok_denied("No staged queue to review"))?;
+        let recovery = blackchpok_read_snapshot(&root.join(BLACKCHPOK_RECOVERY_STAGE))?;
+        Ok(BlackChpokStagedReview {
+            root, committed, committed_generation: state.generation,
+            staged_generation: blackchpok_decode(&staged).ok().map(|s| s.generation),
+            staged_bytes: staged.len(), recovery_bytes: recovery.as_ref().map(Vec::len),
+            staged, recovery,
+        })
+    }
+
+    /// Explicit trusted-host confirmation of a reviewed rollback to the
+    /// last committed snapshot. Never promotes staged data or returns a
+    /// dispatch ticket. Archives all original bytes, publishes a paused
+    /// committed state and fences active work BEFORE removing the stage.
+    /// A crash midway leaves the original stage present for another review.
+    /// This does not reconcile effects; the host must verify them separately.
+    pub fn blackchpok_recover_reviewed_stage(review: BlackChpokStagedReview) -> io::Result<Self> {
+        let root = blackchpok_profile(&review.root)?;
+        if root != review.root { return Err(blackchpok_denied("Recovery blackchpok_profile changed")); }
+        let lease = BlackChpokWriterLease::blackchpok_acquire(&root)?;
+        let snapshot = root.join(BLACKCHPOK_SNAPSHOT);
+        let stage = root.join(BLACKCHPOK_STAGED);
+        let recovery = root.join(BLACKCHPOK_RECOVERY_STAGE);
+        if blackchpok_read_snapshot(&snapshot)?.as_deref() != Some(review.committed.as_slice())
+            || blackchpok_read_snapshot(&stage)?.as_deref() != Some(review.staged.as_slice())
+            || blackchpok_read_snapshot(&recovery)? != review.recovery
+        { return Err(blackchpok_denied("Reviewed queue revisions changed")); }
+        let mut state = blackchpok_decode(&review.committed)?;
+        state.generation = state.generation.checked_add(1).ok_or_else(|| blackchpok_invalid("Queue generation"))?;
+        state.paused = true;
+        for task in &mut state.tasks {
+            if task.status == BlackChpokTaskStatus::Active {
+                task.status = BlackChpokTaskStatus::Paused;
+                task.recovery_required = true;
+            }
+        }
+        let bytes = blackchpok_encode(&state)?;
+        blackchpok_archive(&root, "committed", &review.committed)?;
+        blackchpok_archive(&root, "staged", &review.staged)?;
+        if let Some(old) = &review.recovery {
+            blackchpok_archive(&root, "recovery", old)?;
+            fs::remove_file(&recovery)?;
+            blackchpok_sync_directory(&root)?;
+        }
+        let mut f = blackchpok_exclusive(&recovery)?;
+        f.write_all(&bytes)?;
+        f.sync_all()?;
+        drop(f);
+        if blackchpok_read_snapshot(&snapshot)?.as_deref() != Some(review.committed.as_slice())
+            || blackchpok_read_snapshot(&stage)?.as_deref() != Some(review.staged.as_slice())
+        { return Err(blackchpok_denied("Queue changed during recovery")); }
+        blackchpok_publish_replace(&recovery, &snapshot)?;
+        if blackchpok_read_snapshot(&snapshot)?.as_deref() != Some(bytes.as_slice()) {
+            return Err(blackchpok_invalid("Recovery publication mismatch"));
+        }
+        OpenOptions::new().write(true).open(&snapshot)?.sync_all()?;
+        blackchpok_sync_directory(&root)?;
+        if blackchpok_read_snapshot(&stage)?.as_deref() != Some(review.staged.as_slice()) {
+            return Err(blackchpok_denied("Stage changed during recovery"));
+        }
+        fs::remove_file(&stage)?;
+        blackchpok_sync_directory(&root)?;
+        Self::blackchpok_open_locked(root, lease)
+    }
+
+    pub fn blackchpok_tasks(&self) -> &[BlackChpokTask] { &self.state.tasks }
+    pub fn blackchpok_storage_fault(&self) -> bool { self.fault }
+    pub fn blackchpok_paused(&self) -> bool { self.fault || self.state.paused }
+
+    fn blackchpok_commit(&mut self, mut next: BlackChpokQueueState) -> io::Result<()> {
+        if self.fault { return Err(blackchpok_denied("Queue storage fenced")); }
+        next.generation = self.state.generation.checked_add(1).ok_or_else(|| blackchpok_invalid("Queue generation"))?;
+        let bytes = blackchpok_encode(&next)?;
+        let path = self.root.join(BLACKCHPOK_SNAPSHOT);
+        let stage = self.root.join(BLACKCHPOK_STAGED);
+        let result = (|| -> io::Result<()> {
+            if blackchpok_read_snapshot(&path)? != self.disk { return Err(blackchpok_denied("Queue revision changed")); }
+            let mut file = blackchpok_exclusive(&stage)?;
+            file.write_all(&bytes)?; file.sync_all()?; drop(file);
+            // Existing destination must still be our exact revision.
+            if blackchpok_read_snapshot(&path)? != self.disk { return Err(blackchpok_denied("Queue revision changed")); }
+            blackchpok_publish_replace(&stage, &path)?;
+            // A read-back is necessary even if rename returned success.
+            if blackchpok_read_snapshot(&path)?.as_deref() != Some(bytes.as_slice()) {
+                return Err(blackchpok_invalid("Queue publication mismatch"));
+            }
+            OpenOptions::new().write(true).open(&path)?.sync_all()?;
+            blackchpok_sync_directory(&self.root)?;
+            Ok(())
+        })();
+        if let Err(e) = result { self.fault = true; return Err(e); }
+        self.disk = Some(bytes); self.state = next; Ok(())
+    }
+
+    pub fn blackchpok_enqueue(&mut self, spec: BlackChpokNewTask) -> io::Result<()> {
+        if !blackchpok_valid_spec(&spec) || self.state.tasks.iter().any(|t| t.spec.id == spec.id) {
+            return Err(blackchpok_invalid("Invalid or duplicate task"));
+        }
+        // New tasks can depend only on existing same-chat, same-workspace tasks.
+        // This creates a DAG without deleting or rewriting historical IDs.
+        for d in &spec.dependencies {
+            if !self.state.tasks.iter().any(|t| &t.spec.id == d && t.spec.chat_id == spec.chat_id
+                && t.spec.workspace == spec.workspace) { return Err(blackchpok_invalid("Invalid prerequisite")); }
+        }
+        let mut next = self.state.clone();
+        next.tasks.push(BlackChpokTask { spec, status: BlackChpokTaskStatus::Pending, recovery_required: false,
+            attempt: 0, result: String::new(), journal: None });
+        self.blackchpok_commit(next)
+    }
+
+    pub fn blackchpok_set_paused(&mut self, paused: bool) -> io::Result<()> {
+        if self.fault { return Err(blackchpok_denied("Queue storage fenced")); }
+        if self.state.paused==paused { return Ok(()); }
+        let mut next = self.state.clone(); next.paused = paused; self.blackchpok_commit(next)
+    }
+
+    /// Returns a dispatch ticket only after durable reservation. The caller
+    /// must independently authorize effects via Guardian and operation journal.
+    pub fn blackchpok_reserve(&mut self, chat: &str, workspace: &str) -> io::Result<Option<BlackChpokTicket>> {
+        if chat.trim().is_empty() || workspace.trim().is_empty() { return Err(blackchpok_denied("Missing task scope")); }
+        let dependencies: Vec<Vec<&str>> = self.state.tasks.iter().map(|t|
+            t.spec.dependencies.iter().map(String::as_str).collect()).collect();
+        let views: Vec<_> = self.state.tasks.iter().zip(&dependencies).map(|(t, deps)| BlackChpokQueueTask {
+            id: &t.spec.id, chat_id: &t.spec.chat_id, status: t.status,
+            from_user: t.spec.from_user, recovery_required: t.recovery_required,
+            dependencies: deps,
+        }).collect();
+        let gate = BlackChpokQueueGate { paused: self.state.paused, storage_fault: self.fault,
+            recovery_blocked: self.state.tasks.iter().any(|t| t.recovery_required), running: false };
+        // A chat must be bound to exactly one workspace while dispatched.
+        if self.state.tasks.iter().any(|t| t.spec.chat_id == chat && t.spec.workspace != workspace) {
+            return Err(blackchpok_denied("Queue workspace mismatch"));
+        }
+        let index = blackchpok_next_ready(&views, chat, gate).map_err(blackchpok_invalid)?;
+        let Some(index) = index else { return Ok(None); };
+        let mut next = self.state.clone();
+        let t = &mut next.tasks[index];
+        t.status = BlackChpokTaskStatus::Active;
+        t.attempt = self.state.generation.checked_add(1).ok_or_else(|| blackchpok_invalid("Queue generation"))?;
+        t.result.clear();
+        t.journal = Some(Vec::new());
+        let ticket = t.blackchpok_ticket();
+        self.blackchpok_commit(next)?;
+        Ok(Some(ticket))
+    }
+
+    fn blackchpok_ticket_index(&self, ticket: &BlackChpokTicket) -> io::Result<usize> {
+        if ticket.attempt == 0 { return Err(blackchpok_denied("Invalid dispatch ticket")); }
+        self.state.tasks.iter().position(|t| t.blackchpok_ticket() == *ticket)
+            .ok_or_else(|| blackchpok_denied("Stale or foreign dispatch ticket"))
+    }
+
+    /// Internal trusted host evidence storage, never a model argument.
+    pub(crate) fn blackchpok_evidence_root(&self) -> &Path { &self.root }
+
+    pub(crate) fn blackchpok_edit_receipt(&self, ticket: &BlackChpokTicket, id: BlackChpokOperationId)
+        -> io::Result<BlackChpokOperationReceipt>
+    {
+        let i = self.blackchpok_ticket_index(ticket)?;
+        if self.fault || blackchpok_read_snapshot(&self.root.join(BLACKCHPOK_SNAPSHOT))? != self.disk {
+            return Err(blackchpok_denied("Queue storage fenced"));
+        }
+        self.state.tasks[i].blackchpok_receipts().and_then(|rows| rows.iter().find(|r| r.id == id))
+            .cloned().ok_or_else(|| blackchpok_denied("Operation evidence unavailable"))
+    }
+
+    /// Read-only dispatch must still be bound to the exact live ticket and
+    /// current persisted revision. No authority is recovered from model text.
+    pub(crate) fn blackchpok_authorize_read_scope(&self, ticket: &BlackChpokTicket, workspace: &str) -> io::Result<()> {
+        let i = self.blackchpok_ticket_index(ticket)?;
+        if self.blackchpok_paused() || ticket.workspace != workspace
+            || self.state.tasks[i].status != BlackChpokTaskStatus::Active
+            || self.state.tasks[i].recovery_required
+            || self.state.tasks.iter().any(|t| t.recovery_required)
+            || blackchpok_read_snapshot(&self.root.join(BLACKCHPOK_SNAPSHOT))? != self.disk
+        {
+            return Err(blackchpok_denied("Read dispatch fenced"));
+        }
+        Ok(())
+    }
+
+    /// Persist intent BEFORE a side effect. Duplicate IDs, unresolved prior
+    /// operations, stale tickets, and a missing legacy journal grant no claim.
+    /// The trusted host must bind the blackchpok_opaque IDs to an approved exact call.
+    pub fn blackchpok_begin_operation(&mut self, ticket: &BlackChpokTicket, id: BlackChpokOperationId,
+                           binding: BlackChpokOperationId) -> io::Result<BlackChpokOperationClaim> {
+        if !blackchpok_opaque(&id) || !blackchpok_opaque(&binding) { return Err(blackchpok_invalid("Invalid operation identity")); }
+        let i = self.blackchpok_ticket_index(ticket)?;
+        let task = &self.state.tasks[i];
+        if self.blackchpok_paused() || task.status != BlackChpokTaskStatus::Active || task.recovery_required
+            || self.state.tasks.iter().any(|t|t.recovery_required) {
+            return Err(blackchpok_denied("Operation dispatch fenced"));
+        }
+        let journal = task.blackchpok_receipts().ok_or_else(|| blackchpok_denied("Operation journal unavailable"))?;
+        if journal.len() >= BLACKCHPOK_MAX_OPERATIONS || journal.iter().any(|r| r.id == id)
+            || !task.blackchpok_journal_summary().unwrap().blackchpok_resolved() {
+            return Err(blackchpok_denied("Duplicate, unresolved or full operation journal"));
+        }
+        let mut next = self.state.clone();
+        next.tasks[i].journal.as_mut().unwrap().push(BlackChpokOperationReceipt {
+            id, binding, state: BlackChpokOperationState::Pending, evidence: None,
+        });
+        self.blackchpok_commit(next)?;
+        Ok(BlackChpokOperationClaim { ticket: ticket.clone(), id, binding })
+    }
+
+    /// Record an executor-observed outcome once, for the original live claim.
+    /// A timeout or unknown side effect is Uncertain, never NoEffect.
+    pub fn blackchpok_finish_operation(&mut self, claim: BlackChpokOperationClaim, outcome: BlackChpokOperationOutcome) -> io::Result<()> {
+        let i = self.blackchpok_ticket_index(&claim.ticket)?;
+        if self.state.tasks[i].status != BlackChpokTaskStatus::Active { return Err(blackchpok_denied("Operation no longer active")); }
+        self.blackchpok_record_outcome(i, claim.id, claim.binding, outcome, false)
+    }
+
+    /// Recovery-only reconciliation by the trusted host after independent
+    /// current-state verification and worker termination. No model may
+    /// manufacture evidence or directly invoke this interface.
+    pub fn blackchpok_reconcile_operation(&mut self, ticket: &BlackChpokTicket, id: BlackChpokOperationId,
+                               binding: BlackChpokOperationId, outcome: BlackChpokOperationOutcome) -> io::Result<()> {
+        let i = self.blackchpok_ticket_index(ticket)?;
+        if !self.state.tasks[i].recovery_required || outcome == BlackChpokOperationOutcome::Uncertain {
+            return Err(blackchpok_denied("Verified recovery required"));
+        }
+        self.blackchpok_record_outcome(i, id, binding, outcome, true)
+    }
+
+    fn blackchpok_record_outcome(&mut self, i: usize, id: BlackChpokOperationId, binding: BlackChpokOperationId,
+                      outcome: BlackChpokOperationOutcome, recovering: bool) -> io::Result<()> {
+        let mut next = self.state.clone();
+        let task = &mut next.tasks[i];
+        let journal = task.journal.as_mut().ok_or_else(|| blackchpok_denied("Operation journal unavailable"))?;
+        let receipt = journal.iter_mut().find(|r| r.id == id && r.binding == binding)
+            .ok_or_else(|| blackchpok_denied("Operation binding mismatch"))?;
+        if receipt.state != BlackChpokOperationState::Pending
+            && !(recovering && receipt.state == BlackChpokOperationState::Uncertain) {
+            return Err(blackchpok_denied("Operation already resolved"));
+        }
+        let (state, evidence) = match outcome {
+            BlackChpokOperationOutcome::ConfirmedEffect(id) if blackchpok_opaque(&id) => (BlackChpokOperationState::ConfirmedEffect, Some(id)),
+            BlackChpokOperationOutcome::ConfirmedNoEffect(id) if blackchpok_opaque(&id) => (BlackChpokOperationState::ConfirmedNoEffect, Some(id)),
+            BlackChpokOperationOutcome::Uncertain => (BlackChpokOperationState::Uncertain, None),
+            _ => return Err(blackchpok_invalid("Invalid operation evidence")),
+        };
+        receipt.state = state;
+        receipt.evidence = evidence;
+        if state == BlackChpokOperationState::Uncertain {
+            task.status = BlackChpokTaskStatus::Paused;
+            task.recovery_required = true;
+        }
+        self.blackchpok_commit(next)
+    }
+
+    /// Uncertain worker termination: no automatic replay or new dispatch.
+    pub fn blackchpok_interrupt(&mut self, ticket: &BlackChpokTicket) -> io::Result<()> {
+        let i = self.blackchpok_ticket_index(ticket)?;
+        if self.state.tasks[i].status != BlackChpokTaskStatus::Active { return Err(blackchpok_denied("BlackChpokTask not active")); }
+        let mut next = self.state.clone();
+        next.tasks[i].status = BlackChpokTaskStatus::Paused; next.tasks[i].recovery_required = true;
+        self.blackchpok_commit(next)
+    }
+
+    /// Trusted caller must verify the exact operation journal AND outcome.
+    /// A model reply, timeout, or process exit alone is not such evidence.
+    /// NoEffects is the only outcome permitting retry after uncertain work.
+    pub fn blackchpok_settle_verified(&mut self, ticket: &BlackChpokTicket, outcome: BlackChpokVerifiedOutcome, result: String) -> io::Result<()> {
+        let i = self.blackchpok_ticket_index(ticket)?;
+        let current = &self.state.tasks[i];
+        if current.status != BlackChpokTaskStatus::Active && !current.recovery_required {
+            return Err(blackchpok_denied("BlackChpokTask not active or recovering"));
+        }
+        let summary = current.blackchpok_journal_summary().ok_or_else(|| blackchpok_denied("Operation journal unavailable"))?;
+        if !summary.blackchpok_resolved() || (outcome == BlackChpokVerifiedOutcome::NoEffects && summary.confirmed_effect != 0) {
+            return Err(blackchpok_denied("Operation evidence blocks settlement"));
+        }
+        let mut next = self.state.clone();
+        let task = &mut next.tasks[i];
+        task.status = match outcome {
+            BlackChpokVerifiedOutcome::Completed => BlackChpokTaskStatus::Done,
+            BlackChpokVerifiedOutcome::FailedSettled => BlackChpokTaskStatus::Failed,
+            BlackChpokVerifiedOutcome::NoEffects => BlackChpokTaskStatus::Pending,
+        };
+        task.recovery_required = false; task.result = result;
+        self.blackchpok_commit(next)
+    }
+}
+
+#[cfg(test)]
+mod blackchpok_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static BLACKCHPOK_SEQ: AtomicU64 = AtomicU64::new(0);
+    struct BlackChpokTemp(PathBuf);
+    impl BlackChpokTemp {
+        fn blackchpok_new() -> Self {
+            let root = std::env::temp_dir().join(format!("chpok-native-queue-{}-{}-{}",
+                std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                    .unwrap().as_nanos(), BLACKCHPOK_SEQ.fetch_add(1, Ordering::Relaxed)));
+            fs::create_dir(&root).unwrap(); Self(root)
+        }
+    }
+    impl Drop for BlackChpokTemp { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
+    fn blackchpok_spec(id: &str, user: bool, deps: &[&str]) -> BlackChpokNewTask {
+        BlackChpokNewTask { id: id.into(), chat_id: "chat".into(), workspace: "trusted-root".into(),
+            goal: "Перевірити код".into(), from_user: user,
+            dependencies: deps.iter().map(|s| (*s).to_string()).collect() }
+    }
+
+    #[test]
+    fn blackchpok_durable_priority_dependencies_and_verified_completion() {
+        let tmp = BlackChpokTemp::blackchpok_new();
+        let mut q = BlackChpokNativeQueue::blackchpok_open(&tmp.0).unwrap();
+        q.blackchpok_enqueue(blackchpok_spec("agent",false,&[])).unwrap();
+        q.blackchpok_enqueue(blackchpok_spec("user",true,&[])).unwrap();
+        q.blackchpok_enqueue(blackchpok_spec("after",true,&["user"])).unwrap();
+        let first = q.blackchpok_reserve("chat","trusted-root").unwrap().unwrap();
+        assert_eq!(first.id,"user");
+        assert!(q.blackchpok_reserve("chat","trusted-root").unwrap().is_none());
+        q.blackchpok_settle_verified(&first,BlackChpokVerifiedOutcome::Completed,"verified".into()).unwrap();
+        drop(q);
+        let mut q = BlackChpokNativeQueue::blackchpok_open(&tmp.0).unwrap();
+        assert_eq!(q.blackchpok_tasks()[1].result,"verified");
+        assert_eq!(q.blackchpok_reserve("chat","trusted-root").unwrap().unwrap().id,"after");
+    }
+
+    #[cfg(any(target_os="linux",target_os="macos"))]
+    #[test]
+    fn blackchpok_explicit_release_even_with_duplicated_descriptor() {
+        let tmp = BlackChpokTemp::blackchpok_new();
+        let lease = BlackChpokWriterLease::blackchpok_acquire(&tmp.0).unwrap();
+        // Model an inherited descriptor that outlives the parent lease.
+        let inherited = lease._file.try_clone().unwrap();
+        assert!(BlackChpokWriterLease::blackchpok_acquire(&tmp.0).is_err());
+        drop(lease);
+        let next = BlackChpokWriterLease::blackchpok_acquire(&tmp.0).unwrap();
+        drop(inherited);
+        assert!(BlackChpokWriterLease::blackchpok_acquire(&tmp.0).is_err());
+        drop(next);
+        assert!(BlackChpokWriterLease::blackchpok_acquire(&tmp.0).is_ok());
+    }
+
+    #[test]
+    fn blackchpok_reopen_active_fences_replay_and_rejects_stale_ticket() {
+        let tmp = BlackChpokTemp::blackchpok_new();
+        let mut q = BlackChpokNativeQueue::blackchpok_open(&tmp.0).unwrap();
+        q.blackchpok_enqueue(blackchpok_spec("job",true,&[])).unwrap();
+        let ticket = q.blackchpok_reserve("chat","trusted-root").unwrap().unwrap();
+        drop(q); // Simulates restart with a persisted active task, not power loss.
+        let mut q = BlackChpokNativeQueue::blackchpok_open(&tmp.0).unwrap();
+        assert!(q.blackchpok_tasks()[0].recovery_required);
+        assert_eq!(q.blackchpok_tasks()[0].status,BlackChpokTaskStatus::Paused);
+        assert!(q.blackchpok_reserve("chat","trusted-root").unwrap().is_none());
+        q.blackchpok_settle_verified(&ticket,BlackChpokVerifiedOutcome::NoEffects,String::new()).unwrap();
+        let next = q.blackchpok_reserve("chat","trusted-root").unwrap().unwrap();
+        assert_ne!(ticket.attempt,next.attempt);
+        assert!(q.blackchpok_settle_verified(&ticket,BlackChpokVerifiedOutcome::Completed,String::new()).is_err());
+        q.blackchpok_interrupt(&next).unwrap();
+        assert!(q.blackchpok_reserve("chat","trusted-root").unwrap().is_none());
+    }
+
+    #[test]
+    fn blackchpok_lease_scope_and_corruption_fail_closed() {
+        let tmp = BlackChpokTemp::blackchpok_new();
+        let mut q = BlackChpokNativeQueue::blackchpok_open(&tmp.0).unwrap();
+        assert!(BlackChpokNativeQueue::blackchpok_open(&tmp.0).is_err());
+        assert!(q.blackchpok_enqueue(blackchpok_spec("bad",true,&["missing"])).is_err());
+        q.blackchpok_enqueue(blackchpok_spec("job",true,&[])).unwrap();
+        assert!(q.blackchpok_enqueue(blackchpok_spec("job",true,&[])).is_err());
+        assert!(q.blackchpok_reserve("chat","foreign-root").is_err());
+        drop(q);
+        fs::write(tmp.0.join(BLACKCHPOK_SNAPSHOT),b"corrupt").unwrap();
+        assert!(BlackChpokNativeQueue::blackchpok_open(&tmp.0).is_err());
+        assert_eq!(fs::read(tmp.0.join(BLACKCHPOK_SNAPSHOT)).unwrap(),b"corrupt");
+    }
+
+    #[test]
+    fn blackchpok_conflicting_revision_or_staged_file_never_grants_ticket() {
+        let tmp = BlackChpokTemp::blackchpok_new();
+        let mut q = BlackChpokNativeQueue::blackchpok_open(&tmp.0).unwrap();
+        q.blackchpok_enqueue(blackchpok_spec("job",true,&[])).unwrap();
+        fs::write(tmp.0.join(BLACKCHPOK_STAGED),b"unreconciled").unwrap();
+        assert!(q.blackchpok_reserve("chat","trusted-root").is_err());
+        assert!(q.blackchpok_storage_fault());
+        assert!(q.blackchpok_reserve("chat","trusted-root").unwrap().is_none());
+        drop(q);
+        assert!(BlackChpokNativeQueue::blackchpok_open(&tmp.0).is_err());
+        assert_eq!(fs::read(tmp.0.join(BLACKCHPOK_STAGED)).unwrap(),b"unreconciled");
+        fs::remove_file(tmp.0.join(BLACKCHPOK_STAGED)).unwrap();
+        let mut q = BlackChpokNativeQueue::blackchpok_open(&tmp.0).unwrap();
+        fs::write(tmp.0.join(BLACKCHPOK_SNAPSHOT),b"foreign revision").unwrap();
+        assert!(q.blackchpok_reserve("chat","trusted-root").is_err());
+        assert_eq!(fs::read(tmp.0.join(BLACKCHPOK_SNAPSHOT)).unwrap(),b"foreign revision");
+    }
+
+    #[test]
+    fn blackchpok_codec_preserves_unicode_and_rejects_every_truncation() {
+        let state=BlackChpokQueueState { generation:1, paused:true, tasks:vec![BlackChpokTask {
+            spec:blackchpok_spec("job",true,&[]), status:BlackChpokTaskStatus::Pending, recovery_required:false,
+            attempt:0, result:"результат".into(), journal:None,
+        }]};
+        let raw=blackchpok_encode(&state).unwrap();
+        assert_eq!(blackchpok_decode(&raw).unwrap(),state);
+        for n in 0..raw.len() { assert!(blackchpok_decode(&raw[..n]).is_err()); }
+        let mut bad=raw; bad[BLACKCHPOK_MAGIC.len()+1]^=1;
+        assert!(blackchpok_decode(&bad).is_err());
+    }
+    #[test]
+    fn blackchpok_operation_claim_is_durable_and_recovery_never_replays() {
+        let tmp = BlackChpokTemp::blackchpok_new();
+        let mut q = BlackChpokNativeQueue::blackchpok_open(&tmp.0).unwrap();
+        q.blackchpok_enqueue(blackchpok_spec("job",true,&[])).unwrap();
+        let ticket = q.blackchpok_reserve("chat","trusted-root").unwrap().unwrap();
+        let claim = q.blackchpok_begin_operation(&ticket,[1;16],[2;16]).unwrap();
+        assert!(q.blackchpok_begin_operation(&ticket,[1;16],[2;16]).is_err());
+        assert!(q.blackchpok_begin_operation(&ticket,[3;16],[4;16]).is_err());
+        assert!(q.blackchpok_settle_verified(&ticket,BlackChpokVerifiedOutcome::Completed,String::new()).is_err());
+        drop(q);
+        let mut q = BlackChpokNativeQueue::blackchpok_open(&tmp.0).unwrap();
+        assert_eq!(q.blackchpok_tasks()[0].blackchpok_journal_summary().unwrap().pending,1);
+        assert!(q.blackchpok_reserve("chat","trusted-root").unwrap().is_none());
+        assert!(q.blackchpok_finish_operation(claim,BlackChpokOperationOutcome::ConfirmedEffect([5;16])).is_err());
+        assert!(q.blackchpok_reconcile_operation(&ticket,[1;16],[9;16],BlackChpokOperationOutcome::ConfirmedEffect([5;16])).is_err());
+        q.blackchpok_reconcile_operation(&ticket,[1;16],[2;16],BlackChpokOperationOutcome::ConfirmedEffect([5;16])).unwrap();
+        assert!(q.blackchpok_settle_verified(&ticket,BlackChpokVerifiedOutcome::NoEffects,String::new()).is_err());
+        q.blackchpok_settle_verified(&ticket,BlackChpokVerifiedOutcome::Completed,"verified".into()).unwrap();
+        drop(q);
+        let q = BlackChpokNativeQueue::blackchpok_open(&tmp.0).unwrap();
+        assert_eq!(q.blackchpok_tasks()[0].blackchpok_receipts().unwrap()[0].evidence,Some([5;16]));
+        assert_eq!(q.blackchpok_tasks()[0].status,BlackChpokTaskStatus::Done);
+    }
+
+    #[test]
+    fn blackchpok_uncertain_operation_fences_and_no_effect_retry_requires_reconciliation() {
+        let tmp = BlackChpokTemp::blackchpok_new();
+        let mut q = BlackChpokNativeQueue::blackchpok_open(&tmp.0).unwrap();
+        q.blackchpok_enqueue(blackchpok_spec("job",true,&[])).unwrap();
+        let ticket = q.blackchpok_reserve("chat","trusted-root").unwrap().unwrap();
+        let claim = q.blackchpok_begin_operation(&ticket,[1;16],[2;16]).unwrap();
+        q.blackchpok_finish_operation(claim,BlackChpokOperationOutcome::Uncertain).unwrap();
+        assert!(q.blackchpok_tasks()[0].recovery_required);
+        assert!(q.blackchpok_settle_verified(&ticket,BlackChpokVerifiedOutcome::NoEffects,String::new()).is_err());
+        assert!(q.blackchpok_reconcile_operation(&ticket,[1;16],[2;16],BlackChpokOperationOutcome::ConfirmedNoEffect([0;16])).is_err());
+        q.blackchpok_reconcile_operation(&ticket,[1;16],[2;16],BlackChpokOperationOutcome::ConfirmedNoEffect([6;16])).unwrap();
+        q.blackchpok_settle_verified(&ticket,BlackChpokVerifiedOutcome::NoEffects,String::new()).unwrap();
+        let next = q.blackchpok_reserve("chat","trusted-root").unwrap().unwrap();
+        assert_ne!(ticket.attempt,next.attempt);
+        assert!(q.blackchpok_begin_operation(&ticket,[3;16],[4;16]).is_err());
+        assert_eq!(q.blackchpok_tasks()[0].blackchpok_receipts().unwrap().len(),0);
+    }
+
+    #[test]
+    fn blackchpok_legacy_active_snapshot_is_not_an_empty_verified_journal() {
+        let tmp = BlackChpokTemp::blackchpok_new();
+        let mut raw = BLACKCHPOK_MAGIC_V1.to_vec();
+        for n in [1,0,1] { blackchpok_put_num(&mut raw,n).unwrap(); }
+        for text in ["job","chat","trusted-root","old goal",""] { blackchpok_put_text(&mut raw,text).unwrap(); }
+        // from_user, active, recovery_required, attempt, dependency count.
+        for n in [1,1,0,1,0] { blackchpok_put_num(&mut raw,n).unwrap(); }
+        let sum = blackchpok_checksum(&raw); blackchpok_put_num(&mut raw,sum).unwrap();
+        fs::write(tmp.0.join(BLACKCHPOK_SNAPSHOT),&raw).unwrap();
+        let mut q = BlackChpokNativeQueue::blackchpok_open(&tmp.0).unwrap();
+        assert!(q.blackchpok_tasks()[0].recovery_required);
+        assert!(q.blackchpok_tasks()[0].blackchpok_receipts().is_none());
+        let ticket = q.blackchpok_tasks()[0].blackchpok_ticket();
+        assert!(q.blackchpok_settle_verified(&ticket,BlackChpokVerifiedOutcome::NoEffects,String::new()).is_err());
+        assert!(q.blackchpok_reserve("chat","trusted-root").unwrap().is_none());
+        assert!(fs::read(tmp.0.join(BLACKCHPOK_SNAPSHOT)).unwrap().starts_with(BLACKCHPOK_MAGIC));
+    }
+
+    #[test]
+    fn blackchpok_invalid_graph_and_conflicting_chat_scope_do_not_publish() {
+        let tmp = BlackChpokTemp::blackchpok_new();
+        let mut q = BlackChpokNativeQueue::blackchpok_open(&tmp.0).unwrap();
+        q.blackchpok_enqueue(blackchpok_spec("a",true,&[])).unwrap();
+        let before = fs::read(tmp.0.join(BLACKCHPOK_SNAPSHOT)).unwrap();
+        let mut other = blackchpok_spec("b",true,&[]);
+        other.workspace = "different".into();
+        assert!(q.blackchpok_enqueue(other).is_err());
+        assert_eq!(fs::read(tmp.0.join(BLACKCHPOK_SNAPSHOT)).unwrap(),before);
+        let mut corrupt = q.state.clone();
+        corrupt.tasks[0].spec.dependencies.push("missing".into());
+        assert!(blackchpok_encode(&corrupt).is_err());
+    }
+
+    #[test]
+    fn blackchpok_subprocess_crash_leaves_marker_but_os_releases_writer() {
+        use std::process::Command;
+        let tmp = BlackChpokTemp::blackchpok_new();
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "blackchpok_queue::blackchpok_tests::blackchpok_crash_child", "--nocapture"])
+            .env("CHPOK_QUEUE_CRASH_TEST_ROOT", &tmp.0)
+            .status().unwrap();
+        assert_eq!(status.code(), Some(17));
+        assert_eq!(fs::read(tmp.0.join(BLACKCHPOK_LOCK)).unwrap(), BLACKCHPOK_LOCK_MARKER);
+        let mut q = BlackChpokNativeQueue::blackchpok_open(&tmp.0).unwrap();
+        assert_eq!(q.blackchpok_tasks()[0].status, BlackChpokTaskStatus::Paused);
+        assert!(q.blackchpok_tasks()[0].recovery_required);
+        assert_eq!(q.blackchpok_tasks()[0].blackchpok_journal_summary().unwrap().pending, 1);
+        assert!(q.blackchpok_reserve("chat","trusted-root").unwrap().is_none());
+        assert!(BlackChpokNativeQueue::blackchpok_open(&tmp.0).is_err());
+        drop(q);
+        assert_eq!(fs::read(tmp.0.join(BLACKCHPOK_LOCK)).unwrap(), BLACKCHPOK_LOCK_MARKER);
+    }
+
+    #[test]
+    fn blackchpok_crash_child() {
+        let Some(root) = std::env::var_os("CHPOK_QUEUE_CRASH_TEST_ROOT") else { return; };
+        let mut q = BlackChpokNativeQueue::blackchpok_open(Path::new(&root)).unwrap();
+        q.blackchpok_enqueue(blackchpok_spec("job",true,&[])).unwrap();
+        let ticket = q.blackchpok_reserve("chat","trusted-root").unwrap().unwrap();
+        let _claim = q.blackchpok_begin_operation(&ticket,[1;16],[2;16]).unwrap();
+        // Deliberately skip all destructors; the OS must release the lease.
+        std::process::exit(17);
+    }
+
+    #[test]
+    fn blackchpok_legacy_empty_writer_is_never_automatically_removed() {
+        let tmp = BlackChpokTemp::blackchpok_new();
+        File::create(tmp.0.join(BLACKCHPOK_LOCK)).unwrap();
+        assert!(BlackChpokNativeQueue::blackchpok_open(&tmp.0).is_err());
+        assert_eq!(fs::read(tmp.0.join(BLACKCHPOK_LOCK)).unwrap(), b"");
+    }
+
+    #[test]
+    fn blackchpok_reviewed_stage_recovery_archives_and_pauses_before_dispatch() {
+        let tmp = BlackChpokTemp::blackchpok_new();
+        let mut q = BlackChpokNativeQueue::blackchpok_open(&tmp.0).unwrap();
+        q.blackchpok_enqueue(blackchpok_spec("job",true,&[])).unwrap();
+        let ticket = q.blackchpok_reserve("chat","trusted-root").unwrap().unwrap();
+        let _claim = q.blackchpok_begin_operation(&ticket,[1;16],[2;16]).unwrap();
+        drop(q);
+        let committed = fs::read(tmp.0.join(BLACKCHPOK_SNAPSHOT)).unwrap();
+        let staged = b"partial staged write";
+        fs::write(tmp.0.join(BLACKCHPOK_STAGED), staged).unwrap();
+        fs::write(tmp.0.join(BLACKCHPOK_RECOVERY_STAGE), b"prior interrupted review").unwrap();
+        assert!(BlackChpokNativeQueue::blackchpok_open(&tmp.0).is_err());
+        let review = BlackChpokNativeQueue::blackchpok_inspect_staged(&tmp.0).unwrap();
+        assert_eq!(review.staged_generation, None);
+        fs::write(tmp.0.join(BLACKCHPOK_STAGED), b"changed after review").unwrap();
+        assert!(BlackChpokNativeQueue::blackchpok_recover_reviewed_stage(review).is_err());
+        assert_eq!(fs::read(tmp.0.join(BLACKCHPOK_SNAPSHOT)).unwrap(), committed);
+        fs::write(tmp.0.join(BLACKCHPOK_STAGED), staged).unwrap();
+        let review = BlackChpokNativeQueue::blackchpok_inspect_staged(&tmp.0).unwrap();
+        let mut q = BlackChpokNativeQueue::blackchpok_recover_reviewed_stage(review).unwrap();
+        assert!(q.blackchpok_paused());
+        assert!(q.blackchpok_tasks()[0].recovery_required);
+        assert_eq!(q.blackchpok_tasks()[0].blackchpok_journal_summary().unwrap().pending,1);
+        assert!(q.blackchpok_reserve("chat","trusted-root").unwrap().is_none());
+        assert!(!tmp.0.join(BLACKCHPOK_STAGED).exists());
+        assert!(!tmp.0.join(BLACKCHPOK_RECOVERY_STAGE).exists());
+        let archived = tmp.0.join(format!("blackchpok_queue.blackchpok_archive.staged.{:016x}",blackchpok_checksum(staged)));
+        assert_eq!(fs::read(archived).unwrap(),staged);
+        drop(q);
+        assert!(BlackChpokNativeQueue::blackchpok_open(&tmp.0).unwrap().blackchpok_paused());
+    }
+
+    #[test]
+    fn blackchpok_recovery_does_not_invent_missing_committed_state() {
+        let tmp = BlackChpokTemp::blackchpok_new();
+        fs::write(tmp.0.join(BLACKCHPOK_STAGED),b"only candidate").unwrap();
+        assert!(BlackChpokNativeQueue::blackchpok_inspect_staged(&tmp.0).is_err());
+        assert!(!tmp.0.join(BLACKCHPOK_SNAPSHOT).exists());
+        assert_eq!(fs::read(tmp.0.join(BLACKCHPOK_STAGED)).unwrap(),b"only candidate");
+    }
+
+}
+

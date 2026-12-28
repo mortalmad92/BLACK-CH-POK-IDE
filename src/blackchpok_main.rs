@@ -23,6 +23,10 @@ mod blackchpok_model_hub;
 mod blackchpok_exact_edit;
 mod blackchpok_verification;
 mod blackchpok_editor;
+mod blackchpok_autonomous_policy;
+mod blackchpok_durable;
+mod blackchpok_queue;
+mod blackchpok_queue_panel;
 use blackchpok_review_cabinet::BlackChpokReviewCabinet;
 use eframe::egui;
 mod blackchpok_visual;
@@ -92,6 +96,7 @@ struct BlackChpokVisualFoundation {
     review_cabinet: BlackChpokReviewCabinet,
     model_hub: blackchpok_model_hub::BlackChpokModelHub,
     editor: blackchpok_editor::BlackChpokEditor,
+    queue_panel: blackchpok_queue_panel::BlackChpokQueuePanel,
     review_open: bool,
 }
 impl Default for BlackChpokVisualFoundation {
@@ -102,7 +107,7 @@ impl Default for BlackChpokVisualFoundation {
             languages: BlackChpokLanguages::blackchpok_bundled(), preference_path: None,
             save_failed: false, window_observed: None, panel_gesture: false, panel_observed: [None; 6],
             review_cabinet: BlackChpokReviewCabinet::default(), review_open: false,
-            model_hub:Default::default(),editor:Default::default(),
+            model_hub:Default::default(),editor:Default::default(),queue_panel:Default::default(),
         }
     }
 }
@@ -245,7 +250,7 @@ impl eframe::App for BlackChpokVisualFoundation {
             self.blackchpok_record_panel(2, response.response.rect.height());
         }
         if self.preferences.visible[4] {
-            let response = egui::TopBottomPanel::bottom("queue").resizable(true).default_height(self.preferences.panel_sizes[4] as f32).show(ctx, |ui| { ui.heading(labels[4]); });
+            let response = egui::TopBottomPanel::bottom("queue").resizable(true).default_height(self.preferences.panel_sizes[4] as f32).show(ctx, |ui| { ui.heading(labels[4]); egui::ScrollArea::vertical().id_salt("blackchpok_queue_panel").show(ui,|ui|self.queue_panel.blackchpok_show(ui,&locale)); });
             self.blackchpok_record_panel(4, response.response.rect.height());
         }
         if self.preferences.visible[0] {
@@ -376,7 +381,7 @@ fn blackchpok_run(review_cabinet: BlackChpokReviewCabinet, review_open: bool) ->
             save_policy: BlackChpokSavePolicy::blackchpok_new(&preferences), preferences,
             languages, preference_path: path, save_failed: load_failed,
             window_observed: None, panel_gesture: false, panel_observed: [None; 6],
-            review_cabinet, review_open,model_hub:Default::default(),editor:Default::default(),
+            review_cabinet, review_open,model_hub:Default::default(),editor:Default::default(),queue_panel:Default::default(),
         };
         cc.egui_ctx.set_visuals(app.preferences.theme.blackchpok_visuals());
         Ok(Box::new(app))

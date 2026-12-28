@@ -79,3 +79,7 @@ The [distributed compute inheritance contract](blackchpok_distributed_compute.md
 ## S51 implementation slice (development, CI pending)
 
 Canonical context policy and GGUF directory reader inherited from historical first-party Rust with their regression suites. Existing IDE local Model Hub uses the shared KV payload estimator, never a runnable-model assertion. Context budgeting and exact scoped prefix reuse are compiled/testable foundations, not a functioning inference or autonomous agent. Tokenizer, inference math, verified artifact identity and runtime cache ownership, agent/Guardian and hardware acceptance remain mandatory.
+
+## S53 durable task and dispatch integration (CI pending)
+
+Native historical task queue and scoped scheduler are connected to the existing IDE queue panel, under a new explicitly selected local private profile namespace. User goals and chat/workspace scope persist locally; the panel does not reserve work or invoke a model. Guardian's trusted dispatch entry requires a current durable ticket and non-overlapping private queue root. Existing queue recovery fences active/uncertain tasks rather than replaying effects. Next integrate the historical measured-token typed agent loop, durable verified mutation and actual inference adapter without granting model-authored permissions. Physical durability, private Windows ACL and independent verification remain gates. No new dependency or network activation.

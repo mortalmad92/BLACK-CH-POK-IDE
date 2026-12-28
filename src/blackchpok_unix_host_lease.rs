@@ -5,7 +5,7 @@
 //! BOUNDARY: trusted administrator, stable local mount namespace; no fallback.
 //! HANDOFF: docs/blackchpok_handoff.md
 #[path = "blackchpok_unix_lock.rs"]
-mod blackchpok_unix_lock;
+pub(crate) mod blackchpok_unix_lock;
 use std::{fs::{self, File, Metadata}, io, os::unix::fs::MetadataExt, path::Path};
 
 #[derive(Clone, Copy)]

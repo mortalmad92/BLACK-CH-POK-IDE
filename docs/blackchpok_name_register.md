@@ -277,3 +277,5 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 - BlackChpok Model Hub (`blackchpok_model_hub`, `BlackChpokModelHub`): explicit local inspection panel using shared context and GGUF code, implemented-unverified; no extra executable or automatic download.
 
 - `BlackChpok Exact Edit` / `blackchpok_exact_edit` and `BlackChpok Guardian` observation / `blackchpok_verification`: existing approved first-party concepts, historical STABLE Rust algorithms and Python parity oracle; `blackchpok_editor` connects read-only preview to existing BlackChpok IDE. No novelty or trademark claim; no mutation or runtime activation in S52.
+
+- `BlackChpok Queue` / `blackchpok_queue`, `blackchpok_autonomous_policy`, `blackchpok_durable`, `blackchpok_queue_panel`: inherited first-party durable scheduler/receipt store with explicit IDE queue management and Guardian scoped read authority. No independent novelty or trademark claim; no automatic agent dispatch in S53.

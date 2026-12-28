@@ -61,7 +61,8 @@ pub enum BlackChpokObservation {
 fn blackchpok_protected(name: &str) -> bool {
     let low = name.to_lowercase();
     BLACKCHPOK_PROTECTED.contains(&low.as_str()) || low.starts_with(".env")
-        || low.starts_with("native-queue.") || low.starts_with(".blackchpok-edit-")
+        || low.starts_with("native-queue.") || low.starts_with("blackchpok_queue.")
+        || low=="blackchpok_queue_profile" || low.starts_with(".blackchpok-edit-")
         || BLACKCHPOK_SECRET_SUFFIXES.iter().any(|suffix| low.ends_with(suffix))
 }
 fn blackchpok_reserved(name: &str) -> bool {
@@ -119,7 +120,7 @@ fn blackchpok_same_root(_: &Metadata, _: &Metadata) -> bool { false }
 
 #[cfg(windows)]
 #[allow(unsafe_code)]
-fn blackchpok_single_link(file: &File) -> io::Result<bool> {
+pub(crate) fn blackchpok_single_link(file: &File) -> io::Result<bool> {
     use std::os::windows::io::AsRawHandle;
     use std::ffi::c_void;
     // BY_HANDLE_FILE_INFORMATION: 13 DWORDs, with FILETIME pairs.
@@ -142,9 +143,9 @@ fn blackchpok_single_link(file: &File) -> io::Result<bool> {
     Ok(info.links == 1 && info.attributes & 0x400 == 0)
 }
 #[cfg(not(windows))]
-fn blackchpok_single_link(file: &File) -> io::Result<bool> { Ok(!blackchpok_linked(&file.metadata()?)) }
+pub(crate) fn blackchpok_single_link(file: &File) -> io::Result<bool> { Ok(!blackchpok_linked(&file.metadata()?)) }
 
-fn blackchpok_open_read(path: &Path) -> io::Result<File> {
+pub(crate) fn blackchpok_open_read(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(target_os = "linux")] {
@@ -260,6 +261,20 @@ impl BlackChpokWorkspaceTools {
         Ok(entries)
     }
 
+    /// Trusted local agent dispatch additionally requires an exact live
+    /// durable ticket, with private queue evidence outside the workspace.
+    pub(crate) fn blackchpok_execute_for_task(&self,queue:&crate::blackchpok_queue::BlackChpokNativeQueue,
+        ticket:&crate::blackchpok_queue::BlackChpokTicket,request:BlackChpokRequest<'_>)
+        ->Result<BlackChpokObservation,BlackChpokToolCode>{
+        let profile=queue.blackchpok_evidence_root();
+        if self.root.starts_with(profile)||profile.starts_with(&self.root){
+            return Err(BlackChpokToolCode::PermissionDenied);
+        }
+        queue.blackchpok_authorize_read_scope(ticket,self.root.to_str().ok_or(BlackChpokToolCode::PermissionDenied)?)
+            .map_err(|_|BlackChpokToolCode::PermissionDenied)?;
+        self.blackchpok_execute(request)
+    }
+
     /// The only available operations are read-only. A future durable
     /// reviewed mutation path requires a separate acceptance gate.
     pub fn blackchpok_execute(&self, request: BlackChpokRequest<'_>) -> Result<BlackChpokObservation, BlackChpokToolCode> {
@@ -336,6 +351,24 @@ mod blackchpok_tests {
         assert!(BlackChpokWorkspaceTools::blackchpok_new(Path::new(".")).is_err());
         fs::create_dir(tmp.0.join(".git")).unwrap();
         assert!(BlackChpokWorkspaceTools::blackchpok_new(&tmp.0.join(".git")).is_err());
+    }
+    #[test]
+    fn blackchpok_live_ticket_scopes_observation_and_fences_finished_work(){
+        use crate::blackchpok_queue::{BlackChpokNativeQueue,BlackChpokNewTask,BlackChpokVerifiedOutcome};
+        let profile=BlackChpokTemp::blackchpok_new();let workspace=BlackChpokTemp::blackchpok_new();
+        let other=BlackChpokTemp::blackchpok_new();
+        fs::write(workspace.0.join("a"),b"ok").unwrap();
+        let tools=BlackChpokWorkspaceTools::blackchpok_new(&workspace.0).unwrap();
+        let foreign=BlackChpokWorkspaceTools::blackchpok_new(&other.0).unwrap();
+        let mut queue=BlackChpokNativeQueue::blackchpok_open(&profile.0).unwrap();
+        let root=tools.blackchpok_workspace().to_str().unwrap();
+        queue.blackchpok_enqueue(BlackChpokNewTask{id:"job".into(),chat_id:"chat".into(),
+            workspace:root.into(),goal:"read".into(),from_user:true,dependencies:vec![]}).unwrap();
+        let ticket=queue.blackchpok_reserve("chat",root).unwrap().unwrap();
+        assert!(tools.blackchpok_execute_for_task(&queue,&ticket,BlackChpokRequest::ReadFile{path:"a"}).is_ok());
+        assert!(foreign.blackchpok_execute_for_task(&queue,&ticket,BlackChpokRequest::ListDir{path:"."}).is_err());
+        queue.blackchpok_settle_verified(&ticket,BlackChpokVerifiedOutcome::Completed,"verified read".into()).unwrap();
+        assert!(tools.blackchpok_execute_for_task(&queue,&ticket,BlackChpokRequest::ReadFile{path:"a"}).is_err());
     }
     #[test]
     fn blackchpok_hardlinks_and_large_files_are_rejected() {
