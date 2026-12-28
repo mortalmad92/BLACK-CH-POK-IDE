@@ -3488,10 +3488,60 @@ mod blackchpok_tests {
         let target = BlackChpokPhaseArchiveFloor::blackchpok_from_identity(accepted);
         let range = [OsString::from(prior.height.to_string()), blackchpok_hex(&prior.record_digest).into(),
             target.height.to_string().into()];
+        // Connect the consensus-derived public proof to the existing
+        // canonical segmented Chain role. The old per-block store is a
+        // fixture source, not the TLS service's history authority.
+        let finalized = roles.blackchpok_call(true, "export-range", Some(target), &range, None);
+        assert!(finalized.status.success() && finalized.stderr.is_empty());
+        let segment_root = BlackChpokPinTestDir::blackchpok_new();
+        let segment_anchor = BlackChpokPinTestDir::blackchpok_new();
+        let segment_call = |mode: &str, extra: &[OsString], bytes: Option<&[u8]>|
+            blackchpok_child_with_prefix(&roles.chain, &["review"], mode, &roles.config,
+                &roles.hash, &segment_root.0, &segment_anchor.0, None, extra, bytes);
+        let budget: Vec<OsString> = vec!["33554432".into(), "1048576".into()];
+        let initial_segment = segment_call("segmented-init", &budget, None);
+        assert!(initial_segment.status.success() && initial_segment.stderr.is_empty());
+        let receipt_args = |bytes: &[u8], revision: &str, identity| {
+            let text = std::str::from_utf8(bytes).unwrap();
+            let mut lines = text.lines();
+            let fields: Vec<_> = lines.next().unwrap().split(' ').collect();
+            assert_eq!(fields.len(), 6);
+            assert_eq!(fields[0], "BLACKCHPOK_ADAPTIVE_HEAD_V1");
+            assert_eq!(fields[1], revision);
+            let floor = BlackChpokPhaseArchiveFloor::blackchpok_from_identity(identity);
+            assert_eq!(fields[2], floor.height.to_string());
+            assert_eq!(fields[3], blackchpok_hex(&floor.record_digest));
+            assert!(fields[4].len() == 96 && fields[4].bytes().all(|b|b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+            assert!(fields[5].parse::<u64>().unwrap() <= 33554432);
+            assert_eq!(lines.next().unwrap(), blackchpok_head(identity).trim_end());
+            assert!(lines.next().is_none());
+            let mut args = budget.clone();
+            args.extend(fields[1..5].iter().map(|field| OsString::from(*field)));
+            args
+        };
+        let initial_args = receipt_args(&initial_segment.stdout, "0", initial);
+        let mut ingest = initial_args.clone();
+        ingest.extend([OsString::from(target.height.to_string()), blackchpok_hex(&target.record_digest).into()]);
+        let mut invalid = finalized.stdout.clone();
+        *invalid.last_mut().unwrap() ^= 1;
+        blackchpok_failure(segment_call("segmented-ingest-stdin", &ingest, Some(&invalid)), 4);
+        blackchpok_success(segment_call("segmented-head", &initial_args, None),
+            std::str::from_utf8(&initial_segment.stdout).unwrap());
+        let committed = segment_call("segmented-ingest-stdin", &ingest, Some(&finalized.stdout));
+        assert!(committed.status.success() && committed.stderr.is_empty());
+        let retained = receipt_args(&committed.stdout, "1", accepted);
+        blackchpok_failure(segment_call("segmented-head", &initial_args, None), 4);
+        blackchpok_success(segment_call("segmented-head", &retained, None),
+            std::str::from_utf8(&committed.stdout).unwrap());
+        // Export from the exact independently pinned segment receipt,
+        // through the native role after reopening, on the authenticated
+        // discovered channel. Never pass the legacy source to the server.
+        let mut segment_range = retained.clone();
+        segment_range.extend(range);
         let request = BlackChpokHistoryRequest::blackchpok_new(hash, prior, target).unwrap();
         let received = blackchpok_discovered_exchange(hash, R::Chain, |server| {
             request.blackchpok_serve(server, || {
-                let output = roles.blackchpok_call(true, "export-range", Some(target), &range, None);
+                let output = segment_call("segmented-export-range", &segment_range, None);
                 if !output.status.success() || !output.stderr.is_empty() {
                     return Err(std::io::ErrorKind::InvalidData.into());
                 }
@@ -3499,6 +3549,10 @@ mod blackchpok_tests {
             }).unwrap();
         }, |client| BlackChpokHistoryRequest::blackchpok_new(hash, prior, target).unwrap()
             .blackchpok_fetch(client).unwrap());
+        assert_eq!(received, finalized.stdout);
+        blackchpok_success(segment_call("segmented-head", &retained, None),
+            std::str::from_utf8(&committed.stdout).unwrap());
+        assert_eq!(std::fs::read_dir(&segment_root.0).unwrap().count(), 2);
         // This Light Node missed the entire two-block history. It cannot
         // derive the target from the same peer; use the retained test receipt.
         let root = BlackChpokPinTestDir::blackchpok_new();
@@ -3515,6 +3569,17 @@ mod blackchpok_tests {
         blackchpok_success(call("catch-up-stdin", Some(prior), &target_args, Some(&received)),
             &blackchpok_head(accepted));
         blackchpok_failure(call("catch-up-stdin", Some(prior), &target_args, Some(&received)), 4);
+        blackchpok_failure(call("head", Some(prior), &[], None), 4);
+        blackchpok_success(call("head", Some(target), &[], None), &blackchpok_head(accepted));
+        // The independent Light Node is also the Explorer authority for
+        // this exact retained history. No TLS freshness claim or signer.
+        let snapshot = call("explorer-snapshot", Some(target), &[], None);
+        assert!(snapshot.status.success() && snapshot.stderr.is_empty() && snapshot.stdout.len() <= 1024);
+        let snapshot = std::str::from_utf8(&snapshot.stdout).unwrap();
+        assert!(snapshot.starts_with("{\"schema\":\"blackchpok-explorer-review-v1\",\"freshness\":\"retained-only\",\"live\":false,"));
+        assert!(snapshot.contains(&format!("\"record_sha384\":\"{}\"", blackchpok_hex(&accepted.record_digest))));
+        assert!(snapshot.contains(&format!("\"height\":{},", target.height)));
+        blackchpok_failure(call("explorer-snapshot", Some(prior), &[], None), 4);
         for (account, amount) in [([1;32], 70u128), ([2;32], 30u128)] {
             let args = [OsString::from(format!("{}:0", blackchpok_hex(&[1;32]))),
                 blackchpok_hex(&account).into()];
