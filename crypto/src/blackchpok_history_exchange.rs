@@ -689,14 +689,32 @@ impl<'a> BlackChpokRetainedRole<'a>{
     /// The host must bound the latency of select/exchange/publish.
     /// Stop is cooperative between verified commits; cancellation never
     /// interrupts a local mutation. No outer retry of a failed mutation.
-    pub fn blackchpok_serve(mut self,sync:&mut BlackChpokHistorySync,retention:&mut BlackChpokHistoryRetention,
+    pub fn blackchpok_serve(self,sync:&mut BlackChpokHistorySync,retention:&mut BlackChpokHistoryRetention,
         stop:&std::sync::atomic::AtomicBool,poll:std::time::Duration,max_steps:usize,
+        select:impl FnMut(BlackChpokHistoryReceipt,BlackChpokPhaseBlockIdentity)
+            ->io::Result<Option<Vec<BlackChpokPhaseBlockIdentity>>>,
+        exchange:impl FnMut(&BlackChpokHistoryRequest,usize)->io::Result<Vec<u8>>,
+        publish:impl FnMut(BlackChpokHistoryReceipt,BlackChpokPhaseBlockIdentity,&[u8])->io::Result<()>)
+        ->io::Result<()>{
+        self.blackchpok_serve_managed(sync,retention,
+            crate::blackchpok_service_control::BlackChpokServiceControl::blackchpok_from_host(stop,&mut ||Ok(())),
+            poll,max_steps,select,exchange,publish)
+    }
+
+    /// Same service loop, with native service-manager stop/readiness.
+    /// Readiness is published only after the exact retained snapshot and
+    /// initial publication succeeded. No separate service implementation.
+    pub fn blackchpok_serve_managed(mut self,sync:&mut BlackChpokHistorySync,retention:&mut BlackChpokHistoryRetention,
+        control:crate::blackchpok_service_control::BlackChpokServiceControl<'_>,
+        poll:std::time::Duration,max_steps:usize,
         mut select:impl FnMut(BlackChpokHistoryReceipt,BlackChpokPhaseBlockIdentity)
             ->io::Result<Option<Vec<BlackChpokPhaseBlockIdentity>>>,
         mut exchange:impl FnMut(&BlackChpokHistoryRequest,usize)->io::Result<Vec<u8>>,
         mut publish:impl FnMut(BlackChpokHistoryReceipt,BlackChpokPhaseBlockIdentity,&[u8])->io::Result<()>)
         ->io::Result<()>{
         use std::{sync::atomic::Ordering,time::{Duration,Instant}};
+        let stop=control.stop;
+        let ready=control.ready;
         if !(Duration::from_millis(250)..=Duration::from_secs(60)).contains(&poll)
             ||!(1..=64).contains(&max_steps){return Err(io::ErrorKind::InvalidInput.into());}
         let (receipt,identity)=self.blackchpok_match(retention)?;
@@ -710,6 +728,7 @@ impl<'a> BlackChpokRetainedRole<'a>{
                 // publication. Idle polling does not rewrite the cache.
                 let snapshot=self.blackchpok_snapshot(retention)?;
                 publish(receipt,identity,&snapshot)?;
+                if !stop.load(Ordering::Acquire){ready()?;}
             }
             while !stop.load(Ordering::Acquire){
                 let (receipt,identity)=self.blackchpok_match(retention)?;

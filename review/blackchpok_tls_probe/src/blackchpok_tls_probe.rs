@@ -4790,11 +4790,20 @@ mod blackchpok_tests {
             let polls=std::cell::Cell::new(0);
             let views=std::cell::Cell::new(0);
             let service_fetches=std::cell::Cell::new(0);
-            role.blackchpok_serve(&mut service_sync,&mut service_retained,&stopping,
+            let ready_count=std::cell::Cell::new(0);
+            let mut ready=||{
+                assert_eq!(views.get(),1);
+                ready_count.set(ready_count.get()+1);
+                Ok(())
+            };
+            let control=blackchpok_crypto::blackchpok_service_control::BlackChpokServiceControl::blackchpok_from_host(
+                &stopping,&mut ready);
+            role.blackchpok_serve_managed(&mut service_sync,&mut service_retained,control,
                 std::time::Duration::from_millis(250),1,
                 |receipt,identity|{
                     assert_eq!(receipt,first_receipt);
                     assert_eq!(identity,first);
+                    assert_eq!(ready_count.get(),1);
                     polls.set(polls.get()+1);
                     if polls.get()==1{Ok(None)}else{Ok(Some(history_identities.clone()))}
                 },
@@ -4813,7 +4822,7 @@ mod blackchpok_tests {
                     }
                     Ok(())
                 }).unwrap();
-            assert_eq!((polls.get(),views.get(),service_fetches.get()),(2,2,1));
+            assert_eq!((polls.get(),views.get(),service_fetches.get(),ready_count.get()),(2,2,1,1));
             assert_eq!(service_sync.blackchpok_retained(),Some(final_floor));
             let service_receipt=service_retained.blackchpok_receipt(history_hash).unwrap();
             assert_eq!(service_receipt,BlackChpokHistoryReceipt{revision:4,floor:final_floor});

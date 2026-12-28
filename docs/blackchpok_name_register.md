@@ -269,3 +269,5 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 - BlackChpok Role Process (`blackchpok_role_process`, `BlackChpokRoleProcess`): shared owned native development-role host extracted from existing role-process fixtures, implemented-unverified; no new protocol, service registration or live activation.
 
 - BlackChpok Retained Role (`BlackChpokRetainedRole`): typed owned native Light Node review lifecycle within the existing History Exchange; automatic capacity rollover and exact durable receipt admission, implemented-unverified. No new wire protocol or installed role.
+
+- BlackChpok Service Control (`blackchpok_service_control`, `BlackChpokServiceControl`, `BlackChpokSystemRole`): native service-manager stop/readiness adapter for existing retained-role lifecycle, implemented-unverified; no installation, network authority or new binary.
