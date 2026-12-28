@@ -4822,6 +4822,28 @@ mod blackchpok_tests {
                 exe,config,&pending_root.0,&pending_anchor.0,&pending_native.0,None,history_hash,profile,
                 &pending_host.0,supervisor_profile,history_genesis,first_receipt,first,final_identity,true,
                 |_,_|panic!("stopped service must reopen without fetch")).unwrap();
+            // Failure while publishing a verified retained view must
+            // return the original error only after acknowledged STOP.
+            let mut retained=retained;
+            let mut stopped_sync=BlackChpokHistorySync::blackchpok_new(history_hash,final_floor).unwrap();
+            let stopping=AtomicBool::new(false);
+            let error=role.blackchpok_serve(&mut stopped_sync,&mut retained,&stopping,
+                std::time::Duration::from_millis(250),1,
+                |_,_|panic!("failed initial publication must not select"),
+                |_,_|panic!("failed initial publication must not fetch"),
+                |receipt,identity,_|{
+                    assert_eq!(receipt,service_receipt);
+                    assert_eq!(identity,final_identity);
+                    Err(std::io::Error::new(std::io::ErrorKind::Other,"synthetic explorer publication failure"))
+                }).unwrap_err();
+            assert_eq!(error.to_string(),"synthetic explorer publication failure");
+            assert_eq!(retained.blackchpok_receipt(history_hash).unwrap(),service_receipt);
+            assert_eq!(stopped_sync.blackchpok_retained(),Some(final_floor));
+            drop(retained);
+            let (role,_,retained)=BlackChpokRetainedRole::blackchpok_recover(
+                exe,config,&pending_root.0,&pending_anchor.0,&pending_native.0,None,history_hash,profile,
+                &pending_host.0,supervisor_profile,history_genesis,first_receipt,first,final_identity,true,
+                |_,_|panic!("publication failure must not refetch")).unwrap();
             role.blackchpok_stop(&retained).unwrap();
             let mut session=BlackChpokRoleChild::blackchpok_spawn_mode(exe,"history-retained-session",
                 config,hash,&durable_root.0,&durable_anchor.0,&extra(first_receipt));

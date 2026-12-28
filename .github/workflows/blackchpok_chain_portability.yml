@@ -18,21 +18,13 @@ concurrency:
 jobs:
   blackchpok_portability:
     # Source portability is a mandatory milestone gate, not a routine push test.
-    if: github.ref == 'refs/heads/RUST' && github.event.repository.private == false && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[blackchpok-full-ci]'))
+    if: github.ref == 'refs/heads/RUST' && github.event.repository.private == false && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[blackchpok-full-ci]') || contains(github.event.head_commit.message, '[blackchpok-freebsd-ci]'))
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - group: legacy32
-            targets: "i686-pc-windows-msvc i686-unknown-linux-gnu arm-unknown-linux-gnueabihf armv7-unknown-linux-gnueabihf"
-          - group: musl
-            targets: "x86_64-unknown-linux-musl aarch64-unknown-linux-musl armv7-unknown-linux-musleabihf"
-          - group: server-cpus
-            targets: "riscv64gc-unknown-linux-gnu powerpc64le-unknown-linux-gnu powerpc64-unknown-linux-gnu s390x-unknown-linux-gnu loongarch64-unknown-linux-gnu"
-          - group: unix
-            targets: "x86_64-unknown-freebsd aarch64-unknown-freebsd x86_64-unknown-netbsd x86_64-unknown-illumos"
+        include: ${{ fromJSON((github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[blackchpok-full-ci]')) && '[{"group":"legacy32","targets":"i686-pc-windows-msvc i686-unknown-linux-gnu arm-unknown-linux-gnueabihf armv7-unknown-linux-gnueabihf"},{"group":"musl","targets":"x86_64-unknown-linux-musl aarch64-unknown-linux-musl armv7-unknown-linux-musleabihf"},{"group":"server-cpus","targets":"riscv64gc-unknown-linux-gnu powerpc64le-unknown-linux-gnu powerpc64-unknown-linux-gnu s390x-unknown-linux-gnu loongarch64-unknown-linux-gnu"},{"group":"unix","targets":"x86_64-unknown-freebsd aarch64-unknown-freebsd x86_64-unknown-netbsd x86_64-unknown-illumos"}]' || '[{"group":"freebsd-arm64","targets":"aarch64-unknown-freebsd"}]') }}
     steps:
       - name: Fetch exact public source
         shell: bash
@@ -60,8 +52,17 @@ jobs:
           failed=0
           for target in $BLACKCHPOK_TARGETS; do
             echo "::group::${target}"
-            if rustup target add --toolchain 1.88.0-x86_64-unknown-linux-gnu "$target" &&
-              cargo +1.88.0-x86_64-unknown-linux-gnu check --manifest-path chain/Cargo.toml --target "$target" --all-targets --offline --locked; then
+            # Rust 1.88 lacks distributed FreeBSD ARM64 std. Keep the
+            # native/MSRV baseline and all other portability targets pinned.
+            toolchain=1.88.0-x86_64-unknown-linux-gnu
+            if [[ "$target" == aarch64-unknown-freebsd ]]; then
+              toolchain=1.100.1-x86_64-unknown-linux-gnu
+            fi
+            echo "SOURCE_CHECK_TOOLCHAIN $target $toolchain"
+            if rustup toolchain install "$toolchain" --profile minimal &&
+              test "$(rustc +"$toolchain" -vV | sed -n 's/^host: //p')" = x86_64-unknown-linux-gnu &&
+              rustup target add --toolchain "$toolchain" "$target" &&
+              cargo +"$toolchain" check --manifest-path chain/Cargo.toml --target "$target" --all-targets --offline --locked; then
               echo "SOURCE_CHECK_ONLY $target PASS"
             else
               echo "SOURCE_CHECK_ONLY $target FAIL"

@@ -703,33 +703,52 @@ impl<'a> BlackChpokRetainedRole<'a>{
         if sync.config!=self.config||sync.blackchpok_retained()!=Some(receipt.floor){
             return Err(io::ErrorKind::PermissionDenied.into());
         }
-        if !stop.load(Ordering::Acquire){
-            // Republish the retained view once after restart, even if
-            // the previous process stopped after commit but before view
-            // publication. Idle polling does not rewrite the cache.
-            let snapshot=self.blackchpok_snapshot(retention)?;
-            publish(receipt,identity,&snapshot)?;
-        }
-        while !stop.load(Ordering::Acquire){
-            let (receipt,identity)=self.blackchpok_match(retention)?;
-            if sync.blackchpok_retained()!=Some(receipt.floor){
-                return Err(io::ErrorKind::PermissionDenied.into());
+        let outcome=(||->io::Result<()>{
+            if !stop.load(Ordering::Acquire){
+                // Republish the retained view once after restart, even if
+                // the previous process stopped after commit but before view
+                // publication. Idle polling does not rewrite the cache.
+                let snapshot=self.blackchpok_snapshot(retention)?;
+                publish(receipt,identity,&snapshot)?;
             }
-            if let Some(plan)=select(receipt,identity)?{
-                // Existing bounded plan validates the entire identity
-                // range before any mutation. No new protocol or store.
-                self.blackchpok_run(sync,retention,&plan,max_steps,||stop.load(Ordering::Acquire),
-                    &mut exchange,&mut publish)?;
-            }
-            // Always throttle polling, including an already completed
-            // plan. An unrelated unpark cannot create a busy loop.
-            let deadline=Instant::now()+poll;
             while !stop.load(Ordering::Acquire){
-                let Some(remaining)=deadline.checked_duration_since(Instant::now())else{break;};
-                std::thread::park_timeout(remaining.min(Duration::from_millis(250)));
+                let (receipt,identity)=self.blackchpok_match(retention)?;
+                if sync.blackchpok_retained()!=Some(receipt.floor){
+                    return Err(io::ErrorKind::PermissionDenied.into());
+                }
+                if let Some(plan)=select(receipt,identity)?{
+                    // Existing bounded plan validates the entire identity
+                    // range before any mutation. No new protocol or store.
+                    self.blackchpok_run(sync,retention,&plan,max_steps,||stop.load(Ordering::Acquire),
+                        &mut exchange,&mut publish)?;
+                }
+                // Always throttle polling, including an already completed
+                // plan. An unrelated unpark cannot create a busy loop.
+                let deadline=Instant::now()+poll;
+                while !stop.load(Ordering::Acquire){
+                    let Some(remaining)=deadline.checked_duration_since(Instant::now())else{break;};
+                    std::thread::park_timeout(remaining.min(Duration::from_millis(250)));
+                }
+            }
+            Ok(())
+        })();
+        match outcome{
+            Ok(())=>self.blackchpok_stop(retention),
+            Err(error)=>{
+                // A read, plan or publication failure can leave all
+                // three receipts in agreement. In that case request an
+                // acknowledged clean stop instead of killing the child.
+                // A pending/uncertain commit must never issue STOP with
+                // a guessed receipt. Drop fences that owned process.
+                let stable=self.blackchpok_match(retention).ok().is_some_and(|(receipt,_)|
+                    sync.blackchpok_retained()==Some(receipt.floor));
+                if stable&&self.process.is_some(){
+                    self.blackchpok_stop(retention).map_err(|stop_error|io::Error::new(
+                        stop_error.kind(),"retained service failed and clean stop was not acknowledged"))?;
+                }
+                Err(error)
             }
         }
-        self.blackchpok_stop(retention)
     }
 
     pub fn blackchpok_stop(mut self,retention:&BlackChpokHistoryRetention)->io::Result<()>{
