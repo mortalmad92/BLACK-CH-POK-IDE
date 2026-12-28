@@ -2726,7 +2726,12 @@ mod blackchpok_tests {
             Some((index as u16, &public))).unwrap();
         let directory = blackchpok_mesh_read(control);
         let mut peers = blackchpok_mesh_channels(index, &listeners, transport_key.clone(), &transport_pin, &directory);
-        let archive = A::blackchpok_initialize(&roots[0], &roots[1], blocks).unwrap();
+        use blackchpok_crypto::{blackchpok_resource_gate::{BlackChpokResourceGate,BlackChpokResourceLimit},
+            blackchpok_storage_lease::blackchpok_adaptive_archive::BLACKCHPOK_SEGMENT_WORK_BYTES};
+        let gate=Arc::new(BlackChpokResourceGate::blackchpok_new(
+            BlackChpokResourceLimit{bytes:2*BLACKCHPOK_SEGMENT_WORK_BYTES,slots:2},
+            BlackChpokResourceLimit{bytes:BLACKCHPOK_SEGMENT_WORK_BYTES,slots:1}).unwrap());
+        let archive = A::blackchpok_initialize_segmented(&roots[0], &roots[1], blocks,64*1024*1024,1024*1024,gate).unwrap();
         let vote_key = Rc::clone(&key);
         let signer = S::blackchpok_initialize(archive, index as u16, &roots[2], &roots[3],
             move |message: &[u8]| Ok(blackchpok_testnet_sign(&vote_key, message))).unwrap();
@@ -2810,6 +2815,8 @@ mod blackchpok_tests {
                 prevote: &prevote, precommit: &precommit }.blackchpok_encode().unwrap();
             let accepted = scheduler.blackchpok_advance(receipt.floor, &roots[height + 4],
                 decoded.proposal, 0, &prevote, &precommit).unwrap();
+            assert_eq!(scheduler.blackchpok_segment_head().unwrap().unwrap().floor,
+                blackchpok_crypto::blackchpok_storage_lease::blackchpok_phase_block_store::BlackChpokPhaseArchiveFloor::blackchpok_from_identity(accepted.floor.archive));
             blackchpok_mesh_ack(control, accepted.floor);
             // Evidence is exported only after the node has independently
             // assembled both certificates and retained the block.
@@ -3915,10 +3922,15 @@ mod blackchpok_tests {
         // signer anchor and a new private phase root for each parent.
         // The fourth configured validator never signs in this scenario.
         let roots: Vec<Vec<_>> = (0..3).map(|_| (0..6).map(|_| BlackChpokPinTestDir::blackchpok_new()).collect()).collect();
+        use blackchpok_crypto::{blackchpok_resource_gate::{BlackChpokResourceGate,BlackChpokResourceLimit,BlackChpokResourceLane},
+            blackchpok_storage_lease::blackchpok_adaptive_archive::BLACKCHPOK_SEGMENT_WORK_BYTES};
+        let gates:Vec<_>=(0..3).map(|_|Arc::new(BlackChpokResourceGate::blackchpok_new(
+            BlackChpokResourceLimit{bytes:2*BLACKCHPOK_SEGMENT_WORK_BYTES,slots:2},
+            BlackChpokResourceLimit{bytes:BLACKCHPOK_SEGMENT_WORK_BYTES,slots:1}).unwrap())).collect();
         let mut schedulers = Vec::new();
         for i in 0..3 {
-            let archive = A::blackchpok_initialize(&roots[i][0].0, &roots[i][1].0,
-                blackchpok_test_genesis(&actor, &keys)).unwrap();
+            let archive = A::blackchpok_initialize_segmented(&roots[i][0].0, &roots[i][1].0,
+                blackchpok_test_genesis(&actor, &keys),32*1024*1024,1024*1024,gates[i].clone()).unwrap();
             let key = &keys[i];
             let signer = S::blackchpok_initialize(archive, i as u16, &roots[i][2].0, &roots[i][3].0,
                 move |message: &[u8]| Ok(blackchpok_testnet_sign(key, message))).unwrap();
@@ -4030,8 +4042,15 @@ mod blackchpok_tests {
             let mut retained = Vec::new();
             for (i, scheduler) in schedulers.iter_mut().enumerate() {
                 let floor = scheduler.blackchpok_floor().unwrap();
+                // A live optional lease cannot consume the priority reserve.
+                gates[i].blackchpok_configure_optional(true).unwrap();
+                let optional=gates[i].blackchpok_reserve(BlackChpokResourceLane::Optional,BLACKCHPOK_SEGMENT_WORK_BYTES).unwrap();
                 let receipt = scheduler.blackchpok_advance(floor, &roots[i][height + 4].0,
                     &proposal, 0, &prevotes[i], &precommits[i]).unwrap();
+                assert!(optional.blackchpok_check().is_err());
+                drop(optional);
+                assert_eq!(scheduler.blackchpok_segment_head().unwrap().unwrap().floor,
+                    BlackChpokPhaseArchiveFloor::blackchpok_from_identity(receipt.floor.archive));
                 assert_eq!(receipt.floor.archive.head, expected_head);
                 assert_eq!(scheduler.blackchpok_blocks().unwrap().blackchpok_ledger(),
                     reference.blackchpok_blocks().blackchpok_ledger());
@@ -4102,6 +4121,7 @@ mod blackchpok_tests {
         drop(exporter);
         drop(consumer);
         let floors: Vec<_> = schedulers.iter().map(|scheduler| scheduler.blackchpok_floor().unwrap()).collect();
+        let segment_heads:Vec<_>=schedulers.iter().map(|scheduler|scheduler.blackchpok_segment_head().unwrap().unwrap()).collect();
         for host in &mut hosts {
             let turn = host.blackchpok_stop();
             assert!(turn.stopped && turn.batch.events.len() == 2);
@@ -4115,8 +4135,17 @@ mod blackchpok_tests {
         let observer = BlackChpokPublicObserver::blackchpok_claim(&observer_root.0, &observer_anchor.0,
             blackchpok_test_genesis(&actor, &keys), archive_floor).unwrap();
         for i in 0..3 {
-            let archive = A::blackchpok_claim(&roots[i][0].0, &roots[i][1].0,
-                blackchpok_test_genesis(&actor, &keys), archive_floor).unwrap();
+            assert_eq!(std::fs::read_dir(&roots[i][0].0).unwrap().count(),3);
+            let mut stale=segment_heads[i];stale.digest[0]^=1;
+            assert!(A::blackchpok_claim_segmented(&roots[i][0].0,&roots[i][1].0,
+                blackchpok_test_genesis(&actor,&keys),32*1024*1024,1024*1024,stale,gates[i].clone()).is_err());
+            let archive = A::blackchpok_claim_segmented(&roots[i][0].0, &roots[i][1].0,
+                blackchpok_test_genesis(&actor, &keys),32*1024*1024,1024*1024,segment_heads[i],gates[i].clone()).unwrap();
+            assert_eq!(archive.blackchpok_identity().unwrap(),final_identity);
+            assert!(archive.blackchpok_export_range(archive.blackchpok_floor_at(0).unwrap(),2).is_err());
+            gates[i].blackchpok_configure_optional(true).unwrap();
+            let exported=archive.blackchpok_export_range(archive.blackchpok_floor_at(0).unwrap(),2).unwrap();
+            assert_eq!(exported,observer.blackchpok_export_range(observer.blackchpok_floor_at(0).unwrap(),2).unwrap());
             let key = &keys[i];
             let signer = S::blackchpok_claim(archive, i as u16, &roots[i][2].0, &roots[i][5].0,
                 floors[i], move |message: &[u8]| Ok(blackchpok_testnet_sign(key, message))).unwrap();

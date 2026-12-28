@@ -320,6 +320,7 @@ pub enum BlackChpokPhaseArchiveError {
     RetentionUncertain,
     Capacity,
     Poisoned,
+    Adaptive(super::blackchpok_adaptive_archive::BlackChpokAdaptiveError),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -332,7 +333,7 @@ pub struct BlackChpokPhaseArchiveReceipt {
 /// escapes. The disk adapter is trusted, not hardware anti-rollback; the
 /// operator must place it in a genuinely independent failure domain.
 /// Two local directories alone do not establish physical independence.
-pub struct BlackChpokPhaseArchiveAuthority {
+struct BlackChpokLegacyPhaseArchiveAuthority {
     archive: BlackChpokPhaseBlockStore,
     anchor: BlackChpokRecoveryAnchorStore,
     scope: [u8;48],
@@ -357,7 +358,7 @@ fn blackchpok_phase_roots(archive: &Path, anchor: &Path)
     Ok((archive, anchor))
 }
 
-impl BlackChpokPhaseArchiveAuthority {
+impl BlackChpokLegacyPhaseArchiveAuthority {
     /// Explicit new provisioning only. Both roots must be existing trusted
     /// directories, the archive empty, the anchor never initialized.
     /// Ordinary restart must use claim, not this operation.
@@ -465,6 +466,130 @@ impl BlackChpokPhaseArchiveAuthority {
     }
 }
 
+use super::blackchpok_adaptive_archive::{BlackChpokAdaptiveHead,BlackChpokSegmentPhaseAuthority};
+use crate::blackchpok_resource_gate::BlackChpokResourceGate;
+enum BlackChpokPhaseArchiveBackend{
+    Legacy(BlackChpokLegacyPhaseArchiveAuthority),
+    Segmented(BlackChpokSegmentPhaseAuthority),
+}
+/// One selected archive backend for the same durable signer authority.
+/// Existing review roots remain readable; switching formats is never implicit.
+pub struct BlackChpokPhaseArchiveAuthority{
+    backend:BlackChpokPhaseArchiveBackend,
+}
+impl BlackChpokPhaseArchiveAuthority{
+    pub fn blackchpok_initialize(root:&Path,anchor:&Path,blocks:BlackChpokReviewBlocks)
+        ->Result<Self,BlackChpokPhaseArchiveError>{
+        Ok(Self{backend:BlackChpokPhaseArchiveBackend::Legacy(
+            BlackChpokLegacyPhaseArchiveAuthority::blackchpok_initialize(root,anchor,blocks)?)})
+    }
+    pub fn blackchpok_claim(root:&Path,anchor:&Path,blocks:BlackChpokReviewBlocks,floor:BlackChpokPhaseArchiveFloor)
+        ->Result<Self,BlackChpokPhaseArchiveError>{
+        Ok(Self{backend:BlackChpokPhaseArchiveBackend::Legacy(
+            BlackChpokLegacyPhaseArchiveAuthority::blackchpok_claim(root,anchor,blocks,floor)?)})
+    }
+    /// New, separately provisioned validator roots only; no migration.
+    pub fn blackchpok_initialize_segmented(root:&Path,anchor:&Path,blocks:BlackChpokReviewBlocks,
+        budget:u64,reserve:u64,gate:std::sync::Arc<BlackChpokResourceGate>)->Result<Self,BlackChpokPhaseArchiveError>{
+        Ok(Self{backend:BlackChpokPhaseArchiveBackend::Segmented(
+            BlackChpokSegmentPhaseAuthority::blackchpok_initialize(root,anchor,blocks,budget,reserve,gate)
+                .map_err(BlackChpokPhaseArchiveError::Adaptive)?)})
+    }
+    /// Both the exact segment head and the independent signer tuple must
+    /// be retained by the trusted host; no newest-file recovery.
+    pub fn blackchpok_claim_segmented(root:&Path,anchor:&Path,blocks:BlackChpokReviewBlocks,
+        budget:u64,reserve:u64,expected:BlackChpokAdaptiveHead,gate:std::sync::Arc<BlackChpokResourceGate>)
+        ->Result<Self,BlackChpokPhaseArchiveError>{
+        Ok(Self{backend:BlackChpokPhaseArchiveBackend::Segmented(
+            BlackChpokSegmentPhaseAuthority::blackchpok_claim(root,anchor,blocks,budget,reserve,expected,gate)
+                .map_err(BlackChpokPhaseArchiveError::Adaptive)?)})
+    }
+    pub fn blackchpok_segment_head(&self)->Result<Option<BlackChpokAdaptiveHead>,BlackChpokPhaseArchiveError>{
+        self.blackchpok_identity()?;
+        match &self.backend{
+            BlackChpokPhaseArchiveBackend::Legacy(_)=>Ok(None),
+            BlackChpokPhaseArchiveBackend::Segmented(a)=>a.blackchpok_head().map(Some).map_err(BlackChpokPhaseArchiveError::Adaptive),
+        }
+    }
+    fn blackchpok_scope(&self)->[u8;48]{
+        match &self.backend{
+            BlackChpokPhaseArchiveBackend::Legacy(a)=>a.archive.scope,
+            BlackChpokPhaseArchiveBackend::Segmented(a)=>a.blackchpok_scope(),
+        }
+    }
+    fn blackchpok_roots(&self)->(&Path,&Path){
+        match &self.backend{
+            BlackChpokPhaseArchiveBackend::Legacy(a)=>(&a.archive.lease.root,a.anchor.blackchpok_root()),
+            BlackChpokPhaseArchiveBackend::Segmented(a)=>a.blackchpok_roots(),
+        }
+    }
+    pub fn blackchpok_identity(&self)->Result<BlackChpokPhaseBlockIdentity,BlackChpokPhaseArchiveError>{
+        match &self.backend{
+            BlackChpokPhaseArchiveBackend::Legacy(a)=>a.blackchpok_identity(),
+            BlackChpokPhaseArchiveBackend::Segmented(a)=>a.blackchpok_identity().map_err(BlackChpokPhaseArchiveError::Adaptive),
+        }
+    }
+    pub fn blackchpok_blocks(&self)->Result<&BlackChpokReviewBlocks,BlackChpokPhaseArchiveError>{
+        match &self.backend{
+            BlackChpokPhaseArchiveBackend::Legacy(a)=>a.blackchpok_blocks(),
+            BlackChpokPhaseArchiveBackend::Segmented(a)=>a.blackchpok_blocks().map_err(BlackChpokPhaseArchiveError::Adaptive),
+        }
+    }
+    pub fn blackchpok_export_latest(&self)->Result<Vec<u8>,BlackChpokPhaseArchiveError>{
+        match &self.backend{
+            BlackChpokPhaseArchiveBackend::Legacy(a)=>a.blackchpok_export_latest(),
+            BlackChpokPhaseArchiveBackend::Segmented(a)=>{
+                let height=a.blackchpok_identity().map_err(BlackChpokPhaseArchiveError::Adaptive)?.head.height;
+                let prior=self.blackchpok_floor_at(height.checked_sub(1).ok_or(BlackChpokPhaseArchiveError::Capacity)?)?;
+                self.blackchpok_export_range(prior,height)?.pop().ok_or(BlackChpokPhaseArchiveError::Capacity)
+            }
+        }
+    }
+    pub fn blackchpok_floor_at(&self,height:u64)->Result<BlackChpokPhaseArchiveFloor,BlackChpokPhaseArchiveError>{
+        match &self.backend{
+            BlackChpokPhaseArchiveBackend::Legacy(a)=>a.blackchpok_floor_at(height),
+            BlackChpokPhaseArchiveBackend::Segmented(a)=>a.blackchpok_floor_at(height).map_err(BlackChpokPhaseArchiveError::Adaptive),
+        }
+    }
+    pub fn blackchpok_export_range(&self,prior:BlackChpokPhaseArchiveFloor,end:u64)
+        ->Result<Vec<Vec<u8>>,BlackChpokPhaseArchiveError>{
+        match &self.backend{
+            BlackChpokPhaseArchiveBackend::Legacy(a)=>a.blackchpok_export_range(prior,end),
+            BlackChpokPhaseArchiveBackend::Segmented(a)=>a.blackchpok_export_range(prior,end).map_err(BlackChpokPhaseArchiveError::Adaptive),
+        }
+    }
+    pub(crate) fn blackchpok_check_batch(&self,target:BlackChpokPhaseArchiveFloor,bundles:&[Vec<u8>])
+        ->Result<(),BlackChpokPhaseArchiveError>{
+        use BlackChpokPhaseArchiveError as E;
+        match &self.backend{
+            BlackChpokPhaseArchiveBackend::Legacy(a)=>a.blackchpok_check_batch(target,bundles),
+            BlackChpokPhaseArchiveBackend::Segmented(_)=>{
+                let mut prior=self.blackchpok_identity()?;
+                if bundles.is_empty()||bundles.len()>crate::blackchpok_public_archive::BLACKCHPOK_CATCHUP_MAX_BLOCKS
+                    ||prior.head.height.checked_add(bundles.len() as u64)!=Some(target.height)
+                    ||target.height>BLACKCHPOK_PHASE_STORE_MAX_HEIGHT{return Err(E::Capacity);}
+                for bytes in bundles{
+                    let bundle=crate::blackchpok_public_archive::BlackChpokPublicBundle::blackchpok_decode(bytes)
+                        .map_err(|_|E::Archive(BlackChpokPhaseBlockStoreError::Layout))?;
+                    let (_,digest)=blackchpok_phase_record(self.blackchpok_scope(),prior,bundle.round,bundle.proposal,
+                        bundle.prevote,bundle.precommit).map_err(E::Archive)?;
+                    prior.head.height+=1;prior.record_digest=digest;
+                }
+                if prior.record_digest!=target.record_digest{return Err(E::AnchorMismatch);}
+                Ok(())
+            }
+        }
+    }
+    pub fn blackchpok_publish(&mut self,proposal:&[u8],round:u64,prevote:&[u8],precommit:&[u8])
+        ->Result<BlackChpokPhaseArchiveReceipt,BlackChpokPhaseArchiveError>{
+        match &mut self.backend{
+            BlackChpokPhaseArchiveBackend::Legacy(a)=>a.blackchpok_publish(proposal,round,prevote,precommit),
+            BlackChpokPhaseArchiveBackend::Segmented(a)=>a.blackchpok_publish(proposal,round,prevote,precommit)
+                .map_err(BlackChpokPhaseArchiveError::Adaptive),
+        }
+    }
+}
+
 /// BLACKCHPOK_AI: BOUNDARY=BLACKCHPOK-PHASE-SIGNER-AUTHORITY; STATE=IMPLEMENTED_UNVERIFIED
 /// An exact externally retained cross-parent reservation floor. The
 /// anchor commits the entire tuple, not merely a height or round.
@@ -526,7 +651,7 @@ fn blackchpok_signer_scope(archive: &BlackChpokPhaseArchiveAuthority, index: u16
         .map_err(|_| E::Lock(BlackChpokPhaseLockError::Scope))?;
     let mut hash = Context::new(&SHA384);
     hash.update(BLACKCHPOK_PHASE_SIGNER_SCOPE);
-    hash.update(&archive.archive.scope);
+    hash.update(&archive.blackchpok_scope());
     hash.update(&index.to_be_bytes());
     hash.update(&member.id);
     hash.update(&member.public);
@@ -559,8 +684,8 @@ fn blackchpok_signer_root(archive: &BlackChpokPhaseArchiveAuthority, root: &Path
     use BlackChpokPhaseSignerError as E;
     let root = blackchpok_checked_root(root).map_err(|e| E::Root(e.kind()))?;
     let overlaps = |other: &Path| root.starts_with(other) || other.starts_with(&root);
-    if overlaps(&archive.archive.lease.root) || overlaps(archive.anchor.blackchpok_root())
-        || signer_root.is_some_and(overlaps) { return Err(E::RootOverlap); }
+    let (primary,anchor)=archive.blackchpok_roots();
+    if overlaps(primary) || overlaps(anchor) || signer_root.is_some_and(overlaps) { return Err(E::RootOverlap); }
     Ok(root)
 }
 
@@ -783,6 +908,11 @@ where S: FnMut(&[u8]) -> Result<[u8;BLACKCHPOK_ML_DSA_SIGNATURE_BYTES], ()>,
         self.authority.blackchpok_floor().map_err(BlackChpokPhaseSchedulerError::Signer)
     }
 
+    pub fn blackchpok_segment_head(&self)->Result<Option<BlackChpokAdaptiveHead>,BlackChpokPhaseSchedulerError>{
+        self.blackchpok_floor()?;
+        self.authority.archive.blackchpok_segment_head().map_err(|error|
+            BlackChpokPhaseSchedulerError::Signer(BlackChpokPhaseSignerError::Archive(error)))
+    }
     pub fn blackchpok_state(&self) -> Result<BlackChpokPhaseLockState, BlackChpokPhaseSchedulerError> {
         self.blackchpok_floor()?;
         Ok(self.state)
