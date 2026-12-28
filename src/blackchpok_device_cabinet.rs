@@ -17,7 +17,7 @@ type BlackChpokStatus=BlackChpokCabinetDeviceStatus;
 #[derive(Clone,Copy,Debug)]
 enum BlackChpokDeviceClientError{Refused,Cancelled,Timeout,Transport}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum BlackChpokReconnectAction{Status,Tick,Stop}
+enum BlackChpokReconnectAction{Status,Tick,Stop,RecoverProfile}
 enum BlackChpokDeviceEvent{Challenge(String),Finished(Result<BlackChpokStatus,BlackChpokDeviceClientError>)}
 struct BlackChpokDeviceJob{
     cancel:Arc<AtomicBool>,signature:mpsc::SyncSender<Vec<u8>>,events:mpsc::Receiver<BlackChpokDeviceEvent>,
@@ -40,9 +40,12 @@ fn blackchpok_device_worker(args:&[OsString],prior:Option<BlackChpokStatus>,acti
         Some(BlackChpokReconnectAction::Status)=>"device-reconnect-status",
         Some(BlackChpokReconnectAction::Tick)=>"device-reconnect-tick",
         Some(BlackChpokReconnectAction::Stop)=>"device-reconnect-stop",
+        Some(BlackChpokReconnectAction::RecoverProfile)=>"device-profile-recover",
         None if native=>"device-revoke-native",None if prior.is_some()=>"device-revoke",None=>"device-status"})
         .args(&args[1..6]);
-    if action.is_some(){command.args(&args[7..9]);}
+    let reconnect=matches!(action,Some(BlackChpokReconnectAction::Status|BlackChpokReconnectAction::Tick|BlackChpokReconnectAction::Stop));
+    if reconnect{command.args(&args[7..9]);}
+    if action==Some(BlackChpokReconnectAction::RecoverProfile){command.arg("reconcile-initial-profile");}
     if let Some(p)=&prior{
         command.arg(p.revision.to_string()).arg(&p.registry).arg(p.height.to_string()).arg(&p.record);
         if native{command.arg(&args[6]);}
@@ -92,7 +95,8 @@ fn blackchpok_device_worker(args:&[OsString],prior:Option<BlackChpokStatus>,acti
     if !diagnostics?.is_empty()||written.is_some_and(|r|r.is_err()){return Err(E::Transport);}
     let status=BlackChpokStatus::blackchpok_parse(&bytes?).map_err(|_|E::Transport)?;
     if prior.as_ref().is_some_and(|p|!status.blackchpok_revoked_from(p)){return Err(E::Refused);}
-    if status.reconnect.is_some()!=action.is_some()
+    if status.reconnect.is_some()!=reconnect
+        ||action==Some(BlackChpokReconnectAction::RecoverProfile)&&(status.revision!=1||status.height!=0)
         ||action==Some(BlackChpokReconnectAction::Stop)&&status.reconnect.as_ref().is_none_or(|p|p.revision!=2){
         return Err(E::Refused);
     }
@@ -102,7 +106,7 @@ fn blackchpok_device_worker(args:&[OsString],prior:Option<BlackChpokStatus>,acti
 pub(crate) struct BlackChpokDeviceCabinet{
     args:Option<Vec<OsString>>,status:Option<BlackChpokStatus>,job:Option<BlackChpokDeviceJob>,
     challenge:Option<String>,signature:String,confirm:bool,submitted:bool,error:Option<BlackChpokDeviceClientError>,
-    auto_enabled:bool,auto_pending:bool,stop_confirm:bool,
+    auto_enabled:bool,auto_pending:bool,stop_confirm:bool,recover_confirm:bool,
 }
 impl BlackChpokDeviceCabinet{
     pub(crate) fn blackchpok_configure(&mut self,args:Vec<OsString>)->bool{
@@ -125,8 +129,9 @@ impl BlackChpokDeviceCabinet{
     fn blackchpok_start_action(&mut self,revoke:bool,action:Option<BlackChpokReconnectAction>,ctx:&egui::Context){
         if self.job.is_some(){return;}
         let Some(args)=self.args.clone()else{return;};
-        if action.is_some()&&args.len()!=9{return;}
-        self.stop_confirm=false;
+        if matches!(action,Some(BlackChpokReconnectAction::Status|BlackChpokReconnectAction::Tick|BlackChpokReconnectAction::Stop))&&args.len()!=9{return;}
+        if action==Some(BlackChpokReconnectAction::RecoverProfile)&&!self.recover_confirm{return;}
+        self.stop_confirm=false;self.recover_confirm=false;
         let prior=if revoke{
             if !self.confirm{return;}
             match self.status.clone(){Some(p) if p.revision==1=>Some(p),_=>return}
@@ -188,7 +193,7 @@ impl BlackChpokDeviceCabinet{
     pub(crate) fn blackchpok_cancel(&mut self){
         if let Some(job)=&self.job{job.cancel.store(true,Ordering::Release);}
         self.challenge=None;self.signature.clear();self.confirm=false;
-        self.auto_enabled=false;self.auto_pending=false;self.stop_confirm=false;
+        self.auto_enabled=false;self.auto_pending=false;self.stop_confirm=false;self.recover_confirm=false;
     }
     pub(crate) fn blackchpok_show(&mut self,ui:&mut egui::Ui,language:&BlackChpokLanguage){
         let tr=|key:&str|language.blackchpok_text(key);
@@ -202,6 +207,18 @@ impl BlackChpokDeviceCabinet{
         }
         if ui.add_enabled(self.job.is_none(),egui::Button::new(tr("blackchpok_device_status_refresh"))).clicked(){
             self.blackchpok_start(false,ui.ctx());
+        }
+        // Recovery is an explicit one-time maintenance action, not a
+        // retry after any generic error. Never automatically recreate.
+        if self.error.is_some()&&self.job.is_none(){
+            ui.collapsing(tr("blackchpok_device_profile_recovery"),|ui|{
+                ui.label(tr("blackchpok_device_profile_recovery_boundary"));
+                ui.checkbox(&mut self.recover_confirm,tr("blackchpok_device_profile_recovery_confirm"));
+                if ui.add_enabled(self.recover_confirm,egui::Button::new(tr("blackchpok_device_profile_recovery_run"))).clicked(){
+                    self.auto_enabled=false;self.auto_pending=false;
+                    self.blackchpok_start_action(false,Some(BlackChpokReconnectAction::RecoverProfile),ui.ctx());
+                }
+            });
         }
         if let Some(status)=&self.status{
             ui.label(tr(if status.revision==1{"blackchpok_device_grant_active"}else{"blackchpok_device_grant_revoked"}));

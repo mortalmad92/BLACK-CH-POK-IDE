@@ -94,3 +94,8 @@ blackchpok_reconnect_stop_confirm=Permanently revoke this reconnect permission
 blackchpok_reconnect_stop=Revoke reconnect permission
 blackchpok_reconnect_session=Session enabled. Enable the native media watch above for reconnect events.
 blackchpok_reconnect_pause=Pause session
+
+blackchpok_device_profile_recovery=Interrupted initial setup recovery
+blackchpok_device_profile_recovery_boundary=Only an exact existing initial registry can be retained. Missing, changed, progressed or revoked records are refused.
+blackchpok_device_profile_recovery_confirm=I independently verified the profile pin and the original authority roots.
+blackchpok_device_profile_recovery_run=Reconcile initial profile

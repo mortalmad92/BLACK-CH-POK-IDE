@@ -1773,6 +1773,29 @@ fn blackchpok_native_roles_scenario(protected: bool) {
         &provision_status);
     blackchpok_failure(provision(chain,&provision_args),4);
     assert_eq!(std::fs::read(&prepared).unwrap(),exact);
+    let recover=|pin:&str,action:&str|blackchpok_child_with_prefix(chain,&["review"],"device-profile-recover",
+        &prepared,pin,&provision_registry.0,&provision_policy.0,None,
+        &[provision_progress.0.clone().into_os_string(),action.into()],None);
+    blackchpok_failure(recover(pin,"unconfirmed"),2);
+    blackchpok_failure(recover(&"00".repeat(48),"reconcile-initial-profile"),3);
+    let retained_policy=provision_policy.0.join("blackchpok_review_0000000000000002.bin");
+    let retained_bytes=std::fs::read(&retained_policy).unwrap();
+    let registry_path=provision_registry.0.join("blackchpok_review_0000000000000001.bin");
+    let registry_bytes=std::fs::read(&registry_path).unwrap();
+    // Test-only simulation of interruption immediately before the first
+    // policy CAS. No production record is removed or rewritten.
+    std::fs::remove_file(&retained_policy).unwrap();
+    blackchpok_failure(blackchpok_child_with_prefix(chain,&["review"],"device-status",&prepared,pin,
+        &provision_registry.0,&provision_policy.0,None,&[provision_progress.0.clone().into_os_string()],None),4);
+    blackchpok_success(recover(pin,"reconcile-initial-profile"),&provision_status);
+    assert_eq!(std::fs::read(&retained_policy).unwrap(),retained_bytes);
+    blackchpok_success(recover(pin,"reconcile-initial-profile"),&provision_status);
+    assert_eq!(std::fs::read(&registry_path).unwrap(),registry_bytes);
+    assert_eq!(std::fs::read(&prepared).unwrap(),exact);
+    // Missing registry cannot be recreated by reconciliation.
+    std::fs::remove_file(&registry_path).unwrap();
+    blackchpok_failure(recover(pin,"reconcile-initial-profile"),4);
+    assert!(!registry_path.exists());
     // Actual native Device Service profile/status/revocation exchange.
     // Only synthetic operator material and private temporary roots.
     let registry=BlackChpokProcessDir::blackchpok_new();
@@ -1831,6 +1854,10 @@ fn blackchpok_native_roles_scenario(protected: bool) {
     assert!(child.wait().unwrap().success());assert!(errors.join().unwrap().is_empty());
     let revoked=String::from_utf8(exchange.join().unwrap()).unwrap();
     assert!(revoked.starts_with("BLACKCHPOK_DEVICE_STATUS_V1 2 "));
+    blackchpok_success(status(&profile_pin),&revoked);
+    blackchpok_failure(blackchpok_child_with_prefix(chain,&["review"],"device-profile-recover",&profile_path,
+        &profile_pin,&registry.0,&policy.0,None,
+        &[progress.0.clone().into_os_string(),"reconcile-initial-profile".into()],None),4);
     blackchpok_success(status(&profile_pin),&revoked);
     let sealed_root=BlackChpokProcessDir::blackchpok_new();
     let sealed_anchor=BlackChpokProcessDir::blackchpok_new();

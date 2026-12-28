@@ -149,7 +149,7 @@ fn blackchpok_run(args: &[OsString], role: BlackChpokArchiveRole) -> Result<Vec<
             else{blackchpok_recover_device_key(Path::new(&args[1]),true)}.map_err(|_|E::Archive)?;
         return Ok(format!("BLACKCHPOK_DEVICE_PUBLIC_V1 {}\n",blackchpok_hex_string(&public)).into_bytes());
     }
-    if matches!(mode,"device-init"|"device-status"|"device-revoke"|"device-revoke-native"|"device-reconnect-status"|"device-reconnect-tick"|"device-reconnect-stop"){
+    if matches!(mode,"device-init"|"device-status"|"device-profile-recover"|"device-revoke"|"device-revoke-native"|"device-reconnect-status"|"device-reconnect-tick"|"device-reconnect-stop"){
         if role!=BlackChpokArchiveRole::Chain{return Err(E::Arguments);}
         return blackchpok_device_command(args,mode);
     }
@@ -440,7 +440,7 @@ fn blackchpok_device_command(args:&[OsString],mode:&str)->Result<Vec<u8>,BlackCh
         *rest=tail;head.try_into().map_err(|_|E::Input)
     }
     if args.len()!=match mode{"device-revoke"=>10,"device-revoke-native"=>11,
-        "device-reconnect-status"|"device-reconnect-tick"|"device-reconnect-stop"=>8,_=>6}{return Err(E::Arguments);}
+        "device-reconnect-status"|"device-reconnect-tick"|"device-reconnect-stop"=>8,"device-profile-recover"=>7,_=>6}{return Err(E::Arguments);}
     let paths=[Path::new(&args[1]),Path::new(&args[3]),Path::new(&args[4]),Path::new(&args[5])];
     if paths.iter().any(|p|!p.is_absolute()){return Err(E::Arguments);}
     let profile=blackchpok_read_file(paths[0],BLACKCHPOK_PROFILE_BYTES)?;
@@ -463,7 +463,17 @@ fn blackchpok_device_command(args:&[OsString],mode:&str)->Result<Vec<u8>,BlackCh
         if profile_path.starts_with(&root){return Err(E::Arguments);}
     }
     let roots=[paths[1],paths[2],paths[3]];
-    let mut service=if mode=="device-init"{
+    let mut service=if mode=="device-profile-recover"{
+        if args[6]!="reconcile-initial-profile"{return Err(E::Arguments);}
+        // No actual device or native credential is needed. Reject known
+        // removable authority roots, including the immutable profile.
+        let volumes=blackchpok_crypto::blackchpok_native_media::blackchpok_scan().map_err(|_|E::Archive)?;
+        for path in paths{
+            let path=path.canonicalize().map_err(|_|E::Input)?;
+            if volumes.iter().any(|v|path.starts_with(v.blackchpok_mount())){return Err(E::Arguments);}
+        }
+        BlackChpokDeviceService::blackchpok_reconcile_initial(roots,binding,authority,expected,true)
+    }else if mode=="device-init"{
         if expected.registry.revision!=0||expected.registry.digest!=[0;48]||expected.progress!=genesis{return Err(E::Arguments);}
         BlackChpokDeviceService::blackchpok_initialize(roots,binding,authority,true)
     }else{BlackChpokDeviceService::blackchpok_open(roots,binding,authority,expected)}.map_err(|_|E::Archive)?;

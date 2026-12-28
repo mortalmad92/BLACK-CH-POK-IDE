@@ -103,6 +103,52 @@ impl BlackChpokDeviceService{
             |head|policy.blackchpok_compare_and_set(&policy_scope,initial,blackchpok_service_registry(head)).map_err(|_|()))?;
         Ok(Self{registry,binding,policy,progress,policy_scope,progress_scope,authority,pending:None,auto_sync:None})
     }
+    /// Explicit reconciliation of the final initial registry publication.
+    /// All three authority roots and exact initial records must already
+    /// exist. Only the missing initial policy CAS can be completed; never
+    /// recreate a missing authority or reset progressed/revoked history.
+    /// The profile pin and independently administered roots are trusted.
+    pub fn blackchpok_reconcile_initial(roots:[&Path;3],binding:BlackChpokDeviceBinding,
+        authority:[u8;BLACKCHPOK_ML_DSA_PUBLIC_BYTES],expected:BlackChpokDeviceStatus,consent:bool)
+        ->Result<Self,BlackChpokDeviceError>{
+        use BlackChpokDeviceError as E;
+        if !consent||authority==[0;BLACKCHPOK_ML_DSA_PUBLIC_BYTES]
+            ||expected.registry.revision!=1||expected.progress!=binding.genesis{
+            return Err(E::Denied);
+        }
+        let scoped=binding.blackchpok_digest()?;
+        let first=blackchpok_registry_record(scoped,false,[0;48]);
+        if blackchpok_registry_head(1,&first)!=expected.registry{return Err(E::Scope);}
+        let [registry_root,policy_root,progress_root]=blackchpok_service_roots(roots)?;
+        // Existing markers are mandatory: the ordinary claim API can
+        // create a marker, which must not turn missing storage into setup.
+        for path in [&registry_root,&policy_root,&progress_root]{
+            fs::symlink_metadata(path.join(crate::blackchpok_storage_lease::BLACKCHPOK_LEASE_NAME))
+                .map_err(|e|E::Io(e.kind()))?;
+        }
+        let policy_scope=blackchpok_service_digest(1,scoped,&authority);
+        let progress_scope=blackchpok_service_digest(2,scoped,&authority);
+        let initial=BlackChpokRecoveryJournalHead{revision:0,digest:blackchpok_service_digest(3,scoped,&authority)};
+        let mut policy=BlackChpokRecoveryAnchorStore::blackchpok_claim_scoped(&policy_root,policy_scope,initial,initial)
+            .map_err(blackchpok_service_anchor_error)?;
+        let progress_initial=blackchpok_service_floor(binding.genesis);
+        let progress=BlackChpokRecoveryAnchorStore::blackchpok_claim_scoped(&progress_root,progress_scope,
+            progress_initial,progress_initial).map_err(blackchpok_service_anchor_error)?;
+        let current=policy.blackchpok_head(&policy_scope).map_err(blackchpok_service_anchor_error)?;
+        let retained=blackchpok_service_registry(expected.registry);
+        if (current!=initial&&current!=retained)
+            ||progress.blackchpok_head(&progress_scope).map_err(blackchpok_service_anchor_error)?!=progress_initial{
+            return Err(E::Conflict);
+        }
+        // Exact first record, no extra revocation or unknown suffix.
+        // Existing open performs byte comparison and synchronization.
+        let registry=BlackChpokDeviceRegistry::blackchpok_open(&registry_root,&binding,expected.registry)?;
+        if current==initial{
+            policy.blackchpok_compare_and_set(&policy_scope,initial,retained)
+                .map_err(blackchpok_service_anchor_error)?;
+        }
+        Ok(Self{registry,binding,policy,progress,policy_scope,progress_scope,authority,pending:None,auto_sync:None})
+    }
     /// Reopen against independently retained exact status, never infer the
     /// current permission from removable media or a cabinet checkbox.
     /// Trusted authority roots may contain a complete newer retained head.

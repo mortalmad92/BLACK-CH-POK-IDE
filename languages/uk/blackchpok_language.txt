@@ -94,3 +94,8 @@ blackchpok_reconnect_stop_confirm=Назавжди відкликати цей �
 blackchpok_reconnect_stop=Відкликати дозвіл повторного підключення
 blackchpok_reconnect_session=Сесію ввімкнено. Для подій повторного підключення ввімкніть спостереження за носіями вище.
 blackchpok_reconnect_pause=Призупинити сесію
+
+blackchpok_device_profile_recovery=Відновлення перерваного початкового налаштування
+blackchpok_device_profile_recovery_boundary=Можна підтвердити лише точний наявний початковий реєстр. Відсутні, змінені, оновлені або відкликані записи відхиляються.
+blackchpok_device_profile_recovery_confirm=Я незалежно перевірив хеш профілю та початкові сховища повноважень.
+blackchpok_device_profile_recovery_run=Відновити початковий профіль
