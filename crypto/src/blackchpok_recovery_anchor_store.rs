@@ -351,26 +351,49 @@ impl BlackChpokHistoryRetention{
         self.blackchpok_receipt(self.config)
     }
 
-    /// Explicit offline completion after the local archive is independently
-    /// verified at the exact intended target. No apply/replay callback.
-    /// Prior-only, partial or unrelated local states remain fenced.
-    pub fn blackchpok_reconcile(root:&Path,archive:&Path,anchor:&Path,config:[u8;48],profile:[u8;48],
-        genesis:BlackChpokPhaseArchiveFloor,prior:BlackChpokHistoryReceipt,target:BlackChpokPhaseArchiveFloor,
-        verified:BlackChpokPhaseArchiveFloor,consent:bool)->Result<Self,BlackChpokAnchorStoreError>{
+    /// Recover an independently pinned intent, never a disk-selected head.
+    /// With no bundles, verify the completed archive and repair only the
+    /// missing completion CAS. With bundles, resume only an unchanged
+    /// prior archive. Partial publication remains fenced.
+    /// Both local archive leases and the retention lease remain held.
+    pub fn blackchpok_recover_verified(root:&Path,archive:&Path,anchor:&Path,config:[u8;48],profile:[u8;48],
+        genesis:BlackChpokReviewBlocks,prior:BlackChpokHistoryReceipt,target:BlackChpokPhaseArchiveFloor,
+        bundles:Option<&[Vec<u8>]>,consent:bool)
+        ->Result<(Self,crate::blackchpok_public_archive::BlackChpokPublicObserver),BlackChpokAnchorStoreError>{
         use BlackChpokAnchorStoreError as E;
-        if !consent||verified!=target{return Err(E::FloorMismatch);}
+        use super::blackchpok_phase_block_store::BlackChpokPhaseBlockStore;
+        use crate::blackchpok_public_archive::BlackChpokPublicObserver;
+        if !consent{return Err(E::Scope);}
         let root=blackchpok_history_roots(root,archive,anchor)?;
-        std::fs::symlink_metadata(root.join(super::BLACKCHPOK_LEASE_NAME)).map_err(|e|E::Io(e.kind()))?;
-        let scope=blackchpok_history_scope(config,profile,genesis)?;
-        blackchpok_history_validate_receipt(genesis,prior)?;
+        for path in [root.as_path(),archive,anchor]{
+            std::fs::symlink_metadata(path.join(super::BLACKCHPOK_LEASE_NAME)).map_err(|e|E::Io(e.kind()))?;
+        }
+        let genesis_floor=BlackChpokPhaseArchiveFloor::blackchpok_from_identity(
+            BlackChpokPhaseBlockStore::blackchpok_initial(&genesis).map_err(|_|E::Scope)?);
+        let scope=blackchpok_history_scope(config,profile,genesis_floor)?;
+        blackchpok_history_validate_receipt(genesis_floor,prior)?;
         let (pending,next)=blackchpok_history_transition(prior,target)?;
-        let initial=blackchpok_history_stable(BlackChpokHistoryReceipt{revision:0,floor:genesis});
-        let mut anchor=BlackChpokRecoveryAnchorStore::blackchpok_claim_scoped(&root,scope,initial,pending)?;
+        let initial=blackchpok_history_stable(BlackChpokHistoryReceipt{revision:0,floor:genesis_floor});
+        let mut retention=BlackChpokRecoveryAnchorStore::blackchpok_claim_scoped(&root,scope,initial,pending)?;
         let complete=blackchpok_history_stable(next);
-        let observed=anchor.blackchpok_head(&scope)?;
-        if observed==pending{anchor.blackchpok_compare_and_set(&scope,pending,complete)?;}
-        else if observed!=complete{return Err(E::FloorMismatch);}
-        if anchor.blackchpok_head(&scope)?!=complete{return Err(E::FloorMismatch);}
-        Ok(Self{anchor,scope,config,retained:Some(next),pending:None})
+        let observed=retention.blackchpok_head(&scope)?;
+        if observed!=pending&&(observed!=complete||bundles.is_some()){return Err(E::FloorMismatch);}
+        let selected=if bundles.is_some(){prior.floor}else{target};
+        let mut observer=BlackChpokPublicObserver::blackchpok_claim(archive,anchor,genesis,selected)
+            .map_err(|_|E::FloorMismatch)?;
+        if observer.blackchpok_floor_at(prior.floor.height).map_err(|_|E::FloorMismatch)?!=prior.floor{
+            return Err(E::FloorMismatch);
+        }
+        if let Some(bundles)=bundles{
+            observer.blackchpok_catch_up(target,bundles).map_err(|_|E::FloorMismatch)?;
+        }
+        if BlackChpokPhaseArchiveFloor::blackchpok_from_identity(
+            observer.blackchpok_identity().map_err(|_|E::FloorMismatch)?)!=target{
+            return Err(E::FloorMismatch);
+        }
+        if observed==pending{retention.blackchpok_compare_and_set(&scope,pending,complete)?;}
+        if retention.blackchpok_head(&scope)?!=complete{return Err(E::FloorMismatch);}
+        retention.blackchpok_sync_level()?;
+        Ok((Self{anchor:retention,scope,config,retained:Some(next),pending:None},observer))
     }
 }

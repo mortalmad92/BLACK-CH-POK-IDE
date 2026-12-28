@@ -4473,20 +4473,76 @@ mod blackchpok_tests {
         std::fs::remove_file(&completion).unwrap();
         assert!(BlackChpokHistoryRetention::blackchpok_claim(&retention_root.0,&retention_archive,
             &retention_anchor,history_hash,profile,history_genesis,history_prior_receipt).is_err());
-        let reconcile=|observed,consent|BlackChpokHistoryRetention::blackchpok_reconcile(
-            &retention_root.0,&retention_archive,&retention_anchor,history_hash,profile,history_genesis,
-            history_prior_receipt,final_floor,observed,consent);
+        let reconcile=|target,consent|BlackChpokHistoryRetention::blackchpok_recover_verified(
+            &retention_root.0,&retention_archive,&retention_anchor,history_hash,profile,
+            blackchpok_test_genesis(&actor,&keys),history_prior_receipt,target,None,consent);
         assert!(reconcile(history_prior_receipt.floor,true).is_err());
         assert!(reconcile(final_floor,false).is_err());
         assert!(!completion.exists());
-        let recovered=reconcile(final_floor,true).unwrap();
-        assert_eq!(recovered.blackchpok_receipt(history_hash).unwrap(),history_receipt);
-        assert_eq!(std::fs::read(&completion).unwrap(),exact);
-        drop(recovered);
-        let recovered=reconcile(final_floor,true).unwrap();
-        assert_eq!(recovered.blackchpok_receipt(history_hash).unwrap(),history_receipt);
-        assert_eq!(std::fs::read(&completion).unwrap(),exact);
-        drop(recovered);
+        use blackchpok_crypto::blackchpok_storage_lease::blackchpok_recovery_anchor_store::BlackChpokHistoryReceipt;
+        let receipt_line=|receipt:BlackChpokHistoryReceipt,identity|format!("BLACKCHPOK_HISTORY_RECEIPT_V1 {} {} {}\n{}",
+            receipt.revision,receipt.floor.height,blackchpok_hex(&receipt.floor.record_digest),blackchpok_head(identity));
+        let recovery_args=|root:&std::path::Path,prior:BlackChpokHistoryReceipt,target:BlackChpokPhaseArchiveFloor|
+            ->Vec<std::ffi::OsString>{vec![root.as_os_str().to_owned(),blackchpok_hex(&profile).into(),
+                prior.revision.to_string().into(),prior.floor.height.to_string().into(),
+                blackchpok_hex(&prior.floor.record_digest).into(),target.height.to_string().into(),
+                blackchpok_hex(&target.record_digest).into(),"reconcile-history-intent".into()]};
+        if let Some((exe,root,anchor,_,config,hash,_,_))=native_history.as_ref(){
+            let args=recovery_args(&retention_root.0,history_prior_receipt,final_floor);
+            let mut wrong=args.clone();wrong[6]=blackchpok_hex(&[93;48]).into();
+            blackchpok_failure(blackchpok_child_with_prefix(exe,&["review"],"history-reconcile",config,hash,
+                &root.0,&anchor.0,None,&wrong,None),4);
+            assert!(!completion.exists());
+            for _ in 0..2{
+                blackchpok_success(blackchpok_child_with_prefix(exe,&["review"],"history-reconcile",config,hash,
+                    &root.0,&anchor.0,None,&args,None),&receipt_line(history_receipt,final_identity));
+                assert_eq!(std::fs::read(&completion).unwrap(),exact);
+            }
+            let resume_root=BlackChpokPinTestDir::blackchpok_new();
+            let resume_anchor=BlackChpokPinTestDir::blackchpok_new();
+            let resume_retention=BlackChpokPinTestDir::blackchpok_new();
+            let initial=blackchpok_crypto::blackchpok_storage_lease::blackchpok_phase_block_store::
+                BlackChpokPhaseBlockStore::blackchpok_initial(&blackchpok_test_genesis(&actor,&keys)).unwrap();
+            blackchpok_success(blackchpok_child_with_prefix(exe,&["review"],"initialize",config,hash,
+                &resume_root.0,&resume_anchor.0,None,&[],None),&blackchpok_head(initial));
+            let mut retained=BlackChpokHistoryRetention::blackchpok_initialize(&resume_retention.0,
+                &resume_root.0,&resume_anchor.0,history_hash,profile,history_genesis,true).unwrap();
+            let prior=retained.blackchpok_receipt(history_hash).unwrap();
+            retained.blackchpok_begin(history_hash,final_floor).unwrap();
+            drop(retained);
+            let args=recovery_args(&resume_retention.0,prior,final_floor);
+            blackchpok_failure(blackchpok_child_with_prefix(exe,&["review"],"history-reconcile",config,hash,
+                &resume_root.0,&resume_anchor.0,None,&args,None),4);
+            let request=BlackChpokHistoryRequest::blackchpok_new(history_hash,history_genesis,final_floor).unwrap();
+            let bundles=observer.blackchpok_export_range(history_genesis,final_floor.height).unwrap();
+            let mut framed=Vec::new();
+            for bundle in &bundles{
+                super::blackchpok_archive_child::blackchpok_role_protocol::blackchpok_write_session_frame(
+                    &mut framed,bundle,true).unwrap();
+            }
+            let mut envelope=Vec::new();
+            request.blackchpok_write_response(&mut envelope,&framed).unwrap();
+            let mut trailing=envelope.clone();trailing.push(0);
+            blackchpok_failure(blackchpok_child_with_prefix(exe,&["review"],"history-resume-stdin",config,hash,
+                &resume_root.0,&resume_anchor.0,None,&args,Some(&trailing)),3);
+            let next=BlackChpokHistoryReceipt{revision:2,floor:final_floor};
+            blackchpok_success(blackchpok_child_with_prefix(exe,&["review"],"history-resume-stdin",config,hash,
+                &resume_root.0,&resume_anchor.0,None,&args,Some(&envelope)),&receipt_line(next,final_identity));
+            blackchpok_failure(blackchpok_child_with_prefix(exe,&["review"],"history-resume-stdin",config,hash,
+                &resume_root.0,&resume_anchor.0,None,&args,Some(&envelope)),4);
+            blackchpok_success(blackchpok_child_with_prefix(exe,&["review"],"history-reconcile",config,hash,
+                &resume_root.0,&resume_anchor.0,None,&args,None),&receipt_line(next,final_identity));
+        }else{
+            drop(observer);
+            for _ in 0..2{
+                let (recovered,verified)=reconcile(final_floor,true).unwrap();
+                assert_eq!(recovered.blackchpok_receipt(history_hash).unwrap(),history_receipt);
+                assert_eq!(verified.blackchpok_identity().unwrap(),final_identity);
+                assert_eq!(std::fs::read(&completion).unwrap(),exact);
+            }
+            observer=BlackChpokPublicObserver::blackchpok_claim(&observer_root.0,&observer_anchor.0,
+                blackchpok_test_genesis(&actor,&keys),final_floor).unwrap();
+        }
         if let (Some(exe), Some((root, anchor, _, config, hash))) = (&executable, &child) {
             for (account, amount) in [([1; 32], 70u128), ([2; 32], 30u128)] {
                 let selector = format!("{}:0", blackchpok_hex(&[1; 32]));

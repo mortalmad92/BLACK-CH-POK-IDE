@@ -159,6 +159,10 @@ fn blackchpok_run(args: &[OsString], role: BlackChpokArchiveRole) -> Result<Vec<
         if role!=BlackChpokArchiveRole::Chain{return Err(E::Arguments);}
         return blackchpok_device_command(args,mode);
     }
+    if matches!(mode,"history-reconcile"|"history-resume-stdin"){
+        if role!=BlackChpokArchiveRole::LightNode{return Err(E::Arguments);}
+        return blackchpok_history_recovery(args,mode=="history-resume-stdin");
+    }
     if matches!(mode,"segmented-init"|"segmented-head"|"segmented-ingest-stdin"|"segmented-export-range"|"segmented-recover"|"segmented-history-serve-stdin"|"segmented-session"){
         if role!=BlackChpokArchiveRole::Chain{return Err(E::Arguments);}
         return blackchpok_segmented_command(args,mode);
@@ -964,6 +968,38 @@ fn blackchpok_balance_response(observer: &BlackChpokPublicObserver, asset: Black
 /// entrypoint for the entire session, and the observer holds its own storage
 /// leases. No network, signer, path supplied by a request, or implicit retry.
 /// The trusted supervisor owns the wall-clock deadline and pipe closure.
+// Explicit supervised recovery. All pins come from the trusted host.
+fn blackchpok_history_recovery(args:&[OsString],resume:bool)->Result<Vec<u8>,BlackChpokProcessError>{
+    use BlackChpokProcessError as E;
+    use blackchpok_crypto::blackchpok_storage_lease::blackchpok_recovery_anchor_store::{
+        BlackChpokHistoryReceipt,BlackChpokHistoryRetention};
+    if args.len()!=13||args[12]!="reconcile-history-intent"{return Err(E::Arguments);}
+    let config=Path::new(&args[1]);
+    let archive=Path::new(&args[3]);
+    let anchor=Path::new(&args[4]);
+    let retention=Path::new(&args[5]);
+    if ![config,archive,anchor,retention].iter().all(|path|path.is_absolute()){return Err(E::Arguments);}
+    blackchpok_explorer_cache::blackchpok_check_paths(retention,archive,anchor,config).map_err(|_|E::Arguments)?;
+    let hash=blackchpok_hex(blackchpok_text(&args[2])?)?;
+    let profile=blackchpok_hex(blackchpok_text(&args[6])?)?;
+    let prior=BlackChpokHistoryReceipt{revision:blackchpok_number(blackchpok_text(&args[7])?)?,
+        floor:BlackChpokPhaseArchiveFloor{height:blackchpok_number(blackchpok_text(&args[8])?)?,
+            record_digest:blackchpok_hex(blackchpok_text(&args[9])?)?}};
+    let target=BlackChpokPhaseArchiveFloor{height:blackchpok_number(blackchpok_text(&args[10])?)?,
+        record_digest:blackchpok_hex(blackchpok_text(&args[11])?)?};
+    let bundles=if resume{
+        let request=BlackChpokHistoryRequest::blackchpok_new(hash,prior.floor,target).map_err(|_|E::Arguments)?;
+        Some(request.blackchpok_read_local_response(&mut io::stdin().lock()).map_err(|_|E::Input)?)
+    }else{None};
+    let genesis=blackchpok_role_genesis(&blackchpok_read_file(config,BLACKCHPOK_BOOTSTRAP_MAX)?,hash)?;
+    let (retention,observer)=BlackChpokHistoryRetention::blackchpok_recover_verified(retention,archive,anchor,
+        hash,profile,genesis,prior,target,bundles.as_deref(),true).map_err(|_|E::Archive)?;
+    let receipt=retention.blackchpok_receipt(hash).map_err(|_|E::Archive)?;
+    let identity=observer.blackchpok_identity()?;
+    Ok(format!("BLACKCHPOK_HISTORY_RECEIPT_V1 {} {} {}\n{}",receipt.revision,receipt.floor.height,
+        blackchpok_hex_string(&receipt.floor.record_digest),blackchpok_head_line(identity)).into_bytes())
+}
+
 fn blackchpok_session(args: &[OsString], role: BlackChpokArchiveRole,
     input: &mut impl Read, output: &mut impl Write) -> Result<(), BlackChpokProcessError> {
     use BlackChpokProcessError as E;
