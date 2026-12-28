@@ -324,15 +324,18 @@ fn blackchpok_independent_archive_process_verifies_two_blocks_and_restarts() {
         &service_media.0,None,original,first,head).unwrap();
     assert_eq!(policy.blackchpok_head().unwrap(),head);
     drop(policy);
+    assert_eq!(service.blackchpok_anchored_reconnect_status(&reconnect_root.0,&reconnect_anchor.0,head).unwrap(),head);
     assert!(service.blackchpok_open_anchored_reconnect(&reconnect_root.0,&reconnect_anchor.0,
         &service_media.0,None,original,floor,head).is_err());
     assert!(service.blackchpok_revoke_anchored_reconnect(&reconnect_root.0,&reconnect_anchor.0,head,false).is_err());
     let revoked=service.blackchpok_revoke_anchored_reconnect(&reconnect_root.0,&reconnect_anchor.0,head,true).unwrap();
     assert_eq!(revoked.revision,2);
+    assert_eq!(service.blackchpok_anchored_reconnect_status(&reconnect_root.0,&reconnect_anchor.0,head).unwrap(),revoked);
     assert_eq!(service.blackchpok_revoke_anchored_reconnect(&reconnect_root.0,&reconnect_anchor.0,head,true).unwrap(),revoked);
     // Simulate rollback of ONLY the untrusted policy suffix; the trusted
     // independent revoked anchor still refuses old active policy.
     std::fs::remove_file(reconnect_root.0.join("blackchpok_review_0000000000000002.bin")).unwrap();
+    assert!(service.blackchpok_anchored_reconnect_status(&reconnect_root.0,&reconnect_anchor.0,head).is_err());
     assert!(service.blackchpok_open_anchored_reconnect(&reconnect_root.0,&reconnect_anchor.0,
         &service_media.0,None,original,first,head).is_err());
     assert!(service.blackchpok_revoke_anchored_reconnect(&reconnect_root.0,&reconnect_anchor.0,head,true).is_err());

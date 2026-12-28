@@ -244,7 +244,18 @@ impl BlackChpokDeviceService{
     pub fn blackchpok_revoke_anchored_reconnect(&mut self,policy_root:&Path,anchor_root:&Path,
         expected:BlackChpokReconnectHead,consent:bool)->Result<BlackChpokReconnectHead,E>{
         self.blackchpok_stop_auto_sync();
-        if !consent||expected.revision!=1||expected.digest==[0;48]{return Err(E::Denied);}
+        if !consent{return Err(E::Denied);}
+        self.blackchpok_inspect_anchored_reconnect(policy_root,anchor_root,expected,true)
+    }
+    /// Check the exact independently retained policy without requiring USB.
+    /// An uncertain revoke is not reported as either active or complete.
+    pub fn blackchpok_anchored_reconnect_status(&self,policy_root:&Path,anchor_root:&Path,
+        expected:BlackChpokReconnectHead)->Result<BlackChpokReconnectHead,E>{
+        self.blackchpok_inspect_anchored_reconnect(policy_root,anchor_root,expected,false)
+    }
+    fn blackchpok_inspect_anchored_reconnect(&self,policy_root:&Path,anchor_root:&Path,
+        expected:BlackChpokReconnectHead,stop:bool)->Result<BlackChpokReconnectHead,E>{
+        if expected.revision!=1||expected.digest==[0;48]{return Err(E::Denied);}
         let (policy_root,anchor_root,scope)=self.blackchpok_reconnect_anchor_roots(policy_root,anchor_root,None)?;
         for root in [&policy_root,&anchor_root]{
             std::fs::symlink_metadata(root.join(crate::blackchpok_storage_lease::BLACKCHPOK_LEASE_NAME))
@@ -268,6 +279,14 @@ impl BlackChpokDeviceService{
         let next=blackchpok_reconnect_anchor_head(head);
         let current=anchor.blackchpok_head(&scope).map_err(blackchpok_service_anchor_error)?;
         if current!=prior&&current!=next{return Err(E::Conflict);}
+        if !stop{
+            if count==1&&current==prior{return Ok(expected);}
+            if count==2&&current==next{
+                let terminal=blackchpok_read_candidate_bounded(&lease.root,2,BLACKCHPOK_RECONNECT_MAX).map_err(E::Storage)?;
+                if terminal==bytes{return Ok(head);}
+            }
+            return Err(E::Conflict);
+        }
         if count==1{
             if current!=prior{return Err(E::Conflict);}
             blackchpok_store_candidate(&lease.root,2,&bytes).map_err(E::Storage)?;

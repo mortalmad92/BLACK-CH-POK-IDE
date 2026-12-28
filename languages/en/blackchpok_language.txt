@@ -81,3 +81,16 @@ blackchpok_device_uncertain=Refresh retained status before retrying. Cancellatio
 
 blackchpok_device_native_boundary=Local review authority. The selected native credential store is used only after explicit confirmation. No private key is shown.
 blackchpok_device_revoke_native=Revoke using system credential store
+
+blackchpok_reconnect_title=Retained reconnect permission
+blackchpok_reconnect_ceiling=Approved final height
+blackchpok_reconnect_revoked=Permission revoked
+blackchpok_reconnect_complete=Approved range complete
+blackchpok_reconnect_waiting=Waiting for the exact enrolled USB
+blackchpok_reconnect_disabled=Registry permission disabled
+blackchpok_reconnect_ready=Retained permission ready; physical medium not yet verified
+blackchpok_reconnect_start=Start approved synchronization
+blackchpok_reconnect_stop_confirm=Permanently revoke this reconnect permission
+blackchpok_reconnect_stop=Revoke reconnect permission
+blackchpok_reconnect_session=Session enabled. Enable the native media watch above for reconnect events.
+blackchpok_reconnect_pause=Pause session

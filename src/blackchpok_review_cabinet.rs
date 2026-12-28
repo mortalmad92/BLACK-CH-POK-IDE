@@ -158,7 +158,7 @@ impl BlackChpokReviewCabinet {
             }
             if let Some(watch)=&mut self.media_watch{
                 match watch.blackchpok_take(){
-                    Ok(true)=>{self.media_pending=true;self.media_result=None;}
+                    Ok(true)=>{self.media_pending=true;self.media_result=None;self.device.blackchpok_media_changed();}
                     Ok(false)=>{},
                     Err(error)=>{self.media_watch=None;self.media_result=Some(Err(error));}
                 }

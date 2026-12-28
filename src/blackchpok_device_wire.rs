@@ -13,6 +13,11 @@ const BLACKCHPOK_DEVICE_FRAME_MAX:usize=8192;
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub struct BlackChpokCabinetDeviceStatus{
     pub revision:u64,pub registry:String,pub height:u64,pub record:String,pub budget:u64,
+    pub reconnect:Option<BlackChpokCabinetReconnect>,
+}
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub struct BlackChpokCabinetReconnect{
+    pub revision:u64,pub digest:String,pub target:u64,pub state:String,
 }
 pub fn blackchpok_device_hex(value:&str,width:usize)->bool{
     value.len()==width*2&&value.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))
@@ -39,7 +44,8 @@ impl BlackChpokCabinetDeviceStatus{
         let bad=||io::Error::from(io::ErrorKind::InvalidData);
         if bytes.len()>512{return Err(bad());}
         let line=std::str::from_utf8(bytes).map_err(|_|bad())?.strip_suffix('\n').ok_or_else(bad)?;
-        let fields:Vec<_>=line.split(' ').collect();
+        let mut lines=line.split('\n');
+        let fields:Vec<_>=lines.next().ok_or_else(bad)?.split(' ').collect();
         let ["BLACKCHPOK_DEVICE_STATUS_V1",revision,registry,height,record,budget]=fields.as_slice()else{return Err(bad());};
         let revision=blackchpok_device_number(revision).ok_or_else(bad)?;
         let height=blackchpok_device_number(height).ok_or_else(bad)?;
@@ -48,7 +54,18 @@ impl BlackChpokCabinetDeviceStatus{
             ||![*registry,*record].iter().all(|v|blackchpok_device_hex(v,48)&&v.bytes().any(|b|b!=b'0')){
             return Err(bad());
         }
-        Ok(Self{revision,registry:(*registry).into(),height,record:(*record).into(),budget})
+        let reconnect=if let Some(line)=lines.next(){
+            let fields:Vec<_>=line.split(' ').collect();
+            let ["BLACKCHPOK_RECONNECT_STATUS_V1",rev,digest,target,state]=fields.as_slice()else{return Err(bad());};
+            let rev=blackchpok_device_number(rev).ok_or_else(bad)?;
+            let target=blackchpok_device_number(target).ok_or_else(bad)?;
+            if !blackchpok_device_hex(digest,48)||!digest.bytes().any(|b|b!=b'0')||target==0||target>4096
+                ||!matches!((rev,*state),(2,"revoked")|(1,"ready"|"waiting"|"copied"|"complete"|"disabled"))
+                ||(*state=="complete"&&height!=target)||(*state=="copied"&&height>=target){return Err(bad());}
+            Some(BlackChpokCabinetReconnect{revision:rev,digest:(*digest).into(),target,state:(*state).into()})
+        }else{None};
+        if lines.next().is_some(){return Err(bad());}
+        Ok(Self{revision,registry:(*registry).into(),height,record:(*record).into(),budget,reconnect})
     }
     pub fn blackchpok_revoked_from(&self,prior:&Self)->bool{
         prior.revision==1&&self.revision==2&&self.registry!=prior.registry

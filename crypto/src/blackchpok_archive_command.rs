@@ -145,7 +145,7 @@ fn blackchpok_run(args: &[OsString], role: BlackChpokArchiveRole) -> Result<Vec<
             else{blackchpok_recover_device_key(Path::new(&args[1]),true)}.map_err(|_|E::Archive)?;
         return Ok(format!("BLACKCHPOK_DEVICE_PUBLIC_V1 {}\n",blackchpok_hex_string(&public)).into_bytes());
     }
-    if matches!(mode,"device-init"|"device-status"|"device-revoke"|"device-revoke-native"){
+    if matches!(mode,"device-init"|"device-status"|"device-revoke"|"device-revoke-native"|"device-reconnect-status"|"device-reconnect-tick"|"device-reconnect-stop"){
         if role!=BlackChpokArchiveRole::Chain{return Err(E::Arguments);}
         return blackchpok_device_command(args,mode);
     }
@@ -405,7 +405,8 @@ fn blackchpok_device_command(args:&[OsString],mode:&str)->Result<Vec<u8>,BlackCh
         let (head,tail)=rest.split_at_checked(N).ok_or(E::Input)?;
         *rest=tail;head.try_into().map_err(|_|E::Input)
     }
-    if args.len()!=match mode{"device-revoke"=>10,"device-revoke-native"=>11,_=>6}{return Err(E::Arguments);}
+    if args.len()!=match mode{"device-revoke"=>10,"device-revoke-native"=>11,
+        "device-reconnect-status"|"device-reconnect-tick"|"device-reconnect-stop"=>8,_=>6}{return Err(E::Arguments);}
     let paths=[Path::new(&args[1]),Path::new(&args[3]),Path::new(&args[4]),Path::new(&args[5])];
     if paths.iter().any(|p|!p.is_absolute()){return Err(E::Arguments);}
     let profile=blackchpok_read_file(paths[0],BLACKCHPOK_PROFILE_BYTES)?;
@@ -453,10 +454,100 @@ fn blackchpok_device_command(args:&[OsString],mode:&str)->Result<Vec<u8>,BlackCh
         }.map_err(|_|E::Archive)?;
         if !matches!(outcome,BlackChpokDeviceOutcome::Revoked(_)){return Err(E::Archive);}
     }
+    let reconnect=if mode.starts_with("device-reconnect-"){
+        Some(blackchpok_reconnect_command(&mut service,mode,&args[6..],&paths)?)
+    }else{None};
     let status=service.blackchpok_status().map_err(|_|E::Archive)?;
-    Ok(format!("BLACKCHPOK_DEVICE_STATUS_V1 {} {} {} {} {}\n",status.registry.revision,
+    let mut response=format!("BLACKCHPOK_DEVICE_STATUS_V1 {} {} {} {} {}\n",status.registry.revision,
         blackchpok_hex_string(&status.registry.digest),status.progress.height,
-        blackchpok_hex_string(&status.progress.record_digest),budget).into_bytes())
+        blackchpok_hex_string(&status.progress.record_digest),budget);
+    if let Some(line)=reconnect{response.push_str(&line);}
+    Ok(response.into_bytes())
+}
+
+/// Fixed host-provisioned profile, independently hash-pinned. System
+/// notifications are hints only; the native role checks the exact grant,
+/// canonical source and fresh OS volume observation before each batch.
+fn blackchpok_reconnect_command(
+    service:&mut blackchpok_crypto::blackchpok_storage_lease::blackchpok_device_manager::blackchpok_device_service::BlackChpokDeviceService,
+    mode:&str,args:&[OsString],service_paths:&[&Path;4])->Result<String,BlackChpokProcessError>{
+    use BlackChpokProcessError as E;
+    use aws_lc_rs::digest::{digest,SHA384};
+    use blackchpok_crypto::{
+        blackchpok_storage_lease::blackchpok_device_manager::{
+            BlackChpokDeviceRegistryHead,
+            blackchpok_device_service::{BlackChpokDeviceStatus,BlackChpokDeviceOutcome,
+                blackchpok_device_reconnect::BlackChpokReconnectHead}},
+        blackchpok_native_media::blackchpok_scan,
+        blackchpok_resource_gate::{BlackChpokResourceGate,BlackChpokResourceLimit}};
+    let profile=Path::new(&args[0]);
+    if !profile.is_absolute(){return Err(E::Arguments);}
+    let bytes=blackchpok_read_file(profile,32768)?;
+    if digest(&SHA384,&bytes).as_ref()!=blackchpok_hex::<48>(blackchpok_text(&args[1])?)?{return Err(E::Input);}
+    let text=std::str::from_utf8(&bytes).map_err(|_|E::Input)?;
+    let fields:Vec<_>=text.strip_suffix('\n').ok_or(E::Input)?.split('\n').collect();
+    let ["BLACKCHPOK_RECONNECT_PROFILE_V1",policy,anchor,media,config,config_pin,source,source_anchor,
+        source_height,source_digest,registry_digest,approved_height,approved_digest,target_height,target_digest,grant_digest]
+        =fields.as_slice()else{return Err(E::Input);};
+    if fields.iter().any(|v|v.is_empty()||v.chars().any(char::is_control)){return Err(E::Input);}
+    let [policy,anchor,media,config,source,source_anchor]=[*policy,*anchor,*media,*config,*source,*source_anchor].map(Path::new);
+    if [policy,anchor,media,config,source,source_anchor].iter().any(|p|!p.is_absolute()){return Err(E::Arguments);}
+    let floor=|height:&str,hash:&str|->Result<BlackChpokPhaseArchiveFloor,BlackChpokProcessError>{
+        Ok(BlackChpokPhaseArchiveFloor{height:blackchpok_number(height)?,record_digest:blackchpok_hex(hash)?})
+    };
+    let expected=BlackChpokReconnectHead{revision:1,digest:blackchpok_hex(grant_digest)?};
+    let target=floor(target_height,target_digest)?;
+    let approved=BlackChpokDeviceStatus{registry:BlackChpokDeviceRegistryHead{revision:1,digest:blackchpok_hex(registry_digest)?},
+        progress:floor(approved_height,approved_digest)?};
+    let source_floor=floor(source_height,source_digest)?;
+    if target.height<=approved.progress.height||target.height>source_floor.height||source_floor.height>4096{return Err(E::Arguments);}
+    // Offline stop must not need the medium or the source to be online.
+    // The anchor APIs independently validate protected policy roots.
+    let head=if mode=="device-reconnect-stop"{
+        service.blackchpok_revoke_anchored_reconnect(policy,anchor,expected,true).map_err(|_|E::Archive)?
+    }else{
+        service.blackchpok_anchored_reconnect_status(policy,anchor,expected).map_err(|_|E::Archive)?
+    };
+    let current=service.blackchpok_status().map_err(|_|E::Archive)?;
+    let mut state=if head.revision==2{"revoked"}else if current.registry!=approved.registry{"disabled"}
+        else if current.progress==target{"complete"}else{"ready"};
+    if mode=="device-reconnect-tick"&&state=="ready"{
+        // Reject overlap with primary/archive authority, including a
+        // profile or config stored on the selected removable medium.
+        let paths=[policy,anchor,media,config,source,source_anchor,profile,
+            service_paths[0],service_paths[1],service_paths[2],service_paths[3]];
+        let mut canonical=Vec::new();
+        // Native scan is observation only. No fallback to a local folder.
+        let volumes=blackchpok_scan().map_err(|_|E::Archive)?;
+        let matched:Vec<_>=volumes.iter().filter_map(|v|v.blackchpok_refresh(media).ok()).collect();
+        if matched.is_empty(){state="waiting";}
+        else{
+            if matched.len()!=1{return Err(E::Archive);}
+            for path in paths{canonical.push(path.canonicalize().map_err(|_|E::Input)?);}
+            for i in 0..canonical.len(){for j in i+1..canonical.len(){
+                if canonical[i].starts_with(&canonical[j])||canonical[j].starts_with(&canonical[i]){
+                    return Err(E::Arguments);
+                }
+            }}
+            // The source is opened at its independently pinned floor.
+            // No signer or consensus state is modified by this command.
+            let bootstrap=blackchpok_read_file(config,BLACKCHPOK_BOOTSTRAP_MAX)?;
+            let genesis=blackchpok_role_genesis(&bootstrap,blackchpok_hex(config_pin)?)?;
+            let observer=BlackChpokPublicObserver::blackchpok_claim(source,source_anchor,genesis,source_floor)?;
+            let mut grant=service.blackchpok_open_anchored_reconnect(policy,anchor,media,Some(&matched[0]),
+                approved,target,expected).map_err(|_|E::Archive)?;
+            let gate=BlackChpokResourceGate::blackchpok_new(
+                BlackChpokResourceLimit{bytes:64*1024*1024,slots:2},
+                BlackChpokResourceLimit{bytes:32*1024*1024,slots:1}).map_err(|_|E::Archive)?;
+            gate.blackchpok_configure_optional(true).map_err(|_|E::Archive)?;
+            let outcome=grant.blackchpok_tick(service,&observer,&gate,matched[0].blackchpok_available())
+                .map_err(|_|E::Archive)?;
+            state=match outcome{Some(BlackChpokDeviceOutcome::Synced(f)) if f==target=>"complete",
+                Some(BlackChpokDeviceOutcome::Synced(_))=>"copied",None=>"complete",_=>return Err(E::Archive)};
+        }
+    }
+    Ok(format!("BLACKCHPOK_RECONNECT_STATUS_V1 {} {} {} {}\n",head.revision,
+        blackchpok_hex_string(&head.digest),target.height,state))
 }
 
 /// Explicit segmented Chain review store; no per-block source root.

@@ -16,6 +16,8 @@ use blackchpok_device_wire::*;
 type BlackChpokStatus=BlackChpokCabinetDeviceStatus;
 #[derive(Clone,Copy,Debug)]
 enum BlackChpokDeviceClientError{Refused,Cancelled,Timeout,Transport}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+enum BlackChpokReconnectAction{Status,Tick,Stop}
 enum BlackChpokDeviceEvent{Challenge(String),Finished(Result<BlackChpokStatus,BlackChpokDeviceClientError>)}
 struct BlackChpokDeviceJob{
     cancel:Arc<AtomicBool>,signature:mpsc::SyncSender<Vec<u8>>,events:mpsc::Receiver<BlackChpokDeviceEvent>,
@@ -25,7 +27,7 @@ fn blackchpok_device_bounded(input:impl Read)->std::io::Result<Vec<u8>>{
     let mut bytes=Vec::new();input.take(513).read_to_end(&mut bytes)?;
     if bytes.len()>512{return Err(std::io::ErrorKind::InvalidData.into());}Ok(bytes)
 }
-fn blackchpok_device_worker(args:&[OsString],prior:Option<BlackChpokStatus>,
+fn blackchpok_device_worker(args:&[OsString],prior:Option<BlackChpokStatus>,action:Option<BlackChpokReconnectAction>,
     cancel:&AtomicBool,signature:mpsc::Receiver<Vec<u8>>,events:&mpsc::Sender<BlackChpokDeviceEvent>)
     ->Result<BlackChpokStatus,BlackChpokDeviceClientError>{
     use BlackChpokDeviceClientError as E;
@@ -33,9 +35,14 @@ fn blackchpok_device_worker(args:&[OsString],prior:Option<BlackChpokStatus>,
     let exe=Path::new(&args[0]).canonicalize().map_err(|_|E::Transport)?;
     if !exe.is_file()||exe.file_name()!=Path::new(&args[0]).file_name(){return Err(E::Transport);}
     let mut command=Command::new(exe);
-    let native=prior.is_some()&&args.len()==7;
-    command.arg("review").arg(if native{"device-revoke-native"}else if prior.is_some(){"device-revoke"}else{"device-status"})
+    let native=prior.is_some()&&args.len()>=7;
+    command.arg("review").arg(match action{
+        Some(BlackChpokReconnectAction::Status)=>"device-reconnect-status",
+        Some(BlackChpokReconnectAction::Tick)=>"device-reconnect-tick",
+        Some(BlackChpokReconnectAction::Stop)=>"device-reconnect-stop",
+        None if native=>"device-revoke-native",None if prior.is_some()=>"device-revoke",None=>"device-status"})
         .args(&args[1..6]);
+    if action.is_some(){command.args(&args[7..9]);}
     if let Some(p)=&prior{
         command.arg(p.revision.to_string()).arg(&p.registry).arg(p.height.to_string()).arg(&p.record);
         if native{command.arg(&args[6]);}
@@ -85,18 +92,25 @@ fn blackchpok_device_worker(args:&[OsString],prior:Option<BlackChpokStatus>,
     if !diagnostics?.is_empty()||written.is_some_and(|r|r.is_err()){return Err(E::Transport);}
     let status=BlackChpokStatus::blackchpok_parse(&bytes?).map_err(|_|E::Transport)?;
     if prior.as_ref().is_some_and(|p|!status.blackchpok_revoked_from(p)){return Err(E::Refused);}
+    if status.reconnect.is_some()!=action.is_some()
+        ||action==Some(BlackChpokReconnectAction::Stop)&&status.reconnect.as_ref().is_none_or(|p|p.revision!=2){
+        return Err(E::Refused);
+    }
     Ok(status)
 }
 #[derive(Default)]
 pub(crate) struct BlackChpokDeviceCabinet{
     args:Option<Vec<OsString>>,status:Option<BlackChpokStatus>,job:Option<BlackChpokDeviceJob>,
     challenge:Option<String>,signature:String,confirm:bool,submitted:bool,error:Option<BlackChpokDeviceClientError>,
+    auto_enabled:bool,auto_pending:bool,stop_confirm:bool,
 }
 impl BlackChpokDeviceCabinet{
     pub(crate) fn blackchpok_configure(&mut self,args:Vec<OsString>)->bool{
         let filename=if cfg!(windows){"blackchpok_chain.exe"}else{"blackchpok_chain"};
-        if !matches!(args.len(),6|7)||[0,1,3,4,5].iter().any(|&i|!Path::new(&args[i]).is_absolute())
+        if !matches!(args.len(),6|7|9)||[0,1,3,4,5].iter().any(|&i|!Path::new(&args[i]).is_absolute())
             ||args.get(6).is_some_and(|p|!Path::new(p).is_absolute())
+            ||args.get(7).is_some_and(|p|!Path::new(p).is_absolute())
+            ||args.get(8).is_some_and(|p|!p.to_str().is_some_and(|s|blackchpok_device_hex(s,48)&&s.bytes().any(|b|b!=b'0')))
             ||Path::new(&args[0]).file_name()!=Some(OsStr::new(filename))
             ||!args[2].to_str().is_some_and(|s|blackchpok_device_hex(s,48)&&s.bytes().any(|b|b!=b'0')){
             return false;
@@ -104,8 +118,15 @@ impl BlackChpokDeviceCabinet{
         self.args=Some(args);true
     }
     fn blackchpok_start(&mut self,revoke:bool,ctx:&egui::Context){
+        self.auto_enabled=false;self.auto_pending=false;
+        let action=if !revoke&&self.args.as_ref().is_some_and(|a|a.len()==9){Some(BlackChpokReconnectAction::Status)}else{None};
+        self.blackchpok_start_action(revoke,action,ctx);
+    }
+    fn blackchpok_start_action(&mut self,revoke:bool,action:Option<BlackChpokReconnectAction>,ctx:&egui::Context){
         if self.job.is_some(){return;}
         let Some(args)=self.args.clone()else{return;};
+        if action.is_some()&&args.len()!=9{return;}
+        self.stop_confirm=false;
         let prior=if revoke{
             if !self.confirm{return;}
             match self.status.clone(){Some(p) if p.revision==1=>Some(p),_=>return}
@@ -115,45 +136,65 @@ impl BlackChpokDeviceCabinet{
         let (signature,input)=mpsc::sync_channel(1);let (send,events)=mpsc::channel();
         let ctx=ctx.clone();
         match thread::Builder::new().name("blackchpok_device_cabinet".into()).spawn(move||{
-            let result=blackchpok_device_worker(&args,prior,&flag,input,&send);
+            let result=blackchpok_device_worker(&args,prior,action,&flag,input,&send);
             let _=send.send(BlackChpokDeviceEvent::Finished(result));ctx.request_repaint();
         }){
             Ok(worker)=>self.job=Some(BlackChpokDeviceJob{cancel,signature,events,worker}),
             Err(_)=>self.error=Some(BlackChpokDeviceClientError::Transport),
         }
     }
+    pub(crate) fn blackchpok_media_changed(&mut self){
+        if self.auto_enabled{self.auto_pending=true;}
+    }
+    fn blackchpok_finish(&mut self,result:Result<BlackChpokStatus,BlackChpokDeviceClientError>){
+        match result{
+            Ok(status)=>{
+                if self.auto_enabled{
+                    match status.reconnect.as_ref().map(|r|r.state.as_str()){
+                        Some("copied")=>self.auto_pending=true,
+                        Some("waiting"|"ready")=>{},
+                        _=>{self.auto_enabled=false;self.auto_pending=false;}
+                    }
+                }
+                self.status=Some(status);
+            }
+            Err(error)=>{self.status=None;self.error=Some(error);self.auto_enabled=false;self.auto_pending=false;}
+        }
+    }
     pub(crate) fn blackchpok_poll(&mut self,ctx:&egui::Context){
-        if let Some(job)=&self.job{
+        if let Some(job)=self.job.take(){
             while let Ok(event)=job.events.try_recv(){
                 match event{
                     BlackChpokDeviceEvent::Challenge(value)=>self.challenge=Some(value),
                     BlackChpokDeviceEvent::Finished(result)=>{
-                        self.challenge=None;self.signature.clear();self.submitted=false;
-                        match result{Ok(status)=>self.status=Some(status),Err(e)=>{self.status=None;self.error=Some(e);}}
+                        self.challenge=None;self.signature.clear();self.submitted=false;self.blackchpok_finish(result);
                     }
                 }
             }
-            if !job.worker.is_finished(){ctx.request_repaint_after(Duration::from_millis(100));return;}
-        }
-        if let Some(job)=self.job.take(){
-            if job.worker.join().is_err(){self.status=None;self.error=Some(BlackChpokDeviceClientError::Transport);}
+            if !job.worker.is_finished(){
+                self.job=Some(job);ctx.request_repaint_after(Duration::from_millis(100));return;
+            }
+            if job.worker.join().is_err(){self.blackchpok_finish(Err(BlackChpokDeviceClientError::Transport));}
             while let Ok(event)=job.events.try_recv(){
-                if let BlackChpokDeviceEvent::Finished(result)=event{
-                    match result{Ok(status)=>self.status=Some(status),Err(e)=>{self.status=None;self.error=Some(e);}}
-                }
+                if let BlackChpokDeviceEvent::Finished(result)=event{self.blackchpok_finish(result);}
             }
             self.challenge=None;self.signature.clear();self.submitted=false;
+        }
+        if self.auto_enabled&&self.auto_pending{
+            self.auto_pending=false;
+            self.blackchpok_start_action(false,Some(BlackChpokReconnectAction::Tick),ctx);
         }
     }
     pub(crate) fn blackchpok_cancel(&mut self){
         if let Some(job)=&self.job{job.cancel.store(true,Ordering::Release);}
         self.challenge=None;self.signature.clear();self.confirm=false;
+        self.auto_enabled=false;self.auto_pending=false;self.stop_confirm=false;
     }
     pub(crate) fn blackchpok_show(&mut self,ui:&mut egui::Ui,language:&BlackChpokLanguage){
         let tr=|key:&str|language.blackchpok_text(key);
         ui.separator();ui.label(egui::RichText::new(tr("blackchpok_device_service_title")).strong());
         if self.args.is_none(){ui.label(tr("blackchpok_device_service_unconfigured"));return;}
-        let native=self.args.as_ref().is_some_and(|a|a.len()==7);
+        let native=self.args.as_ref().is_some_and(|a|a.len()>=7);
         ui.label(tr(if native{"blackchpok_device_native_boundary"}else{"blackchpok_device_service_boundary"}));
         if let Some(args)=&self.args{
             ui.label(tr("blackchpok_device_profile_pin"));
@@ -174,6 +215,29 @@ impl BlackChpokDeviceCabinet{
                     self.blackchpok_start(true,ui.ctx());
                 }
             }
+        }
+        if let Some(policy)=self.status.as_ref().and_then(|s|s.reconnect.clone()){
+            ui.separator();ui.label(tr("blackchpok_reconnect_title"));
+            ui.label(format!("{}: {}",tr("blackchpok_reconnect_ceiling"),policy.target));
+            ui.label(tr(match policy.state.as_str(){
+                "revoked"=>"blackchpok_reconnect_revoked","complete"=>"blackchpok_reconnect_complete",
+                "waiting"=>"blackchpok_reconnect_waiting","disabled"=>"blackchpok_reconnect_disabled",
+                _=>"blackchpok_reconnect_ready"}));
+            if policy.revision==1{
+                if ui.add_enabled(!self.auto_enabled&&self.job.is_none()&&matches!(policy.state.as_str(),"ready"|"waiting"|"copied"),
+                    egui::Button::new(tr("blackchpok_reconnect_start"))).clicked(){
+                    self.auto_enabled=true;self.auto_pending=true;ui.ctx().request_repaint();
+                }
+                ui.checkbox(&mut self.stop_confirm,tr("blackchpok_reconnect_stop_confirm"));
+                if ui.add_enabled(self.stop_confirm&&self.job.is_none(),egui::Button::new(tr("blackchpok_reconnect_stop"))).clicked(){
+                    self.auto_enabled=false;self.auto_pending=false;
+                    self.blackchpok_start_action(false,Some(BlackChpokReconnectAction::Stop),ui.ctx());
+                }
+            }
+        }
+        if self.auto_enabled{
+            ui.label(tr("blackchpok_reconnect_session"));
+            if ui.button(tr("blackchpok_reconnect_pause")).clicked(){self.blackchpok_cancel();}
         }
         if let Some(challenge)=&self.challenge{
             ui.label(tr("blackchpok_device_external_signer"));

@@ -81,3 +81,16 @@ blackchpok_device_uncertain=Перевірте збережений стан п�
 
 blackchpok_device_native_boundary=Локальний review-режим. Вибране системне сховище ключів використовується лише після явного підтвердження. Приватний ключ не відображається.
 blackchpok_device_revoke_native=Відкликати через системне сховище ключів
+
+blackchpok_reconnect_title=Збережений дозвіл повторного підключення
+blackchpok_reconnect_ceiling=Дозволена кінцева висота
+blackchpok_reconnect_revoked=Дозвіл відкликано
+blackchpok_reconnect_complete=Дозволений діапазон завершено
+blackchpok_reconnect_waiting=Очікування зареєстрованого USB
+blackchpok_reconnect_disabled=Дозвіл реєстру вимкнено
+blackchpok_reconnect_ready=Дозвіл збережено; фізичний носій ще не перевірено
+blackchpok_reconnect_start=Почати дозволену синхронізацію
+blackchpok_reconnect_stop_confirm=Назавжди відкликати цей дозвіл повторного підключення
+blackchpok_reconnect_stop=Відкликати дозвіл повторного підключення
+blackchpok_reconnect_session=Сесію ввімкнено. Для подій повторного підключення ввімкніть спостереження за носіями вище.
+blackchpok_reconnect_pause=Призупинити сесію
