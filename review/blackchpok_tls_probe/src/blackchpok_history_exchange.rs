@@ -5,4 +5,4 @@
 //! HANDOFF: docs/blackchpok_handoff.md
 #[path = "../../../crypto/src/blackchpok_history_exchange.rs"]
 mod blackchpok_shared_history;
-pub(crate) use blackchpok_shared_history::BlackChpokHistoryRequest;
+pub(crate) use blackchpok_shared_history::{BlackChpokHistoryRequest,BlackChpokHistorySync};

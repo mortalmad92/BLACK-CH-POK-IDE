@@ -181,6 +181,26 @@ impl BlackChpokHistoryRequest {
         if !bytes.is_empty(){return Err(io::ErrorKind::InvalidData.into());}
         Ok(bundles)
     }
+    /// Shared local Secure API payload for the supervised Light Node.
+    /// The target comes from independent retention, never from an envelope.
+    pub(crate) fn blackchpok_apply_payload(&self,envelope:&[u8])->io::Result<Vec<u8>>{
+        self.blackchpok_read_local_response(&mut &envelope[..])?;
+        let mut payload=Vec::with_capacity(56+envelope.len());
+        payload.extend_from_slice(&self.target.height.to_be_bytes());
+        payload.extend_from_slice(&self.target.record_digest);
+        payload.extend_from_slice(envelope);
+        Ok(payload)
+    }
+    pub(crate) fn blackchpok_decode_apply(config:[u8;48],prior:BlackChpokPhaseArchiveFloor,payload:&[u8])
+        ->io::Result<(BlackChpokPhaseArchiveFloor,Vec<Vec<u8>>)>{
+        if payload.len()<=56{return Err(io::ErrorKind::InvalidData.into());}
+        let target=BlackChpokPhaseArchiveFloor{
+            height:u64::from_be_bytes(payload[..8].try_into().map_err(|_|io::ErrorKind::InvalidData)?),
+            record_digest:payload[8..56].try_into().map_err(|_|io::ErrorKind::InvalidData)?};
+        let request=Self::blackchpok_new(config,prior,target)?;
+        let bundles=request.blackchpok_read_local_response(&mut &payload[56..])?;
+        Ok((target,bundles))
+    }
     /// TLS adapter delegates the exact request to the native Chain role.
     /// Reject wrong scope before launching a child; verify its bounded
     /// response before forwarding any bytes. No trust is derived from IPC.
@@ -192,6 +212,64 @@ impl BlackChpokHistoryRequest {
         self.blackchpok_read_local_response(&mut input)?;
         io.write_all(&response)?;
         io.flush()
+    }
+}
+
+// Only pre-mutation transport failures are eligible for bounded reconnect.
+// Authentication, malformed data, quota revocation and local storage errors
+// must not be converted into a retry or a change of trust.
+const BLACKCHPOK_HISTORY_FETCH_ATTEMPTS:usize=3;
+fn blackchpok_history_retryable(kind:io::ErrorKind)->bool{
+    use io::ErrorKind as K;
+    matches!(kind,K::UnexpectedEof|K::BrokenPipe|K::ConnectionReset|K::ConnectionAborted
+        |K::NotConnected|K::ConnectionRefused|K::TimedOut|K::WriteZero)
+}
+
+/// One host-owned synchronization cursor; the host supplies independent
+/// target receipts, pinned authenticated reconnects and durable retention.
+/// None means that local application or external retention is uncertain.
+/// Reopening then requires independent reconciliation, never an automatic
+/// replay of a possibly committed command. This is not a freshness oracle.
+pub(crate) struct BlackChpokHistorySync{
+    config:[u8;48],
+    retained:Option<BlackChpokPhaseArchiveFloor>,
+}
+impl BlackChpokHistorySync{
+    pub(crate) fn blackchpok_new(config:[u8;48],retained:BlackChpokPhaseArchiveFloor)->io::Result<Self>{
+        if config==[0;48]||retained.record_digest==[0;48]{return Err(io::ErrorKind::InvalidInput.into());}
+        Ok(Self{config,retained:Some(retained)})
+    }
+    pub(crate) fn blackchpok_retained(&self)->Option<BlackChpokPhaseArchiveFloor>{self.retained}
+    /// Exchange receives attempt 0 for the existing connection, then at
+    /// most two replacements. The authenticated transport owner must drop
+    /// a failed stream, keep the original trust pins and enforce deadlines.
+    /// No retry may reach the local mutation or retention callbacks.
+    pub(crate) fn blackchpok_advance(&mut self,target:BlackChpokPhaseArchiveFloor,
+        mut exchange:impl FnMut(&BlackChpokHistoryRequest,usize)->io::Result<Vec<u8>>,
+        apply:impl FnOnce(&[u8])->io::Result<BlackChpokPhaseArchiveFloor>,
+        retain:impl FnOnce(BlackChpokPhaseArchiveFloor)->io::Result<()>)->io::Result<()>{
+        let prior=self.retained.ok_or(io::ErrorKind::PermissionDenied)?;
+        if target.record_digest==[0;48]{return Err(io::ErrorKind::InvalidInput.into());}
+        let request=BlackChpokHistoryRequest::blackchpok_new(self.config,prior,target)?;
+        let mut attempt=0;
+        let envelope=loop{
+            match exchange(&request,attempt){
+                Ok(bytes)=>break bytes,
+                Err(error) if blackchpok_history_retryable(error.kind())&&attempt+1<BLACKCHPOK_HISTORY_FETCH_ATTEMPTS=>{
+                    attempt+=1;
+                }
+                Err(error)=>return Err(error),
+            }
+        };
+        // Reject a malformed local response without calling mutation.
+        let payload=request.blackchpok_apply_payload(&envelope)?;
+        // The caller may have committed even when its reply is lost.
+        self.retained=None;
+        let observed=apply(&payload)?;
+        if observed!=target{return Err(io::ErrorKind::InvalidData.into());}
+        retain(observed)?;
+        self.retained=Some(observed);
+        Ok(())
     }
 }
 
@@ -279,6 +357,57 @@ mod blackchpok_tests {
         let mut server=BlackChpokDuplex{input:std::io::Cursor::new(query),output:Vec::new()};
         assert!(request.blackchpok_relay(&mut server,|_|Ok(extra)).is_err());
         assert!(server.output.is_empty());
+    }
+    #[test]
+    fn blackchpok_history_sync_retries_only_before_mutation_and_fences_uncertainty(){
+        use std::cell::Cell;
+        let (request,bytes)=blackchpok_fixture();
+        let mut envelope=Vec::new();
+        request.blackchpok_write_response(&mut envelope,&bytes).unwrap();
+        let prior=request.prior;let target=request.target;
+        let mut sync=BlackChpokHistorySync::blackchpok_new([3;48],prior).unwrap();
+        let calls=Cell::new(0);let applied=Cell::new(0);let retained=Cell::new(0);
+        sync.blackchpok_advance(target,|next,attempt|{
+            calls.set(calls.get()+1);
+            assert_eq!(next.blackchpok_query_frame().unwrap(),request.blackchpok_query_frame().unwrap());
+            if attempt<2{Err(io::ErrorKind::ConnectionReset.into())}else{Ok(envelope.clone())}
+        },|payload|{
+            applied.set(applied.get()+1);
+            let (floor,bundles)=BlackChpokHistoryRequest::blackchpok_decode_apply([3;48],prior,payload)?;
+            assert_eq!(floor,target);assert_eq!(bundles.len(),2);Ok(floor)
+        },|floor|{
+            retained.set(retained.get()+1);assert_eq!(floor,target);Ok(())
+        }).unwrap();
+        assert_eq!((calls.get(),applied.get(),retained.get()),(3,1,1));
+        assert_eq!(sync.blackchpok_retained(),Some(target));
+        assert!(sync.blackchpok_advance(target,|_,_|panic!("duplicate fetch"),|_|panic!("duplicate apply"),|_|panic!("duplicate retain")).is_err());
+
+        for kind in [io::ErrorKind::PermissionDenied,io::ErrorKind::InvalidData,io::ErrorKind::TimedOut]{
+            let mut sync=BlackChpokHistorySync::blackchpok_new([3;48],prior).unwrap();
+            let calls=Cell::new(0);
+            assert!(sync.blackchpok_advance(target,|_,_|{calls.set(calls.get()+1);Err(kind.into())},
+                |_|panic!("transport error must not apply"),|_|panic!("transport error must not retain")).is_err());
+            assert_eq!(calls.get(),if kind==io::ErrorKind::TimedOut{3}else{1});
+            assert_eq!(sync.blackchpok_retained(),Some(prior));
+        }
+        let mut sync=BlackChpokHistorySync::blackchpok_new([3;48],prior).unwrap();
+        let mut bad=envelope.clone();bad.push(0);
+        assert!(sync.blackchpok_advance(target,|_,_|Ok(bad.clone()),|_|panic!("trailing data"),|_|panic!("trailing data")).is_err());
+        assert_eq!(sync.blackchpok_retained(),Some(prior));
+        for mode in 0..3{
+            let mut sync=BlackChpokHistorySync::blackchpok_new([3;48],prior).unwrap();
+            let calls=Cell::new(0);
+            assert!(sync.blackchpok_advance(target,|_,_|Ok(envelope.clone()),|_|{
+                calls.set(calls.get()+1);
+                match mode{0=>Err(io::ErrorKind::BrokenPipe.into()),1=>Ok(prior),_=>Ok(target)}
+            },|_|{
+                assert_eq!(mode,2);
+                Err(io::ErrorKind::Other.into())
+            }).is_err());
+            assert_eq!(calls.get(),1);
+            assert_eq!(sync.blackchpok_retained(),None);
+            assert!(sync.blackchpok_advance(target,|_,_|panic!("uncertain fetch"),|_|panic!("uncertain apply"),|_|panic!("uncertain retain")).is_err());
+        }
     }
     #[test]
     fn blackchpok_history_rejects_empty_oversize_and_extra_local_frames() {

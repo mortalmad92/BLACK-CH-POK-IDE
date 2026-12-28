@@ -4101,7 +4101,7 @@ mod blackchpok_tests {
         // One authenticated history connection and one native consumer
         // span both distinct finalizations. Preserve the standalone
         // archive child and raw proof corruption checks above.
-        use super::blackchpok_history_exchange::BlackChpokHistoryRequest;
+        use super::blackchpok_history_exchange::{BlackChpokHistoryRequest,BlackChpokHistorySync};
         use super::blackchpok_archive_child::{blackchpok_child_with_prefix,BlackChpokRoleChild,
             blackchpok_role_protocol::{BLACKCHPOK_ROLE_HISTORY,BLACKCHPOK_ROLE_EXPLORER,
                 BLACKCHPOK_ROLE_STOP,BLACKCHPOK_ROLE_STOPPED}};
@@ -4131,7 +4131,14 @@ mod blackchpok_tests {
             assert_eq!(session.blackchpok_receive().unwrap(),blackchpok_head(initial).into_bytes());
             (exe,root,anchor,provision,config,hash,cache,session)
         });
-        let (history_client,history_server)=blackchpok_channel_pair();
+        // Reconnect authenticates the same independently provisioned pins.
+        // The synthetic fixture never learns or rotates trust from a peer.
+        let (history_client_key,history_client_pin)=blackchpok_ephemeral_identity();
+        let (history_server_key,history_server_pin)=blackchpok_ephemeral_identity();
+        let (history_client,history_server,history_peer)=blackchpok_channel_pair_with_keys(
+            history_client_key.clone(),history_client_pin.clone(),history_server_key.clone(),history_server_pin.clone());
+        let mut history_retained=BlackChpokPhaseArchiveFloor::blackchpok_from_identity(observer.blackchpok_identity().unwrap());
+        let mut history_sync=BlackChpokHistorySync::blackchpok_new(history_hash,history_retained).unwrap();
         let deadline=std::time::Instant::now()+std::time::Duration::from_secs(60);
         let mut history_source=BlackChpokReviewTlsIo{channel:history_server,deadline};
         let mut history_sink=BlackChpokReviewTlsIo{channel:history_client,deadline};
@@ -4332,31 +4339,76 @@ mod blackchpok_tests {
             assert!(request.blackchpok_write_prepared(&mut denied,&revoked).is_err());
             drop(revoked);
             assert_eq!(gates[0].blackchpok_snapshot().unwrap().optional.slots,0);
-            let deadline=std::time::Instant::now()+std::time::Duration::from_secs(30);
-            history_source.deadline=deadline;history_sink.deadline=deadline;
-            let envelope=std::thread::scope(|threads|{
-                let sink=&mut history_sink;let request_ref=&request;
-                let fetch=threads.spawn(move||request_ref.blackchpok_fetch_envelope(sink).unwrap());
-                request.blackchpok_read_query(&mut history_source).unwrap();
-                let prepared=request.blackchpok_prepare_retained(&schedulers[0],&gates[0],confirmed,segment).unwrap();
-                // Network I/O no longer borrows the scheduler. The host
-                // may take a mutable scheduler reference while the proof
-                // remains charged to the independent optional gate.
-                let scheduler=&mut schedulers[0];
-                assert_eq!(scheduler.blackchpok_floor().unwrap(),confirmed);
-                request.blackchpok_write_prepared(&mut history_source,&prepared).unwrap();
-                drop(prepared);
-                fetch.join().unwrap()
-            });
+            let mut attempts=0;
+            assert_eq!(history_sync.blackchpok_retained(),Some(prior));
+            history_sync.blackchpok_advance(target,|request,attempt|{
+                attempts+=1;
+                if attempt!=0{
+                    let (client,server,peer)=blackchpok_channel_pair_with_keys(
+                        history_client_key.clone(),history_client_pin.clone(),history_server_key.clone(),history_server_pin.clone());
+                    assert_eq!(peer,history_peer);
+                    history_source.channel=server;history_sink.channel=client;
+                }
+                let deadline=std::time::Instant::now()+std::time::Duration::from_secs(30);
+                history_source.deadline=deadline;history_sink.deadline=deadline;
+                let result=std::thread::scope(|threads|->std::io::Result<Vec<u8>>{
+                    let sink=&mut history_sink;
+                    let fetch=threads.spawn(move||request.blackchpok_fetch_envelope(sink));
+                    let serve=(||->std::io::Result<()>{
+                        request.blackchpok_read_query(&mut history_source)?;
+                        if height==1&&attempt==0{
+                            // A real TCP/TLS interruption after the matching
+                            // response header, before complete proof receipt.
+                            history_source.write_all(&request.blackchpok_query_frame()?)?;
+                            history_source.flush()?;
+                            history_source.channel.channel.take();
+                            return Ok(());
+                        }
+                        let prepared=request.blackchpok_prepare_retained(&schedulers[0],&gates[0],confirmed,segment)?;
+                        let scheduler=&mut schedulers[0];
+                        assert_eq!(scheduler.blackchpok_floor().unwrap(),confirmed);
+                        request.blackchpok_write_prepared(&mut history_source,&prepared)?;
+                        Ok(())
+                    })();
+                    if serve.is_err(){history_source.channel.channel.take();}
+                    let received=fetch.join().unwrap();
+                    serve?;
+                    received
+                });
+                // Never reuse a partial or failed stream.
+                if result.is_err(){
+                    history_source.channel.channel.take();
+                    history_sink.channel.channel.take();
+                }
+                if let Ok(envelope)=&result{
+                    let bundles=request.blackchpok_read_local_response(&mut envelope.as_slice())?;
+                    assert_eq!(bundles,vec![encoded.clone()]);
+                }
+                result
+            },|payload|{
+                if let Some((_,_,_,_,_,_,_,session))=native_history.as_mut(){
+                    let response=session.blackchpok_request(BLACKCHPOK_ROLE_HISTORY,before,payload)
+                        .ok_or(std::io::ErrorKind::UnexpectedEof)?;
+                    if response!=blackchpok_head(accepted).into_bytes(){
+                        return Err(std::io::ErrorKind::InvalidData.into());
+                    }
+                }else if observer.blackchpok_identity().unwrap()!=accepted{
+                    return Err(std::io::ErrorKind::InvalidData.into());
+                }
+                Ok(target)
+            },|floor|{
+                // Independent synthetic supervisor receipt in RAM. Actual
+                // persistent retention is an explicit operational gate.
+                assert_eq!(history_retained,prior);
+                assert_eq!(floor,target);
+                history_retained=floor;
+                Ok(())
+            }).unwrap();
+            assert_eq!(attempts,height+1);
+            assert_eq!(history_sync.blackchpok_retained(),Some(target));
+            assert_eq!(history_retained,target);
             gates[0].blackchpok_configure_optional(false).unwrap();
-            let bundles=request.blackchpok_read_local_response(&mut envelope.as_slice()).unwrap();
-            assert_eq!(bundles,vec![encoded.clone()]);
             if let Some((_,_,_,_,_,_,cache,session))=native_history.as_mut(){
-                let mut payload=target.height.to_be_bytes().to_vec();
-                payload.extend_from_slice(&target.record_digest);
-                payload.extend_from_slice(&envelope);
-                assert_eq!(session.blackchpok_request(BLACKCHPOK_ROLE_HISTORY,before,&payload).unwrap(),
-                    blackchpok_head(accepted).into_bytes());
                 let snapshot=session.blackchpok_request(BLACKCHPOK_ROLE_EXPLORER,accepted,&[]).unwrap();
                 let again=session.blackchpok_request(BLACKCHPOK_ROLE_EXPLORER,accepted,&[]).unwrap();
                 assert_eq!(again,snapshot);

@@ -1007,11 +1007,8 @@ fn blackchpok_session(args: &[OsString], role: BlackChpokArchiveRole,
                 let prior=BlackChpokPhaseArchiveFloor::blackchpok_from_identity(identity);
                 // The independently selected target is a separate local
                 // supervisor input, never derived from the TLS response.
-                let target=BlackChpokPhaseArchiveFloor{
-                    height:u64::from_be_bytes(payload[..8].try_into().map_err(|_|E::Input)?),
-                    record_digest:payload[8..56].try_into().map_err(|_|E::Input)?};
-                let request=BlackChpokHistoryRequest::blackchpok_new(hash,prior,target).map_err(|_|E::Arguments)?;
-                let bundles=request.blackchpok_read_local_response(&mut &payload[56..]).map_err(|_|E::Input)?;
+                let (target,bundles)=BlackChpokHistoryRequest::blackchpok_decode_apply(hash,prior,payload)
+                    .map_err(|error|if error.kind()==io::ErrorKind::InvalidInput{E::Arguments}else{E::Input})?;
                 blackchpok_head_line(observer.blackchpok_catch_up(target,&bundles)?).into_bytes()
             }
             BLACKCHPOK_ROLE_EXPLORER if history&&payload.is_empty()=>{
