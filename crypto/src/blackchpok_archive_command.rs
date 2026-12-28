@@ -12,9 +12,7 @@ mod blackchpok_role_protocol;
 #[path = "blackchpok_explorer_cache.rs"]
 mod blackchpok_explorer_cache;
 use blackchpok_role_protocol::*;
-#[path = "blackchpok_history_exchange.rs"]
-mod blackchpok_history_exchange;
-use blackchpok_history_exchange::{BlackChpokHistoryRequest,blackchpok_hex_string,blackchpok_head_line,blackchpok_history_receipt_line};
+use blackchpok_crypto::blackchpok_history_exchange::{BlackChpokHistoryRequest,blackchpok_hex_string,blackchpok_head_line,blackchpok_history_receipt_line};
 use super::blackchpok_review_bootstrap::{blackchpok_genesis, blackchpok_role_genesis, BlackChpokProcessError, BLACKCHPOK_BOOTSTRAP_MAX};
 use blackchpok_chain_core::{BlackChpokAccountId, BlackChpokAssetId};
 use blackchpok_crypto::{

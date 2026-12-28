@@ -4725,30 +4725,41 @@ mod blackchpok_tests {
                 |_,_|panic!("invalid plan fetch"),|_,_|panic!("invalid plan apply"),|_,_|panic!("invalid plan publish")).is_err());
             assert_eq!(sync.blackchpok_run_native(&mut host,&history_identities,2,||true,
                 |_,_|panic!("cancelled fetch"),|_,_|panic!("cancelled apply"),|_,_|panic!("cancelled publish")).unwrap(),0);
-            // No duplicate apply if Explorer fails after durable advance.
-            // Use a shared local borrow because callbacks are sequential.
-            let native=std::cell::RefCell::new(&mut session);
-            let applied=std::cell::Cell::new(0);
-            assert!(sync.blackchpok_run_native(&mut host,&history_identities,2,||false,
-                &mut exchange,|before,payload|{
-                    applied.set(applied.get()+1);
-                    native.borrow_mut().blackchpok_request(BLACKCHPOK_ROLE_HISTORY,before,payload)
-                        .ok_or(std::io::ErrorKind::UnexpectedEof.into())
-                },|receipt,accepted|{
-                    let revision=receipt.revision.to_be_bytes();
-                    let snapshot=native.borrow_mut().blackchpok_request(BLACKCHPOK_ROLE_EXPLORER,accepted,&revision).unwrap();
-                    assert_eq!(native.borrow_mut().blackchpok_request(BLACKCHPOK_ROLE_EXPLORER,accepted,&revision).unwrap(),snapshot);
+            // Move from the fixture's raw pipe to the compiled owned
+            // lifecycle. Force automatic rollover, then fail publication
+            // after the native and supervisor receipts both advance.
+            session.blackchpok_stop(first,&first_receipt.revision.to_be_bytes());
+            drop(session);
+            use super::blackchpok_history_exchange::BlackChpokRetainedRole;
+            let open=|consent|BlackChpokRetainedRole::blackchpok_open(exe,config,&durable_root.0,
+                &durable_anchor.0,&durable_retention.0,Some(&durable_cache.0),history_hash,profile,
+                &host,first,consent);
+            assert!(open(false).is_err());
+            let mut role=open(true).unwrap();
+            for _ in 0..63{role.blackchpok_verify(&host).unwrap();}
+            let published=std::cell::Cell::new(0);
+            assert!(role.blackchpok_run(&mut sync,&mut host,&history_identities,2,||false,
+                &mut exchange,|receipt,accepted,snapshot|{
+                    published.set(published.get()+1);
+                    assert_eq!(receipt.floor,final_floor);
+                    assert_eq!(accepted,final_identity);
+                    assert!(std::str::from_utf8(snapshot).unwrap().contains("\"freshness\":\"retained-only\""));
                     Err(std::io::ErrorKind::Other.into())
                 }).is_err());
-            assert_eq!(applied.get(),1);
+            assert_eq!(published.get(),1);
             let receipt=host.blackchpok_receipt(history_hash).unwrap();
             assert_eq!(receipt,BlackChpokHistoryReceipt{revision:4,floor:final_floor});
             assert_eq!(sync.blackchpok_retained(),Some(final_floor));
-            assert_eq!(sync.blackchpok_run_native(&mut host,&history_identities,2,||false,
-                |_,_|panic!("completed plan fetch"),|_,_|panic!("completed plan apply"),|_,_|panic!("completed plan publish")).unwrap(),0);
-            drop(native);
+            assert_eq!(role.blackchpok_run(&mut sync,&mut host,&history_identities,2,||false,
+                |_,_|panic!("completed plan fetch"),|_,_,_|panic!("completed plan publish")).unwrap(),0);
+            let snapshot=role.blackchpok_snapshot(&host).unwrap();
+            assert_eq!(role.blackchpok_snapshot(&host).unwrap(),snapshot);
+            role.blackchpok_stop(&host).unwrap();
             drop(exchange);
             gates[0].blackchpok_configure_optional(false).unwrap();
+            let mut session=BlackChpokRoleChild::blackchpok_spawn_mode(exe,"history-retained-session",
+                config,hash,&durable_root.0,&durable_anchor.0,&extra(receipt));
+            assert_eq!(session.blackchpok_receive().unwrap(),receipt_line(receipt,final_identity).into_bytes());
             let stale=(receipt.revision-2).to_be_bytes();
             assert_eq!(session.blackchpok_request(BLACKCHPOK_ROLE_EXPLORER,final_identity,&stale),None);
             session.blackchpok_exit(4);

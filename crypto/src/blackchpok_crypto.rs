@@ -87,6 +87,8 @@ pub mod blackchpok_public_archive;
 extern crate self as blackchpok_crypto;
 #[cfg(feature = "chain-admission")]
 pub mod blackchpok_role_process;
+#[cfg(feature = "chain-admission")]
+pub mod blackchpok_history_exchange;
 
 #[cfg(feature = "chain-admission")]
 pub mod blackchpok_explorer_attestation;

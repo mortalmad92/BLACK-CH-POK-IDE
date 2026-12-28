@@ -267,3 +267,5 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 - BlackChpok History Retention (`BlackChpokHistoryRetention`, `BlackChpokHistoryReceipt`, `BLACKCHPOK:HISTORY:RETENTION:v1`): scoped persistent application intent and completion over the existing recovery anchor CAS, implemented-unverified; trusted independent host retention and exact local verification required.
 
 - BlackChpok Role Process (`blackchpok_role_process`, `BlackChpokRoleProcess`): shared owned native development-role host extracted from existing role-process fixtures, implemented-unverified; no new protocol, service registration or live activation.
+
+- BlackChpok Retained Role (`BlackChpokRetainedRole`): typed owned native Light Node review lifecycle within the existing History Exchange; automatic capacity rollover and exact durable receipt admission, implemented-unverified. No new wire protocol or installed role.
