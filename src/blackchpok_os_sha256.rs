@@ -25,6 +25,12 @@ pub(crate) fn blackchpok_sha256(file:&mut File)->io::Result<[u8;32]>{
 }
 #[cfg(any(target_os="linux",target_os="macos"))]
 fn blackchpok_platform_sha256(file:&mut File)->io::Result<[u8;32]>{
+    use std::process::Stdio;
+    let result=blackchpok_hash_command().stdin(Stdio::from(file.try_clone()?)).output()?;
+    blackchpok_hash_output(result)
+}
+#[cfg(any(target_os="linux",target_os="macos"))]
+fn blackchpok_hash_command()->std::process::Command{
     use std::process::{Command,Stdio};
     #[cfg(target_os="linux")]
     let mut command=Command::new("/usr/bin/sha256sum");
@@ -32,8 +38,11 @@ fn blackchpok_platform_sha256(file:&mut File)->io::Result<[u8;32]>{
     let mut command={let mut c=Command::new("/usr/bin/shasum");c.args(["-a","256"]);c};
     // Fixed OS utility, no shell, no user/model argument, no inherited
     // environment or output path. The caller retains the original handle.
-    let result=command.env_clear().stdin(Stdio::from(file.try_clone()?))
-        .stderr(Stdio::null()).output()?;
+    command.env_clear().stderr(Stdio::null()).stdout(Stdio::piped());
+    command
+}
+#[cfg(any(target_os="linux",target_os="macos"))]
+fn blackchpok_hash_output(result:std::process::Output)->io::Result<[u8;32]>{
     if !result.status.success()||result.stdout.len()!=68||&result.stdout[64..]!=b"  -\n"{
         return Err(io::ErrorKind::InvalidData.into());
     }
@@ -42,8 +51,11 @@ fn blackchpok_platform_sha256(file:&mut File)->io::Result<[u8;32]>{
 }
 #[cfg(windows)]
 #[allow(unsafe_code)]
-fn blackchpok_platform_sha256(file:&mut File)->io::Result<[u8;32]>{
-    use std::{ffi::c_void,io::Read,ptr};
+fn blackchpok_platform_sha256(file:&mut File)->io::Result<[u8;32]>{blackchpok_cng_sha256(file)}
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn blackchpok_cng_sha256(file:&mut impl std::io::Read)->io::Result<[u8;32]>{
+    use std::{ffi::c_void,ptr};
     type BlackChpokHandle=*mut c_void;
     #[link(name="bcrypt")]
     extern "system"{
@@ -87,3 +99,34 @@ fn blackchpok_platform_sha256(file:&mut File)->io::Result<[u8;32]>{
 }
 #[cfg(not(any(windows,target_os="linux",target_os="macos")))]
 fn blackchpok_platform_sha256(_: &mut File)->io::Result<[u8;32]>{Err(io::ErrorKind::Unsupported.into())}
+
+pub(crate) fn blackchpok_sha256_bytes(bytes:&[u8])->io::Result<[u8;32]>{
+    #[cfg(windows)]
+    {blackchpok_cng_sha256(&mut &bytes[..])}
+    #[cfg(any(target_os="linux",target_os="macos"))]
+    {
+        use std::{io::Write,process::Stdio};
+        let mut child=blackchpok_hash_command().stdin(Stdio::piped()).spawn()?;
+        let written=match child.stdin.take(){Some(mut input)=>input.write_all(bytes),None=>Err(io::ErrorKind::BrokenPipe.into())};
+        // Close stdin before waiting. Always reap the fixed trusted utility,
+        // including on an early broken pipe; never put source data in argv.
+        let output=child.wait_with_output()?;
+        written?;
+        blackchpok_hash_output(output)
+    }
+    #[cfg(not(any(windows,target_os="linux",target_os="macos")))]
+    {let _=bytes;Err(io::ErrorKind::Unsupported.into())}
+}
+#[cfg(test)]
+mod blackchpok_tests{
+    use super::*;
+    #[test]
+    fn blackchpok_historical_sha256_vectors(){
+        for (bytes,digest) in [
+            (b"".as_slice(),"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"),
+            (b"abc".as_slice(),"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"),
+            (&[b'a';1000][..],"41edece42d63e8d9bf515a9ba6932e1c20cbc9f5a5d134645adb5db1b9737ea3")]{
+            assert_eq!(blackchpok_hex_sha256(blackchpok_sha256_bytes(bytes).unwrap()),digest);
+        }
+    }
+}

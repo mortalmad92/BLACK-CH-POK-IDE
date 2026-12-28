@@ -63,3 +63,7 @@ Existing IDE uses explicit workspace/file reading and exact unique-fragment prev
 ## S54 host-reviewed mutation core (CI pending)
 
 Existing Guardian gains immutable before/after backup, durable scoped claim, staged publication, exact read-back and separately authorized rollback from historical STABLE source. Default IDE preview remains read-only; no actual user file is edited by this development stage. Receipt is local bookkeeping, not cryptographic authentication; hostile filesystem confinement, SHA-256 receipt evidence, OS permission/ACL parity, actual compiler verification and physical acceptance remain open.
+
+## S57 SHA-256 evidence (CI pending)
+
+The full exact backup record (including scope, ticket, operation/binding, before and after bytes) is hashed by the existing OS SHA-256 provider. Durable queue intent records all 32 bytes before mutation; observation/rollback checks them independently of legacy record checksum. Old records without a digest remain readable as queue records but cannot authorize rollback. No real user data migrated; private profile tampering and physical OS acceptance remain separate gates.

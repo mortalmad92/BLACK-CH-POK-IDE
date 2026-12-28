@@ -38,6 +38,8 @@ fn blackchpok_manifest(raw:&str)->io::Result<BTreeMap<String,[u8;32]>>{
     Ok(files)
 }
 fn blackchpok_inventory(root:&Path)->io::Result<BTreeSet<String>>{
+    let meta=fs::symlink_metadata(root)?;
+    if !meta.is_dir()||blackchpok_linked(&meta)||root.canonicalize()?!=root{return Err(blackchpok_denied());}
     let mut names=BTreeSet::new();
     for entry in fs::read_dir(root)?{
         let entry=entry?;
@@ -108,6 +110,7 @@ pub(crate) fn blackchpok_verify_bundle(root:&Path,pin:&str)->io::Result<BlackChp
     let mut text=String::new();
     (&mut manifest).take(BLACKCHPOK_MAX_MANIFEST+1).read_to_string(&mut text)?;
     if text.len() as u64>BLACKCHPOK_MAX_MANIFEST{return Err(blackchpok_invalid());}
+    if crate::blackchpok_os_sha256::blackchpok_sha256_bytes(text.as_bytes())?!=digest{return Err(blackchpok_invalid());}
     let entries=blackchpok_manifest(&text)?;
     let expected=entries.keys().cloned().chain(Some(BLACKCHPOK_MANIFEST.to_owned())).collect::<BTreeSet<_>>();
     if blackchpok_inventory(&root)?!=expected{return Err(blackchpok_invalid());}

@@ -113,6 +113,7 @@ impl<S:BlackChpokNativeSession+crate::blackchpok_rag::BlackChpokLocalEmbedder> B
         if self.session.blackchpok_cache_scope()!=self.scope{return Err(BlackChpokRagError::ModelMismatch);}
         let before=self.session.blackchpok_position().map_err(|_|BlackChpokRagError::Embedding)?;
         let result=self.session.blackchpok_embed(text);
+        if result.is_err(){self.cached.clear();}
         if self.session.blackchpok_position().ok()!=Some(before)||self.session.blackchpok_cache_scope()!=self.scope{
             self.cached.clear();return Err(BlackChpokRagError::Embedding);
         }

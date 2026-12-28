@@ -197,3 +197,6 @@ blackchpok_model_bundle_check=Verify complete bundle
 blackchpok_model_bundle_busy=Checking runtime files…
 blackchpok_model_bundle_match=Inventory matches pinned digest; execution not approved. Files
 blackchpok_model_bundle_denied=Bundle refused or system SHA-256 unavailable.
+
+blackchpok_model_optional_pin=Optional independent GGUF SHA-256 (lowercase hex)
+blackchpok_model_pin_match=Model matched selected SHA-256 at inspection; execution not approved.

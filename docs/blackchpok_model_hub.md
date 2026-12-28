@@ -68,3 +68,7 @@ Historical native model/context/KV placement policy is reused and Model Hub disp
 ## S56 complete runtime integrity (CI pending)
 
 Explicit local runtime folder + independently obtained manifest SHA-256. Complete exact flat inventory, one native bridge and notice/provenance files, no dynamic plugins. Verify in background, no writes, downloads or load. Result is integrity evidence, not execution authorization. Windows CNG, fixed system utilities on Linux/macOS; absent provider fails closed. Actual binary/headers, import/ACL review and hardware acceptance still required.
+
+## S57 model pin inspection (CI pending)
+
+Model Hub optionally checks an independently obtained GGUF SHA-256 on explicit inspection using its existing background worker. A match is a point-in-time integrity observation only. Exact manifest text is hashed before parsing and runtime folder rechecked for alias/link substitution. No native code is loaded; model and bundle are independently reverified by a separately admitted host before any future execution.

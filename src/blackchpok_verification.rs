@@ -380,6 +380,7 @@ impl BlackChpokWorkspaceTools {
         self.blackchpok_check_review(&edit)?;
         let evidence = BlackChpokEditEvidence::blackchpok_from_review(&edit, id, binding);
         let record = evidence.blackchpok_encode()?;
+        let digest=crate::blackchpok_os_sha256::blackchpok_sha256_bytes(&record).map_err(blackchpok_unavailable)?;
         let backup = blackchpok_evidence_path(queue.blackchpok_evidence_root(), &edit.ticket, id);
         // Persist immutable before/after evidence outside workspace BEFORE
         // claiming the operation. Orphan backups are safe, never overwritten.
@@ -387,7 +388,7 @@ impl BlackChpokWorkspaceTools {
         blackchpok_sync_directory(queue.blackchpok_evidence_root()).map_err(blackchpok_unavailable)?;
         if blackchpok_read_private(&backup)? != record { return Err(BlackChpokToolCode::StaleRevision); }
         self.blackchpok_check_review(&edit)?;
-        let claim = queue.blackchpok_begin_operation(&edit.ticket, id, binding).map_err(blackchpok_unavailable)?;
+        let claim = queue.blackchpok_begin_edit_operation(&edit.ticket, id, binding,digest).map_err(blackchpok_unavailable)?;
         let attempt = (|| -> Result<(), BlackChpokToolCode> {
             self.blackchpok_edit_scope(queue, &edit.ticket)?;
             self.blackchpok_check_review(&edit)?;
@@ -436,7 +437,7 @@ impl BlackChpokWorkspaceTools {
         }
         queue.blackchpok_finish_operation(claim, BlackChpokOperationOutcome::ConfirmedEffect(id))
             .map_err(|_| BlackChpokToolCode::UncertainEffect)?;
-        Ok(BlackChpokEditReceipt { id, binding, changed: true })
+        Ok(BlackChpokEditReceipt { id, binding, changed: true, evidence_sha256:digest })
     }
 
     /// Compare live file bytes to the exact retained evidence. This is an
@@ -481,6 +482,10 @@ impl BlackChpokWorkspaceTools {
         }
         let receipt = queue.blackchpok_edit_receipt(ticket, id).map_err(blackchpok_unavailable)?;
         let data = blackchpok_read_private(&blackchpok_evidence_path(queue.blackchpok_evidence_root(), ticket, id))?;
+        let expected=receipt.evidence_sha256.ok_or(BlackChpokToolCode::PermissionDenied)?;
+        if crate::blackchpok_os_sha256::blackchpok_sha256_bytes(&data).map_err(blackchpok_unavailable)?!=expected{
+            return Err(BlackChpokToolCode::StaleRevision);
+        }
         let evidence = BlackChpokEditEvidence::blackchpok_decode(&data)?;
         if evidence.ticket != *ticket || evidence.id != id || evidence.binding != receipt.binding {
             return Err(BlackChpokToolCode::PermissionDenied);
@@ -506,7 +511,7 @@ impl BlackChpokReviewedEdit {
     pub fn blackchpok_proposed(&self) -> &[u8] { &self.after }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct BlackChpokEditReceipt { pub id: BlackChpokOperationId, pub binding: BlackChpokOperationId, pub changed: bool }
+pub struct BlackChpokEditReceipt { pub id: BlackChpokOperationId, pub binding: BlackChpokOperationId, pub changed: bool, pub evidence_sha256:[u8;32] }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BlackChpokEditObservation { Before, After, Diverged, Unavailable }
 
@@ -749,6 +754,7 @@ mod blackchpok_tests {
         assert_eq!(fs::read(workspace.0.join("a.rs")).unwrap(),reviewed.blackchpok_before());
         let receipt=tools.blackchpok_commit_reviewed_edit(&mut queue,reviewed,[1;16],[2;16]).unwrap();
         assert!(receipt.changed);
+        assert_eq!(queue.blackchpok_edit_receipt(&ticket,[1;16]).unwrap().evidence_sha256,Some(receipt.evidence_sha256));
         assert_eq!(fs::read(workspace.0.join("a.rs")).unwrap(),"one\r\nтри\r\n".as_bytes());
         assert_eq!(tools.blackchpok_inspect_edit(&queue,&ticket,[1;16]),Ok(BlackChpokEditObservation::After));
         assert!(blackchpok_evidence_path(queue.blackchpok_evidence_root(),&ticket,[1;16]).exists());
@@ -826,6 +832,10 @@ mod blackchpok_tests {
         let mut bytes=fs::read(&path).unwrap();
         let index=bytes.len()-9;
         bytes[index]^=1;
+        // A deliberately recomputed legacy checksum is insufficient.
+        let end=bytes.len()-8;
+        let sum=blackchpok_checksum(&bytes[..end]);
+        bytes[end..].copy_from_slice(&sum.to_le_bytes());
         fs::write(&path,bytes).unwrap();
         assert_eq!(tools.blackchpok_inspect_edit(&queue,&ticket,[1;16]),Err(BlackChpokToolCode::StaleRevision));
         assert!(matches!(tools.blackchpok_prepare_rollback(&queue,&ticket,[1;16],&ticket),

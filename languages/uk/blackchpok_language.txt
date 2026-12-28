@@ -197,3 +197,6 @@ blackchpok_model_bundle_check=Перевірити весь комплект
 blackchpok_model_bundle_busy=Перевірка файлів runtime…
 blackchpok_model_bundle_match=Склад відповідає заданому хешу; виконання не погоджено. Файлів
 blackchpok_model_bundle_denied=Комплект відхилено або системний SHA-256 недоступний.
+
+blackchpok_model_optional_pin=Необов’язковий незалежний SHA-256 GGUF (нижній регістр)
+blackchpok_model_pin_match=Модель відповідала SHA-256 на момент перевірки; виконання не погоджено.

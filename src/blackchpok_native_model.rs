@@ -116,6 +116,30 @@ mod blackchpok_tests{
         fn blackchpok_piece(&mut self,_:u32)->BlackChpokResult<Vec<u8>>{Ok(self.piece.clone())}
         fn blackchpok_end_sampling(&mut self){}
     }
+    impl crate::blackchpok_rag::BlackChpokLocalEmbedder for BlackChpokFixture{
+        fn blackchpok_identity(&self)->&str{"test-session-only"}
+        fn blackchpok_embed(&mut self,text:&str)->Result<Vec<f64>,crate::blackchpok_rag::BlackChpokRagError>{
+            if text=="failure"{return Err(crate::blackchpok_rag::BlackChpokRagError::Embedding);}
+            if text=="mutate"{self.position=0;}
+            Ok(vec![1.,0.])
+        }
+    }
+    #[test]
+    fn blackchpok_embedding_preserves_cache_or_invalidates_it(){
+        let mut engine=BlackChpokNativeEngine::blackchpok_new(blackchpok_fixture()).unwrap();
+        let stop=AtomicBool::new(false);
+        engine.blackchpok_generate(&[1,2,3],10,&stop).unwrap();
+        assert_eq!(engine.blackchpok_embed("alpha"),Ok(vec![1.,0.]));
+        assert_eq!(engine.blackchpok_generate(&[1,2,3],10,&stop).unwrap().cached_tokens,2);
+        let mut engine=BlackChpokNativeEngine::blackchpok_new(blackchpok_fixture()).unwrap();
+        engine.blackchpok_generate(&[1,2,3],10,&stop).unwrap();
+        assert!(engine.blackchpok_embed("failure").is_err());
+        assert_eq!(engine.blackchpok_generate(&[1,2,3],10,&stop).unwrap().cached_tokens,0);
+        let mut engine=BlackChpokNativeEngine::blackchpok_new(blackchpok_fixture()).unwrap();
+        engine.blackchpok_generate(&[1,2,3],10,&stop).unwrap();
+        assert!(engine.blackchpok_embed("mutate").is_err());
+        assert_eq!(engine.blackchpok_generate(&[1,2,3],10,&stop).unwrap().cached_tokens,0);
+    }
     fn blackchpok_fixture()->BlackChpokFixture{
         BlackChpokFixture{position:0,scope:[1;48],output:vec![Some(9),None,Some(9),None].into(),piece:br#"{"action":"final","text":"ok"}"#.to_vec()}
     }

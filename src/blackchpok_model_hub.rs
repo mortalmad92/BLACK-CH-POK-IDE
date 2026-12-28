@@ -14,8 +14,9 @@ use std::{io,path::{Path,PathBuf},sync::mpsc::{self,Receiver}};
 #[derive(Default)]
 pub(crate) struct BlackChpokModelHub{
     path:String,
-    worker:Option<Receiver<io::Result<BlackChpokTensorLayout>>>,
-    result:Option<io::Result<BlackChpokTensorLayout>>,
+    model_pin:String,
+    worker:Option<Receiver<io::Result<(BlackChpokTensorLayout,bool)>>>,
+    result:Option<io::Result<(BlackChpokTensorLayout,bool)>>,
     bundle_path:String,
     bundle_pin:String,
     bundle_worker:Option<Receiver<io::Result<usize>>>,
@@ -97,14 +98,28 @@ impl BlackChpokModelHub{
         let busy=self.worker.is_some()||self.bundle_worker.is_some();
         if ui.add_enabled(!busy,egui::TextEdit::singleline(&mut self.path)
             .hint_text(tr("blackchpok_model_path")).char_limit(4096)).changed(){self.result=None;self.profile=None;}
+        if ui.add_enabled(!busy,egui::TextEdit::singleline(&mut self.model_pin).char_limit(64)
+            .hint_text(tr("blackchpok_model_optional_pin")).desired_width(f32::INFINITY)).changed(){self.result=None;self.profile=None;}
         let path=PathBuf::from(&self.path);
-        if ui.add_enabled(!busy&&blackchpok_model_path(&path),
+        let pin_ok=self.model_pin.is_empty()||crate::blackchpok_os_sha256::blackchpok_parse_sha256(&self.model_pin).is_some();
+        if ui.add_enabled(!busy&&pin_ok&&blackchpok_model_path(&path),
             egui::Button::new(tr("blackchpok_model_inspect"))).clicked(){
             self.result=None;self.profile=None;
+            let pin=self.model_pin.clone();
             let (send,receive)=mpsc::sync_channel(1);
             let ctx=ui.ctx().clone();
             match std::thread::Builder::new().name("blackchpok_model_inspection".into()).spawn(move||{
-                let result=blackchpok_inspect_layout(&path);
+                let result=(||->io::Result<(BlackChpokTensorLayout,bool)>{
+                    if pin.is_empty(){return blackchpok_inspect_layout(&path).map(|layout|(layout,false));}
+                    let selected=crate::blackchpok_runtime_bundle::blackchpok_verify_model(&path,&pin)?;
+                    let before=std::fs::symlink_metadata(selected.blackchpok_path())?;
+                    let layout=blackchpok_inspect_layout(selected.blackchpok_path())?;
+                    let after=std::fs::symlink_metadata(selected.blackchpok_path())?;
+                    if !crate::blackchpok_verification::blackchpok_same_revision(&before,&after){
+                        return Err(io::ErrorKind::InvalidData.into());
+                    }
+                    Ok((layout,true))
+                })();
                 let _=send.send(result);
                 ctx.request_repaint();
             }){
@@ -116,7 +131,8 @@ impl BlackChpokModelHub{
         if let Some(result)=&self.result{
             match result{
                 Err(_)=>{ui.label(tr("blackchpok_model_invalid"));}
-                Ok(layout)=>{
+                Ok((layout,pinned))=>{
+                    if *pinned{ui.label(tr("blackchpok_model_pin_match"));}
                     let meta=&layout.metadata;
                     ui.label(format!("{} {}",tr("blackchpok_model_architecture"),meta.architecture));
                     ui.label(format!("{} {}",tr("blackchpok_model_tensors"),meta.tensor_count));

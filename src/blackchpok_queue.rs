@@ -17,7 +17,8 @@ use std::{collections::HashSet, fs::{self, File, OpenOptions}, io::{self, Read, 
     path::{Path, PathBuf}};
 
 const BLACKCHPOK_MAGIC_V1: &[u8] = b"BCPQNEW01";
-const BLACKCHPOK_MAGIC: &[u8] = b"BCPQNEW02";
+const BLACKCHPOK_MAGIC_V2: &[u8] = b"BCPQNEW02";
+const BLACKCHPOK_MAGIC: &[u8] = b"BCPQNEW03";
 const BLACKCHPOK_MAX_OPERATIONS: usize = 4096;
 const BLACKCHPOK_MAX_BYTES: usize = 64 * 1024 * 1024;
 const BLACKCHPOK_MAX_TASKS: usize = 16384;
@@ -76,6 +77,9 @@ pub struct BlackChpokOperationReceipt {
     pub binding: BlackChpokOperationId,
     pub state: BlackChpokOperationState,
     pub evidence: Option<BlackChpokOperationId>,
+    /// Full independently recorded digest of the exact private edit evidence.
+    /// Legacy or non-edit claims carry None and cannot authorize SHA-256 rollback.
+    pub evidence_sha256: Option<[u8;32]>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -105,7 +109,8 @@ impl BlackChpokJournalSummary {
 fn blackchpok_opaque(id: &BlackChpokOperationId) -> bool { id.iter().any(|&b| b != 0) }
 impl BlackChpokOperationReceipt {
     fn blackchpok_valid(&self) -> bool {
-        blackchpok_opaque(&self.id) && blackchpok_opaque(&self.binding) && match self.state {
+        blackchpok_opaque(&self.id) && blackchpok_opaque(&self.binding)
+            && self.evidence_sha256.is_none_or(|digest|digest!=[0;32]) && match self.state {
             BlackChpokOperationState::Pending | BlackChpokOperationState::Uncertain => self.evidence.is_none(),
             _ => self.evidence.as_ref().is_some_and(blackchpok_opaque),
         }
@@ -227,7 +232,7 @@ fn blackchpok_encode(state: &BlackChpokQueueState) -> io::Result<Vec<u8>> {
             blackchpok_put_num(&mut out, journal.len() as u64)?;
             for receipt in journal {
                 // Fixed-width blackchpok_opaque identifiers only.
-                if out.len() > BLACKCHPOK_MAX_BYTES - 64 { return Err(blackchpok_invalid("Queue bytes")); }
+                if out.len() > BLACKCHPOK_MAX_BYTES - 104 { return Err(blackchpok_invalid("Queue bytes")); }
                 out.extend_from_slice(&receipt.id);
                 out.extend_from_slice(&receipt.binding);
                 blackchpok_put_num(&mut out, match receipt.state {
@@ -236,6 +241,8 @@ fn blackchpok_encode(state: &BlackChpokQueueState) -> io::Result<Vec<u8>> {
                 })?;
                 blackchpok_put_num(&mut out, u64::from(receipt.evidence.is_some()))?;
                 if let Some(id) = receipt.evidence { out.extend_from_slice(&id); }
+                blackchpok_put_num(&mut out,u64::from(receipt.evidence_sha256.is_some()))?;
+                if let Some(digest)=receipt.evidence_sha256{out.extend_from_slice(&digest);}
             }
         }
     }
@@ -266,8 +273,9 @@ impl<'a> BlackChpokQueueReader<'a> {
 }
 fn blackchpok_decode(bytes: &[u8]) -> io::Result<BlackChpokQueueState> {
     let legacy = bytes.starts_with(BLACKCHPOK_MAGIC_V1);
+    let v2=bytes.starts_with(BLACKCHPOK_MAGIC_V2);
     if bytes.len() > BLACKCHPOK_MAX_BYTES || bytes.len() < BLACKCHPOK_MAGIC.len()+32
-        || (!legacy && !bytes.starts_with(BLACKCHPOK_MAGIC)) {
+        || (!legacy && !v2 && !bytes.starts_with(BLACKCHPOK_MAGIC)) {
         return Err(blackchpok_invalid("Queue format"));
     }
     let (body, sum) = bytes.split_at(bytes.len()-8);
@@ -302,7 +310,8 @@ fn blackchpok_decode(bytes: &[u8]) -> io::Result<BlackChpokQueueState> {
                     _ => return Err(blackchpok_invalid("Operation state")),
                 };
                 let evidence = if r.blackchpok_boolean()? { Some(r.blackchpok_take(16)?.try_into().unwrap()) } else { None };
-                receipts.push(BlackChpokOperationReceipt { id, binding, state, evidence });
+                let evidence_sha256=if !v2&&r.blackchpok_boolean()?{Some(r.blackchpok_take(32)?.try_into().unwrap())}else{None};
+                receipts.push(BlackChpokOperationReceipt { id, binding, state, evidence, evidence_sha256 });
             }
             Some(receipts)
         } else { None };
@@ -674,6 +683,15 @@ impl BlackChpokNativeQueue {
     /// The trusted host must bind the blackchpok_opaque IDs to an approved exact call.
     pub fn blackchpok_begin_operation(&mut self, ticket: &BlackChpokTicket, id: BlackChpokOperationId,
                            binding: BlackChpokOperationId) -> io::Result<BlackChpokOperationClaim> {
+        self.blackchpok_begin_bound_operation(ticket,id,binding,None)
+    }
+    pub(crate) fn blackchpok_begin_edit_operation(&mut self,ticket:&BlackChpokTicket,id:BlackChpokOperationId,
+        binding:BlackChpokOperationId,digest:[u8;32])->io::Result<BlackChpokOperationClaim>{
+        if digest==[0;32]{return Err(blackchpok_invalid("Missing edit digest"));}
+        self.blackchpok_begin_bound_operation(ticket,id,binding,Some(digest))
+    }
+    fn blackchpok_begin_bound_operation(&mut self,ticket:&BlackChpokTicket,id:BlackChpokOperationId,
+        binding:BlackChpokOperationId,evidence_sha256:Option<[u8;32]>)->io::Result<BlackChpokOperationClaim>{
         if !blackchpok_opaque(&id) || !blackchpok_opaque(&binding) { return Err(blackchpok_invalid("Invalid operation identity")); }
         let i = self.blackchpok_ticket_index(ticket)?;
         let task = &self.state.tasks[i];
@@ -688,7 +706,7 @@ impl BlackChpokNativeQueue {
         }
         let mut next = self.state.clone();
         next.tasks[i].journal.as_mut().unwrap().push(BlackChpokOperationReceipt {
-            id, binding, state: BlackChpokOperationState::Pending, evidence: None,
+            id, binding, state: BlackChpokOperationState::Pending, evidence: None, evidence_sha256,
         });
         self.blackchpok_commit(next)?;
         Ok(BlackChpokOperationClaim { ticket: ticket.clone(), id, binding })
@@ -731,6 +749,9 @@ impl BlackChpokNativeQueue {
             BlackChpokOperationOutcome::Uncertain => (BlackChpokOperationState::Uncertain, None),
             _ => return Err(blackchpok_invalid("Invalid operation evidence")),
         };
+        if receipt.evidence_sha256.is_some()&&state==BlackChpokOperationState::ConfirmedEffect&&evidence!=Some(id){
+            return Err(blackchpok_denied("Edit evidence identity mismatch"));
+        }
         receipt.state = state;
         receipt.evidence = evidence;
         if state == BlackChpokOperationState::Uncertain {
@@ -1052,5 +1073,34 @@ mod blackchpok_tests {
         assert_eq!(fs::read(tmp.0.join(BLACKCHPOK_STAGED)).unwrap(),b"only candidate");
     }
 
+    #[test]
+    fn blackchpok_digest_claim_survives_restart_and_rejects_foreign_evidence(){
+        let tmp=BlackChpokTemp::blackchpok_new();
+        let mut q=BlackChpokNativeQueue::blackchpok_open(&tmp.0).unwrap();
+        q.blackchpok_enqueue(blackchpok_spec("job",true,&[])).unwrap();
+        let t=q.blackchpok_reserve("chat","trusted-root").unwrap().unwrap();
+        assert!(q.blackchpok_begin_edit_operation(&t,[1;16],[2;16],[0;32]).is_err());
+        let claim=q.blackchpok_begin_edit_operation(&t,[1;16],[2;16],[3;32]).unwrap();
+        assert!(q.blackchpok_finish_operation(claim,BlackChpokOperationOutcome::ConfirmedEffect([9;16])).is_err());
+        drop(q);
+        let mut q=BlackChpokNativeQueue::blackchpok_open(&tmp.0).unwrap();
+        assert_eq!(q.blackchpok_edit_receipt(&t,[1;16]).unwrap().evidence_sha256,Some([3;32]));
+        assert!(q.blackchpok_tasks()[0].recovery_required);
+        q.blackchpok_reconcile_operation(&t,[1;16],[2;16],BlackChpokOperationOutcome::ConfirmedEffect([1;16])).unwrap();
+        assert_eq!(q.blackchpok_edit_receipt(&t,[1;16]).unwrap().evidence_sha256,Some([3;32]));
+    }
+    #[test]
+    fn blackchpok_v2_receipt_never_invents_sha256(){
+        let mut raw=BLACKCHPOK_MAGIC_V2.to_vec();
+        for n in [1,0,1]{blackchpok_put_num(&mut raw,n).unwrap();}
+        for s in ["job","chat","trusted-root","goal",""]{blackchpok_put_text(&mut raw,s).unwrap();}
+        for n in [1,2,0,1,0,1,1]{blackchpok_put_num(&mut raw,n).unwrap();}
+        raw.extend_from_slice(&[1;16]);raw.extend_from_slice(&[2;16]);
+        for n in [1,1]{blackchpok_put_num(&mut raw,n).unwrap();}
+        raw.extend_from_slice(&[1;16]);
+        let sum=blackchpok_checksum(&raw);blackchpok_put_num(&mut raw,sum).unwrap();
+        let state=blackchpok_decode(&raw).unwrap();
+        assert_eq!(state.tasks[0].blackchpok_receipts().unwrap()[0].evidence_sha256,None);
+        assert_eq!(blackchpok_decode(&blackchpok_encode(&state).unwrap()).unwrap(),state);
+    }
 }
-
