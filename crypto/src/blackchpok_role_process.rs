@@ -46,7 +46,7 @@ impl BlackChpokRoleProcess{
         let valid=match mode{
             "session"=>name==chain||name==light,
             "segmented-session"=>name==chain,
-            "history-session"|"history-retained-session"|"history-recovery-session"=>name==light,
+            "history-session"|"history-retained-session"|"history-recovery-session"|"history-resume-session"=>name==light,
             _=>false,
         };
         if !valid||extra.len()>12{return Err(E::InvalidInput.into());}

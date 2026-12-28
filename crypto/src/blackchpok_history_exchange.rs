@@ -48,6 +48,17 @@ pub fn blackchpok_history_receipt_line(
         blackchpok_hex_string(&receipt.floor.record_digest),blackchpok_head_line(identity)).into_bytes()
 }
 
+/// Distinct initial admission reply: an exact prior is verified but the
+/// native intent is still pending. Never treat it as a stable receipt.
+pub fn blackchpok_pending_history_line(prior:BlackChpokHistoryReceipt,identity:BlackChpokPhaseBlockIdentity,
+    target:BlackChpokPhaseArchiveFloor)->Vec<u8>{
+    let mut bytes=format!("BLACKCHPOK_HISTORY_PENDING_V1 {} {}\n",target.height,
+        blackchpok_hex_string(&target.record_digest)).into_bytes();
+    bytes.extend_from_slice(&blackchpok_history_receipt_line(prior,identity));
+    bytes
+}
+
+
 
 pub struct BlackChpokHistoryRequest {
     bytes: Vec<u8>,
@@ -480,7 +491,7 @@ impl<'a> BlackChpokRetainedRole<'a>{
         }
         Ok((receipt,identity))
     }
-    fn blackchpok_spawn_at(&self,receipt:BlackChpokHistoryReceipt,recover:Option<BlackChpokPhaseArchiveFloor>)
+    fn blackchpok_spawn_at(&self,receipt:BlackChpokHistoryReceipt,recover:Option<BlackChpokPhaseArchiveFloor>,resume:bool)
         ->io::Result<BlackChpokRoleProcess>{
         let mut extra:Vec<OsString>=vec![receipt.floor.height.to_string().into(),
             blackchpok_hex_string(&receipt.floor.record_digest).into(),self.native_root.as_os_str().to_owned(),
@@ -488,7 +499,7 @@ impl<'a> BlackChpokRetainedRole<'a>{
         let mode=if let Some(target)=recover{
             extra.extend([target.height.to_string().into(),blackchpok_hex_string(&target.record_digest).into(),
                 "reconcile-history-intent".into()]);
-            "history-recovery-session"
+            if resume{"history-resume-session"}else{"history-recovery-session"}
         }else{"history-retained-session"};
         if let Some(cache)=self.cache{extra.push(cache.as_os_str().to_owned());}
         BlackChpokRoleProcess::blackchpok_spawn(self.exe,mode,self.config_path,
@@ -501,7 +512,7 @@ impl<'a> BlackChpokRetainedRole<'a>{
         if let Some(mut process)=self.process.take(){
             process.blackchpok_stop(identity,&receipt.revision.to_be_bytes())?;
         }
-        let mut process=self.blackchpok_spawn_at(receipt,None)?;
+        let mut process=self.blackchpok_spawn_at(receipt,None,false)?;
         process.blackchpok_expect_initial(&blackchpok_history_receipt_line(receipt,identity))?;
         self.process=Some(process);
         Ok(())
@@ -513,8 +524,9 @@ impl<'a> BlackChpokRetainedRole<'a>{
     /// A pending host first tries exact target recovery. Only an observed
     /// native archive rejection (exit 4, no initial reply) permits trying
     /// exact prior admission. That second admission must independently
-    /// replay the unchanged prior and have no pending native intent.
-    /// Never retry a native mutation after an ambiguous response.
+    /// replay the unchanged prior, with either a stable native receipt
+    /// or the exact matching pending native intent. Never retry a native
+    /// mutation after an ambiguous response.
     pub fn blackchpok_recover(exe:&'a Path,config_path:&'a Path,archive:&'a Path,anchor:&'a Path,
         native_root:&'a Path,cache:Option<&'a Path>,config:[u8;48],native_profile:[u8;48],
         supervisor_root:&Path,supervisor_profile:[u8;48],genesis:BlackChpokPhaseArchiveFloor,
@@ -535,12 +547,12 @@ impl<'a> BlackChpokRetainedRole<'a>{
             |next,pending|{
                 let result=(||->io::Result<()>{
                     if !pending{
-                        let mut process=role.blackchpok_spawn_at(next,None)?;
+                        let mut process=role.blackchpok_spawn_at(next,None,false)?;
                         process.blackchpok_expect_initial(&blackchpok_history_receipt_line(next,expected))?;
                         role.current=Some((next,expected));role.process=Some(process);
                         return Ok(());
                     }
-                    let mut process=role.blackchpok_spawn_at(prior,Some(target))?;
+                    let mut process=role.blackchpok_spawn_at(prior,Some(target),false)?;
                     match process.blackchpok_initial()?{
                         Some(reply)=>{
                             if reply!=blackchpok_history_receipt_line(next,expected){
@@ -556,8 +568,24 @@ impl<'a> BlackChpokRetainedRole<'a>{
                             // other exit status without native replay.
                             process.blackchpok_exit(4)?;
                             drop(process);
-                            let mut process=role.blackchpok_spawn_at(prior,None)?;
-                            process.blackchpok_expect_initial(&blackchpok_history_receipt_line(prior,prior_identity))?;
+                            let mut process=role.blackchpok_spawn_at(prior,None,false)?;
+                            match process.blackchpok_initial()?{
+                                Some(reply)=>{
+                                    if reply!=blackchpok_history_receipt_line(prior,prior_identity){
+                                        return Err(io::ErrorKind::InvalidData.into());
+                                    }
+                                }
+                                None=>{
+                                    // An exact pending native intent may
+                                    // exist without any local block write.
+                                    // Verify it and replay both prior stores
+                                    // under the same leases before fetching.
+                                    process.blackchpok_exit(4)?;
+                                    drop(process);
+                                    process=role.blackchpok_spawn_at(prior,Some(target),true)?;
+                                    process.blackchpok_expect_initial(&blackchpok_pending_history_line(prior,prior_identity,target))?;
+                                }
+                            }
                             role.current=Some((prior,prior_identity));role.process=Some(process);
                             let mut sync=BlackChpokHistorySync::blackchpok_new(config,prior.floor)?;
                             sync.blackchpok_advance(target,&mut exchange,|payload|

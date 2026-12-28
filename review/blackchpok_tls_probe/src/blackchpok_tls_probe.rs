@@ -4733,6 +4733,58 @@ mod blackchpok_tests {
                 config,hash,&durable_root.0,&durable_anchor.0,&extra(first_receipt));
             assert_eq!(session.blackchpok_receive().unwrap(),receipt_line(first_receipt,first).into_bytes());
             assert_eq!(first_receipt,BlackChpokHistoryReceipt{revision:2,floor:first_floor});
+            // Both independent intents survived a crash before local
+            // publication. Use a separate disposable consumer, and prove
+            // pending admission is not a completed read authority.
+            // The existing live fixture session must stop first.
+            session.blackchpok_stop(first,&first_receipt.revision.to_be_bytes());
+            drop(session);
+            let pending_root=BlackChpokPinTestDir::blackchpok_new();
+            let pending_anchor=BlackChpokPinTestDir::blackchpok_new();
+            let pending_native=BlackChpokPinTestDir::blackchpok_new();
+            let pending_host=BlackChpokPinTestDir::blackchpok_new();
+            blackchpok_success(blackchpok_child_with_prefix(exe,&["review"],"initialize",config,hash,
+                &pending_root.0,&pending_anchor.0,None,&[],None),&blackchpok_head(initial));
+            for (root,scope) in [(&pending_native.0,profile),(&pending_host.0,supervisor_profile)]{
+                let mut retention=BlackChpokHistoryRetention::blackchpok_initialize(root,&pending_root.0,
+                    &pending_anchor.0,history_hash,scope,history_genesis,true).unwrap();
+                retention.blackchpok_begin(history_hash,first_floor).unwrap();
+            }
+            let pending_extra:Vec<std::ffi::OsString>=vec![
+                "0".into(),blackchpok_hex(&history_genesis.record_digest).into(),pending_native.0.as_os_str().to_owned(),
+                blackchpok_hex(&profile).into(),"0".into(),first_floor.height.to_string().into(),
+                blackchpok_hex(&first_floor.record_digest).into(),"reconcile-history-intent".into()];
+            let pending_line=blackchpok_crypto::blackchpok_history_exchange::blackchpok_pending_history_line(
+                initial_receipt,initial,first_floor);
+            let mut pending=BlackChpokRoleChild::blackchpok_spawn_mode(exe,"history-resume-session",config,hash,
+                &pending_root.0,&pending_anchor.0,&pending_extra);
+            assert_eq!(pending.blackchpok_receive().unwrap(),pending_line);
+            assert_eq!(pending.blackchpok_request(BLACKCHPOK_ROLE_EXPLORER,initial,&0u64.to_be_bytes()),None);
+            pending.blackchpok_exit(4);
+            drop(pending);
+            let completion=pending_native.0.join("blackchpok_review_0000000000000003.bin");
+            assert!(!completion.exists());
+            let fetches=std::cell::Cell::new(0);
+            let (mut pending_role,pending_sync,pending_retained)=BlackChpokRetainedRole::blackchpok_recover(
+                exe,config,&pending_root.0,&pending_anchor.0,&pending_native.0,None,history_hash,profile,
+                &pending_host.0,supervisor_profile,history_genesis,initial_receipt,initial,first,true,|request,attempt|{
+                    fetches.set(fetches.get()+1);exchange(request,attempt)
+                }).unwrap();
+            assert_eq!(fetches.get(),1);
+            assert_eq!(pending_sync.blackchpok_retained(),Some(first_floor));
+            assert_eq!(pending_retained.blackchpok_receipt(history_hash).unwrap(),first_receipt);
+            assert!(completion.is_file());
+            pending_role.blackchpok_verify(&pending_retained).unwrap();
+            pending_role.blackchpok_stop(&pending_retained).unwrap();
+            drop(pending_retained);
+            let (role,_,retained)=BlackChpokRetainedRole::blackchpok_recover(
+                exe,config,&pending_root.0,&pending_anchor.0,&pending_native.0,None,history_hash,profile,
+                &pending_host.0,supervisor_profile,history_genesis,initial_receipt,initial,first,true,
+                |_,_|panic!("completed native intent must not fetch")).unwrap();
+            role.blackchpok_stop(&retained).unwrap();
+            let mut session=BlackChpokRoleChild::blackchpok_spawn_mode(exe,"history-retained-session",
+                config,hash,&durable_root.0,&durable_anchor.0,&extra(first_receipt));
+            assert_eq!(session.blackchpok_receive().unwrap(),receipt_line(first_receipt,first).into_bytes());
             // A stable host does not permit another pre-delivery resume.
             drop(host);
             assert!(BlackChpokHistorySync::blackchpok_resume_native(&durable_supervisor.0,&durable_retention.0,

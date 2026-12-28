@@ -374,6 +374,29 @@ impl BlackChpokHistoryRetention{
         Ok((Self{anchor,scope,config,retained,pending},next))
     }
 
+    /// Admit an exact pending native intent only if both canonical
+    /// stores still independently replay at the pinned predecessor.
+    /// Retain all leases; the caller may apply only this target, once.
+    /// A completed intent or any partial local publication is rejected.
+    pub fn blackchpok_claim_pending_prior(root:&Path,archive:&Path,anchor:&Path,
+        config:[u8;48],profile:[u8;48],genesis:BlackChpokReviewBlocks,
+        prior:BlackChpokHistoryReceipt,target:BlackChpokPhaseArchiveFloor)
+        ->Result<(Self,crate::blackchpok_public_archive::BlackChpokPublicObserver),BlackChpokAnchorStoreError>{
+        use BlackChpokAnchorStoreError as E;
+        use super::blackchpok_phase_block_store::BlackChpokPhaseBlockStore;
+        use crate::blackchpok_public_archive::BlackChpokPublicObserver;
+        if prior.floor.height.checked_add(1)!=Some(target.height){return Err(E::Scope);}
+        let genesis_floor=BlackChpokPhaseArchiveFloor::blackchpok_from_identity(
+            BlackChpokPhaseBlockStore::blackchpok_initial(&genesis).map_err(|_|E::Scope)?);
+        let (retention,_)=Self::blackchpok_open_transition(root,archive,anchor,config,profile,genesis_floor,prior,target)?;
+        if retention.pending!=Some((prior,target)){return Err(E::FloorMismatch);}
+        let observer=BlackChpokPublicObserver::blackchpok_claim_existing(archive,anchor,genesis,prior.floor)
+            .map_err(|_|E::FloorMismatch)?;
+        if BlackChpokPhaseArchiveFloor::blackchpok_from_identity(
+            observer.blackchpok_identity().map_err(|_|E::FloorMismatch)?)!=prior.floor{return Err(E::FloorMismatch);}
+        Ok((retention,observer))
+    }
+
     /// Recover an independently pinned intent, never a disk-selected head.
     /// With no bundles, verify the completed archive and repair only the
     /// missing completion CAS. With bundles, resume only an unchanged
