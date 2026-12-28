@@ -17,18 +17,18 @@ type BlackChpokStatus=BlackChpokCabinetDeviceStatus;
 #[derive(Clone,Copy,Debug)]
 enum BlackChpokDeviceClientError{Refused,Cancelled,Timeout,Transport}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum BlackChpokReconnectAction{Status,Tick,Stop,RecoverProfile}
+enum BlackChpokReconnectAction{Status,Tick,Stop,RecoverProfile,Rotate,RecoverRotation}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 enum BlackChpokSetupAction{Create,Recover}
-enum BlackChpokDeviceResult{Status(BlackChpokStatus),Setup(BlackChpokDeviceSetupReceipt)}
+enum BlackChpokDeviceResult{Status(BlackChpokStatus),Setup(BlackChpokDeviceSetupReceipt),Rotation(BlackChpokDeviceRotationReceipt)}
 enum BlackChpokDeviceEvent{Challenge(String),Finished(Result<BlackChpokDeviceResult,BlackChpokDeviceClientError>)}
 struct BlackChpokDeviceJob{
     cancel:Arc<AtomicBool>,signature:mpsc::SyncSender<Vec<u8>>,events:mpsc::Receiver<BlackChpokDeviceEvent>,
     worker:thread::JoinHandle<()>,
 }
-fn blackchpok_device_bounded(input:impl Read)->std::io::Result<Vec<u8>>{
-    let mut bytes=Vec::new();input.take(513).read_to_end(&mut bytes)?;
-    if bytes.len()>512{return Err(std::io::ErrorKind::InvalidData.into());}Ok(bytes)
+fn blackchpok_device_bounded(input:impl Read,maximum:usize)->std::io::Result<Vec<u8>>{
+    let mut bytes=Vec::new();input.take(maximum as u64+1).read_to_end(&mut bytes)?;
+    if bytes.len()>maximum{return Err(std::io::ErrorKind::InvalidData.into());}Ok(bytes)
 }
 fn blackchpok_device_worker(args:&[OsString],prior:Option<BlackChpokStatus>,action:Option<BlackChpokReconnectAction>,
     setup:Option<BlackChpokSetupAction>,cancel:&AtomicBool,signature:mpsc::Receiver<Vec<u8>>,events:&mpsc::Sender<BlackChpokDeviceEvent>)
@@ -39,6 +39,8 @@ fn blackchpok_device_worker(args:&[OsString],prior:Option<BlackChpokStatus>,acti
     if !exe.is_file()||exe.file_name()!=Path::new(&args[0]).file_name(){return Err(E::Transport);}
     let mut command=Command::new(exe);
     let native=prior.is_some()&&args.len()>=7;
+    let rotating=matches!(action,Some(BlackChpokReconnectAction::Rotate|BlackChpokReconnectAction::RecoverRotation));
+    if rotating&&(args.len()!=12||prior.is_none()||setup.is_some()){return Err(E::Refused);}
     command.arg("review");
     if let Some(setup)=setup{
         if args.len()!=10||prior.is_some()||action.is_some(){return Err(E::Refused);}
@@ -52,6 +54,8 @@ fn blackchpok_device_worker(args:&[OsString],prior:Option<BlackChpokStatus>,acti
         Some(BlackChpokReconnectAction::Tick)=>"device-reconnect-tick",
         Some(BlackChpokReconnectAction::Stop)=>"device-reconnect-stop",
         Some(BlackChpokReconnectAction::RecoverProfile)=>"device-profile-recover",
+        Some(BlackChpokReconnectAction::Rotate)=>"device-rotate-native",
+        Some(BlackChpokReconnectAction::RecoverRotation)=>"device-rotation-receipt",
         None if native=>"device-revoke-native",None if prior.is_some()=>"device-revoke",None=>"device-status"})
         .args(&args[1..6]);
     let reconnect=matches!(action,Some(BlackChpokReconnectAction::Status|BlackChpokReconnectAction::Tick|BlackChpokReconnectAction::Stop));
@@ -60,6 +64,10 @@ fn blackchpok_device_worker(args:&[OsString],prior:Option<BlackChpokStatus>,acti
     if let Some(p)=&prior{
         command.arg(p.revision.to_string()).arg(&p.registry).arg(p.height.to_string()).arg(&p.record);
         if native{command.arg(&args[6]);}
+        if rotating{
+            command.args(&args[7..12]).arg(if action==Some(BlackChpokReconnectAction::Rotate){
+                "rotate-dedicated-operator"}else{"recover-dedicated-rotation"});
+        }
     }
     }
     let reconnect=matches!(action,Some(BlackChpokReconnectAction::Status|BlackChpokReconnectAction::Tick|BlackChpokReconnectAction::Stop));
@@ -74,9 +82,9 @@ fn blackchpok_device_worker(args:&[OsString],prior:Option<BlackChpokStatus>,acti
             blackchpok_cabinet_revoke_challenge(&bytes,&prior).map_err(|_|E::Refused)?;
             out_events.send(BlackChpokDeviceEvent::Challenge(blackchpok_device_encode(&bytes))).map_err(|_|E::Cancelled)?;
         }
-        blackchpok_device_bounded(stdout).map_err(|_|E::Transport)
+        blackchpok_device_bounded(stdout,if rotating{768}else{512}).map_err(|_|E::Transport)
     });
-    let errors=thread::spawn(move||blackchpok_device_bounded(stderr).map_err(|_|E::Transport));
+    let errors=thread::spawn(move||blackchpok_device_bounded(stderr,512).map_err(|_|E::Transport));
     let mut writer=None;let mut stdin=child.stdin.take();
     let deadline=Instant::now()+Duration::from_secs(if revoke||setup.is_some(){125}else{30});
     let outcome=loop{
@@ -112,6 +120,11 @@ fn blackchpok_device_worker(args:&[OsString],prior:Option<BlackChpokStatus>,acti
         return BlackChpokDeviceSetupReceipt::blackchpok_parse(&bytes,budget)
             .map(BlackChpokDeviceResult::Setup).map_err(|_|E::Transport);
     }
+    if rotating{
+        return BlackChpokDeviceRotationReceipt::blackchpok_parse(&bytes,prior.as_ref().ok_or(E::Refused)?,
+            action==Some(BlackChpokReconnectAction::RecoverRotation))
+            .map(BlackChpokDeviceResult::Rotation).map_err(|_|E::Transport);
+    }
     let status=BlackChpokStatus::blackchpok_parse(&bytes).map_err(|_|E::Transport)?;
     if prior.as_ref().is_some_and(|p|!status.blackchpok_revoked_from(p)){return Err(E::Refused);}
     if status.reconnect.is_some()!=reconnect
@@ -128,14 +141,17 @@ pub(crate) struct BlackChpokDeviceCabinet{
     auto_enabled:bool,auto_pending:bool,stop_confirm:bool,recover_confirm:bool,
     setup_args:Option<Vec<OsString>>,setup_receipt:Option<BlackChpokDeviceSetupReceipt>,
     setup_confirm:bool,setup_attempted:bool,setup_retained:bool,
+    rotation_confirm:bool,rotation_attempted:bool,rotation_retained:bool,
+    rotation_receipt:Option<BlackChpokDeviceRotationReceipt>,
 }
 impl BlackChpokDeviceCabinet{
     pub(crate) fn blackchpok_configure(&mut self,args:Vec<OsString>)->bool{
         let filename=if cfg!(windows){"blackchpok_chain.exe"}else{"blackchpok_chain"};
-        if !matches!(args.len(),6|7|9)||[0,1,3,4,5].iter().any(|&i|!Path::new(&args[i]).is_absolute())
+        if !matches!(args.len(),6|7|9|12)||[0,1,3,4,5].iter().any(|&i|!Path::new(&args[i]).is_absolute())
             ||args.get(6).is_some_and(|p|!Path::new(p).is_absolute())
             ||args.get(7).is_some_and(|p|!Path::new(p).is_absolute())
-            ||args.get(8).is_some_and(|p|!p.to_str().is_some_and(|s|blackchpok_device_hex(s,48)&&s.bytes().any(|b|b!=b'0')))
+            ||args.len()==9&&!args[8].to_str().is_some_and(|s|blackchpok_device_hex(s,48)&&s.bytes().any(|b|b!=b'0'))
+            ||args.len()==12&&args[7..].iter().any(|p|!Path::new(p).is_absolute())
             ||Path::new(&args[0]).file_name()!=Some(OsStr::new(filename))
             ||!args[2].to_str().is_some_and(|s|blackchpok_device_hex(s,48)&&s.bytes().any(|b|b!=b'0')){
             return false;
@@ -159,6 +175,17 @@ impl BlackChpokDeviceCabinet{
         let Some(args)=self.setup_args.clone()else{return;};
         self.setup_confirm=false;self.setup_attempted=true;self.error=None;
         self.blackchpok_launch(args,None,None,Some(action),ctx);
+    }
+    fn blackchpok_start_rotation(&mut self,recover:bool,ctx:&egui::Context){
+        if self.job.is_some()||!self.rotation_confirm||self.rotation_receipt.is_some()
+            ||!recover&&self.rotation_attempted{return;}
+        let Some(args)=self.args.clone()else{return;};
+        let Some(prior)=self.status.clone()else{return;};
+        if args.len()!=12||prior.revision!=if recover{2}else{1}{return;}
+        self.auto_enabled=false;self.auto_pending=false;self.rotation_confirm=false;self.rotation_attempted=true;
+        self.status=None;self.error=None;self.confirm=false;
+        self.blackchpok_launch(args,Some(prior),Some(if recover{BlackChpokReconnectAction::RecoverRotation}
+            else{BlackChpokReconnectAction::Rotate}),None,ctx);
     }
     fn blackchpok_start(&mut self,revoke:bool,ctx:&egui::Context){
         self.auto_enabled=false;self.auto_pending=false;
@@ -197,6 +224,10 @@ impl BlackChpokDeviceCabinet{
     fn blackchpok_finish(&mut self,result:Result<BlackChpokDeviceResult,BlackChpokDeviceClientError>){
         match result{
             Ok(BlackChpokDeviceResult::Setup(receipt))=>{self.setup_receipt=Some(receipt);self.setup_retained=false;}
+            Ok(BlackChpokDeviceResult::Rotation(receipt))=>{
+                self.status=Some(receipt.predecessor.clone());self.rotation_receipt=Some(receipt);
+                self.rotation_retained=false;self.auto_enabled=false;self.auto_pending=false;
+            }
             Ok(BlackChpokDeviceResult::Status(status))=>{
                 if self.auto_enabled{
                     match status.reconnect.as_ref().map(|r|r.state.as_str()){
@@ -239,6 +270,7 @@ impl BlackChpokDeviceCabinet{
         self.challenge=None;self.signature.clear();self.confirm=false;
         self.auto_enabled=false;self.auto_pending=false;self.stop_confirm=false;self.recover_confirm=false;
         self.setup_confirm=false;self.setup_retained=false;
+        self.rotation_confirm=false;self.rotation_retained=false;
     }
     fn blackchpok_show_setup(&mut self,ui:&mut egui::Ui,language:&BlackChpokLanguage){
         let tr=|key:&str|language.blackchpok_text(key);
@@ -282,11 +314,52 @@ impl BlackChpokDeviceCabinet{
         }
         if self.error.is_some(){ui.label(tr("blackchpok_device_setup_failed"));}
     }
+    fn blackchpok_show_rotation(&mut self,ui:&mut egui::Ui,language:&BlackChpokLanguage){
+        let tr=|key:&str|language.blackchpok_text(key);
+        let Some(args)=self.args.clone()else{return;};
+        if args.len()!=12{return;}
+        ui.separator();ui.label(egui::RichText::new(tr("blackchpok_device_rotation_title")).strong());
+        ui.label(tr("blackchpok_device_rotation_boundary"));
+        for (index,key) in [(7,"blackchpok_device_setup_profile"),(8,"blackchpok_device_setup_registry"),
+            (9,"blackchpok_device_setup_policy"),(10,"blackchpok_device_setup_progress"),(11,"blackchpok_device_setup_vault")]{
+            ui.label(tr(key));ui.label(egui::RichText::new(args[index].to_string_lossy()).monospace().small());
+        }
+        if let Some(receipt)=self.rotation_receipt.clone(){
+            ui.label(tr("blackchpok_device_grant_revoked"));
+            ui.label(egui::RichText::new(&receipt.predecessor.registry).monospace().small());
+            ui.label(tr("blackchpok_device_setup_retain"));
+            ui.label(egui::RichText::new(&receipt.successor.pin).monospace());
+            if ui.button(tr("blackchpok_device_setup_copy_pin")).clicked(){ui.ctx().copy_text(receipt.successor.pin.clone());}
+            ui.checkbox(&mut self.rotation_retained,tr("blackchpok_device_setup_retained"));
+            if ui.add_enabled(self.rotation_retained&&self.job.is_none(),egui::Button::new(tr("blackchpok_device_setup_open"))).clicked(){
+                let path=Path::new(&args[7]).join("blackchpok_review_0000000000000001.bin");
+                let configured=vec![args[0].clone(),path.into_os_string(),receipt.successor.pin.into(),
+                    args[8].clone(),args[9].clone(),args[10].clone(),args[11].clone()];
+                if self.blackchpok_configure(configured){
+                    self.status=Some(receipt.successor.status);self.rotation_receipt=None;self.rotation_retained=false;
+                }else{self.error=Some(BlackChpokDeviceClientError::Transport);}
+            }
+            return;
+        }
+        if let Some(status)=self.status.clone(){
+            ui.checkbox(&mut self.rotation_confirm,tr("blackchpok_device_rotation_confirm"));
+            if ui.add_enabled(self.rotation_confirm&&self.job.is_none()&&status.revision==1&&!self.rotation_attempted,
+                egui::Button::new(tr("blackchpok_device_rotation_run"))).clicked(){
+                self.blackchpok_start_rotation(false,ui.ctx());
+            }
+            if ui.add_enabled(self.rotation_confirm&&self.job.is_none()&&status.revision==2,
+                egui::Button::new(tr("blackchpok_device_rotation_recover"))).clicked(){
+                self.blackchpok_start_rotation(true,ui.ctx());
+            }
+        }
+        if self.rotation_attempted&&self.rotation_receipt.is_none(){ui.label(tr("blackchpok_device_rotation_uncertain"));}
+    }
     pub(crate) fn blackchpok_show(&mut self,ui:&mut egui::Ui,language:&BlackChpokLanguage){
         let tr=|key:&str|language.blackchpok_text(key);
         ui.separator();ui.label(egui::RichText::new(tr("blackchpok_device_service_title")).strong());
         if self.setup_args.is_some(){self.blackchpok_show_setup(ui,language);return;}
         if self.args.is_none(){ui.label(tr("blackchpok_device_service_unconfigured"));return;}
+        if self.rotation_receipt.is_some(){self.blackchpok_show_rotation(ui,language);return;}
         let native=self.args.as_ref().is_some_and(|a|a.len()>=7);
         ui.label(tr(if native{"blackchpok_device_native_boundary"}else{"blackchpok_device_service_boundary"}));
         if let Some(args)=&self.args{
@@ -321,6 +394,7 @@ impl BlackChpokDeviceCabinet{
                 }
             }
         }
+        self.blackchpok_show_rotation(ui,language);
         if let Some(policy)=self.status.as_ref().and_then(|s|s.reconnect.clone()){
             ui.separator();ui.label(tr("blackchpok_reconnect_title"));
             ui.label(format!("{}: {}",tr("blackchpok_reconnect_ceiling"),policy.target));
@@ -381,6 +455,8 @@ mod blackchpok_tests{
         let mut cabinet=BlackChpokDeviceCabinet::default();
         assert!(!cabinet.blackchpok_configure(vec![]));
         assert!(!cabinet.blackchpok_configure_setup(vec![]));
+        cabinet.blackchpok_start_rotation(false,&egui::Context::default());
+        cabinet.blackchpok_start_rotation(true,&egui::Context::default());
         cabinet.blackchpok_start_setup(BlackChpokSetupAction::Create,&egui::Context::default());
         assert!(cabinet.job.is_none());
         cabinet.blackchpok_start(false,&egui::Context::default());assert!(cabinet.job.is_none());

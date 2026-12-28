@@ -119,3 +119,10 @@ blackchpok_device_setup_copy_pin=Копіювати хеш профілю
 blackchpok_device_setup_retained=Я незалежно зберіг хеш профілю.
 blackchpok_device_setup_open=Відкрити кабінет Device Service
 blackchpok_device_setup_failed=Налаштування не повернуло перевіреного підтвердження. Не створюйте інший ключ. Перевірте наявні сховища; відновлення явне й відхиляє непорожні папки профілю.
+
+blackchpok_device_rotation_title=Ротація повноважень Device Service
+blackchpok_device_rotation_boundary=Потрібні наявний окремий ключ наступника та приватні папки. Ротація остаточно відкликає старе покоління, зберігаючи історію. Потрібна нова реєстрація носія.
+blackchpok_device_rotation_confirm=Я перевірив папки наступника та дозволяю цю операцію.
+blackchpok_device_rotation_run=Виконати ротацію двома окремими ключами
+blackchpok_device_rotation_recover=Відновити підтвердження завершеної ротації
+blackchpok_device_rotation_uncertain=Оновіть стан старого реєстру. Відновлюйте лише завершену передачу; не повторюйте та не створюйте автоматично непідтвердженого наступника.

@@ -465,6 +465,23 @@ fn blackchpok_independent_archive_process_verifies_two_blocks_and_restarts() {
     let new_bytes=std::fs::read(new_profile.0.join("blackchpok_review_0000000000000001.bin")).unwrap();
     assert_eq!(digest(&SHA384,&new_bytes).as_ref(),receipt.successor.digest);
     assert_eq!(std::fs::read_dir(&new_profile.0).unwrap().count(),3);
+    let recovered=service.blackchpok_recover_rotation_receipt(&new_profile.0,new_roots,true).unwrap();
+    assert_eq!(recovered.predecessor,receipt.predecessor);
+    assert_eq!(recovered.successor.digest,receipt.successor.digest);
+    assert_eq!(recovered.successor.status,receipt.successor.status);
+    assert!(service.blackchpok_recover_rotation_receipt(&new_profile.0,new_roots,false).is_err());
+    let missing=BlackChpokProcessDir::blackchpok_new();
+    assert!(service.blackchpok_recover_rotation_receipt(&new_profile.0,
+        [missing.0.as_path(),new_roots[1],new_roots[2]],true).is_err());
+    assert_eq!(std::fs::read_dir(&missing.0).unwrap().count(),0);
+    let proof_path=new_profile.0.join("blackchpok_review_0000000000000002.bin");
+    let proof=std::fs::read(&proof_path).unwrap();
+    let mut damaged=proof.clone();let last=damaged.len()-1;damaged[last]^=1;
+    std::fs::write(&proof_path,&damaged).unwrap();
+    assert!(service.blackchpok_recover_rotation_receipt(&new_profile.0,new_roots,true).is_err());
+    assert_eq!(std::fs::read(&proof_path).unwrap(),damaged);
+    // Test fixture only; restore exact original proof for remaining checks.
+    std::fs::write(&proof_path,&proof).unwrap();
     assert!(service.blackchpok_prepare_rotation(&new_profile.0,new_roots,blackchpok_public(&new_operator)).is_err());
     let revoked_service=service.blackchpok_status().unwrap();
     drop(service);

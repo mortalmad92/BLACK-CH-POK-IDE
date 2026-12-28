@@ -91,6 +91,31 @@ impl BlackChpokDeviceSetupReceipt{
         Ok(Self{pin:pin.into(),status})
     }
 }
+/// The predecessor must be exactly the displayed status transitioned to
+/// terminal revocation, or the same terminal status for receipt recovery.
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub struct BlackChpokDeviceRotationReceipt{
+    pub predecessor:BlackChpokCabinetDeviceStatus,pub successor:BlackChpokDeviceSetupReceipt,
+}
+impl BlackChpokDeviceRotationReceipt{
+    pub fn blackchpok_parse(bytes:&[u8],prior:&BlackChpokCabinetDeviceStatus,recover:bool)->io::Result<Self>{
+        let bad=||io::Error::from(io::ErrorKind::InvalidData);
+        if bytes.len()>768{return Err(bad());}
+        let text=std::str::from_utf8(bytes).map_err(|_|bad())?;
+        let (head,body)=text.split_once('\n').ok_or_else(bad)?;
+        let fields:Vec<_>=head.split(' ').collect();
+        let ["BLACKCHPOK_DEVICE_ROTATION_V1","2",registry,height,record]=fields.as_slice()else{return Err(bad());};
+        if !blackchpok_device_hex(registry,48)||!registry.bytes().any(|b|b!=b'0')
+            ||*record!=prior.record||blackchpok_device_number(height)!=Some(prior.height)
+            ||if recover{prior.revision!=2||*registry!=prior.registry}else{prior.revision!=1||*registry==prior.registry}{
+            return Err(bad());
+        }
+        let successor=BlackChpokDeviceSetupReceipt::blackchpok_parse(body.as_bytes(),prior.budget)?;
+        if successor.status.registry==*registry||successor.status.registry==prior.registry{return Err(bad());}
+        let mut predecessor=prior.clone();predecessor.revision=2;predecessor.registry=(*registry).into();predecessor.reconnect=None;
+        Ok(Self{predecessor,successor})
+    }
+}
 pub fn blackchpok_cabinet_read_challenge(input:&mut impl Read)->io::Result<Vec<u8>>{
     let mut domain=[0u8;BLACKCHPOK_DEVICE_IPC_DOMAIN.len()];input.read_exact(&mut domain)?;
     let mut header=[0u8;5];input.read_exact(&mut header)?;
@@ -122,6 +147,18 @@ pub fn blackchpok_cabinet_write_signature(output:&mut impl Write,signature:&[u8]
 #[cfg(test)]
 mod blackchpok_tests{
     use super::*;
+    #[test]
+    fn blackchpok_rotation_receipt_is_exact(){
+        let prior=BlackChpokCabinetDeviceStatus::blackchpok_parse(format!(
+            "BLACKCHPOK_DEVICE_STATUS_V1 1 {} 2 {} 1024\n","11".repeat(48),"22".repeat(48)).as_bytes()).unwrap();
+        let bytes=format!("BLACKCHPOK_DEVICE_ROTATION_V1 2 {} 2 {}\nBLACKCHPOK_DEVICE_PROFILE_V1 {}\nBLACKCHPOK_DEVICE_STATUS_V1 1 {} 0 {} 1024\n",
+            "33".repeat(48),"22".repeat(48),"44".repeat(48),"55".repeat(48),"66".repeat(48));
+        let receipt=BlackChpokDeviceRotationReceipt::blackchpok_parse(bytes.as_bytes(),&prior,false).unwrap();
+        assert!(BlackChpokDeviceRotationReceipt::blackchpok_parse(bytes.as_bytes(),&receipt.predecessor,true).is_ok());
+        assert!(BlackChpokDeviceRotationReceipt::blackchpok_parse(bytes.as_bytes(),&prior,true).is_err());
+        assert!(BlackChpokDeviceRotationReceipt::blackchpok_parse(bytes.replace(&"22".repeat(48),&"77".repeat(48)).as_bytes(),&prior,false).is_err());
+        assert!(BlackChpokDeviceRotationReceipt::blackchpok_parse(format!("{bytes}extra\n").as_bytes(),&prior,false).is_err());
+    }
     #[test]
     fn blackchpok_setup_receipt_is_exact(){
         let body=format!("BLACKCHPOK_DEVICE_STATUS_V1 1 {} 0 {} 1024\n","11".repeat(48),"22".repeat(48));

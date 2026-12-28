@@ -119,3 +119,10 @@ blackchpok_device_setup_copy_pin=Copy profile pin
 blackchpok_device_setup_retained=I independently retained the profile pin.
 blackchpok_device_setup_open=Open Device Service cabinet
 blackchpok_device_setup_failed=Setup did not return a verified receipt. Do not create another key. Inspect the existing roots; recovery is explicit and refuses nonempty profile roots.
+
+blackchpok_device_rotation_title=Rotate Device Service authority
+blackchpok_device_rotation_boundary=The existing dedicated successor key and private roots are required. Rotation permanently revokes the old generation; history is preserved. Fresh media enrollment is required.
+blackchpok_device_rotation_confirm=I verified the successor roots and authorize this operation.
+blackchpok_device_rotation_run=Rotate with both dedicated keys
+blackchpok_device_rotation_recover=Recover completed rotation receipt
+blackchpok_device_rotation_uncertain=Refresh the old registry status. Recover only an already completed handover; never retry or recreate an uncertain successor automatically.

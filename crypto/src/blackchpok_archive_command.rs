@@ -152,7 +152,7 @@ fn blackchpok_run(args: &[OsString], role: BlackChpokArchiveRole) -> Result<Vec<
             else{blackchpok_recover_device_key(Path::new(&args[1]),true)}.map_err(|_|E::Archive)?;
         return Ok(format!("BLACKCHPOK_DEVICE_PUBLIC_V1 {}\n",blackchpok_hex_string(&public)).into_bytes());
     }
-    if matches!(mode,"device-init"|"device-status"|"device-profile-recover"|"device-revoke"|"device-revoke-native"|"device-rotate-native"|"device-reconnect-status"|"device-reconnect-tick"|"device-reconnect-stop"){
+    if matches!(mode,"device-init"|"device-status"|"device-profile-recover"|"device-revoke"|"device-revoke-native"|"device-rotate-native"|"device-rotation-receipt"|"device-reconnect-status"|"device-reconnect-tick"|"device-reconnect-stop"){
         if role!=BlackChpokArchiveRole::Chain{return Err(E::Arguments);}
         return blackchpok_device_command(args,mode);
     }
@@ -460,7 +460,7 @@ fn blackchpok_device_command(args:&[OsString],mode:&str)->Result<Vec<u8>,BlackCh
         *rest=tail;head.try_into().map_err(|_|E::Input)
     }
     if args.len()!=match mode{"device-revoke"=>10,"device-revoke-native"=>11,
-        "device-reconnect-status"|"device-reconnect-tick"|"device-reconnect-stop"=>8,"device-profile-recover"=>7,"device-rotate-native"=>17,_=>6}{return Err(E::Arguments);}
+        "device-reconnect-status"|"device-reconnect-tick"|"device-reconnect-stop"=>8,"device-profile-recover"=>7,"device-rotate-native"|"device-rotation-receipt"=>17,_=>6}{return Err(E::Arguments);}
     let paths=[Path::new(&args[1]),Path::new(&args[3]),Path::new(&args[4]),Path::new(&args[5])];
     if paths.iter().any(|p|!p.is_absolute()){return Err(E::Arguments);}
     let profile=blackchpok_read_file(paths[0],BLACKCHPOK_PROFILE_BYTES)?;
@@ -497,13 +497,15 @@ fn blackchpok_device_command(args:&[OsString],mode:&str)->Result<Vec<u8>,BlackCh
         if expected.registry.revision!=0||expected.registry.digest!=[0;48]||expected.progress!=genesis{return Err(E::Arguments);}
         BlackChpokDeviceService::blackchpok_initialize(roots,binding,authority,true)
     }else{BlackChpokDeviceService::blackchpok_open(roots,binding,authority,expected)}.map_err(|_|E::Archive)?;
-    if mode=="device-rotate-native"{
-        if args[16]!="rotate-dedicated-operator"{return Err(E::Arguments);}
+    if matches!(mode,"device-rotate-native"|"device-rotation-receipt"){
+        let recover=mode=="device-rotation-receipt";
+        if args[16]!=if recover{"recover-dedicated-rotation"}else{"rotate-dedicated-operator"}{return Err(E::Arguments);}
         let displayed=BlackChpokDeviceStatus{registry:BlackChpokDeviceRegistryHead{
             revision:blackchpok_number(blackchpok_text(&args[6])?)?,digest:blackchpok_hex(blackchpok_text(&args[7])?)?},
             progress:BlackChpokPhaseArchiveFloor{height:blackchpok_number(blackchpok_text(&args[8])?)?,
                 record_digest:blackchpok_hex(blackchpok_text(&args[9])?)?}};
-        if displayed.registry.revision!=1||service.blackchpok_status().map_err(|_|E::Archive)?!=displayed{return Err(E::Archive);}
+        if displayed.registry.revision!=if recover{2}else{1}{return Err(E::Archive);}
+        if service.blackchpok_status().map_err(|_|E::Archive)?!=displayed{return Err(E::Archive);}
         let destinations=[10,11,12,13,14,15].map(|i|Path::new(&args[i]));
         let mut canonical=Vec::new();
         for p in paths.into_iter().chain(destinations){
@@ -515,8 +517,10 @@ fn blackchpok_device_command(args:&[OsString],mode:&str)->Result<Vec<u8>,BlackCh
         }}
         let volumes=blackchpok_crypto::blackchpok_native_media::blackchpok_scan().map_err(|_|E::Archive)?;
         if canonical.iter().any(|p|volumes.iter().any(|v|p.starts_with(v.blackchpok_mount()))){return Err(E::Arguments);}
-        let receipt=service.blackchpok_rotate_native(destinations[0],destinations[5],destinations[1],
-            [destinations[2],destinations[3],destinations[4]],true).map_err(|_|E::Archive)?;
+        let roots=[destinations[2],destinations[3],destinations[4]];
+        let receipt=if recover{service.blackchpok_recover_rotation_receipt(destinations[1],roots,true)}
+            else{service.blackchpok_rotate_native(destinations[0],destinations[5],destinations[1],roots,true)}
+            .map_err(|_|E::Archive)?;
         let old=receipt.predecessor;let next=receipt.successor.status;
         return Ok(format!("BLACKCHPOK_DEVICE_ROTATION_V1 {} {} {} {}\nBLACKCHPOK_DEVICE_PROFILE_V1 {}\nBLACKCHPOK_DEVICE_STATUS_V1 {} {} {} {} {}\n",
             old.registry.revision,blackchpok_hex_string(&old.registry.digest),old.progress.height,
