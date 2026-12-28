@@ -285,3 +285,11 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 - `blackchpok_linux_compiler`: Linux x86_64 OS-native Guardian metadata isolation candidate, no novel security primitive or acceptance claim.
 
 - `blackchpok_windows_compiler`: Windows x64 LPAC + Job Object metadata backend candidate. No novel cryptography or security acceptance claim.
+
+## 2026-12-29 — S64 register reconciliation
+
+- BlackChpok Verification Compiler (`blackchpok_verification_compiler`): native metadata-only review/typed repair and exact SHA-256 receipt contract; no independent security approval.
+- BlackChpok Native Model (`blackchpok_native_model`) and BlackChpok Native Engine (`blackchpok_native_engine`): existing native session, token/cache and strict action adapter, physical V5 acceptance pending.
+- BlackChpok RAG (`blackchpok_rag`): scoped local reference retrieval/revalidation.
+- `blackchpok_model_json`: bounded existing first-party strict JSON action codec, not a novel JSON standard.
+- Existing V5 C bridge inherits `bc_*` exported ABI identifiers, private C implementation names and build macros from historical STABLE `rust/native_engine_bridge.c`; historical spellings recorded for compatibility review, not an exception for newly authored first-party internal helpers. A future private-name cleanup must preserve exported ABI and be verified against reviewed headers/archives. Standard Rust trait names and OS FFI symbols remain unchanged.
