@@ -156,6 +156,26 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # Reuse the exact historical synthetic Python oracle; never load the old application package.
+          # This is test-only, no Python runtime or dependency in BlackChpok IDE.
+          reference=40d155931fb66121775cc0b65c0cdcb255c8cdd8
+          git fetch --no-tags --depth=1 origin "$reference"
+          git show "$reference:blackchpok_ide/point_edit.py" > "${RUNNER_TEMP}/blackchpok_oracle_reference.py"
+          git show "$reference:tests/test_point_edit.py" > "${RUNNER_TEMP}/blackchpok_oracle_test.py"
+          export POINT_EDIT_FIXTURES="${RUNNER_TEMP}/blackchpok_point_edit_oracle.tsv"
+          python -I - <<'PY'
+          import os, pathlib, runpy, sys, types
+          temp = pathlib.Path(os.environ["RUNNER_TEMP"])
+          package = types.ModuleType("blackchpok_ide")
+          package.__path__ = []
+          module = types.ModuleType("blackchpok_ide.point_edit")
+          module.__dict__.update(runpy.run_path(str(temp / "blackchpok_oracle_reference.py")))
+          package.point_edit = module
+          sys.modules["blackchpok_ide"] = package
+          sys.modules["blackchpok_ide.point_edit"] = module
+          runpy.run_path(str(temp / "blackchpok_oracle_test.py"))["write_rust_oracle"](os.environ["POINT_EDIT_FIXTURES"])
+          assert len(pathlib.Path(os.environ["POINT_EDIT_FIXTURES"]).read_bytes().splitlines()) == 7489
+          PY
           cargo +1.88.0-${{ matrix.target }} check --target "${{ matrix.target }}" --locked --all-targets
           cargo +1.88.0-${{ matrix.target }} test --target "${{ matrix.target }}" --locked --all-targets
           log="${RUNNER_TEMP}/blackchpok_ide_host_query.log"

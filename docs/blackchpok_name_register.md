@@ -275,3 +275,5 @@ Rust requires `main`; Default requires `default`; the current eframe App trait r
 - BlackChpok Context (`blackchpok_context`): inherited first-party exact-token budget and KV payload arithmetic, scoped prefix comparison; implemented-unverified, no inference backend.
 - BlackChpok GGUF (`blackchpok_gguf`): inherited canonical bounded metadata/tensor-directory reader; existing standardized GGUF/GGML names and rights preserved, no ownership claim over the format.
 - BlackChpok Model Hub (`blackchpok_model_hub`, `BlackChpokModelHub`): explicit local inspection panel using shared context and GGUF code, implemented-unverified; no extra executable or automatic download.
+
+- `BlackChpok Exact Edit` / `blackchpok_exact_edit` and `BlackChpok Guardian` observation / `blackchpok_verification`: existing approved first-party concepts, historical STABLE Rust algorithms and Python parity oracle; `blackchpok_editor` connects read-only preview to existing BlackChpok IDE. No novelty or trademark claim; no mutation or runtime activation in S52.

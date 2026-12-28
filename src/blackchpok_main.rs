@@ -20,6 +20,9 @@ mod blackchpok_media_events;
 mod blackchpok_context;
 mod blackchpok_gguf;
 mod blackchpok_model_hub;
+mod blackchpok_exact_edit;
+mod blackchpok_verification;
+mod blackchpok_editor;
 use blackchpok_review_cabinet::BlackChpokReviewCabinet;
 use eframe::egui;
 mod blackchpok_visual;
@@ -88,6 +91,7 @@ struct BlackChpokVisualFoundation {
     panel_observed: [Option<u32>; 6],
     review_cabinet: BlackChpokReviewCabinet,
     model_hub: blackchpok_model_hub::BlackChpokModelHub,
+    editor: blackchpok_editor::BlackChpokEditor,
     review_open: bool,
 }
 impl Default for BlackChpokVisualFoundation {
@@ -98,7 +102,7 @@ impl Default for BlackChpokVisualFoundation {
             languages: BlackChpokLanguages::blackchpok_bundled(), preference_path: None,
             save_failed: false, window_observed: None, panel_gesture: false, panel_observed: [None; 6],
             review_cabinet: BlackChpokReviewCabinet::default(), review_open: false,
-            model_hub:Default::default(),
+            model_hub:Default::default(),editor:Default::default(),
         }
     }
 }
@@ -262,14 +266,17 @@ impl eframe::App for BlackChpokVisualFoundation {
         egui::CentralPanel::default().show(ctx, |ui| {
             if self.preferences.visible[5] {
                 ui.heading(labels[5]);
+                egui::ScrollArea::vertical().id_salt("blackchpok_editor_panel").show(ui,|ui|{
                 ui.vertical_centered(|ui| {
-                    ui.add_space(36.);
+                    ui.add_space(12.);
                     blackchpok_emblem(ui, 96., 1.);
                     ui.heading("BlackChpok IDE");
                     ui.label(tr("blackchpok_foundation"));
                     ui.add_space(12.);
                     if blackchpok_quick_action(ui, tr("blackchpok_action_files"), "", 1, accent) { self.blackchpok_toggle(1); }
                     if blackchpok_quick_action(ui, tr("blackchpok_action_agent"), "", 2, accent) { self.blackchpok_toggle(3); }
+                });
+                self.editor.blackchpok_show(ui,&locale);
                 });
             }
         });
@@ -369,7 +376,7 @@ fn blackchpok_run(review_cabinet: BlackChpokReviewCabinet, review_open: bool) ->
             save_policy: BlackChpokSavePolicy::blackchpok_new(&preferences), preferences,
             languages, preference_path: path, save_failed: load_failed,
             window_observed: None, panel_gesture: false, panel_observed: [None; 6],
-            review_cabinet, review_open,model_hub:Default::default(),
+            review_cabinet, review_open,model_hub:Default::default(),editor:Default::default(),
         };
         cc.egui_ctx.set_visuals(app.preferences.theme.blackchpok_visuals());
         Ok(Box::new(app))

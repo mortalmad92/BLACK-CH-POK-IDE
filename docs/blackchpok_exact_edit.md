@@ -55,3 +55,7 @@ Python scratch predicate, 1000 iterations, random.Random(20261224). Generate 200
 ## Acceptance
 
 Implement shared first-party Exact Edit and scoped retrieval after historical review and Chain-first priorities. Test actual Qwen tokenizer and model on representative local Rust files, compare full rewrite, exact patch, symbol/FIM where supported, and incremental creation with identical acceptance tests. Report prompt/output totals, peak context, retrieval expansion, retries, time including tools, diff correctness, regression rates, and actual memory. Require Unicode/BOM/CRLF preservation, unique anchors, protected paths, no overlapping writes, stale preimages/revision commit race, create-no-overwrite, crash recovery, cross-file invariants, and complete project validation. No dependency, actual model load, runtime change or production activation in this slice.
+
+## S52 native editor implementation (CI pending)
+
+Existing IDE uses explicit workspace/file reading and exact unique-fragment preview through the inherited Guardian observation and Exact Edit algorithms. File contents and preview are RAM-only, limited to 64 KiB in UI, with one background worker and no save, auto-apply, model invocation or network transfer. Guardian reopens the same scoped workspace and compares exact prior bytes; the historical 7489-case oracle is generated at the pinned STABLE SHA in the existing IDE CI. This is not full agent mutation, durable backup/rollback, compile/test verification or hostile filesystem confinement. Preserve those prior acceptance requirements.
