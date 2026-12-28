@@ -72,3 +72,7 @@ Explicit local runtime folder + independently obtained manifest SHA-256. Complet
 ## S57 model pin inspection (CI pending)
 
 Model Hub optionally checks an independently obtained GGUF SHA-256 on explicit inspection using its existing background worker. A match is a point-in-time integrity observation only. Exact manifest text is hashed before parsing and runtime folder rechecked for alias/link substitution. No native code is loaded; model and bundle are independently reverified by a separately admitted host before any future execution.
+
+## S63 pinned inspection (CI pending)
+
+Pinned GGUF inspection now parses layout through the retained digest-verified file handle with original revision validated before/after. No unnecessary second weight hash during inspection; native execution still requires independent full bundle/model admission and a fresh digest recheck. Added fixture regression for changed revision. Real V5 physical test is explicitly ignored until reviewed bundle, model and RAM budget exist.

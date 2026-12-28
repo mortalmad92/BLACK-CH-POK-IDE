@@ -115,3 +115,7 @@ Shared native compiler proof refuses error diagnostics even without a primary sp
 ## S62 integrated compiler/agent rehearsal (CI pending)
 
 Existing Linux actual metadata-only fixture additionally feeds scripted native session JSON through real model adapter and agent review pipeline. Failed candidate uncommitted; corrected candidate recompiled, host approves edit and result, reopened private queue/evidence confirms full SHA-256 digest. No real V5 inference or project build claim. Prior retrieval retired before new search; exact byte ranges rechecked immediately before prompt. Windows stdin checks exact reviewed bytes and single-link identity; Windows-only validation pending. No UI execution activation.
+
+## S63 physical host acceptance entrypoints (not executed)
+
+Windows-only ignored LPAC fixture uses explicitly supplied fresh isolated directories, independently reviewed existing compiler/profile pins, actual rustc, foreign fixture read denial and the shared S62 agent/Guardian/Exact Edit persisted-evidence rehearsal. V5 ignored physical fixture requires reviewed bundle/model/ABI/imports and measured RAM budget, then checks tokenization, cancelled generation, repeat inference and normalized embedding consistency. No ordinary CI execution, profile provisioning, ACL mutation, model download or product activation. Independent reviews and real host acceptance remain mandatory.

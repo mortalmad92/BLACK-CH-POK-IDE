@@ -439,6 +439,44 @@ mod blackchpok_tests{
         fs::hard_link(&path,root.join("alias")).unwrap();
         assert!(matches!(blackchpok_read_candidate(&path,b"fn f() {}"),Err(BlackChpokCompilerError::Uncertain)));
     }
+    // This explicitly ignored host acceptance test never provisions an LPAC,
+    // changes ACLs, creates exemptions or uses real user workspace data.
+    #[test]
+    #[ignore="requires dedicated independently reviewed Windows LPAC profile and empty fixture directories"]
+    fn blackchpok_windows_lpac_physical_rehearsal(){
+        assert_eq!(std::env::var("BLACKCHPOK_TEST_LPAC_ADMITTED").as_deref(),Ok("explicit-host-review"));
+        let dir=|name:&str|blackchpok_directory(&PathBuf::from(std::env::var_os(name).expect("explicit fixture path required"))).unwrap();
+        let root=dir("BLACKCHPOK_TEST_LPAC_ROOT");
+        let workspace=dir("BLACKCHPOK_TEST_LPAC_WORKSPACE");
+        let queue=dir("BLACKCHPOK_TEST_LPAC_QUEUE");
+        let scratch=dir("BLACKCHPOK_TEST_LPAC_SCRATCH");
+        let sysroot=dir("BLACKCHPOK_TEST_LPAC_SYSROOT");
+        let dirs=[&root,&workspace,&queue,&scratch,&sysroot];
+        for i in 0..dirs.len(){for j in i+1..dirs.len(){assert!(blackchpok_separate(dirs[i],dirs[j]));}}
+        for path in [&root,&workspace,&queue,&scratch]{assert!(fs::read_dir(path).unwrap().next().is_none());}
+        let pin=crate::blackchpok_os_sha256::blackchpok_parse_sha256(
+            &std::env::var("BLACKCHPOK_TEST_LPAC_RUSTC_SHA256").expect("independent compiler pin required")).unwrap();
+        let profile=std::env::var("BLACKCHPOK_TEST_LPAC_PROFILE").expect("independent sandbox profile pin required");
+        // SAFETY: explicit ignored test, separate reviewed local fixture
+        // roots and preprovisioned LPAC. This does not verify ACLs by itself.
+        let mut compiler=unsafe{BlackChpokWindowsCompiler::blackchpok_open(&root,&workspace,&sysroot,&scratch,pin,&profile)}.unwrap();
+        let stop=AtomicBool::new(false);
+        use crate::blackchpok_verification_compiler::{blackchpok_verify_candidate,BlackChpokCompilerState};
+        let secret=workspace.join("guardian_fixture_private.rs");
+        OpenOptions::new().write(true).create_new(true).open(&secret).unwrap()
+            .write_all(b"pub const FIXTURE:u32=42;").unwrap();
+        let good=blackchpok_verify_candidate(&mut compiler,&profile,"pub fn f()->u32{42}",&stop).unwrap();
+        assert_eq!(good.blackchpok_state(),BlackChpokCompilerState::Compiled);
+        let denied=format!("#[path={:?}] mod private; pub fn f()->u32{{private::FIXTURE}}",secret.to_str().unwrap());
+        let bad=blackchpok_verify_candidate(&mut compiler,&profile,&denied,&stop).unwrap();
+        assert_eq!(bad.blackchpok_state(),BlackChpokCompilerState::Failed);
+        crate::blackchpok_native_model::blackchpok_tests::blackchpok_guardian_compiler_rehearsal(
+            &mut compiler,&profile,&queue,&workspace);
+        assert!(blackchpok_absent(&root.join(BLACKCHPOK_FENCE)));
+        assert!(blackchpok_absent(&root.join(BLACKCHPOK_INPUT)));
+        assert!(fs::read_dir(&scratch).unwrap().next().is_none());
+        println!("BLACKCHPOK_WINDOWS_LPAC_COMPILER_AGENT_EVIDENCE_OK");
+    }
     #[test]
     fn blackchpok_windows_refuses_malformed_admission(){
         let p=Path::new("invalid");

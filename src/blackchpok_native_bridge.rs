@@ -130,7 +130,7 @@ pub(crate) unsafe fn blackchpok_open_admitted_model(mut bundle:BlackChpokVerifie
     bundle.blackchpok_recheck().map_err(|_|BlackChpokModelError::Unavailable)?;
     model.blackchpok_recheck().map_err(|_|BlackChpokModelError::Unavailable)?;
     if model.blackchpok_path().starts_with(bundle.blackchpok_root()){return Err(BlackChpokModelError::Unavailable);}
-    let layout=crate::blackchpok_gguf::blackchpok_inspect_layout(model.blackchpok_path()).map_err(|_|BlackChpokModelError::Unavailable)?;
+    let layout=model.blackchpok_inspect_layout().map_err(|_|BlackChpokModelError::Unavailable)?;
     if !(512..=131072).contains(&context)||layout.metadata.context_length.is_none_or(|n|context>n)
         ||layout.metadata.split_count.is_some_and(|n|n>1){return Err(BlackChpokModelError::ContextUnavailable);}
     // First admission is conservative CPU/F16 only. Historical GPU/MoE
@@ -246,5 +246,53 @@ impl BlackChpokLocalEmbedder for BlackChpokBridgeSession{
         if !norm.is_finite()||norm<=0.0{return Err(BlackChpokRagError::Embedding);}
         for v in &mut values{*v/=norm;}
         Ok(values)
+    }
+}
+
+#[cfg(test)]
+mod blackchpok_acceptance_tests{
+    use super::*;
+    use crate::{blackchpok_agent::{BlackChpokAgentAction,BlackChpokAgentPrompt,BlackChpokLocalModel},
+        blackchpok_verification::BlackChpokPermissionMode,
+        blackchpok_runtime_bundle::{blackchpok_verify_bundle,blackchpok_verify_model}};
+    // Explicit physical-host acceptance only. This cannot be run by
+    // ordinary CI, Model Hub discovery or an AI-generated tool action.
+    #[test]
+    #[ignore="requires independently reviewed immutable V5 bundle, model, OS imports and measured RAM budget"]
+    fn blackchpok_v5_admitted_physical_rehearsal(){
+        assert_eq!(std::env::var("BLACKCHPOK_TEST_V5_ADMITTED").as_deref(),Ok("explicit-host-review"));
+        let root=std::path::PathBuf::from(std::env::var_os("BLACKCHPOK_TEST_V5_BUNDLE").expect("reviewed bundle path required"));
+        let path=std::path::PathBuf::from(std::env::var_os("BLACKCHPOK_TEST_V5_MODEL").expect("reviewed model path required"));
+        let bundle_pin=std::env::var("BLACKCHPOK_TEST_V5_BUNDLE_SHA256").expect("independent bundle pin required");
+        let model_pin=std::env::var("BLACKCHPOK_TEST_V5_MODEL_SHA256").expect("independent model pin required");
+        let ram=std::env::var("BLACKCHPOK_TEST_V5_RAM_BYTES").expect("measured host budget required").parse::<u64>().unwrap();
+        let bundle=blackchpok_verify_bundle(&root,&bundle_pin).unwrap();
+        let model=blackchpok_verify_model(&path,&model_pin).unwrap();
+        let stop=AtomicBool::new(false);
+        // SAFETY: This ignored test is only for a host that has already
+        // independently accepted the complete V5 ABI and its dependencies.
+        // The environment opt-in is a test interlock, NOT an attestation.
+        let mut native=unsafe{blackchpok_open_admitted_model(bundle,model,ram,2048,true,&stop)}.unwrap();
+        let prompt=BlackChpokAgentPrompt{
+            goal:"Return only a final action JSON object with the text BLACKCHPOK_V5_PROBE. Do not read or edit files.",
+            events:&[],mode:BlackChpokPermissionMode::ReadOnly,
+        };
+        let first=native.blackchpok_embed("BlackChpok native embedding probe").unwrap();
+        assert!(!first.is_empty()&&first.iter().all(|v|v.is_finite()));
+        assert!((first.iter().map(|v|v*v).sum::<f64>()-1.0).abs()<1e-6);
+        let tokens=native.blackchpok_prompt_tokens_for(&prompt,128).unwrap();
+        assert!(tokens>0&&tokens+128<=native.blackchpok_context_window());
+        stop.store(true,Ordering::Release);
+        assert_eq!(native.blackchpok_generate(&prompt,128,&stop),Err(BlackChpokModelError::Cancelled));
+        stop.store(false,Ordering::Release);
+        for _ in 0..2{
+            native.blackchpok_prompt_tokens_for(&prompt,128).unwrap();
+            assert!(matches!(native.blackchpok_generate(&prompt,128,&stop),
+                Ok(BlackChpokAgentAction::Final{text}) if text=="BLACKCHPOK_V5_PROBE"));
+        }
+        let after=native.blackchpok_embed("BlackChpok native embedding probe").unwrap();
+        assert_eq!(first.len(),after.len());
+        assert!(first.iter().zip(&after).map(|(a,b)|a*b).sum::<f64>()>0.999);
+        println!("BLACKCHPOK_V5_PHYSICAL_MODEL_AND_EMBEDDING_OK");
     }
 }

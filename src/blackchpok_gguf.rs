@@ -249,12 +249,23 @@ fn blackchpok_file_reader(r:BufReader<&mut File>,size:u64)->BlackChpokReader<Buf
 pub fn blackchpok_inspect(path:&Path)->io::Result<BlackChpokModelMetadata>{
     blackchpok_inspect_with(path,|r,size|blackchpok_read_header(&mut blackchpok_file_reader(r,size),size))
 }
+fn blackchpok_buffered_layout(r:BufReader<&mut File>,size:u64)->io::Result<BlackChpokTensorLayout>{
+    let mut r=blackchpok_file_reader(r,size);
+    let meta=blackchpok_read_header(&mut r,size)?;
+    blackchpok_tensor_directory(&mut r,meta)
+}
 pub fn blackchpok_inspect_layout(path:&Path)->io::Result<BlackChpokTensorLayout>{
-    blackchpok_inspect_with(path,|r,size|{
-        let mut r=blackchpok_file_reader(r,size);
-        let meta=blackchpok_read_header(&mut r,size)?;
-        blackchpok_tensor_directory(&mut r,meta)
-    })
+    blackchpok_inspect_with(path,blackchpok_buffered_layout)
+}
+/// Parse the retained verified file, never reopen a path for geometry.
+/// The owner of the handle must validate its exact revision around this
+/// call. Preserve the bounded seek optimization for large metadata arrays.
+pub(crate) fn blackchpok_inspect_open_layout(file:&mut File,size:u64)->io::Result<BlackChpokTensorLayout>{
+    use std::io::{Seek,SeekFrom};
+    file.seek(SeekFrom::Start(0))?;
+    let result=blackchpok_buffered_layout(BufReader::new(&mut *file),size);
+    file.seek(SeekFrom::Start(0))?;
+    result
 }
 fn blackchpok_inspect_with<T>(path:&Path,read:impl FnOnce(BufReader<&mut File>,u64)->io::Result<T>)->io::Result<T>{
     let before=std::fs::symlink_metadata(path)?;
@@ -397,6 +408,22 @@ mod blackchpok_tests{
         drop(handle);
         let layout=blackchpok_inspect_layout(&file).unwrap();
         assert_eq!(layout.tensor_data_bytes,230);
+        let pin=crate::blackchpok_os_sha256::blackchpok_hex_sha256(
+            crate::blackchpok_os_sha256::blackchpok_sha256_bytes(&bytes).unwrap());
+        let mut verified=crate::blackchpok_runtime_bundle::blackchpok_verify_model(&file,&pin).unwrap();
+        assert_eq!(verified.blackchpok_inspect_layout().unwrap(),layout);
+        assert_eq!(verified.blackchpok_inspect_layout().unwrap(),layout);
+        #[cfg(unix)]{
+            // Same file length, different exact content; the retained
+            // verified revision must not authorize a fresh inspection.
+            let mut changed=bytes.clone();
+            let end=changed.len()-1;changed[end]^=1;
+            std::fs::write(&file,&changed).unwrap();
+            assert!(verified.blackchpok_inspect_layout().is_err());
+            std::fs::write(&file,&bytes).unwrap();
+            assert!(verified.blackchpok_inspect_layout().is_err());
+        }
+        drop(verified);
         assert_eq!(std::fs::read(&file).unwrap(),bytes);
         assert!(blackchpok_inspect_layout(&temp.0).is_err());
         #[cfg(unix)]{

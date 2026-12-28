@@ -111,13 +111,8 @@ impl BlackChpokModelHub{
             match std::thread::Builder::new().name("blackchpok_model_inspection".into()).spawn(move||{
                 let result=(||->io::Result<(BlackChpokTensorLayout,bool)>{
                     if pin.is_empty(){return blackchpok_inspect_layout(&path).map(|layout|(layout,false));}
-                    let selected=crate::blackchpok_runtime_bundle::blackchpok_verify_model(&path,&pin)?;
-                    let before=std::fs::symlink_metadata(selected.blackchpok_path())?;
-                    let layout=blackchpok_inspect_layout(selected.blackchpok_path())?;
-                    let after=std::fs::symlink_metadata(selected.blackchpok_path())?;
-                    if !crate::blackchpok_verification::blackchpok_same_revision(&before,&after){
-                        return Err(io::ErrorKind::InvalidData.into());
-                    }
+                    let mut selected=crate::blackchpok_runtime_bundle::blackchpok_verify_model(&path,&pin)?;
+                    let layout=selected.blackchpok_inspect_layout()?;
                     Ok((layout,true))
                 })();
                 let _=send.send(result);

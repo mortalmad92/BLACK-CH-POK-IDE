@@ -126,11 +126,33 @@ pub(crate) fn blackchpok_verify_bundle(root:&Path,pin:&str)->io::Result<BlackChp
     if blackchpok_inventory(&root)?!=expected{return Err(blackchpok_invalid());}
     Ok(BlackChpokVerifiedBundle{root,digest,files,manifest})
 }
-pub(crate) struct BlackChpokVerifiedModel{path:PathBuf,digest:[u8;32],_file:File}
+pub(crate) struct BlackChpokVerifiedModel{path:PathBuf,digest:[u8;32],file:File,revision:fs::Metadata}
 impl BlackChpokVerifiedModel{
     pub(crate) fn blackchpok_path(&self)->&Path{&self.path}
     pub(crate) fn blackchpok_digest(&self)->[u8;32]{self.digest}
-    pub(crate) fn blackchpok_recheck(&mut self)->io::Result<()>{blackchpok_check_digest(&mut self._file,&self.path,self.digest)}
+    fn blackchpok_check_revision(&self)->io::Result<()>{
+        if !blackchpok_single_link(&self.file)?||
+            !blackchpok_same_revision(&self.revision,&self.file.metadata()?)||
+            !blackchpok_same_revision(&self.revision,&fs::symlink_metadata(&self.path)?){
+            return Err(blackchpok_denied());
+        }
+        Ok(())
+    }
+    pub(crate) fn blackchpok_recheck(&mut self)->io::Result<()>{
+        self.blackchpok_check_revision()?;
+        blackchpok_check_digest(&mut self.file,&self.path,self.digest)?;
+        self.blackchpok_check_revision()
+    }
+    /// Reuse the exact digest-verified open file for layout inspection.
+    /// Avoid hashing multi-GB weights twice during Model Hub inspection.
+    /// This remains a cooperative-filesystem revision check, not hostile
+    /// storage attestation; native loading requires independent admission.
+    pub(crate) fn blackchpok_inspect_layout(&mut self)->io::Result<crate::blackchpok_gguf::BlackChpokTensorLayout>{
+        self.blackchpok_check_revision()?;
+        let result=crate::blackchpok_gguf::blackchpok_inspect_open_layout(&mut self.file,self.revision.len());
+        self.blackchpok_check_revision()?;
+        result
+    }
 }
 pub(crate) fn blackchpok_verify_model(path:&Path,pin:&str)->io::Result<BlackChpokVerifiedModel>{
     let digest=blackchpok_parse_sha256(pin).ok_or_else(blackchpok_invalid)?;
@@ -139,8 +161,11 @@ pub(crate) fn blackchpok_verify_model(path:&Path,pin:&str)->io::Result<BlackChpo
     if blackchpok_linked(&before){return Err(blackchpok_denied());}
     let path=path.canonicalize()?;
     let mut file=blackchpok_open_exact(&path,1024u64*1024*1024*1024)?;
+    let revision=file.metadata()?;
     blackchpok_check_digest(&mut file,&path,digest)?;
-    Ok(BlackChpokVerifiedModel{path,digest,_file:file})
+    let selected=BlackChpokVerifiedModel{path,digest,file,revision};
+    selected.blackchpok_check_revision()?;
+    Ok(selected)
 }
 #[cfg(test)]
 mod blackchpok_tests{
