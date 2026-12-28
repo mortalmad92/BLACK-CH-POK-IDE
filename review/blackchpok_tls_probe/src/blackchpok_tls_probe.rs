@@ -6627,8 +6627,9 @@ mod blackchpok_tests {
         let network=[1;32];let policy=[2;32];let peer=[3;32];
         let key=PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap();
         let public=key.public_key().as_ref().try_into().unwrap();
-        let (_,pin)=blackchpok_ephemeral_identity();
-        let entries=[(peer,pin)];
+        let (client_key,pin)=blackchpok_ephemeral_identity();
+        let (server_key,server_pin)=blackchpok_ephemeral_identity();
+        let entries=[(peer,pin.clone())];
         let first=primary.0.join("blackchpok_pin_1.bin");
         let second=primary.0.join("blackchpok_pin_2.bin");
         let convert=|p:BlackChpokPinAnchor|BlackChpokRecoveryJournalHead{revision:p.revision,digest:p.digest};
@@ -6650,6 +6651,44 @@ mod blackchpok_tests {
             Err(BlackChpokAnchorStoreError::Transition));
         drop(store);
         let mut store=BlackChpokTransportPinRetention::blackchpok_claim(&retained.0,&primary.0,network,policy,&public,Some(old)).unwrap();
+        // Existing real authenticated channel lifecycle, now backed by
+        // persistent signed pin CAS rather than an in-memory callback.
+        use std::time::{Duration,Instant};
+        let actor=PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap();
+        let keys=[PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap()];
+        let review=blackchpok_test_review(&actor,&keys);
+        let blocks=review.blackchpok_blocks();
+        let mut inbox=BlackChpokPhaseInbox::blackchpok_new(blocks,0).unwrap();
+        let context=BlackChpokPhaseContext::blackchpok_new(blocks,0,BlackChpokVotePhase::Prevote).unwrap();
+        let value=BlackChpokPhaseValue::Nil;
+        let vote=blackchpok_test_vote(&context,value,0,&keys[0]);
+        let ticket=host.pins.as_ref().unwrap().blackchpok_lookup(network,peer).unwrap();
+        let (client_io,server_io)=blackchpok_loopback_pair();
+        let mut remote=BlackChpokHandshakeGate::blackchpok_new(
+            rustls::Connection::Client(blackchpok_client(Some(client_key),server_pin.clone(),false)),
+            client_io,server_pin).unwrap();
+        let handle=host.blackchpok_admit_pinned_handshake(ticket.clone(),||BlackChpokHandshakeGate::blackchpok_new(
+            rustls::Connection::Server(blackchpok_server(server_key.clone(),pin.clone())),server_io,pin.clone())).unwrap();
+        let guard=Instant::now()+Duration::from_secs(5);
+        let mut session=None;
+        while session.is_none()||!remote.ready{
+            assert!(Instant::now()<guard);
+            remote.blackchpok_step().unwrap();
+            let turn=host.blackchpok_native_turn_full(&mut inbox,Instant::now()+Duration::from_millis(5),None).unwrap();
+            for (observed,outcome) in turn.handshakes{
+                assert_eq!(observed,handle);
+                match outcome{
+                    BlackChpokHandshakeOutcome::Authenticated(id)=>assert!(session.replace(id).is_none()),
+                    other=>panic!("Unexpected handshake outcome: {other:?}"),
+                }
+            }
+        }
+        let session=session.unwrap();
+        let wire=host.wires[&session].0.clone();
+        let (_silent,pending_io)=blackchpok_loopback_pair();
+        let pending=host.blackchpok_admit_pinned_handshake(ticket,||BlackChpokHandshakeGate::blackchpok_new(
+            rustls::Connection::Server(blackchpok_server(server_key,pin.clone())),pending_io,pin.clone())).unwrap();
+        host.transport.blackchpok_queue_vote(session,&context,value,&vote).unwrap();
         let revoke=blackchpok_sign_pin_fixture(&key,policy,network,2,&[]);
         // Real persistent CAS succeeds; acknowledgement deliberately lost.
         let failure=host.blackchpok_commit_signed_pins(&second,network,2,&[],&revoke,
@@ -6658,8 +6697,22 @@ mod blackchpok_tests {
                 store.blackchpok_compare_and_set(prior.map(convert),convert(next)).unwrap();
                 Err(BlackChpokPinPublishError::Uncertain)
             }).unwrap_err();
-        assert!(matches!(failure,F::Unconfirmed{cause:BlackChpokPinPublishError::Uncertain,..}));
-        assert!(host.stopped);
+        match failure{
+            F::Unconfirmed{cause:BlackChpokPinPublishError::Uncertain,outcome}=>{
+                assert!(outcome.stopped);
+                assert_eq!(outcome.handshakes,vec![(pending,BlackChpokHandshakeOutcome::Stopped)]);
+                assert_eq!(outcome.batch.events.len(),1);
+                let event=&outcome.batch.events[0];
+                assert_eq!(event.session,session);
+                assert!(event.closed&&event.read.is_none()&&event.write.is_none());
+            }
+            other=>panic!("Unexpected durable revocation outcome: {other:?}"),
+        }
+        assert!(host.stopped&&wire.borrow().blackchpok_is_closed());
+        assert!(host.wires.is_empty());
+        assert_eq!(host.transport.blackchpok_session_count(),0);
+        assert_eq!(host.handshakes.blackchpok_count(),0);
+        assert_eq!(inbox.blackchpok_count(BlackChpokVotePhase::Prevote,value),0);
         let next=store.blackchpok_head().unwrap().unwrap();
         assert_eq!(next,convert(blackchpok_pin_record_anchor(2,&std::fs::read(&second).unwrap())));
         drop(store);

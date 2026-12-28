@@ -81,12 +81,18 @@ extern "system"{
     fn GetLastError()->u32;
     fn GetWindowsDirectoryW(buffer:*mut u16,size:u32)->u32;
     fn GetDriveTypeW(root:*const u16)->u32;
+    fn LoadLibraryExW(path:*const u16,file:BlackChpokHandle,flags:u32)->BlackChpokHandle;
+    fn GetProcAddress(module:BlackChpokHandle,name:*const u8)->*mut c_void;
+    fn FreeLibrary(module:BlackChpokHandle)->i32;
+    fn GetProcessHeap()->BlackChpokHandle;
+    fn HeapFree(heap:BlackChpokHandle,flags:u32,memory:*mut c_void)->i32;
 }
 #[link(name="advapi32")]
 extern "system"{
     fn OpenProcessToken(process:BlackChpokHandle,access:u32,token:*mut BlackChpokHandle)->i32;
     fn GetTokenInformation(token:BlackChpokHandle,class:i32,out:*mut c_void,len:u32,returned:*mut u32)->i32;
     fn EqualSid(a:*const c_void,b:*const c_void)->i32;
+    fn IsValidSid(sid:*const c_void)->i32;
     fn FreeSid(sid:*mut c_void)->*mut c_void;
 }
 #[link(name="userenv")]
@@ -134,6 +140,63 @@ fn blackchpok_sid()->BlackChpokResult<BlackChpokSid>{
         return Err(BlackChpokCompilerError::Approval);
     }
     Ok(BlackChpokSid(sid))
+}
+// Read the system's loopback exemption list. Never invoke CheckNetIsolation,
+// change firewall configuration, or elevate. System32-only dynamic import
+// matches the documented FirewallAPI.dll interface without a new crate.
+#[repr(C)]
+struct BlackChpokSidAndAttributes{sid:*mut c_void,attributes:u32}
+struct BlackChpokFirewallLibrary(BlackChpokHandle);
+impl Drop for BlackChpokFirewallLibrary{
+    fn drop(&mut self){unsafe{FreeLibrary(self.0);}}
+}
+struct BlackChpokLoopbackList{heap:BlackChpokHandle,entries:*mut BlackChpokSidAndAttributes,count:u32}
+impl Drop for BlackChpokLoopbackList{
+    fn drop(&mut self){
+        // SAFETY: the native API supplies count separately allocated SIDs
+        // and one array, all on the process heap, as documented by Microsoft.
+        if !self.entries.is_null(){
+            unsafe{
+                for i in 0..self.count as usize{
+                    let sid=(*self.entries.add(i)).sid;
+                    if !sid.is_null(){HeapFree(self.heap,0,sid);}
+                }
+                HeapFree(self.heap,0,self.entries.cast());
+            }
+        }
+    }
+}
+fn blackchpok_check_loopback_entries(sid:&BlackChpokSid,entries:&[BlackChpokSidAndAttributes])->BlackChpokResult<()>{
+    for entry in entries{
+        // SAFETY: entries originate in the system API, or owned synthetic
+        // SID fixtures. Reject malformed data before comparing SIDs.
+        if entry.sid.is_null()||unsafe{IsValidSid(entry.sid)}==0||unsafe{EqualSid(entry.sid,sid.0)}!=0{
+            return Err(BlackChpokCompilerError::Approval);
+        }
+    }
+    Ok(())
+}
+fn blackchpok_require_no_loopback(sid:&BlackChpokSid)->BlackChpokResult<()>{
+    let name=blackchpok_wide(std::ffi::OsStr::new("FirewallAPI.dll"))?;
+    let module=unsafe{LoadLibraryExW(name.as_ptr(),null_mut(),0x800)};
+    if module.is_null(){return Err(BlackChpokCompilerError::Approval);}
+    let library=BlackChpokFirewallLibrary(module);
+    let symbol=unsafe{GetProcAddress(library.0,b"NetworkIsolationGetAppContainerConfig\0".as_ptr())};
+    if symbol.is_null(){return Err(BlackChpokCompilerError::Approval);}
+    type BlackChpokGetLoopback=unsafe extern "system" fn(*mut u32,*mut *mut BlackChpokSidAndAttributes)->u32;
+    // SAFETY: exact named documented Win32 ABI from System32.
+    let query:BlackChpokGetLoopback=unsafe{std::mem::transmute(symbol)};
+    let heap=unsafe{GetProcessHeap()};
+    if heap.is_null(){return Err(BlackChpokCompilerError::Approval);}
+    let mut list=BlackChpokLoopbackList{heap,entries:null_mut(),count:0};
+    let rc=unsafe{query(&mut list.count,&mut list.entries)};
+    if rc!=0||list.count>65536||(list.count!=0&&list.entries.is_null()){
+        return Err(BlackChpokCompilerError::Approval);
+    }
+    if list.count==0{return Ok(());}
+    // SAFETY: successful API supplies count initialized entries; list
+    // retains ownership throughout the read and frees them on all paths.
+    blackchpok_check_loopback_entries(sid,unsafe{std::slice::from_raw_parts(list.entries,list.count as usize)})
 }
 struct BlackChpokAttributes{storage:Vec<usize>,initialized:bool}
 impl Drop for BlackChpokAttributes{
@@ -330,6 +393,7 @@ impl BlackChpokWindowsCompiler{
     }
     fn blackchpok_spawn(&self,input:&File,stop:&AtomicBool)->BlackChpokResult<(i32,Vec<u8>,bool)>{
         let job=blackchpok_job()?;let sid=blackchpok_sid()?;
+        blackchpok_require_no_loopback(&sid)?;
         let stdin=blackchpok_inherit_read(input)?;let (reader,writer)=blackchpok_pipe()?;
         let mut handles=[stdin.as_raw_handle(),writer.as_raw_handle()];
         let mut jobs=[job.as_raw_handle()];
@@ -363,7 +427,10 @@ impl BlackChpokWindowsCompiler{
         if ok==0{return Err(BlackChpokCompilerError::Uncertain);}
         let process=blackchpok_handle(info.process).map_err(|_|BlackChpokCompilerError::Uncertain)?;
         let primary=blackchpok_handle(info.thread).map_err(|_|BlackChpokCompilerError::Uncertain)?;
-        if blackchpok_validate_child(process.as_raw_handle(),job.as_raw_handle(),&sid).is_err(){
+        // Recheck after suspended creation. A trusted host must still
+        // prevent concurrent policy changes during the compiler lifetime.
+        if blackchpok_validate_child(process.as_raw_handle(),job.as_raw_handle(),&sid).is_err()||
+            blackchpok_require_no_loopback(&sid).is_err(){
             blackchpok_stop_child(process.as_raw_handle(),job.as_raw_handle())?;return Err(BlackChpokCompilerError::Approval);
         }
         if stop.load(Ordering::Acquire){
@@ -476,6 +543,15 @@ mod blackchpok_tests{
         assert!(blackchpok_absent(&root.join(BLACKCHPOK_INPUT)));
         assert!(fs::read_dir(&scratch).unwrap().next().is_none());
         println!("BLACKCHPOK_WINDOWS_LPAC_COMPILER_AGENT_EVIDENCE_OK");
+    }
+    #[test]
+    fn blackchpok_windows_loopback_exemption_is_fail_closed(){
+        let sid=blackchpok_sid().unwrap();
+        assert!(blackchpok_check_loopback_entries(&sid,&[]).is_ok());
+        let entry=BlackChpokSidAndAttributes{sid:sid.0,attributes:0};
+        assert!(matches!(blackchpok_check_loopback_entries(&sid,&[entry]),Err(BlackChpokCompilerError::Approval)));
+        let invalid=BlackChpokSidAndAttributes{sid:null_mut(),attributes:0};
+        assert!(matches!(blackchpok_check_loopback_entries(&sid,&[invalid]),Err(BlackChpokCompilerError::Approval)));
     }
     #[test]
     fn blackchpok_windows_refuses_malformed_admission(){

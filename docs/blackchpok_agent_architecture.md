@@ -119,3 +119,7 @@ Existing Linux actual metadata-only fixture additionally feeds scripted native s
 ## S63 physical host acceptance entrypoints (not executed)
 
 Windows-only ignored LPAC fixture uses explicitly supplied fresh isolated directories, independently reviewed existing compiler/profile pins, actual rustc, foreign fixture read denial and the shared S62 agent/Guardian/Exact Edit persisted-evidence rehearsal. V5 ignored physical fixture requires reviewed bundle/model/ABI/imports and measured RAM budget, then checks tokenization, cancelled generation, repeat inference and normalized embedding consistency. No ordinary CI execution, profile provisioning, ACL mutation, model download or product activation. Independent reviews and real host acceptance remain mandatory.
+
+## S66 Windows LPAC network admission (CI pending)
+
+Before CreateProcess and again before ResumeThread, read actual loopback exemption configuration using documented FirewallAPI from System32; deny the exact package SID if exempt or query cannot be trusted. No firewall policy mutation, elevation, fallback, or assertion that this snapshot prevents later administrative changes. Windows-only synthetic list regression and targeted x64 IDE job; real physical LPAC and V5 acceptance still require separately reviewed host.
