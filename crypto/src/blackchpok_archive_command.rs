@@ -12,6 +12,9 @@ mod blackchpok_role_protocol;
 #[path = "blackchpok_explorer_cache.rs"]
 mod blackchpok_explorer_cache;
 use blackchpok_role_protocol::*;
+#[path = "blackchpok_history_exchange.rs"]
+mod blackchpok_history_exchange;
+use blackchpok_history_exchange::BlackChpokHistoryRequest;
 use super::blackchpok_review_bootstrap::{blackchpok_genesis, blackchpok_role_genesis, BlackChpokProcessError, BLACKCHPOK_BOOTSTRAP_MAX};
 use blackchpok_chain_core::{BlackChpokAccountId, BlackChpokAssetId};
 use blackchpok_crypto::{
@@ -156,7 +159,7 @@ fn blackchpok_run(args: &[OsString], role: BlackChpokArchiveRole) -> Result<Vec<
         if role!=BlackChpokArchiveRole::Chain{return Err(E::Arguments);}
         return blackchpok_device_command(args,mode);
     }
-    if matches!(mode,"segmented-init"|"segmented-head"|"segmented-ingest-stdin"|"segmented-export-range"|"segmented-recover"){
+    if matches!(mode,"segmented-init"|"segmented-head"|"segmented-ingest-stdin"|"segmented-export-range"|"segmented-recover"|"segmented-history-serve-stdin"){
         if role!=BlackChpokArchiveRole::Chain{return Err(E::Arguments);}
         return blackchpok_segmented_command(args,mode);
     }
@@ -220,7 +223,7 @@ fn blackchpok_run(args: &[OsString], role: BlackChpokArchiveRole) -> Result<Vec<
         "explorer-cache-publish" if role == BlackChpokArchiveRole::LightNode => 8,
         "export" if role == BlackChpokArchiveRole::Chain => 7,
         "export-range" if role == BlackChpokArchiveRole::Chain => 10,
-        "catch-up-stdin" if role == BlackChpokArchiveRole::LightNode => 9,
+        "catch-up-stdin" | "history-catch-up-stdin" if role == BlackChpokArchiveRole::LightNode => 9,
         "balance" if role != BlackChpokArchiveRole::Chain => 9,
         "locked" if role != BlackChpokArchiveRole::Chain => 8,
         _ => return Err(E::Arguments) };
@@ -244,6 +247,16 @@ fn blackchpok_run(args: &[OsString], role: BlackChpokArchiveRole) -> Result<Vec<
             height: blackchpok_number(blackchpok_text(&args[7])?)?,
             record_digest: blackchpok_hex(blackchpok_text(&args[8])?)?,
         }, blackchpok_number(blackchpok_text(&args[9])?)?),
+        "history-catch-up-stdin" => {
+            let prior=floor()?;
+            let target=BlackChpokPhaseArchiveFloor{
+                height:blackchpok_number(blackchpok_text(&args[7])?)?,
+                record_digest:blackchpok_hex(blackchpok_text(&args[8])?)?,
+            };
+            let request=BlackChpokHistoryRequest::blackchpok_new(config_digest,prior,target).map_err(|_|E::Arguments)?;
+            let bundles=request.blackchpok_read_local_response(&mut io::stdin().lock()).map_err(|_|E::Input)?;
+            BlackChpokProcessAction::CatchUp(prior,target,bundles)
+        }
         "catch-up-stdin" => {
             let prior = floor()?;
             let target = BlackChpokPhaseArchiveFloor {
@@ -698,7 +711,7 @@ fn blackchpok_segmented_command(args:&[OsString],mode:&str)->Result<Vec<u8>,Blac
         blackchpok_resource_gate::{BlackChpokResourceGate,BlackChpokResourceLimit},
         blackchpok_native_media::blackchpok_disk_available};
     let expected_len=match mode{"segmented-init"=>7,"segmented-head"=>11,
-        "segmented-ingest-stdin"|"segmented-recover"=>13,"segmented-export-range"=>14,_=>return Err(E::Arguments)};
+        "segmented-ingest-stdin"|"segmented-recover"=>13,"segmented-export-range"=>14,"segmented-history-serve-stdin"=>15,_=>return Err(E::Arguments)};
     if args.len()!=expected_len{return Err(E::Arguments);}
     let number=|i:usize|blackchpok_number(blackchpok_text(&args[i])?);
     let hash=|i:usize|blackchpok_hex::<48>(blackchpok_text(&args[i])?);
@@ -708,6 +721,13 @@ fn blackchpok_segmented_command(args:&[OsString],mode:&str)->Result<Vec<u8>,Blac
     if budget==0||reserve==0{return Err(E::Arguments);}
     let config=blackchpok_read_file(Path::new(&args[1]),BLACKCHPOK_BOOTSTRAP_MAX)?;
     let config_hash=hash(2)?;
+    let history=if mode=="segmented-history-serve-stdin"{
+        let prior=BlackChpokPhaseArchiveFloor{height:number(11)?,record_digest:hash(12)?};
+        let target=BlackChpokPhaseArchiveFloor{height:number(13)?,record_digest:hash(14)?};
+        let request=BlackChpokHistoryRequest::blackchpok_new(config_hash,prior,target).map_err(|_|E::Arguments)?;
+        request.blackchpok_read_local_query(&mut io::stdin().lock()).map_err(|_|E::Input)?;
+        Some((request,prior,target))
+    }else{None};
     let genesis=blackchpok_role_genesis(&config,config_hash)?;
     let initial=BlackChpokPhaseBlockStore::blackchpok_initial(&genesis).map_err(|_|E::Archive)?;
     let initial_floor=BlackChpokPhaseArchiveFloor::blackchpok_from_identity(initial);
@@ -732,6 +752,16 @@ fn blackchpok_segmented_command(args:&[OsString],mode:&str)->Result<Vec<u8>,Blac
             BlackChpokChainAdaptiveArchive::blackchpok_open(root,anchor,initial_floor,budget,expected,&gate).map_err(|_|E::Archive)?
         }
     };
+    if let Some((request,prior,target))=history{
+        let source=archive.blackchpok_verified_source(genesis,&gate).map_err(|_|E::Archive)?;
+        if source.blackchpok_floor_at(target.height).map_err(|_|E::Archive)?!=target{return Err(E::Archive);}
+        let bundles=source.blackchpok_export_range(prior,target.height).map_err(|_|E::Archive)?;
+        let mut bytes=Vec::new();
+        for bundle in bundles{blackchpok_write_frame_bounded(&mut bytes,&bundle,BLACKCHPOK_PUBLIC_MAX_BYTES).map_err(|_|E::Output)?;}
+        let mut output=Vec::new();
+        request.blackchpok_write_response(&mut output,&bytes).map_err(|_|E::Output)?;
+        return Ok(output);
+    }
     if mode=="segmented-export-range"{
         let prior=BlackChpokPhaseArchiveFloor{height:number(11)?,record_digest:hash(12)?};
         let bundles=archive.blackchpok_canonical_export(genesis,prior,number(13)?,&gate).map_err(|_|E::Archive)?;

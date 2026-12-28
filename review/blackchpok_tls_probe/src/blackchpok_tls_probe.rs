@@ -3613,18 +3613,27 @@ mod blackchpok_tests {
         // discovered channel. Never pass the legacy source to the server.
         let mut segment_range = retained.clone();
         segment_range.extend(range);
+        segment_range.push(blackchpok_hex(&target.record_digest).into());
         let request = BlackChpokHistoryRequest::blackchpok_new(hash, prior, target).unwrap();
+        let mut extra=request.blackchpok_query_frame().unwrap();extra.push(0);
+        blackchpok_failure(segment_call("segmented-history-serve-stdin",&segment_range,Some(&extra)),3);
+        let mut wrong=segment_range.clone();wrong[9]=blackchpok_hex(&[7;48]).into();
+        let wrong_query=BlackChpokHistoryRequest::blackchpok_new(hash,prior,
+            BlackChpokPhaseArchiveFloor{height:target.height,record_digest:[7;48]}).unwrap().blackchpok_query_frame().unwrap();
+        blackchpok_failure(segment_call("segmented-history-serve-stdin",&wrong,Some(&wrong_query)),4);
         let received = blackchpok_discovered_exchange(hash, R::Chain, |server| {
-            request.blackchpok_serve(server, || {
-                let output = segment_call("segmented-export-range", &segment_range, None);
+            request.blackchpok_relay(server, |query| {
+                let output = segment_call("segmented-history-serve-stdin", &segment_range, Some(query));
                 if !output.status.success() || !output.stderr.is_empty() {
                     return Err(std::io::ErrorKind::InvalidData.into());
                 }
                 Ok(output.stdout)
             }).unwrap();
         }, |client| BlackChpokHistoryRequest::blackchpok_new(hash, prior, target).unwrap()
-            .blackchpok_fetch(client).unwrap());
-        assert_eq!(received, finalized.stdout);
+            .blackchpok_fetch_envelope(client).unwrap());
+        let mut expected=Vec::new();
+        request.blackchpok_write_response(&mut expected,&finalized.stdout).unwrap();
+        assert_eq!(received,expected);
         blackchpok_success(segment_call("segmented-head", &retained, None),
             std::str::from_utf8(&committed.stdout).unwrap());
         assert_eq!(std::fs::read_dir(&segment_root.0).unwrap().count(), 2);
@@ -3637,13 +3646,17 @@ mod blackchpok_tests {
                 &roles.hash, &root.0, &anchor.0, floor, extra, bytes);
         blackchpok_success(call("initialize", None, &[], None), &blackchpok_head(initial));
         let target_args = [OsString::from(target.height.to_string()), blackchpok_hex(&target.record_digest).into()];
-        let mut damaged = received.clone();
+        let mut damaged = finalized.stdout.clone();
         *damaged.last_mut().unwrap() ^= 1;
         blackchpok_failure(call("catch-up-stdin", Some(prior), &target_args, Some(&damaged)), 4);
+        let mut damaged_envelope=received.clone();*damaged_envelope.last_mut().unwrap()^=1;
+        blackchpok_failure(call("history-catch-up-stdin",Some(prior),&target_args,Some(&damaged_envelope)),3);
+        let mut trailing=received.clone();trailing.push(0);
+        blackchpok_failure(call("history-catch-up-stdin",Some(prior),&target_args,Some(&trailing)),3);
         blackchpok_success(call("head", Some(prior), &[], None), &blackchpok_head(initial));
-        blackchpok_success(call("catch-up-stdin", Some(prior), &target_args, Some(&received)),
+        blackchpok_success(call("history-catch-up-stdin", Some(prior), &target_args, Some(&received)),
             &blackchpok_head(accepted));
-        blackchpok_failure(call("catch-up-stdin", Some(prior), &target_args, Some(&received)), 4);
+        blackchpok_failure(call("history-catch-up-stdin", Some(prior), &target_args, Some(&received)), 4);
         blackchpok_failure(call("head", Some(prior), &[], None), 4);
         blackchpok_success(call("head", Some(target), &[], None), &blackchpok_head(accepted));
         // The independent Light Node is also the Explorer authority for

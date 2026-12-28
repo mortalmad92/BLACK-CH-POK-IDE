@@ -73,6 +73,7 @@ pub(crate) fn blackchpok_child_with_prefix(executable: &Path, prefix: &[&str], m
     let limit = match mode {
         "export" => BLACKCHPOK_PUBLIC_MAX_BYTES,
         "export-range" | "segmented-export-range" => BLACKCHPOK_CATCHUP_MAX_BLOCKS * (4 + BLACKCHPOK_PUBLIC_MAX_BYTES),
+        "segmented-history-serve-stdin" => BLACKCHPOK_CATCHUP_MAX_BLOCKS * (4 + BLACKCHPOK_PUBLIC_MAX_BYTES) + 512,
         _ => 1024,
     };
     let out_reader = std::thread::spawn(move || {
