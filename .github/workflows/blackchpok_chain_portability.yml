@@ -3,6 +3,7 @@ on:
   push:
     branches: [RUST]
     paths:
+      - 'docs/blackchpok_acceptance_candidate.md'
       - 'chain/**'
       - '.github/workflows/blackchpok_chain_portability.yml'
   workflow_dispatch:
@@ -11,12 +12,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: blackchpok-portability-${{ github.ref }}
+  group: blackchpok-portability-${{ github.ref }}-${{ github.sha }}
   cancel-in-progress: false
 
 jobs:
   blackchpok_portability:
-    if: github.ref == 'refs/heads/RUST' && github.event.repository.private == false
+    # Source portability is a mandatory milestone gate, not a routine push test.
+    if: github.ref == 'refs/heads/RUST' && github.event.repository.private == false && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[blackchpok-full-ci]'))
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:

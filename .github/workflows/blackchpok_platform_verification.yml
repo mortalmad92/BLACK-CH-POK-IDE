@@ -3,6 +3,7 @@ on:
   push:
     branches: [RUST]
     paths:
+      - 'docs/blackchpok_acceptance_candidate.md'
       - 'crypto/**'
       - 'chain/**'
       - 'src/**'
@@ -28,26 +29,8 @@ jobs:
     timeout-minutes: 35
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-24.04
-            target: x86_64-unknown-linux-gnu
-            arch: X64
-          - os: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-gnu
-            arch: ARM64
-          - os: windows-2025
-            target: x86_64-pc-windows-msvc
-            arch: X64
-          - os: windows-11-arm
-            target: aarch64-pc-windows-msvc
-            arch: ARM64
-          - os: macos-15
-            target: aarch64-apple-darwin
-            arch: ARM64
-          - os: macos-15-intel
-            target: x86_64-apple-darwin
-            arch: X64
+      matrix: >-
+        ${{ fromJSON((github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[blackchpok-full-ci]')) && '{"include":[{"os":"ubuntu-24.04","target":"x86_64-unknown-linux-gnu","arch":"X64"},{"os":"ubuntu-24.04-arm","target":"aarch64-unknown-linux-gnu","arch":"ARM64"},{"os":"windows-2025","target":"x86_64-pc-windows-msvc","arch":"X64"},{"os":"windows-11-arm","target":"aarch64-pc-windows-msvc","arch":"ARM64"},{"os":"macos-15","target":"aarch64-apple-darwin","arch":"ARM64"},{"os":"macos-15-intel","target":"x86_64-apple-darwin","arch":"X64"}]}' || '{"include":[{"os":"ubuntu-24.04","target":"x86_64-unknown-linux-gnu","arch":"X64"}]}') }}
     env:
       CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS: fallback
     steps:
@@ -120,26 +103,8 @@ jobs:
     timeout-minutes: 35
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-24.04
-            target: x86_64-unknown-linux-gnu
-            arch: X64
-          - os: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-gnu
-            arch: ARM64
-          - os: windows-2025
-            target: x86_64-pc-windows-msvc
-            arch: X64
-          - os: windows-11-arm
-            target: aarch64-pc-windows-msvc
-            arch: ARM64
-          - os: macos-15
-            target: aarch64-apple-darwin
-            arch: ARM64
-          - os: macos-15-intel
-            target: x86_64-apple-darwin
-            arch: X64
+      matrix: >-
+        ${{ fromJSON((github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[blackchpok-full-ci]')) && '{"include":[{"os":"ubuntu-24.04","target":"x86_64-unknown-linux-gnu","arch":"X64"},{"os":"ubuntu-24.04-arm","target":"aarch64-unknown-linux-gnu","arch":"ARM64"},{"os":"windows-2025","target":"x86_64-pc-windows-msvc","arch":"X64"},{"os":"windows-11-arm","target":"aarch64-pc-windows-msvc","arch":"ARM64"},{"os":"macos-15","target":"aarch64-apple-darwin","arch":"ARM64"},{"os":"macos-15-intel","target":"x86_64-apple-darwin","arch":"X64"}]}' || '{"include":[{"os":"ubuntu-24.04","target":"x86_64-unknown-linux-gnu","arch":"X64"}]}') }}
     env:
       CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS: fallback
     steps:

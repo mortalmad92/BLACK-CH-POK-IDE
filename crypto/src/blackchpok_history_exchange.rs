@@ -22,6 +22,8 @@ const BLACKCHPOK_HISTORY_DONE: &[u8] = b"BLACKCHPOK:HISTORY-END:v1\0";
 pub(crate) struct BlackChpokHistoryRequest {
     bytes: Vec<u8>,
     count: usize,
+    prior: BlackChpokPhaseArchiveFloor,
+    target: BlackChpokPhaseArchiveFloor,
 }
 impl BlackChpokHistoryRequest {
     pub(crate) fn blackchpok_new(config: [u8;48], prior: BlackChpokPhaseArchiveFloor,
@@ -36,7 +38,7 @@ impl BlackChpokHistoryRequest {
             bytes.extend_from_slice(&floor.height.to_be_bytes());
             bytes.extend_from_slice(&floor.record_digest);
         }
-        Ok(Self { bytes, count })
+        Ok(Self { bytes, count, prior, target })
     }
     fn blackchpok_read_required(input: &mut impl Read, max: usize) -> io::Result<Vec<u8>> {
         blackchpok_read_frame_bounded(input, max)?.ok_or(io::ErrorKind::UnexpectedEof.into())
@@ -53,6 +55,36 @@ impl BlackChpokHistoryRequest {
         self.blackchpok_read_query(io)?;
         self.blackchpok_write_response(io,&export()?)
     }
+    /// Serve one supervisor-selected range directly from the existing
+    /// running scheduler. Reuse this operation for successive retained
+    /// floors on one authenticated connection; no new protocol, signing
+    /// authority, secondary archive or remote-selected floor.
+    pub(crate) fn blackchpok_serve_retained<S>(&self,io:&mut (impl Read+Write),
+        scheduler:&blackchpok_crypto::blackchpok_storage_lease::blackchpok_phase_block_store::BlackChpokPhaseScheduler<S>,
+        confirmed:blackchpok_crypto::blackchpok_storage_lease::blackchpok_phase_block_store::BlackChpokPhaseSignerFloor,
+        segment:blackchpok_crypto::blackchpok_storage_lease::blackchpok_adaptive_archive::BlackChpokAdaptiveHead)
+        ->io::Result<()>
+    where S:FnMut(&[u8])->Result<[u8;blackchpok_crypto::BLACKCHPOK_ML_DSA_SIGNATURE_BYTES],()>{
+        self.blackchpok_read_query(io)?;
+        let check=||->io::Result<()>{
+            if scheduler.blackchpok_segment_head().map_err(|_|io::ErrorKind::PermissionDenied)?!=Some(segment)
+                ||scheduler.blackchpok_floor().map_err(|_|io::ErrorKind::PermissionDenied)?!=confirmed{
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            Ok(())
+        };
+        check()?;
+        let bundles=scheduler.blackchpok_export_retained(confirmed,self.prior,self.target)
+            .map_err(|_|io::ErrorKind::PermissionDenied)?;
+        if bundles.len()!=self.count{return Err(io::ErrorKind::InvalidData.into());}
+        let mut bytes=Vec::new();
+        for bundle in bundles{
+            blackchpok_write_frame_bounded(&mut bytes,&bundle,BLACKCHPOK_PUBLIC_MAX_BYTES)?;
+        }
+        check()?;
+        self.blackchpok_write_response(io,&bytes)
+    }
+
     fn blackchpok_read_query(&self,input:&mut impl Read)->io::Result<()>{
         if Self::blackchpok_read_required(input,BLACKCHPOK_HISTORY_REQUEST_BYTES)?!=self.bytes{
             return Err(io::ErrorKind::PermissionDenied.into());

@@ -4098,6 +4098,42 @@ mod blackchpok_tests {
                 &root.0, &anchor.0, None, &[], None), &blackchpok_head(observer.blackchpok_identity().unwrap()));
             (root, anchor, provision, config, hash)
         });
+        // One authenticated history connection and one native consumer
+        // span both distinct finalizations. Preserve the standalone
+        // archive child and raw proof corruption checks above.
+        use super::blackchpok_history_exchange::BlackChpokHistoryRequest;
+        use super::blackchpok_archive_child::{blackchpok_child_with_prefix,BlackChpokRoleChild,
+            blackchpok_role_protocol::{BLACKCHPOK_ROLE_HISTORY,BLACKCHPOK_ROLE_EXPLORER,
+                BLACKCHPOK_ROLE_STOP,BLACKCHPOK_ROLE_STOPPED}};
+        let history_config=blackchpok_config(&actor,&keys);
+        let history_hash:[u8;48]=aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA384,&history_config)
+            .as_ref().try_into().unwrap();
+        let light_exe=std::env::var_os("BLACKCHPOK_LIGHT_NODE_REVIEW_EXE").map(std::path::PathBuf::from);
+        if std::env::var_os("GITHUB_ACTIONS").is_some(){
+            assert!(light_exe.is_some(),"CI must supply the native Light Node");
+        }
+        let mut native_history=light_exe.map(|exe|{
+            assert!(exe.is_absolute()&&exe.is_file());
+            let root=BlackChpokPinTestDir::blackchpok_new();
+            let anchor=BlackChpokPinTestDir::blackchpok_new();
+            let provision=BlackChpokPinTestDir::blackchpok_new();
+            let config=provision.0.join("blackchpok_public_genesis.bin");
+            std::fs::write(&config,&history_config).unwrap();
+            let hash=blackchpok_hex(&history_hash);
+            let initial=observer.blackchpok_identity().unwrap();
+            blackchpok_success(blackchpok_child_with_prefix(&exe,&["review"],"initialize",
+                &config,&hash,&root.0,&anchor.0,None,&[],None),&blackchpok_head(initial));
+            let extra=[std::ffi::OsString::from(initial.head.height.to_string()),
+                blackchpok_hex(&initial.record_digest).into()];
+            let session=BlackChpokRoleChild::blackchpok_spawn_mode(&exe,"history-session",
+                &config,&hash,&root.0,&anchor.0,&extra);
+            assert_eq!(session.blackchpok_receive().unwrap(),blackchpok_head(initial).into_bytes());
+            (exe,root,anchor,provision,config,hash,session)
+        });
+        let (history_client,history_server)=blackchpok_channel_pair();
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(60);
+        let mut history_source=BlackChpokReviewTlsIo{channel:history_server,deadline};
+        let mut history_sink=BlackChpokReviewTlsIo{channel:history_client,deadline};
         // Keep the original full-ledger equality regression independently
         // of the public consumer's deliberately narrow query facade.
         let mut reference = blackchpok_test_review(&actor, &keys);
@@ -4255,6 +4291,56 @@ mod blackchpok_tests {
                 blackchpok_failure(blackchpok_child(exe, "ingest-stdin", config, hash, &root.0, &anchor.0,
                     Some(BlackChpokPhaseArchiveFloor::blackchpok_from_identity(accepted)), &[], Some(&received)), 4);
             }
+            // Request/response scope evolves only from the independently
+            // retained finalized head. The same TLS connection remains
+            // open across both blocks; the native Light Node verifies
+            // each complete envelope before changing its retained floor.
+            let prior=BlackChpokPhaseArchiveFloor::blackchpok_from_identity(before);
+            let target=BlackChpokPhaseArchiveFloor::blackchpok_from_identity(accepted);
+            let request=BlackChpokHistoryRequest::blackchpok_new(history_hash,prior,target).unwrap();
+            let confirmed=schedulers[0].blackchpok_floor().unwrap();
+            let segment=schedulers[0].blackchpok_segment_head().unwrap().unwrap();
+            let query=request.blackchpok_query_frame().unwrap();
+            let mut probe=Cursor::new(query.clone());
+            assert!(request.blackchpok_serve_retained(&mut probe,&schedulers[0],confirmed,segment).is_err());
+            assert_eq!(probe.into_inner(),query);
+            gates[0].blackchpok_configure_optional(true).unwrap();
+            let mut stale=segment;stale.digest[0]^=1;
+            let mut probe=Cursor::new(query.clone());
+            assert!(request.blackchpok_serve_retained(&mut probe,&schedulers[0],confirmed,stale).is_err());
+            assert_eq!(probe.into_inner(),query);
+            let mut probe=Cursor::new(query.clone());
+            assert!(request.blackchpok_serve_retained(&mut probe,&schedulers[0],last_priors[0],segment).is_err());
+            assert_eq!(probe.into_inner(),query);
+            let mut wrong_query=query.clone();
+            *wrong_query.last_mut().unwrap()^=1;
+            let mut probe=Cursor::new(wrong_query.clone());
+            assert!(request.blackchpok_serve_retained(&mut probe,&schedulers[0],confirmed,segment).is_err());
+            assert_eq!(probe.into_inner(),wrong_query);
+            let deadline=std::time::Instant::now()+std::time::Duration::from_secs(30);
+            history_source.deadline=deadline;history_sink.deadline=deadline;
+            let envelope=std::thread::scope(|threads|{
+                let sink=&mut history_sink;let request_ref=&request;
+                let fetch=threads.spawn(move||request_ref.blackchpok_fetch_envelope(sink).unwrap());
+                request.blackchpok_serve_retained(&mut history_source,&schedulers[0],confirmed,segment).unwrap();
+                fetch.join().unwrap()
+            });
+            gates[0].blackchpok_configure_optional(false).unwrap();
+            let bundles=request.blackchpok_read_local_response(&mut envelope.as_slice()).unwrap();
+            assert_eq!(bundles,vec![encoded.clone()]);
+            if let Some((_,_,_,_,_,_,session))=native_history.as_mut(){
+                let mut payload=target.height.to_be_bytes().to_vec();
+                payload.extend_from_slice(&target.record_digest);
+                payload.extend_from_slice(&envelope);
+                assert_eq!(session.blackchpok_request(BLACKCHPOK_ROLE_HISTORY,before,&payload).unwrap(),
+                    blackchpok_head(accepted).into_bytes());
+                let snapshot=session.blackchpok_request(BLACKCHPOK_ROLE_EXPLORER,accepted,&[]).unwrap();
+                let snapshot=std::str::from_utf8(&snapshot).unwrap();
+                assert!(snapshot.contains("\"freshness\":\"retained-only\",\"live\":false"));
+                assert!(snapshot.contains(&format!("\"height\":{},",target.height)));
+                assert!(snapshot.contains(&format!("\"record_sha384\":\"{}\"",blackchpok_hex(&target.record_digest))));
+                assert!(snapshot.contains(&format!("\"genesis_sha384\":\"{}\"",blackchpok_hex(&history_hash))));
+            }
             for scheduler in &schedulers {
                 let ledger = scheduler.blackchpok_blocks().unwrap().blackchpok_ledger();
                 for account in [[1; 32], [2; 32]] {
@@ -4267,6 +4353,15 @@ mod blackchpok_tests {
         }
         let final_identity = observer.blackchpok_identity().unwrap();
         assert_eq!(final_identity.head.height, 2);
+        if let Some((exe,root,anchor,_,config,hash,session))=native_history.as_mut(){
+            let snapshot=session.blackchpok_request(BLACKCHPOK_ROLE_EXPLORER,final_identity,&[]).unwrap();
+            assert_eq!(session.blackchpok_request(BLACKCHPOK_ROLE_STOP,final_identity,&[]).unwrap(),BLACKCHPOK_ROLE_STOPPED);
+            session.blackchpok_exit(0);
+            let final_floor=BlackChpokPhaseArchiveFloor::blackchpok_from_identity(final_identity);
+            blackchpok_success(blackchpok_child_with_prefix(exe,&["review"],"explorer-snapshot",
+                config,hash,&root.0,&anchor.0,Some(final_floor),&[],None),
+                std::str::from_utf8(&snapshot).unwrap());
+        }
         if let (Some(exe), Some((root, anchor, _, config, hash))) = (&executable, &child) {
             for (account, amount) in [([1; 32], 70u128), ([2; 32], 30u128)] {
                 let selector = format!("{}:0", blackchpok_hex(&[1; 32]));
