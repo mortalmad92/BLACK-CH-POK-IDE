@@ -127,3 +127,49 @@ Before CreateProcess and again before ResumeThread, read actual loopback exempti
 ## S67 Windows API and native session checks (CI pending)
 
 S67 adds one actual read-only FirewallAPI loopback policy regression on Windows x64, not just an artificial list; no system policy, ACL or AppContainer profile modifications. The real query must succeed and the dedicated compiler SID must not be exempt. Added native V5 exclusive-session lifetime regression without loading a DLL and recheck cancellation immediately after ABI binding before beginning blocking model load. Historical STABLE rust/blackchpok_embedded_runtime.rs lines 1–100 and rust/blackchpok_verification_compiler.rs lines 420–445 inspected; retain existing native session and isolated process lifecycle. Actual V5 inference, physical LPAC, independent Rustls review, external signer/pin/retention and listener remain blocked. Existing targeted Windows x64 marker only, normal Linux checks; no TLS rerun because transport paths unchanged. No new dependency, production, cap or scope change. No local Rust compiler.
+
+## S68 — remaining physical acceptance (Windows x64, explicit host only)
+
+Exact S67 c9bf822ef0ff237383b8c7ac6241fcf09935884d Platform 52403673145 3/3 success. Windows x64 162098228903: 121 passed, 0 failed, 2 ignored (physical LPAC and V5), actual blackchpok_windows_system_loopback_query and blackchpok_v5_exclusive_session_lease_releases passed; 3 ordinary integration tests and two explicitly invoked process checks passed. Linux IDE 162098229514: 117 passed, actual native_compiler_ci_rehearsal passed, two explicit process checks passed. Crypto 162098229330: 176 unit tests per Debug and Release, archive/process checks passed. S66 TLS exact evidence remains pinned to feaeeae1c9c60af603f23ed5b103654dd72b9806: compared 94 transport-related blob paths to S67; zero changes. No fresh TLS CI or independent approval. S67 has no confirmed CI regression.
+
+Before any physical test, independently review the exact toolchain/headers, static archives, DLL import table, legal notices, local storage trust, and OS configuration. The owner supplies a dedicated disposable fixture workspace, never an active project or wallet. These tests are deliberately ignored by default. Do not run all ignored tests or use the environment interlock as an authorization substitute.
+
+Read-only local preflight (PowerShell, from the existing repository; no checkout, install, download, profile or ACL mutation):
+
+```powershell
+git status --short --branch; git rev-parse HEAD; Get-Command rustc,cargo,cmake,dumpbin -ErrorAction SilentlyContinue | Select-Object Name,Source; rustup toolchain list; Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version,OSArchitecture,FreePhysicalMemory,TotalVisibleMemorySize
+```
+
+
+Only after host consent and independent review, use a clean checkout of the chosen exact RUST candidate. Use the existing pinned Rust 1.88.0 Windows x64 toolchain; if absent, stop rather than installing software automatically. Do not modify a dirty checkout. Native DLL must have been built from the candidate's exact bridge source and matching independently reviewed static archives/headers, not from an arbitrary local DLL.
+
+| Test input environment | Required host-selected value |
+|---|---|
+| BLACKCHPOK_TEST_V5_ADMITTED | explicit-host-review, only after actual review |
+| BLACKCHPOK_TEST_V5_BUNDLE | canonical directory with exact bridge and notice inventory |
+| BLACKCHPOK_TEST_V5_BUNDLE_SHA256 | independently supplied hash of the raw blackchpok_runtime.sha256 manifest |
+| BLACKCHPOK_TEST_V5_MODEL | exact local single-file GGUF |
+| BLACKCHPOK_TEST_V5_MODEL_SHA256 | independently supplied full model hash |
+| BLACKCHPOK_TEST_V5_RAM_BYTES | measured available RAM budget in bytes, with host headroom |
+| BLACKCHPOK_TEST_LPAC_ADMITTED | explicit-host-review, only after actual review |
+| BLACKCHPOK_TEST_LPAC_ROOT | dedicated empty private compiler-control directory |
+| BLACKCHPOK_TEST_LPAC_WORKSPACE | dedicated empty fixture workspace, denied to LPAC |
+| BLACKCHPOK_TEST_LPAC_QUEUE | dedicated empty private agent queue directory |
+| BLACKCHPOK_TEST_LPAC_SCRATCH | dedicated empty compiler scratch with reviewed LPAC ACL and low integrity |
+| BLACKCHPOK_TEST_LPAC_SYSROOT | separately reviewed immutable exact rustc toolchain |
+| BLACKCHPOK_TEST_LPAC_RUSTC_SHA256 | independent exact rustc.exe SHA-256 |
+| BLACKCHPOK_TEST_LPAC_PROFILE | independent sha256: profile digest of admitted toolchain and policy |
+
+All five LPAC paths must be separate; no real workspace, shared production profile, loopback exemption, or broad ACL grant. The existing moniker BlackChpok.Guardian.Compiler must be independently provisioned and reviewed; these commands do not provision it. The V5 bundle/model pins must not simply be generated from unreviewed local files. Verify actual imports using the existing Visual Studio SDK tooling on the exact reviewed DLL; no model/DLL downloads or secret material in logs.
+
+When the corresponding inputs and authority are present, invoke only that exact test (commands compile/run local test binaries and write build/fixture data; not part of read-only preflight):
+
+```powershell
+cargo +1.88.0-x86_64-pc-windows-msvc test --locked --target x86_64-pc-windows-msvc --bin blackchpok blackchpok_windows_compiler::blackchpok_tests::blackchpok_windows_lpac_physical_rehearsal -- --exact --ignored --nocapture
+cargo +1.88.0-x86_64-pc-windows-msvc test --locked --target x86_64-pc-windows-msvc --bin blackchpok blackchpok_native_bridge::blackchpok_acceptance_tests::blackchpok_v5_admitted_physical_rehearsal -- --exact --ignored --nocapture
+```
+
+
+Pass criteria: exact SHA and Windows architecture, exit success, one matching test passed (not zero filtered), the corresponding BLACKCHPOK_WINDOWS_LPAC_COMPILER_AGENT_EVIDENCE_OK or BLACKCHPOK_V5_PHYSICAL_MODEL_AND_EMBEDDING_OK marker, no uncertain journal or leaked process, reviewed resource and isolation evidence. The V5 test is CPU/F16 with 2048 context and embedding enabled; this is not GPU throughput or full production model acceptance. On failure retain only synthetic evidence, do not rerun automatically or weaken policy. LPAC fixture writes synthetic files and keeps its review queue for evidence. No product UI activation.
+
+Neither physical test has been executed. Independent Rustls FFI/security/legal review and separately administered signer/pin/retention authority remain the higher-priority operational Chain gate.

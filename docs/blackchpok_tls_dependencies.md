@@ -228,3 +228,9 @@ Exact S66 feaeeae1c9c60af603f23ed5b103654dd72b9806 Platform 52402781957 3/3 succ
 | [RustSec](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/52402782076/artifacts/18093929829) | 8a9133144dbed9d1942afc708a115207a61d7421755f290098c90cc5415b696d | 2027-01-11 22:51:53 |
 
 Archive bytes not downloaded or independently verified. Retain/verify before expiry; independent FFI/security/legal review and separate authority are still required. No approval inferred from CI.
+
+## S68 unchanged TLS evidence
+
+Exact S67 c9bf822ef0ff237383b8c7ac6241fcf09935884d Platform 52403673145 3/3 success. Windows x64 162098228903: 121 passed, 0 failed, 2 ignored (physical LPAC and V5), actual blackchpok_windows_system_loopback_query and blackchpok_v5_exclusive_session_lease_releases passed; 3 ordinary integration tests and two explicitly invoked process checks passed. Linux IDE 162098229514: 117 passed, actual native_compiler_ci_rehearsal passed, two explicit process checks passed. Crypto 162098229330: 176 unit tests per Debug and Release, archive/process checks passed. S66 TLS exact evidence remains pinned to feaeeae1c9c60af603f23ed5b103654dd72b9806: compared 94 transport-related blob paths to S67; zero changes. No fresh TLS CI or independent approval. S67 has no confirmed CI regression.
+
+The exact S66 artifacts above are the most recent completed TLS build/link, notice and RustSec materials for this unchanged transport source. Do not trigger another build to replace an independent reviewer. The archived evidence expires on 2027-01-11 UTC; binary archives not independently retrieved/verified here. Reviewer retention, FFI/legal disposition and separate administrative authority must be established before listener admission. Do not use CI-generated signatures, fixture authority or a local duplicate path as live authorization.
