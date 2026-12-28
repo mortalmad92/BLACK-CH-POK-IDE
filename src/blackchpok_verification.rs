@@ -5,10 +5,11 @@
 //! BOUNDARY: cooperative filesystem revision checks, not hostile-process confinement.
 //! HANDOFF: docs/blackchpok_handoff.md
 //! Provenance: STABLE 40d155931fb66121775cc0b65c0cdcb255c8cdd8, rust/blackchpok_verification.rs.
-//! Durable queue, write/rollback authority and compilation Guardian remain gated.
+//! Host-reviewed mutation and rollback are separate from read-only dispatch; product activation remains gated.
 #![deny(unsafe_op_in_unsafe_fn)]
 use crate::blackchpok_exact_edit::{blackchpok_apply_changes,blackchpok_exact_changes,blackchpok_line_change,BLACKCHPOK_MAX_FILE};
-use std::{fs::{self, File, Metadata, OpenOptions}, io::{self, Read}, path::{Path, PathBuf}};
+use std::{fs::{self, File, Metadata, OpenOptions}, io::{self, Read, Write}, path::{Path, PathBuf}};
+use crate::{blackchpok_queue::{BlackChpokNativeQueue,BlackChpokTicket,BlackChpokOperationId,BlackChpokOperationOutcome,BlackChpokOperationState,blackchpok_checksum},blackchpok_durable::{blackchpok_sync_directory,blackchpok_publish_existing_edit}};
 
 const BLACKCHPOK_MAX_LIST: usize = 4096;
 const BLACKCHPOK_MAX_PATH: usize = 4096;
@@ -164,21 +165,28 @@ pub(crate) fn blackchpok_open_read(path: &Path) -> io::Result<File> {
 }
 fn blackchpok_unavailable(_: io::Error) -> BlackChpokToolCode { BlackChpokToolCode::Unavailable }
 
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum BlackChpokPermissionMode { ReadOnly, Workspace }
 pub struct BlackChpokWorkspaceTools {
     root: PathBuf,
     root_meta: Metadata,
+    mode:BlackChpokPermissionMode,
 }
 impl BlackChpokWorkspaceTools {
     /// Only the host may construct this from a user-approved workspace. A
     /// model cannot grant itself a root or change the policy via a tool.
     pub fn blackchpok_new(root: &Path) -> Result<Self, BlackChpokToolCode> {
+        Self::blackchpok_new_with_mode(root,BlackChpokPermissionMode::ReadOnly)
+    }
+    pub(crate) fn blackchpok_mode(&self)->BlackChpokPermissionMode{self.mode}
+    pub(crate) fn blackchpok_new_with_mode(root: &Path,mode:BlackChpokPermissionMode) -> Result<Self, BlackChpokToolCode> {
         if !root.is_absolute() { return Err(BlackChpokToolCode::PermissionDenied); }
         let root = fs::canonicalize(root).map_err(blackchpok_unavailable)?;
         if root.components().any(|part| match part { std::path::Component::Normal(name) => name.to_str().is_none_or(|n| !blackchpok_component(n)), _ => false }) { return Err(BlackChpokToolCode::PermissionDenied); }
         if root.parent().is_none() { return Err(BlackChpokToolCode::PermissionDenied); }
         let root_meta = fs::symlink_metadata(&root).map_err(blackchpok_unavailable)?;
         if !root_meta.is_dir() || blackchpok_linked(&root_meta) { return Err(BlackChpokToolCode::PermissionDenied); }
-        Ok(Self { root, root_meta })
+        Ok(Self { root, root_meta,mode })
     }
     pub fn blackchpok_workspace(&self) -> &Path { &self.root }
     fn blackchpok_verify_root(&self) -> Result<(), BlackChpokToolCode> {
@@ -272,11 +280,14 @@ impl BlackChpokWorkspaceTools {
         }
         queue.blackchpok_authorize_read_scope(ticket,self.root.to_str().ok_or(BlackChpokToolCode::PermissionDenied)?)
             .map_err(|_|BlackChpokToolCode::PermissionDenied)?;
-        self.blackchpok_execute(request)
+        let result=self.blackchpok_execute(request)?;
+        queue.blackchpok_authorize_read_scope(ticket,self.root.to_str().ok_or(BlackChpokToolCode::PermissionDenied)?)
+            .map_err(|_|BlackChpokToolCode::PermissionDenied)?;
+        Ok(result)
     }
 
-    /// The only available operations are read-only. A future durable
-    /// reviewed mutation path requires a separate acceptance gate.
+    /// The model-callable operations remain strictly read-only; mutation is
+    /// separately bound to an opaque host-reviewed edit and a live ticket.
     pub fn blackchpok_execute(&self, request: BlackChpokRequest<'_>) -> Result<BlackChpokObservation, BlackChpokToolCode> {
         match request {
             BlackChpokRequest::ReadFile { path } => Ok(BlackChpokObservation::File { bytes: self.blackchpok_read(path)? }),
@@ -296,11 +307,333 @@ impl BlackChpokWorkspaceTools {
             }
         }
     }
+    /// Construct a reviewable edit for an exact live task. No mutation,
+    /// backup or operation claim occurs at preview time.
+    pub fn blackchpok_prepare_reviewed_edit(&self, queue: &BlackChpokNativeQueue, ticket: &BlackChpokTicket,
+                                 path: &str, expected: &[u8], edit: BlackChpokEdit<'_>)
+        -> Result<BlackChpokReviewedEdit, BlackChpokToolCode>
+    {
+        self.blackchpok_edit_scope(queue, ticket)?;
+        let BlackChpokObservation::Preview { proposed } = self.blackchpok_execute(BlackChpokRequest::PreviewEdit {
+            path, expected, edit,
+        })? else { return Err(BlackChpokToolCode::InvalidArguments); };
+        self.blackchpok_make_review(queue, ticket, path, expected, proposed)
+    }
+
+    fn blackchpok_edit_scope(&self, queue: &BlackChpokNativeQueue, ticket: &BlackChpokTicket) -> Result<(), BlackChpokToolCode> {
+        if self.mode == BlackChpokPermissionMode::ReadOnly { return Err(BlackChpokToolCode::PermissionDenied); }
+        // Backup files must not be inside the project or accessible through
+        // its read tools. Private profile and workspace are separate trees.
+        let profile = queue.blackchpok_evidence_root();
+        if self.root.starts_with(profile) || profile.starts_with(&self.root) {
+            return Err(BlackChpokToolCode::PermissionDenied);
+        }
+        queue.blackchpok_authorize_read_scope(ticket, self.root.to_str().ok_or(BlackChpokToolCode::PermissionDenied)?)
+            .map_err(|_| BlackChpokToolCode::PermissionDenied)
+    }
+
+    fn blackchpok_make_review(&self, queue: &BlackChpokNativeQueue, ticket: &BlackChpokTicket, path: &str,
+                   expected: &[u8], proposed: Vec<u8>) -> Result<BlackChpokReviewedEdit, BlackChpokToolCode> {
+        self.blackchpok_edit_scope(queue, ticket)?;
+        if expected == proposed { return Err(BlackChpokToolCode::InvalidArguments); }
+        let (target, revision) = self.blackchpok_resolve(path, false)?;
+        if !revision.is_file() || revision.permissions().readonly() {
+            return Err(BlackChpokToolCode::PermissionDenied);
+        }
+        #[cfg(unix)] {
+            use std::os::unix::fs::PermissionsExt;
+            // Do not replace privileged/set-ID files.
+            if revision.permissions().mode() & 0o7000 != 0 {
+                return Err(BlackChpokToolCode::PermissionDenied);
+            }
+        }
+        if self.blackchpok_read(path)? != expected { return Err(BlackChpokToolCode::StaleRevision); }
+        let (_, current) = self.blackchpok_resolve(path, false)?;
+        if !blackchpok_same_revision(&revision, &current) { return Err(BlackChpokToolCode::StaleRevision); }
+        Ok(BlackChpokReviewedEdit { ticket: ticket.clone(), path: path.into(), target,
+            revision, before: expected.to_vec(), after: proposed })
+    }
+
+    fn blackchpok_check_review(&self, edit: &BlackChpokReviewedEdit) -> Result<(), BlackChpokToolCode> {
+        let (target, revision) = self.blackchpok_resolve(&edit.path, false)?;
+        if target != edit.target || !blackchpok_same_revision(&revision, &edit.revision)
+            || self.blackchpok_read(&edit.path)? != edit.before {
+            return Err(BlackChpokToolCode::StaleRevision);
+        }
+        let (_, current) = self.blackchpok_resolve(&edit.path, false)?;
+        if !blackchpok_same_revision(&revision, &current) { return Err(BlackChpokToolCode::StaleRevision); }
+        Ok(())
+    }
+
+    /// Trusted host only, after showing the exact review to the user and
+    /// receiving approval, or applying an independently authorized policy.
+    /// This consumes the review; model arguments cannot construct it. Use
+    /// only in a cooperative, separately approved workspace: std filesystem
+    /// APIs do not provide an atomic compare-and-replace against hostile races.
+    /// No automatic replay or rollback follows any uncertain result.
+    pub fn blackchpok_commit_reviewed_edit(&self, queue: &mut BlackChpokNativeQueue, edit: BlackChpokReviewedEdit,
+                                id: BlackChpokOperationId, binding: BlackChpokOperationId)
+        -> Result<BlackChpokEditReceipt, BlackChpokToolCode>
+    {
+        self.blackchpok_edit_scope(queue, &edit.ticket)?;
+        if !blackchpok_nonzero(&id) || !blackchpok_nonzero(&binding) { return Err(BlackChpokToolCode::InvalidArguments); }
+        self.blackchpok_check_review(&edit)?;
+        let evidence = BlackChpokEditEvidence::blackchpok_from_review(&edit, id, binding);
+        let record = evidence.blackchpok_encode()?;
+        let backup = blackchpok_evidence_path(queue.blackchpok_evidence_root(), &edit.ticket, id);
+        // Persist immutable before/after evidence outside workspace BEFORE
+        // claiming the operation. Orphan backups are safe, never overwritten.
+        blackchpok_write_new(&backup, &record, None).map_err(blackchpok_unavailable)?;
+        blackchpok_sync_directory(queue.blackchpok_evidence_root()).map_err(blackchpok_unavailable)?;
+        if blackchpok_read_private(&backup)? != record { return Err(BlackChpokToolCode::StaleRevision); }
+        self.blackchpok_check_review(&edit)?;
+        let claim = queue.blackchpok_begin_operation(&edit.ticket, id, binding).map_err(blackchpok_unavailable)?;
+        let attempt = (|| -> Result<(), BlackChpokToolCode> {
+            self.blackchpok_edit_scope(queue, &edit.ticket)?;
+            self.blackchpok_check_review(&edit)?;
+            let parent = edit.target.parent().ok_or(BlackChpokToolCode::PermissionDenied)?;
+            let stage = parent.join(format!(".blackchpok-edit-{}.stage", blackchpok_hex(id)));
+            blackchpok_write_new(&stage, &edit.after, Some(edit.revision.permissions())).map_err(blackchpok_unavailable)?;
+            if blackchpok_read_private(&stage)? != edit.after { return Err(BlackChpokToolCode::StaleRevision); }
+            self.blackchpok_edit_scope(queue, &edit.ticket)?;
+            self.blackchpok_check_review(&edit)?;
+            if blackchpok_read_private(&stage)? != edit.after || blackchpok_read_private(&backup)? != record {
+                return Err(BlackChpokToolCode::StaleRevision);
+            }
+            blackchpok_publish_existing_edit(&stage, &edit.target).map_err(blackchpok_unavailable)?;
+            // Sync and read back the actual destination before recording success.
+            let mut options = OpenOptions::new();
+            options.write(true);
+            #[cfg(target_os = "linux")] {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.custom_flags(0x20000 | 0x800);
+            }
+            #[cfg(target_os = "macos")] {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.custom_flags(0x100 | 0x4);
+            }
+            #[cfg(windows)] {
+                use std::os::windows::fs::OpenOptionsExt;
+                options.share_mode(1).custom_flags(0x00200000);
+            }
+            let file = options.open(&edit.target).map_err(blackchpok_unavailable)?;
+            if !file.metadata().map_err(blackchpok_unavailable)?.is_file() || !blackchpok_single_link(&file).map_err(blackchpok_unavailable)? {
+                return Err(BlackChpokToolCode::StaleRevision);
+            }
+            file.sync_all().map_err(blackchpok_unavailable)?;
+            drop(file);
+            blackchpok_sync_directory(parent).map_err(blackchpok_unavailable)?;
+            if self.blackchpok_read(&edit.path)? != edit.after || blackchpok_read_private(&backup)? != record {
+                return Err(BlackChpokToolCode::StaleRevision);
+            }
+            Ok(())
+        })();
+        if attempt.is_err() {
+            // Preserve any staged file and evidence. Even a failed write may
+            // have replaced the target. If persistence fails, pending is a fence.
+            let _ = queue.blackchpok_finish_operation(claim, BlackChpokOperationOutcome::Uncertain);
+            return Err(BlackChpokToolCode::UncertainEffect);
+        }
+        queue.blackchpok_finish_operation(claim, BlackChpokOperationOutcome::ConfirmedEffect(id))
+            .map_err(|_| BlackChpokToolCode::UncertainEffect)?;
+        Ok(BlackChpokEditReceipt { id, binding, changed: true })
+    }
+
+    /// Compare live file bytes to the exact retained evidence. This is an
+    /// observation only; it never clears a recovery fence or proves that
+    /// no other effects happened. Host must review it independently.
+    pub fn blackchpok_inspect_edit(&self, queue: &BlackChpokNativeQueue, ticket: &BlackChpokTicket, id: BlackChpokOperationId)
+        -> Result<BlackChpokEditObservation, BlackChpokToolCode>
+    {
+        let evidence = self.blackchpok_load_evidence(queue, ticket, id)?;
+        match self.blackchpok_read(&evidence.path) {
+            Ok(bytes) if bytes == evidence.before => Ok(BlackChpokEditObservation::Before),
+            Ok(bytes) if bytes == evidence.after => Ok(BlackChpokEditObservation::After),
+            Ok(_) => Ok(BlackChpokEditObservation::Diverged),
+            Err(_) => Ok(BlackChpokEditObservation::Unavailable),
+        }
+    }
+
+    /// Produce a separately approved inverse edit, never overwrite a changed
+    /// file. The original receipt must be a confirmed effect and the new
+    /// ticket must belong to the same workspace/chat. No mutation yet.
+    pub fn blackchpok_prepare_rollback(&self, queue: &BlackChpokNativeQueue, original: &BlackChpokTicket, id: BlackChpokOperationId,
+                            active: &BlackChpokTicket) -> Result<BlackChpokReviewedEdit, BlackChpokToolCode> {
+        self.blackchpok_edit_scope(queue, active)?;
+        if original.chat_id != active.chat_id || original.workspace != active.workspace {
+            return Err(BlackChpokToolCode::PermissionDenied);
+        }
+        let receipt = queue.blackchpok_edit_receipt(original, id).map_err(blackchpok_unavailable)?;
+        if receipt.state != BlackChpokOperationState::ConfirmedEffect || receipt.evidence != Some(id) {
+            return Err(BlackChpokToolCode::PermissionDenied);
+        }
+        let evidence = self.blackchpok_load_evidence(queue, original, id)?;
+        self.blackchpok_make_review(queue, active, &evidence.path, &evidence.after, evidence.before)
+    }
+
+    fn blackchpok_load_evidence(&self, queue: &BlackChpokNativeQueue, ticket: &BlackChpokTicket, id: BlackChpokOperationId)
+        -> Result<BlackChpokEditEvidence, BlackChpokToolCode>
+    {
+        if self.root.to_str() != Some(ticket.workspace.as_str()) || !blackchpok_nonzero(&id)
+            || self.root.starts_with(queue.blackchpok_evidence_root())
+            || queue.blackchpok_evidence_root().starts_with(&self.root) {
+            return Err(BlackChpokToolCode::PermissionDenied);
+        }
+        let receipt = queue.blackchpok_edit_receipt(ticket, id).map_err(blackchpok_unavailable)?;
+        let data = blackchpok_read_private(&blackchpok_evidence_path(queue.blackchpok_evidence_root(), ticket, id))?;
+        let evidence = BlackChpokEditEvidence::blackchpok_decode(&data)?;
+        if evidence.ticket != *ticket || evidence.id != id || evidence.binding != receipt.binding {
+            return Err(BlackChpokToolCode::PermissionDenied);
+        }
+        Ok(evidence)
+    }
+
 }
+
+/// Exact preview, owned by trusted host. No public constructor or mutable
+/// candidate bytes. Do not serialize or send its private content to providers.
+pub struct BlackChpokReviewedEdit {
+    ticket: BlackChpokTicket,
+    path: String,
+    target: PathBuf,
+    revision: Metadata,
+    before: Vec<u8>,
+    after: Vec<u8>,
+}
+impl BlackChpokReviewedEdit {
+    pub fn blackchpok_path(&self) -> &str { &self.path }
+    pub fn blackchpok_before(&self) -> &[u8] { &self.before }
+    pub fn blackchpok_proposed(&self) -> &[u8] { &self.after }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlackChpokEditReceipt { pub id: BlackChpokOperationId, pub binding: BlackChpokOperationId, pub changed: bool }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlackChpokEditObservation { Before, After, Diverged, Unavailable }
+
+const BLACKCHPOK_EVIDENCE_MAGIC: &[u8] = b"BCPQ-EDIT-1";
+const BLACKCHPOK_MAX_EVIDENCE: usize = 2 * BLACKCHPOK_MAX_FILE + 32768;
+fn blackchpok_nonzero(id: &BlackChpokOperationId) -> bool { id.iter().any(|&b| b != 0) }
+fn blackchpok_hex(id: BlackChpokOperationId) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(32);
+    for b in id { let _ = write!(&mut out, "{b:02x}"); }
+    out
+}
+fn blackchpok_evidence_path(root: &Path, ticket: &BlackChpokTicket, id: BlackChpokOperationId) -> PathBuf {
+    root.join(format!("blackchpok_queue.edit.{}.{}", ticket.attempt, blackchpok_hex(id)))
+}
+
+fn blackchpok_write_new(path: &Path, bytes: &[u8], permissions: Option<fs::Permissions>) -> io::Result<()> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)] {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    file.write_all(bytes)?;
+    if let Some(permissions) = permissions { file.set_permissions(permissions)?; }
+    file.sync_all()
+}
+fn blackchpok_read_private(path: &Path) -> Result<Vec<u8>, BlackChpokToolCode> {
+    let before = fs::symlink_metadata(path).map_err(blackchpok_unavailable)?;
+    if !before.is_file() || blackchpok_linked(&before) || before.len() > BLACKCHPOK_MAX_EVIDENCE as u64 {
+        return Err(BlackChpokToolCode::PermissionDenied);
+    }
+    let mut file = blackchpok_open_read(path).map_err(blackchpok_unavailable)?;
+    let opened = file.metadata().map_err(blackchpok_unavailable)?;
+    if !blackchpok_single_link(&file).map_err(blackchpok_unavailable)? || !blackchpok_same_revision(&before, &opened) {
+        return Err(BlackChpokToolCode::StaleRevision);
+    }
+    let mut bytes = Vec::new();
+    (&mut file).take(BLACKCHPOK_MAX_EVIDENCE as u64 + 1).read_to_end(&mut bytes).map_err(blackchpok_unavailable)?;
+    let after = file.metadata().map_err(blackchpok_unavailable)?;
+    let current = fs::symlink_metadata(path).map_err(blackchpok_unavailable)?;
+    if bytes.len() > BLACKCHPOK_MAX_EVIDENCE || bytes.len() as u64 != after.len()
+        || !blackchpok_same_revision(&opened, &after) || !blackchpok_same_revision(&after, &current)
+        || !blackchpok_single_link(&file).map_err(blackchpok_unavailable)? {
+        return Err(BlackChpokToolCode::StaleRevision);
+    }
+    Ok(bytes)
+}
+
+// Private, bounded local evidence. Before/after source bytes and scope are
+// retained intentionally for rollback; this is NOT an encrypted vault or
+// a cryptographic signature. Host must use its private profile/ACL.
+struct BlackChpokEditEvidence {
+    ticket: BlackChpokTicket, id: BlackChpokOperationId, binding: BlackChpokOperationId,
+    path: String, before: Vec<u8>, after: Vec<u8>,
+}
+impl BlackChpokEditEvidence {
+    fn blackchpok_from_review(edit: &BlackChpokReviewedEdit, id: BlackChpokOperationId, binding: BlackChpokOperationId) -> Self {
+        Self { ticket: edit.ticket.clone(), id, binding, path: edit.path.clone(),
+            before: edit.before.clone(), after: edit.after.clone() }
+    }
+    fn blackchpok_encode(&self) -> Result<Vec<u8>, BlackChpokToolCode> {
+        let mut out = BLACKCHPOK_EVIDENCE_MAGIC.to_vec();
+        out.extend_from_slice(&self.ticket.attempt.to_le_bytes());
+        out.extend_from_slice(&self.id);
+        out.extend_from_slice(&self.binding);
+        for bytes in [self.ticket.id.as_bytes(), self.ticket.chat_id.as_bytes(),
+            self.ticket.workspace.as_bytes(), self.path.as_bytes(), &self.before, &self.after] {
+            if bytes.len() > BLACKCHPOK_MAX_FILE || out.len() + 4 + bytes.len() + 8 > BLACKCHPOK_MAX_EVIDENCE {
+                return Err(BlackChpokToolCode::LimitExceeded);
+            }
+            out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+            out.extend_from_slice(bytes);
+        }
+        let sum = blackchpok_checksum(&out);
+        out.extend_from_slice(&sum.to_le_bytes());
+        Ok(out)
+    }
+    fn blackchpok_decode(data: &[u8]) -> Result<Self, BlackChpokToolCode> {
+        if data.len() > BLACKCHPOK_MAX_EVIDENCE || data.len() < BLACKCHPOK_EVIDENCE_MAGIC.len()+8
+            || !data.starts_with(BLACKCHPOK_EVIDENCE_MAGIC) {
+            return Err(BlackChpokToolCode::InvalidArguments);
+        }
+        struct BlackChpokEvidenceReader<'a>(&'a [u8]);
+        impl<'a> BlackChpokEvidenceReader<'a> {
+            fn blackchpok_take(&mut self, n: usize) -> Result<&'a [u8], BlackChpokToolCode> {
+                if n > self.0.len() { return Err(BlackChpokToolCode::InvalidArguments); }
+                let (a,b) = self.0.split_at(n); self.0=b; Ok(a)
+            }
+            fn blackchpok_bytes(&mut self) -> Result<Vec<u8>, BlackChpokToolCode> {
+                let n = u32::from_le_bytes(self.blackchpok_take(4)?.try_into().unwrap()) as usize;
+                if n > BLACKCHPOK_MAX_FILE { return Err(BlackChpokToolCode::LimitExceeded); }
+                Ok(self.blackchpok_take(n)?.to_vec())
+            }
+            fn blackchpok_text(&mut self) -> Result<String, BlackChpokToolCode> {
+                String::from_utf8(self.blackchpok_bytes()?).map_err(|_| BlackChpokToolCode::InvalidArguments)
+            }
+        }
+        let (body, sum) = data.split_at(data.len()-8);
+        if blackchpok_checksum(body) != u64::from_le_bytes(sum.try_into().unwrap()) {
+            return Err(BlackChpokToolCode::StaleRevision);
+        }
+        let mut r = BlackChpokEvidenceReader(&body[BLACKCHPOK_EVIDENCE_MAGIC.len()..]);
+        let attempt = u64::from_le_bytes(r.blackchpok_take(8)?.try_into().unwrap());
+        let id: BlackChpokOperationId = r.blackchpok_take(16)?.try_into().unwrap();
+        let binding: BlackChpokOperationId = r.blackchpok_take(16)?.try_into().unwrap();
+        let ticket = BlackChpokTicket { attempt, id: r.blackchpok_text()?, chat_id: r.blackchpok_text()?, workspace: r.blackchpok_text()? };
+        let path = r.blackchpok_text()?;
+        let before = r.blackchpok_bytes()?;
+        let after = r.blackchpok_bytes()?;
+        if !r.0.is_empty() || attempt == 0 || !blackchpok_nonzero(&id) || !blackchpok_nonzero(&binding)
+            || before == after || path.len() > BLACKCHPOK_MAX_PATH || path.is_empty()
+            || path.split('/').any(|p| !blackchpok_component(p))
+            || before.contains(&0) || after.contains(&0)
+            || std::str::from_utf8(&before).is_err() || std::str::from_utf8(&after).is_err() {
+            return Err(BlackChpokToolCode::InvalidArguments);
+        }
+        Ok(Self { ticket, id, binding, path, before, after })
+    }
+}
+
 
 #[cfg(test)]
 mod blackchpok_tests {
     use super::*;
+    use crate::blackchpok_queue::{BlackChpokNewTask,BlackChpokVerifiedOutcome};
     use std::sync::atomic::{AtomicU64,Ordering};
     static BLACKCHPOK_SEQ:AtomicU64=AtomicU64::new(0);
     struct BlackChpokTemp(PathBuf);
@@ -390,4 +723,114 @@ mod blackchpok_tests {
         let tools=BlackChpokWorkspaceTools::blackchpok_new(&tmp.0).unwrap();
         for path in ["link/a","leaf"]{assert!(matches!(tools.blackchpok_execute(BlackChpokRequest::ReadFile{path}),Err(BlackChpokToolCode::PermissionDenied)));}
     }
+    fn blackchpok_setup_edit() -> (BlackChpokTemp, BlackChpokTemp, BlackChpokWorkspaceTools, BlackChpokNativeQueue, BlackChpokTicket) {
+        let profile=BlackChpokTemp::blackchpok_new(); let workspace=BlackChpokTemp::blackchpok_new();
+        fs::write(workspace.0.join("a.rs"), b"one\r\ntwo\r\n").unwrap();
+        let tools=BlackChpokWorkspaceTools::blackchpok_new_with_mode(&workspace.0,BlackChpokPermissionMode::Workspace).unwrap();
+        let mut queue=BlackChpokNativeQueue::blackchpok_open(&profile.0).unwrap();
+        let root=tools.blackchpok_workspace().to_str().unwrap();
+        queue.blackchpok_enqueue(BlackChpokNewTask{id:"job".into(),chat_id:"chat".into(),workspace:root.into(),
+            goal:"edit".into(),from_user:true,dependencies:vec![]}).unwrap();
+        let ticket=queue.blackchpok_reserve("chat",root).unwrap().unwrap();
+        (profile,workspace,tools,queue,ticket)
+    }
+    fn blackchpok_proposal(tools: &BlackChpokWorkspaceTools, queue: &BlackChpokNativeQueue, ticket: &BlackChpokTicket)
+        -> Result<BlackChpokReviewedEdit, BlackChpokToolCode>
+    {
+        tools.blackchpok_prepare_reviewed_edit(queue,ticket,"a.rs",b"one\r\ntwo\r\n",
+            BlackChpokEdit::Exact{old:"two",new:"три",replace_all:false})
+    }
+
+    #[test]
+    fn blackchpok_reviewed_edit_persists_exact_backup_and_supports_separate_rollback() {
+        let (profile,workspace,tools,mut queue,ticket)=blackchpok_setup_edit();
+        let reviewed=blackchpok_proposal(&tools,&queue,&ticket).unwrap();
+        assert_eq!(reviewed.blackchpok_proposed(),"one\r\nтри\r\n".as_bytes());
+        assert_eq!(fs::read(workspace.0.join("a.rs")).unwrap(),reviewed.blackchpok_before());
+        let receipt=tools.blackchpok_commit_reviewed_edit(&mut queue,reviewed,[1;16],[2;16]).unwrap();
+        assert!(receipt.changed);
+        assert_eq!(fs::read(workspace.0.join("a.rs")).unwrap(),"one\r\nтри\r\n".as_bytes());
+        assert_eq!(tools.blackchpok_inspect_edit(&queue,&ticket,[1;16]),Ok(BlackChpokEditObservation::After));
+        assert!(blackchpok_evidence_path(queue.blackchpok_evidence_root(),&ticket,[1;16]).exists());
+        queue.blackchpok_settle_verified(&ticket,BlackChpokVerifiedOutcome::Completed,"done".into()).unwrap();
+        drop(queue);
+        let mut queue=BlackChpokNativeQueue::blackchpok_open(&profile.0).unwrap();
+        let root=tools.blackchpok_workspace().to_str().unwrap();
+        queue.blackchpok_enqueue(BlackChpokNewTask{id:"undo".into(),chat_id:"chat".into(),workspace:root.into(),
+            goal:"rollback".into(),from_user:true,dependencies:vec![]}).unwrap();
+        let undo=queue.blackchpok_reserve("chat",root).unwrap().unwrap();
+        let reverse=tools.blackchpok_prepare_rollback(&queue,&ticket,[1;16],&undo).unwrap();
+        assert_eq!(reverse.blackchpok_proposed(),b"one\r\ntwo\r\n");
+        tools.blackchpok_commit_reviewed_edit(&mut queue,reverse,[3;16],[4;16]).unwrap();
+        assert_eq!(fs::read(workspace.0.join("a.rs")).unwrap(),b"one\r\ntwo\r\n");
+        assert_eq!(tools.blackchpok_inspect_edit(&queue,&ticket,[1;16]),Ok(BlackChpokEditObservation::Before));
+        assert_eq!(tools.blackchpok_inspect_edit(&queue,&undo,[3;16]),Ok(BlackChpokEditObservation::After));
+    }
+
+    #[test]
+    fn blackchpok_stale_review_and_read_only_cannot_mutate_or_claim() {
+        let (_profile,workspace,tools,mut queue,ticket)=blackchpok_setup_edit();
+        let review=blackchpok_proposal(&tools,&queue,&ticket).unwrap();
+        let readonly=BlackChpokWorkspaceTools::blackchpok_new_with_mode(&workspace.0,BlackChpokPermissionMode::ReadOnly).unwrap();
+        assert!(matches!(blackchpok_proposal(&readonly,&queue,&ticket),Err(BlackChpokToolCode::PermissionDenied)));
+        assert!(matches!(readonly.blackchpok_commit_reviewed_edit(&mut queue,review,[1;16],[2;16]),
+            Err(BlackChpokToolCode::PermissionDenied)));
+        let review=blackchpok_proposal(&tools,&queue,&ticket).unwrap();
+        fs::write(workspace.0.join("a.rs"),b"foreign edit").unwrap();
+        assert!(matches!(tools.blackchpok_commit_reviewed_edit(&mut queue,review,[3;16],[4;16]),
+            Err(BlackChpokToolCode::StaleRevision)));
+        assert_eq!(fs::read(workspace.0.join("a.rs")).unwrap(),b"foreign edit");
+        assert!(queue.blackchpok_tasks()[0].blackchpok_receipts().unwrap().is_empty());
+    }
+
+    #[test]
+    fn blackchpok_interrupted_staging_preserves_pending_evidence_and_fences_task() {
+        let (_profile,workspace,tools,mut queue,ticket)=blackchpok_setup_edit();
+        let review=blackchpok_proposal(&tools,&queue,&ticket).unwrap();
+        let stage=workspace.0.join(format!(".blackchpok-edit-{}.stage",blackchpok_hex([1;16])));
+        fs::write(&stage,b"existing stage").unwrap();
+        assert!(matches!(tools.blackchpok_commit_reviewed_edit(&mut queue,review,[1;16],[2;16]),
+            Err(BlackChpokToolCode::UncertainEffect)));
+        assert_eq!(fs::read(&stage).unwrap(),b"existing stage");
+        assert_eq!(fs::read(workspace.0.join("a.rs")).unwrap(),b"one\r\ntwo\r\n");
+        assert_eq!(tools.blackchpok_inspect_edit(&queue,&ticket,[1;16]),Ok(BlackChpokEditObservation::Before));
+        assert!(queue.blackchpok_tasks()[0].recovery_required);
+        assert!(queue.blackchpok_settle_verified(&ticket,BlackChpokVerifiedOutcome::NoEffects,String::new()).is_err());
+    }
+
+    #[test]
+    fn blackchpok_rollback_refuses_diverged_revision_and_evidence_codec_is_bounded() {
+        let (_profile,workspace,tools,mut queue,ticket)=blackchpok_setup_edit();
+        let review=blackchpok_proposal(&tools,&queue,&ticket).unwrap();
+        let raw=BlackChpokEditEvidence::blackchpok_from_review(&review,[1;16],[2;16]).blackchpok_encode().unwrap();
+        for n in 0..raw.len() { assert!(BlackChpokEditEvidence::blackchpok_decode(&raw[..n]).is_err()); }
+        assert_eq!(BlackChpokEditEvidence::blackchpok_decode(&raw).unwrap().before,b"one\r\ntwo\r\n");
+        let mut corrupted = raw.clone();
+        let index = corrupted.len() - 9;
+        corrupted[index] ^= 1;
+        assert!(matches!(BlackChpokEditEvidence::blackchpok_decode(&corrupted),Err(BlackChpokToolCode::StaleRevision)));
+        tools.blackchpok_commit_reviewed_edit(&mut queue,review,[1;16],[2;16]).unwrap();
+        fs::write(workspace.0.join("a.rs"),b"later edit").unwrap();
+        assert_eq!(tools.blackchpok_inspect_edit(&queue,&ticket,[1;16]),Ok(BlackChpokEditObservation::Diverged));
+        assert!(matches!(tools.blackchpok_prepare_rollback(&queue,&ticket,[1;16],&ticket),
+            Err(BlackChpokToolCode::StaleRevision)));
+        assert_eq!(fs::read(workspace.0.join("a.rs")).unwrap(),b"later edit");
+    }
+
+    #[test]
+    fn blackchpok_corrupted_backup_cannot_authorize_rollback() {
+        let (_profile,workspace,tools,mut queue,ticket)=blackchpok_setup_edit();
+        let review=blackchpok_proposal(&tools,&queue,&ticket).unwrap();
+        tools.blackchpok_commit_reviewed_edit(&mut queue,review,[1;16],[2;16]).unwrap();
+        let path=blackchpok_evidence_path(queue.blackchpok_evidence_root(),&ticket,[1;16]);
+        let mut bytes=fs::read(&path).unwrap();
+        let index=bytes.len()-9;
+        bytes[index]^=1;
+        fs::write(&path,bytes).unwrap();
+        assert_eq!(tools.blackchpok_inspect_edit(&queue,&ticket,[1;16]),Err(BlackChpokToolCode::StaleRevision));
+        assert!(matches!(tools.blackchpok_prepare_rollback(&queue,&ticket,[1;16],&ticket),
+            Err(BlackChpokToolCode::StaleRevision)));
+        assert_eq!(fs::read(workspace.0.join("a.rs")).unwrap(),"one\r\nтри\r\n".as_bytes());
+    }
+
 }

@@ -56,3 +56,7 @@ Acceptance: actual source integration/pagination/rate-limit/gated/offline tests;
 ## S51 implementation slice (development, CI pending)
 
 Existing agent panel contains explicit user-selected local GGUF inspection, bounded background metadata/tensor-directory validation, actual on-disk tensor extent counts, declared context and conditional uniform F16 KV payload estimate at up to 2048 tokens. Unknown runtime compatibility and fit remain explicit; no model execution, downloads, licensing acceptance, automatic selection, file write or remote catalogue. Historical projector filtering retained. Native file opening is best-effort against observed final-component replacement, not arbitrary hostile filesystem containment. Physical hardware/UX and remote catalogue/download/verification remain open.
+
+## S54 runtime profile review (CI pending)
+
+The existing local GGUF Model Hub now exposes process-visible CPU threads/features and an explicit review-only CPU/F16 profile using historical capability declarations and KV payload estimates. User supplies trusted local help output and KV budget excluding weights/scratch. No command execution, external connection, automatic GPU choice, or hardware admission; candidate options remain inert. Other inherited profile choices and catalog are tested in core; native runtime binary identity and actual model performance remain open.

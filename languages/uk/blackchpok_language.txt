@@ -178,3 +178,12 @@ blackchpok_queue_active=Активне
 blackchpok_queue_done=Завершено
 blackchpok_queue_failed=Помилка
 blackchpok_queue_cancelled=Скасовано
+
+blackchpok_model_cpu_threads=Логічні потоки CPU
+blackchpok_model_profile_notice=Лише перевірка профілю CPU/F16; бюджет KV не включає ваги та робочі буфери. Рушій не запускається.
+blackchpok_model_profile_context=Токени контексту
+blackchpok_model_profile_budget=Бюджет KV (МіБ)
+blackchpok_model_profile_help=Вставте довідку довіреного локального рушія
+blackchpok_model_profile_check=Перевірити профіль
+blackchpok_model_profile_candidate=Кандидат параметрів (не дозвіл на запуск)
+blackchpok_model_profile_rejected=Профіль відхилено: непідтримувана можливість, геометрія моделі або бюджет.

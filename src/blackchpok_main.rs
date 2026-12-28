@@ -27,6 +27,8 @@ mod blackchpok_autonomous_policy;
 mod blackchpok_durable;
 mod blackchpok_queue;
 mod blackchpok_queue_panel;
+mod blackchpok_agent;
+mod blackchpok_runtime_profile;
 use blackchpok_review_cabinet::BlackChpokReviewCabinet;
 use eframe::egui;
 mod blackchpok_visual;

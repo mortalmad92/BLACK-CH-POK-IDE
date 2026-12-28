@@ -83,3 +83,7 @@ Canonical context policy and GGUF directory reader inherited from historical fir
 ## S53 durable task and dispatch integration (CI pending)
 
 Native historical task queue and scoped scheduler are connected to the existing IDE queue panel, under a new explicitly selected local private profile namespace. User goals and chat/workspace scope persist locally; the panel does not reserve work or invoke a model. Guardian's trusted dispatch entry requires a current durable ticket and non-overlapping private queue root. Existing queue recovery fences active/uncertain tasks rather than replaying effects. Next integrate the historical measured-token typed agent loop, durable verified mutation and actual inference adapter without granting model-authored permissions. Physical durability, private Windows ACL and independent verification remain gates. No new dependency or network activation.
+
+## S54 typed agent orchestration (CI pending)
+
+Historical agent now consumes the existing durable queue, guarded observations, exact measured prompt budget and host review. Existing IDE editor stays read-only; only a trusted host may construct workspace mutation mode and supply operation identifiers, never model text. Before/after backup and claim precede replacement, read-back precedes receipt, uncertain effects fence, rollback is separate review. Real adapter, RAG and verification compiler remain open. Script adapter is test-only; no actual inference claimed. No automatic execution in IDE yet.

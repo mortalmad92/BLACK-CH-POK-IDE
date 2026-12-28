@@ -59,3 +59,7 @@ Implement shared first-party Exact Edit and scoped retrieval after historical re
 ## S52 native editor implementation (CI pending)
 
 Existing IDE uses explicit workspace/file reading and exact unique-fragment preview through the inherited Guardian observation and Exact Edit algorithms. File contents and preview are RAM-only, limited to 64 KiB in UI, with one background worker and no save, auto-apply, model invocation or network transfer. Guardian reopens the same scoped workspace and compares exact prior bytes; the historical 7489-case oracle is generated at the pinned STABLE SHA in the existing IDE CI. This is not full agent mutation, durable backup/rollback, compile/test verification or hostile filesystem confinement. Preserve those prior acceptance requirements.
+
+## S54 host-reviewed mutation core (CI pending)
+
+Existing Guardian gains immutable before/after backup, durable scoped claim, staged publication, exact read-back and separately authorized rollback from historical STABLE source. Default IDE preview remains read-only; no actual user file is edited by this development stage. Receipt is local bookkeeping, not cryptographic authentication; hostile filesystem confinement, SHA-256 receipt evidence, OS permission/ACL parity, actual compiler verification and physical acceptance remain open.

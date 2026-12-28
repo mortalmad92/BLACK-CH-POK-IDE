@@ -178,3 +178,12 @@ blackchpok_queue_active=Active
 blackchpok_queue_done=Done
 blackchpok_queue_failed=Failed
 blackchpok_queue_cancelled=Cancelled
+
+blackchpok_model_cpu_threads=CPU logical threads
+blackchpok_model_profile_notice=Review-only CPU/F16 profile; KV budget excludes model weights and scratch. No runtime is started.
+blackchpok_model_profile_context=Context tokens
+blackchpok_model_profile_budget=KV budget (MiB)
+blackchpok_model_profile_help=Paste trusted local backend help output
+blackchpok_model_profile_check=Check profile
+blackchpok_model_profile_candidate=Compatible option candidate (not runtime admission)
+blackchpok_model_profile_rejected=Profile refused: unsupported capability, model geometry or budget.

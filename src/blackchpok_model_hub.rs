@@ -16,6 +16,10 @@ pub(crate) struct BlackChpokModelHub{
     path:String,
     worker:Option<Receiver<io::Result<BlackChpokTensorLayout>>>,
     result:Option<io::Result<BlackChpokTensorLayout>>,
+    profile_help:String,
+    profile_context:u32,
+    profile_budget_mib:u32,
+    profile:Option<Result<crate::blackchpok_runtime_profile::BlackChpokProfileCandidate,crate::blackchpok_runtime_profile::BlackChpokProfileError>>,
 }
 fn blackchpok_model_path(path:&Path)->bool{
     if !path.is_absolute(){return false;}
@@ -50,11 +54,11 @@ impl BlackChpokModelHub{
         ui.label(tr("blackchpok_model_local_notice"));
         let busy=self.worker.is_some();
         if ui.add_enabled(!busy,egui::TextEdit::singleline(&mut self.path)
-            .hint_text(tr("blackchpok_model_path")).char_limit(4096)).changed(){self.result=None;}
+            .hint_text(tr("blackchpok_model_path")).char_limit(4096)).changed(){self.result=None;self.profile=None;}
         let path=PathBuf::from(&self.path);
         if ui.add_enabled(!busy&&blackchpok_model_path(&path),
             egui::Button::new(tr("blackchpok_model_inspect"))).clicked(){
-            self.result=None;
+            self.result=None;self.profile=None;
             let (send,receive)=mpsc::sync_channel(1);
             let ctx=ui.ctx().clone();
             match std::thread::Builder::new().name("blackchpok_model_inspection".into()).spawn(move||{
@@ -87,6 +91,40 @@ impl BlackChpokModelHub{
                     }
                     if meta.split_count.is_some_and(|n|n>1){ui.label(tr("blackchpok_model_split"));}
                     ui.label(tr("blackchpok_model_unknown"));
+                    use crate::blackchpok_runtime_profile::*;
+                    let cpu=BlackChpokHostCpu::blackchpok_detect();
+                    ui.label(format!("{}: {} · {}{}{}",tr("blackchpok_model_cpu_threads"),cpu.threads.map_or("?".into(),|n|n.to_string()),
+                        if cpu.avx2{"AVX2 "}else{""},if cpu.avx512f{"AVX512F "}else{""},if cpu.neon{"NEON"}else{""}));
+                    ui.separator();
+                    ui.label(tr("blackchpok_model_profile_notice"));
+                    let ceiling=meta.context_length.unwrap_or(0).min(131072);
+                    if self.profile_context==0{self.profile_context=ceiling.min(2048);}
+                    let mut changed=false;
+                    ui.horizontal_wrapped(|ui|{
+                        ui.label(tr("blackchpok_model_profile_context"));
+                        changed|=ui.add(egui::DragValue::new(&mut self.profile_context).range(1..=ceiling.max(1))).changed();
+                        ui.label(tr("blackchpok_model_profile_budget"));
+                        changed|=ui.add(egui::DragValue::new(&mut self.profile_budget_mib).range(0..=1048576)).changed();
+                    });
+                    changed|=ui.add(egui::TextEdit::multiline(&mut self.profile_help).char_limit(32768).desired_rows(3)
+                        .hint_text(tr("blackchpok_model_profile_help")).desired_width(f32::INFINITY)).changed();
+                    if changed{self.profile=None;}
+                    if ui.add_enabled(!busy&&ceiling>0&&self.profile_budget_mib>0&&!self.profile_help.is_empty(),
+                        egui::Button::new(tr("blackchpok_model_profile_check"))).clicked(){
+                        let req=BlackChpokProfileRequest{context:self.profile_context,kv_budget_bytes:u64::from(self.profile_budget_mib)*1048576,
+                            cache:BlackChpokCacheChoice::F16,loading:BlackChpokLoading::Default,placement:BlackChpokPlacement::Cpu,
+                            flash_attention:false,ngram:false,cpu_moe:false};
+                        self.profile=Some(BlackChpokHelpCaps::blackchpok_parse(&self.profile_help).and_then(|help|blackchpok_candidate(layout,req,&help)));
+                    }
+                    if let Some(profile)=&self.profile{
+                        match profile{
+                            Ok(candidate)=>{
+                                ui.label(tr("blackchpok_model_profile_candidate"));
+                                ui.monospace(candidate.args.join(" "));
+                            }
+                            Err(_)=>{ui.label(tr("blackchpok_model_profile_rejected"));}
+                        }
+                    }
                 }
             }
         }
