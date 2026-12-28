@@ -314,6 +314,27 @@ impl BlackChpokHistorySync{
         })
     }
 
+    /// Reconcile the supervisor only after the owned native role verifies
+    /// the exact independently selected identity and its separate receipt.
+    /// The callback receives whether native repair is permitted; a stable
+    /// supervisor must use an exact read-only verification instead.
+    pub(crate) fn blackchpok_reconcile_native(root:&std::path::Path,native_root:&std::path::Path,
+        archive:&std::path::Path,anchor:&std::path::Path,config:[u8;48],profile:[u8;48],
+        genesis:BlackChpokPhaseArchiveFloor,prior:BlackChpokHistoryReceipt,
+        expected:BlackChpokPhaseBlockIdentity,consent:bool,
+        verify:impl FnOnce(bool)->io::Result<Vec<u8>>)
+        ->io::Result<(Self,BlackChpokHistoryRetention)>{
+        let target=BlackChpokPhaseArchiveFloor::blackchpok_from_identity(expected);
+        let retention=BlackChpokHistoryRetention::blackchpok_recover_supervised(
+            root,native_root,archive,anchor,config,profile,genesis,prior,target,consent,
+            |next,pending|{
+                let observed=verify(pending).map_err(|_|())?;
+                if observed!=blackchpok_history_receipt_line(next,expected){return Err(());}
+                Ok(())
+            }).map_err(|_|io::ErrorKind::PermissionDenied)?;
+        Ok((Self::blackchpok_new(config,target)?,retention))
+    }
+
     /// Exchange receives attempt 0 for the existing connection, then at
     /// most two replacements. The authenticated transport owner must drop
     /// a failed stream, keep the original trust pins and enforce deadlines.

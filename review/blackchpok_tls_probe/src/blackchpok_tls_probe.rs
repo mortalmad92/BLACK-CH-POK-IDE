@@ -4114,12 +4114,13 @@ mod blackchpok_tests {
         }
         use blackchpok_crypto::blackchpok_storage_lease::blackchpok_recovery_anchor_store::BlackChpokHistoryReceipt;
         let native_retention=BlackChpokPinTestDir::blackchpok_new();
-        let profile=[91;48]; // Synthetic independent profile, not a production credential.
+        let profile=[91;48]; // Synthetic supervisor scope, not a production credential.
+        let native_profile=[94;48]; // Separate native scope, not a clone of the supervisor.
         let receipt_line=|receipt:BlackChpokHistoryReceipt,identity|format!("BLACKCHPOK_HISTORY_RECEIPT_V1 {} {} {}\n{}",
             receipt.revision,receipt.floor.height,blackchpok_hex(&receipt.floor.record_digest),blackchpok_head(identity));
         let native_extra=|receipt:BlackChpokHistoryReceipt,cache:&std::path::Path|->Vec<std::ffi::OsString>{
             vec![receipt.floor.height.to_string().into(),blackchpok_hex(&receipt.floor.record_digest).into(),
-                native_retention.0.as_os_str().to_owned(),blackchpok_hex(&profile).into(),
+                native_retention.0.as_os_str().to_owned(),blackchpok_hex(&native_profile).into(),
                 receipt.revision.to_string().into(),cache.as_os_str().to_owned()]
         };
         let mut native_history=light_exe.map(|exe|{
@@ -4131,7 +4132,7 @@ mod blackchpok_tests {
             std::fs::write(&config,&history_config).unwrap();
             let hash=blackchpok_hex(&history_hash);
             let initial=observer.blackchpok_identity().unwrap();
-            let provision_args=[native_retention.0.as_os_str().to_owned(),blackchpok_hex(&profile).into(),
+            let provision_args=[native_retention.0.as_os_str().to_owned(),blackchpok_hex(&native_profile).into(),
                 "provision-history-retention".into()];
             blackchpok_failure(blackchpok_child_with_prefix(&exe,&["review"],"history-retention-init",
                 &config,&hash,&root.0,&anchor.0,None,&provision_args,None),4);
@@ -4528,6 +4529,79 @@ mod blackchpok_tests {
             assert_eq!(reopened.blackchpok_request(BLACKCHPOK_ROLE_STOP,final_identity,&history_receipt.revision.to_be_bytes()).unwrap(),
                 BLACKCHPOK_ROLE_STOPPED);
             reopened.blackchpok_exit(0);
+            // Model loss of all three completion records after the actual
+            // native block write. Keep the two independent intent pins.
+            let native_completion=native_retention.0.join(format!("blackchpok_review_{:016x}.bin",history_receipt.revision+1));
+            let native_exact=std::fs::read(&native_completion).unwrap();
+            for file in [&completion,&native_completion,&local_completion]{
+                std::fs::remove_file(file).unwrap();
+            }
+            let mut native_args=recovery_args(&native_retention.0,history_prior_receipt,final_floor);
+            native_args[1]=blackchpok_hex(&native_profile).into();
+            let recover_native=||->std::io::Result<Vec<u8>>{
+                let output=blackchpok_child_with_prefix(exe,&["review"],"history-reconcile",config,hash,
+                    &root.0,&anchor.0,None,&native_args,None);
+                if !output.status.success()||!output.stderr.is_empty(){
+                    return Err(std::io::ErrorKind::InvalidData.into());
+                }
+                Ok(output.stdout)
+            };
+            // Scope and consent must be validated before a native action.
+            assert!(BlackChpokHistorySync::blackchpok_reconcile_native(
+                &retention_root.0,&retention_root.0,&root.0,&anchor.0,history_hash,profile,
+                history_genesis,history_prior_receipt,final_identity,true,
+                |_|panic!("overlapping authority")).is_err());
+            assert!(BlackChpokHistorySync::blackchpok_reconcile_native(
+                &retention_root.0,&native_retention.0,&root.0,&anchor.0,history_hash,native_profile,
+                history_genesis,history_prior_receipt,final_identity,true,
+                |_|panic!("wrong supervisor scope")).is_err());
+            assert!(BlackChpokHistorySync::blackchpok_reconcile_native(
+                &retention_root.0,&native_retention.0,&root.0,&anchor.0,history_hash,profile,
+                history_genesis,history_prior_receipt,final_identity,false,
+                |_|panic!("no consent")).is_err());
+            assert!(!completion.exists()&&!native_completion.exists()&&!local_completion.exists());
+            // A native repair may succeed while its reply is lost or
+            // corrupted. Do not complete the supervisor on that reply.
+            assert!(BlackChpokHistorySync::blackchpok_reconcile_native(
+                &retention_root.0,&native_retention.0,&root.0,&anchor.0,history_hash,profile,
+                history_genesis,history_prior_receipt,final_identity,true,|pending|{
+                    assert!(pending);
+                    let mut reply=recover_native()?;
+                    reply[0]^=1;
+                    Ok(reply)
+                }).is_err());
+            assert!(!completion.exists());
+            assert_eq!(std::fs::read(&native_completion).unwrap(),native_exact);
+            assert_eq!(std::fs::read(&local_completion).unwrap(),local_exact);
+            let (sync,retained)=BlackChpokHistorySync::blackchpok_reconcile_native(
+                &retention_root.0,&native_retention.0,&root.0,&anchor.0,history_hash,profile,
+                history_genesis,history_prior_receipt,final_identity,true,|pending|{
+                    assert!(pending);recover_native()
+                }).unwrap();
+            assert_eq!(sync.blackchpok_retained(),Some(final_floor));
+            assert_eq!(retained.blackchpok_receipt(history_hash).unwrap(),history_receipt);
+            assert_eq!(std::fs::read(&completion).unwrap(),exact);
+            drop(retained);
+            // Stable reopen is a verified read of the native retained
+            // session, never another repair or apply request.
+            let (sync,retained)=BlackChpokHistorySync::blackchpok_reconcile_native(
+                &retention_root.0,&native_retention.0,&root.0,&anchor.0,history_hash,profile,
+                history_genesis,history_prior_receipt,final_identity,true,|pending|{
+                    assert!(!pending);
+                    let mut session=BlackChpokRoleChild::blackchpok_spawn_mode(exe,"history-retained-session",
+                        config,hash,&root.0,&anchor.0,&native_extra(history_receipt,&cache.0));
+                    let response=session.blackchpok_receive().ok_or(std::io::ErrorKind::UnexpectedEof)?;
+                    assert_eq!(session.blackchpok_request(BLACKCHPOK_ROLE_STOP,final_identity,
+                        &history_receipt.revision.to_be_bytes()).unwrap(),BLACKCHPOK_ROLE_STOPPED);
+                    session.blackchpok_exit(0);
+                    Ok(response)
+                }).unwrap();
+            assert_eq!(sync.blackchpok_retained(),Some(final_floor));
+            assert_eq!(retained.blackchpok_receipt(history_hash).unwrap(),history_receipt);
+            assert_eq!(std::fs::read(&completion).unwrap(),exact);
+            assert_eq!(std::fs::read(&native_completion).unwrap(),native_exact);
+            assert_eq!(std::fs::read(&local_completion).unwrap(),local_exact);
+            drop(retained);
             let resume_root=BlackChpokPinTestDir::blackchpok_new();
             let resume_anchor=BlackChpokPinTestDir::blackchpok_new();
             let resume_retention=BlackChpokPinTestDir::blackchpok_new();

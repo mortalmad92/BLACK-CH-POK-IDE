@@ -351,6 +351,29 @@ impl BlackChpokHistoryRetention{
         self.blackchpok_receipt(self.config)
     }
 
+    // Reopen only the externally pinned intent or its one exact
+    // completion. Keep the authority lease across subsequent verification.
+    fn blackchpok_open_transition(root:&Path,archive:&Path,anchor:&Path,config:[u8;48],profile:[u8;48],
+        genesis:BlackChpokPhaseArchiveFloor,prior:BlackChpokHistoryReceipt,target:BlackChpokPhaseArchiveFloor)
+        ->Result<(Self,BlackChpokHistoryReceipt),BlackChpokAnchorStoreError>{
+        use BlackChpokAnchorStoreError as E;
+        let root=blackchpok_history_roots(root,archive,anchor)?;
+        for path in [root.as_path(),archive,anchor]{
+            super::blackchpok_require_existing_root(path).map_err(|e|E::Io(e.kind()))?;
+        }
+        let scope=blackchpok_history_scope(config,profile,genesis)?;
+        blackchpok_history_validate_receipt(genesis,prior)?;
+        let (pending,next)=blackchpok_history_transition(prior,target)?;
+        let initial=blackchpok_history_stable(BlackChpokHistoryReceipt{revision:0,floor:genesis});
+        let anchor=BlackChpokRecoveryAnchorStore::blackchpok_claim_scoped(&root,scope,initial,pending)?;
+        let observed=anchor.blackchpok_head(&scope)?;
+        let complete=blackchpok_history_stable(next);
+        let (retained,pending)=if observed==pending{(None,Some((prior,target)))}
+            else if observed==complete{(Some(next),None)}
+            else{return Err(E::FloorMismatch);};
+        Ok((Self{anchor,scope,config,retained,pending},next))
+    }
+
     /// Recover an independently pinned intent, never a disk-selected head.
     /// With no bundles, verify the completed archive and repair only the
     /// missing completion CAS. With bundles, resume only an unchanged
@@ -364,25 +387,17 @@ impl BlackChpokHistoryRetention{
         use super::blackchpok_phase_block_store::BlackChpokPhaseBlockStore;
         use crate::blackchpok_public_archive::BlackChpokPublicObserver;
         if !consent{return Err(E::Scope);}
-        let root=blackchpok_history_roots(root,archive,anchor)?;
-        for path in [root.as_path(),archive,anchor]{
-            std::fs::symlink_metadata(path.join(super::BLACKCHPOK_LEASE_NAME)).map_err(|e|E::Io(e.kind()))?;
-        }
         let genesis_floor=BlackChpokPhaseArchiveFloor::blackchpok_from_identity(
             BlackChpokPhaseBlockStore::blackchpok_initial(&genesis).map_err(|_|E::Scope)?);
-        let scope=blackchpok_history_scope(config,profile,genesis_floor)?;
-        blackchpok_history_validate_receipt(genesis_floor,prior)?;
-        let (pending,next)=blackchpok_history_transition(prior,target)?;
-        let initial=blackchpok_history_stable(BlackChpokHistoryReceipt{revision:0,floor:genesis_floor});
-        let mut retention=BlackChpokRecoveryAnchorStore::blackchpok_claim_scoped(&root,scope,initial,pending)?;
-        let complete=blackchpok_history_stable(next);
-        let observed=retention.blackchpok_head(&scope)?;
-        if observed!=pending&&(observed!=complete||bundles.is_some()){return Err(E::FloorMismatch);}
+        let (mut retention,next)=Self::blackchpok_open_transition(root,archive,anchor,config,profile,
+            genesis_floor,prior,target)?;
+        let pending=retention.pending.is_some();
+        if !pending&&bundles.is_some(){return Err(E::FloorMismatch);}
         let mut observer=if bundles.is_some(){
-            BlackChpokPublicObserver::blackchpok_claim(archive,anchor,genesis,prior.floor)
+            BlackChpokPublicObserver::blackchpok_claim_existing(archive,anchor,genesis,prior.floor)
         }else{
             BlackChpokPublicObserver::blackchpok_recover_public_target(
-                archive,anchor,genesis,prior.floor,target,observed==pending)
+                archive,anchor,genesis,prior.floor,target,pending)
         }.map_err(|_|E::FloorMismatch)?;
         if observer.blackchpok_floor_at(prior.floor.height).map_err(|_|E::FloorMismatch)?!=prior.floor{
             return Err(E::FloorMismatch);
@@ -394,9 +409,36 @@ impl BlackChpokHistoryRetention{
             observer.blackchpok_identity().map_err(|_|E::FloorMismatch)?)!=target{
             return Err(E::FloorMismatch);
         }
-        if observed==pending{retention.blackchpok_compare_and_set(&scope,pending,complete)?;}
-        if retention.blackchpok_head(&scope)?!=complete{return Err(E::FloorMismatch);}
-        retention.blackchpok_sync_level()?;
-        Ok((Self{anchor:retention,scope,config,retained:Some(next),pending:None},observer))
+        if pending{retention.blackchpok_complete(target)?;}
+        if retention.blackchpok_receipt(config)?!=next{return Err(E::FloorMismatch);}
+        retention.anchor.blackchpok_sync_level()?;
+        Ok((retention,observer))
+    }
+
+    /// Trusted supervisor recovery of a separately retained native
+    /// consumer. The supervisor retains its own lease throughout the
+    /// native verification callback. Never acquire the native root as
+    /// the supervisor, never use a remote acknowledgement as authority.
+    /// A completed supervisor permits only a native read/verification;
+    /// the callback must not resume a mutation in that case.
+    pub fn blackchpok_recover_supervised(root:&Path,native_root:&Path,archive:&Path,anchor:&Path,
+        config:[u8;48],profile:[u8;48],genesis:BlackChpokPhaseArchiveFloor,
+        prior:BlackChpokHistoryReceipt,target:BlackChpokPhaseArchiveFloor,consent:bool,
+        verify:impl FnOnce(BlackChpokHistoryReceipt,bool)->Result<(),()>)
+        ->Result<Self,BlackChpokAnchorStoreError>{
+        use BlackChpokAnchorStoreError as E;
+        if !consent||prior.floor.height.checked_add(1)!=Some(target.height){return Err(E::Scope);}
+        let root=blackchpok_history_roots(root,archive,anchor)?;
+        let native=blackchpok_history_roots(native_root,archive,anchor)?;
+        if root.starts_with(&native)||native.starts_with(&root){return Err(E::Scope);}
+        super::blackchpok_require_existing_root(&native).map_err(|e|E::Io(e.kind()))?;
+        let (mut retention,next)=Self::blackchpok_open_transition(&root,archive,anchor,config,profile,
+            genesis,prior,target)?;
+        let pending=retention.pending.is_some();
+        verify(next,pending).map_err(|_|E::FloorMismatch)?;
+        if pending{retention.blackchpok_complete(target)?;}
+        if retention.blackchpok_receipt(config)?!=next{return Err(E::FloorMismatch);}
+        retention.anchor.blackchpok_sync_level()?;
+        Ok(retention)
     }
 }
