@@ -159,7 +159,7 @@ fn blackchpok_run(args: &[OsString], role: BlackChpokArchiveRole) -> Result<Vec<
         if role!=BlackChpokArchiveRole::Chain{return Err(E::Arguments);}
         return blackchpok_device_command(args,mode);
     }
-    if matches!(mode,"segmented-init"|"segmented-head"|"segmented-ingest-stdin"|"segmented-export-range"|"segmented-recover"|"segmented-history-serve-stdin"){
+    if matches!(mode,"segmented-init"|"segmented-head"|"segmented-ingest-stdin"|"segmented-export-range"|"segmented-recover"|"segmented-history-serve-stdin"|"segmented-session"){
         if role!=BlackChpokArchiveRole::Chain{return Err(E::Arguments);}
         return blackchpok_segmented_command(args,mode);
     }
@@ -711,7 +711,7 @@ fn blackchpok_segmented_command(args:&[OsString],mode:&str)->Result<Vec<u8>,Blac
         blackchpok_resource_gate::{BlackChpokResourceGate,BlackChpokResourceLimit},
         blackchpok_native_media::blackchpok_disk_available};
     let expected_len=match mode{"segmented-init"=>7,"segmented-head"=>11,
-        "segmented-ingest-stdin"|"segmented-recover"=>13,"segmented-export-range"=>14,"segmented-history-serve-stdin"=>15,_=>return Err(E::Arguments)};
+        "segmented-ingest-stdin"|"segmented-recover"=>13,"segmented-export-range"=>14,"segmented-history-serve-stdin"|"segmented-session"=>15,_=>return Err(E::Arguments)};
     if args.len()!=expected_len{return Err(E::Arguments);}
     let number=|i:usize|blackchpok_number(blackchpok_text(&args[i])?);
     let hash=|i:usize|blackchpok_hex::<48>(blackchpok_text(&args[i])?);
@@ -721,11 +721,13 @@ fn blackchpok_segmented_command(args:&[OsString],mode:&str)->Result<Vec<u8>,Blac
     if budget==0||reserve==0{return Err(E::Arguments);}
     let config=blackchpok_read_file(Path::new(&args[1]),BLACKCHPOK_BOOTSTRAP_MAX)?;
     let config_hash=hash(2)?;
-    let history=if mode=="segmented-history-serve-stdin"{
+    let history=if matches!(mode,"segmented-history-serve-stdin"|"segmented-session"){
         let prior=BlackChpokPhaseArchiveFloor{height:number(11)?,record_digest:hash(12)?};
         let target=BlackChpokPhaseArchiveFloor{height:number(13)?,record_digest:hash(14)?};
         let request=BlackChpokHistoryRequest::blackchpok_new(config_hash,prior,target).map_err(|_|E::Arguments)?;
-        request.blackchpok_read_local_query(&mut io::stdin().lock()).map_err(|_|E::Input)?;
+        if mode!="segmented-session"{
+            request.blackchpok_read_local_query(&mut io::stdin().lock()).map_err(|_|E::Input)?;
+        }
         Some((request,prior,target))
     }else{None};
     let genesis=blackchpok_role_genesis(&config,config_hash)?;
@@ -755,12 +757,47 @@ fn blackchpok_segmented_command(args:&[OsString],mode:&str)->Result<Vec<u8>,Blac
     if let Some((request,prior,target))=history{
         let source=archive.blackchpok_verified_source(genesis,&gate).map_err(|_|E::Archive)?;
         if source.blackchpok_floor_at(target.height).map_err(|_|E::Archive)?!=target{return Err(E::Archive);}
-        let bundles=source.blackchpok_export_range(prior,target.height).map_err(|_|E::Archive)?;
-        let mut bytes=Vec::new();
-        for bundle in bundles{blackchpok_write_frame_bounded(&mut bytes,&bundle,BLACKCHPOK_PUBLIC_MAX_BYTES).map_err(|_|E::Output)?;}
-        let mut output=Vec::new();
-        request.blackchpok_write_response(&mut output,&bytes).map_err(|_|E::Output)?;
-        return Ok(output);
+        let export=||->Result<Vec<u8>,E>{
+            let bundles=source.blackchpok_export_range(prior,target.height).map_err(|_|E::Archive)?;
+            let mut bytes=Vec::new();
+            for bundle in bundles{
+                blackchpok_write_frame_bounded(&mut bytes,&bundle,BLACKCHPOK_PUBLIC_MAX_BYTES).map_err(|_|E::Output)?;
+            }
+            let mut output=Vec::new();
+            request.blackchpok_write_response(&mut output,&bytes).map_err(|_|E::Output)?;
+            Ok(output)
+        };
+        if mode!="segmented-session"{return export();}
+        // Keep the exact pinned source and both independent storage leases
+        // through multiple supervised TLS requests. No mutable command or
+        // network-selected range; EOF/STOP or the existing command limit
+        // releases the source. A trusted supervisor owns the deadline.
+        if source.blackchpok_floor_at(prior.height).map_err(|_|E::Archive)?!=prior{return Err(E::Archive);}
+        let mut input=io::stdin().lock();let mut output=io::stdout().lock();
+        let identity=source.blackchpok_identity().map_err(|_|E::Archive)?;
+        blackchpok_write_session_frame(&mut output,blackchpok_head_line(identity).as_bytes(),true).map_err(|_|E::Output)?;
+        for _ in 0..BLACKCHPOK_ROLE_COMMAND_LIMIT{
+            let Some(frame)=blackchpok_read_session_frame(&mut input,true).map_err(|_|E::Input)?else{return Ok(Vec::new());};
+            let header=1+BLACKCHPOK_ROLE_RECEIPT_BYTES;
+            if frame.len()<header{return Err(E::Input);}
+            let current=source.blackchpok_identity().map_err(|_|E::Archive)?;
+            if frame[1..header]!=blackchpok_role_receipt(current){return Err(E::Archive);}
+            let payload=&frame[header..];
+            let response=match frame[0]{
+                BLACKCHPOK_ROLE_HEAD if payload.is_empty()=>blackchpok_head_line(current).into_bytes(),
+                BLACKCHPOK_ROLE_HISTORY=>{
+                    request.blackchpok_read_local_query(&mut &payload[..]).map_err(|_|E::Input)?;
+                    export()?
+                }
+                BLACKCHPOK_ROLE_STOP if payload.is_empty()=>{
+                    blackchpok_write_session_frame(&mut output,BLACKCHPOK_ROLE_STOPPED,true).map_err(|_|E::Output)?;
+                    return Ok(Vec::new());
+                }
+                _=>return Err(E::Arguments),
+            };
+            blackchpok_write_session_frame(&mut output,&response,true).map_err(|_|E::Output)?;
+        }
+        return Ok(Vec::new());
     }
     if mode=="segmented-export-range"{
         let prior=BlackChpokPhaseArchiveFloor{height:number(11)?,record_digest:hash(12)?};
@@ -930,7 +967,9 @@ fn blackchpok_balance_response(observer: &BlackChpokPublicObserver, asset: Black
 fn blackchpok_session(args: &[OsString], role: BlackChpokArchiveRole,
     input: &mut impl Read, output: &mut impl Write) -> Result<(), BlackChpokProcessError> {
     use BlackChpokProcessError as E;
-    if role == BlackChpokArchiveRole::Review || args.len() != 7 { return Err(E::Arguments); }
+    let history=args[0]=="history-session";
+    if role == BlackChpokArchiveRole::Review || args.len() != 7
+        ||history&&role!=BlackChpokArchiveRole::LightNode { return Err(E::Arguments); }
     let config = Path::new(&args[1]);
     let archive = Path::new(&args[3]);
     let anchor = Path::new(&args[4]);
@@ -944,9 +983,9 @@ fn blackchpok_session(args: &[OsString], role: BlackChpokArchiveRole,
     let genesis = blackchpok_role_genesis(&bytes, hash)?;
     let mut observer = BlackChpokPublicObserver::blackchpok_claim(archive, anchor, genesis, floor)?;
     let identity = observer.blackchpok_identity()?;
-    blackchpok_write_role_frame(output, blackchpok_head_line(identity).as_bytes()).map_err(|_| E::Output)?;
+    blackchpok_write_session_frame(output, blackchpok_head_line(identity).as_bytes(),history).map_err(|_| E::Output)?;
     for _ in 0..BLACKCHPOK_ROLE_COMMAND_LIMIT {
-        let Some(frame) = blackchpok_read_role_frame(input).map_err(|_| E::Input)? else { return Ok(()); };
+        let Some(frame) = blackchpok_read_session_frame(input,history).map_err(|_| E::Input)? else { return Ok(()); };
         let header = 1 + BLACKCHPOK_ROLE_RECEIPT_BYTES;
         if frame.len() < header { return Err(E::Input); }
         let identity = observer.blackchpok_identity()?;
@@ -956,7 +995,19 @@ fn blackchpok_session(args: &[OsString], role: BlackChpokArchiveRole,
             BLACKCHPOK_ROLE_HEAD if payload.is_empty() => blackchpok_head_line(identity).into_bytes(),
             BLACKCHPOK_ROLE_EXPORT if role == BlackChpokArchiveRole::Chain && payload.is_empty() =>
                 observer.blackchpok_export_latest()?,
-            BLACKCHPOK_ROLE_INGEST => {
+            BLACKCHPOK_ROLE_HISTORY if history&&payload.len()>56=>{
+                let prior=BlackChpokPhaseArchiveFloor::blackchpok_from_identity(identity);
+                // The independently selected target is a separate local
+                // supervisor input, never derived from the TLS response.
+                let target=BlackChpokPhaseArchiveFloor{
+                    height:u64::from_be_bytes(payload[..8].try_into().map_err(|_|E::Input)?),
+                    record_digest:payload[8..56].try_into().map_err(|_|E::Input)?};
+                let request=BlackChpokHistoryRequest::blackchpok_new(hash,prior,target).map_err(|_|E::Arguments)?;
+                let bundles=request.blackchpok_read_local_response(&mut &payload[56..]).map_err(|_|E::Input)?;
+                blackchpok_head_line(observer.blackchpok_catch_up(target,&bundles)?).into_bytes()
+            }
+            BLACKCHPOK_ROLE_EXPLORER if history&&payload.is_empty()=>blackchpok_explorer_snapshot(&observer,&hash)?,
+            BLACKCHPOK_ROLE_INGEST if !history => {
                 // Commit only independently verified finality. The next
                 // request must acknowledge the exact newly retained receipt.
                 BlackChpokPublicBundle::blackchpok_decode(payload)?;
@@ -970,19 +1021,19 @@ fn blackchpok_session(args: &[OsString], role: BlackChpokArchiveRole,
                 blackchpok_balance_response(&observer, blackchpok_asset(asset)?, account)?
             }
             BLACKCHPOK_ROLE_STOP if payload.is_empty() => {
-                blackchpok_write_role_frame(output, BLACKCHPOK_ROLE_STOPPED).map_err(|_| E::Output)?;
+                blackchpok_write_session_frame(output, BLACKCHPOK_ROLE_STOPPED,history).map_err(|_| E::Output)?;
                 return Ok(());
             }
             _ => return Err(E::Arguments),
         };
-        blackchpok_write_role_frame(output, &response).map_err(|_| E::Output)?;
+        blackchpok_write_session_frame(output, &response,history).map_err(|_| E::Output)?;
     }
     // Finite session; no implicit restart or retry.
     Ok(())
 }
 
 pub(crate) fn blackchpok_main(args: &[OsString], role: BlackChpokArchiveRole) -> std::process::ExitCode {
-    let result = if args.first().is_some_and(|arg| arg == "session") {
+    let result = if args.first().is_some_and(|arg| arg == "session"||arg=="history-session") {
         blackchpok_session(args, role, &mut io::stdin().lock(), &mut io::stdout().lock())
     } else { blackchpok_run(args, role).and_then(|response| {
         // A failed response is not an undo of a completed archive operation.

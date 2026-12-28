@@ -2213,73 +2213,7 @@ fn blackchpok_native_roles_scenario(protected: bool) {
 #[path = "../src/blackchpok_role_protocol.rs"]
 mod blackchpok_role_protocol;
 
-struct BlackChpokRoleChild {
-    child: std::process::Child,
-    requests: Option<std::sync::mpsc::SyncSender<Vec<u8>>>,
-    responses: std::sync::mpsc::Receiver<std::io::Result<Option<Vec<u8>>>>,
-    worker: Option<std::thread::JoinHandle<()>>,
-}
-
-impl BlackChpokRoleChild {
-    fn blackchpok_spawn(exe: &Path, config: &Path, hash: &str, archive: &Path, anchor: &Path,
-        floor: BlackChpokPhaseArchiveFloor) -> Self {
-        use std::process::{Command, Stdio};
-        use blackchpok_role_protocol::*;
-        let mut child = Command::new(exe).args(["review", "session"])
-            .arg(config).arg(hash).arg(archive).arg(anchor).arg(floor.height.to_string())
-            .arg(blackchpok_hex(&floor.record_digest))
-            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn().unwrap();
-        let mut input = child.stdin.take().unwrap();
-        let mut output = child.stdout.take().unwrap();
-        let (requests, receive) = std::sync::mpsc::sync_channel::<Vec<u8>>(1);
-        let (reply, responses) = std::sync::mpsc::sync_channel(1);
-        let worker = std::thread::spawn(move || {
-            if reply.send(blackchpok_read_role_frame(&mut output)).is_err() { return; }
-            while let Ok(request) = receive.recv() {
-                let result = blackchpok_write_role_frame(&mut input, &request)
-                    .and_then(|_| blackchpok_read_role_frame(&mut output));
-                let terminal = !matches!(&result, Ok(Some(_)));
-                if reply.send(result).is_err() || terminal { break; }
-            }
-        });
-        Self { child, requests: Some(requests), responses, worker: Some(worker) }
-    }
-    fn blackchpok_receive(&self) -> Option<Vec<u8>> {
-        self.responses.recv_timeout(std::time::Duration::from_secs(30))
-            .expect("Role session response deadline").expect("Role pipe")
-    }
-    fn blackchpok_request(&self, command: u8,
-        identity: blackchpok_crypto::blackchpok_storage_lease::blackchpok_phase_block_store::BlackChpokPhaseBlockIdentity,
-        payload: &[u8]) -> Option<Vec<u8>> {
-        let mut request = vec![command];
-        request.extend_from_slice(&blackchpok_role_protocol::blackchpok_role_receipt(identity));
-        request.extend_from_slice(payload);
-        self.requests.as_ref().unwrap().send(request).unwrap();
-        self.blackchpok_receive()
-    }
-    fn blackchpok_exit(&mut self, code: i32) {
-        self.requests.take(); // EOF if the child is still awaiting a command.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        loop {
-            if let Some(status) = self.child.try_wait().unwrap() {
-                assert_eq!(status.code(), Some(code));
-                break;
-            }
-            assert!(std::time::Instant::now() < deadline, "Role session exit deadline");
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        self.worker.take().unwrap().join().unwrap();
-    }
-}
-impl Drop for BlackChpokRoleChild {
-    fn drop(&mut self) {
-        self.requests.take();
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        // Do not join a worker blocked sending to a receiver during unwind.
-        self.worker.take();
-    }
-}
+use blackchpok_archive_child::BlackChpokRoleChild;
 
 fn blackchpok_review_sessions(chain: &Path, light: &Path, config: &Path, hash: &str,
     first: blackchpok_crypto::blackchpok_storage_lease::blackchpok_phase_block_store::BlackChpokPhaseBlockIdentity,

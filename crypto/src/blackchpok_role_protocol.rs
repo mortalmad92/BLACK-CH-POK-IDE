@@ -32,6 +32,18 @@ pub(crate) fn blackchpok_write_role_frame(output: &mut impl Write, bytes: &[u8])
     blackchpok_write_frame_bounded(output, bytes, BLACKCHPOK_ROLE_FRAME_MAX)
 }
 
+// The ordinary IDE session retains its original single-bundle bound.
+pub(crate) const BLACKCHPOK_ROLE_HISTORY_FRAME_MAX:usize =
+    blackchpok_crypto::blackchpok_public_archive::BLACKCHPOK_CATCHUP_MAX_BLOCKS
+    * (4+BLACKCHPOK_PUBLIC_MAX_BYTES)+512+1+BLACKCHPOK_ROLE_RECEIPT_BYTES+56;
+
+pub(crate) fn blackchpok_read_session_frame(input:&mut impl Read,history:bool)->io::Result<Option<Vec<u8>>>{
+    blackchpok_read_frame_bounded(input,if history{BLACKCHPOK_ROLE_HISTORY_FRAME_MAX}else{BLACKCHPOK_ROLE_FRAME_MAX})
+}
+pub(crate) fn blackchpok_write_session_frame(output:&mut impl Write,bytes:&[u8],history:bool)->io::Result<()>{
+    blackchpok_write_frame_bounded(output,bytes,if history{BLACKCHPOK_ROLE_HISTORY_FRAME_MAX}else{BLACKCHPOK_ROLE_FRAME_MAX})
+}
+
 #[cfg(test)]
 mod blackchpok_tests {
     use super::*;

@@ -3621,19 +3621,33 @@ mod blackchpok_tests {
         let wrong_query=BlackChpokHistoryRequest::blackchpok_new(hash,prior,
             BlackChpokPhaseArchiveFloor{height:target.height,record_digest:[7;48]}).unwrap().blackchpok_query_frame().unwrap();
         blackchpok_failure(segment_call("segmented-history-serve-stdin",&wrong,Some(&wrong_query)),4);
-        let received = blackchpok_discovered_exchange(hash, R::Chain, |server| {
-            request.blackchpok_relay(server, |query| {
-                let output = segment_call("segmented-history-serve-stdin", &segment_range, Some(query));
-                if !output.status.success() || !output.stderr.is_empty() {
-                    return Err(std::io::ErrorKind::InvalidData.into());
-                }
-                Ok(output.stdout)
-            }).unwrap();
-        }, |client| BlackChpokHistoryRequest::blackchpok_new(hash, prior, target).unwrap()
-            .blackchpok_fetch_envelope(client).unwrap());
+        use super::blackchpok_archive_child::{BlackChpokRoleChild,blackchpok_role_protocol::*};
         let mut expected=Vec::new();
         request.blackchpok_write_response(&mut expected,&finalized.stdout).unwrap();
-        assert_eq!(received,expected);
+        // Preserve the existing standalone command's acceptance.
+        let standalone=segment_call("segmented-history-serve-stdin",&segment_range,Some(&request.blackchpok_query_frame().unwrap()));
+        assert!(standalone.status.success()&&standalone.stderr.is_empty());
+        assert_eq!(standalone.stdout,expected);
+        let mut source=BlackChpokRoleChild::blackchpok_spawn_mode(&roles.chain,"segmented-session",
+            &roles.config,&roles.hash,&segment_root.0,&segment_anchor.0,&segment_range);
+        assert_eq!(source.blackchpok_receive().unwrap(),blackchpok_head(accepted).into_bytes());
+        blackchpok_failure(segment_call("segmented-head",&retained,None),6);
+        let mut received=Vec::new();
+        // Two independently authenticated connections reuse one native
+        // process and one pinned verified source. No second history store.
+        for _ in 0..2{
+            let native=&mut source;
+            let request=&request;
+            received=blackchpok_discovered_exchange(hash,R::Chain,move |server|{
+                request.blackchpok_relay(server,|query|
+                    native.blackchpok_request(BLACKCHPOK_ROLE_HISTORY,accepted,query)
+                        .ok_or(std::io::ErrorKind::UnexpectedEof.into())).unwrap();
+            },|client|request.blackchpok_fetch_envelope(client).unwrap());
+            assert_eq!(received,expected);
+        }
+        assert_eq!(source.blackchpok_request(BLACKCHPOK_ROLE_HEAD,accepted,&[]).unwrap(),blackchpok_head(accepted).into_bytes());
+        assert_eq!(source.blackchpok_request(BLACKCHPOK_ROLE_STOP,accepted,&[]).unwrap(),BLACKCHPOK_ROLE_STOPPED);
+        source.blackchpok_exit(0);
         blackchpok_success(segment_call("segmented-head", &retained, None),
             std::str::from_utf8(&committed.stdout).unwrap());
         assert_eq!(std::fs::read_dir(&segment_root.0).unwrap().count(), 2);
@@ -3668,6 +3682,27 @@ mod blackchpok_tests {
         assert!(snapshot.contains(&format!("\"record_sha384\":\"{}\"", blackchpok_hex(&accepted.record_digest))));
         assert!(snapshot.contains(&format!("\"height\":{},", target.height)));
         blackchpok_failure(call("explorer-snapshot", Some(prior), &[], None), 4);
+        // Exercise the same native consumer and Explorer over an owned
+        // persistent pipe, retaining the one-shot regression above.
+        let persistent_root=BlackChpokPinTestDir::blackchpok_new();
+        let persistent_anchor=BlackChpokPinTestDir::blackchpok_new();
+        let persistent_call=|mode,floor|blackchpok_child_with_prefix(&roles.light,&["review"],mode,
+            &roles.config,&roles.hash,&persistent_root.0,&persistent_anchor.0,floor,&[],None);
+        blackchpok_success(persistent_call("initialize",None),&blackchpok_head(initial));
+        let prior_args=[OsString::from(prior.height.to_string()),blackchpok_hex(&prior.record_digest).into()];
+        let mut consumer=BlackChpokRoleChild::blackchpok_spawn_mode(&roles.light,"history-session",
+            &roles.config,&roles.hash,&persistent_root.0,&persistent_anchor.0,&prior_args);
+        assert_eq!(consumer.blackchpok_receive().unwrap(),blackchpok_head(initial).into_bytes());
+        let mut payload=target.height.to_be_bytes().to_vec();
+        payload.extend_from_slice(&target.record_digest);
+        payload.extend_from_slice(&received);
+        assert_eq!(consumer.blackchpok_request(BLACKCHPOK_ROLE_HISTORY,initial,&payload).unwrap(),blackchpok_head(accepted).into_bytes());
+        for _ in 0..2{
+            assert_eq!(consumer.blackchpok_request(BLACKCHPOK_ROLE_EXPLORER,accepted,&[]).unwrap(),snapshot.as_bytes());
+        }
+        assert_eq!(consumer.blackchpok_request(BLACKCHPOK_ROLE_HISTORY,initial,&payload),None);
+        consumer.blackchpok_exit(4);
+        blackchpok_success(persistent_call("head",Some(target)),&blackchpok_head(accepted));
         for (account, amount) in [([1;32], 70u128), ([2;32], 30u128)] {
             let args = [OsString::from(format!("{}:0", blackchpok_hex(&[1;32]))),
                 blackchpok_hex(&account).into()];

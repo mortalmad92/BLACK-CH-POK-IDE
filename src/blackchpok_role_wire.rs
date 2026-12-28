@@ -12,6 +12,9 @@ pub(crate) const BLACKCHPOK_ROLE_EXPORT: u8 = 2;
 pub(crate) const BLACKCHPOK_ROLE_INGEST: u8 = 3;
 pub(crate) const BLACKCHPOK_ROLE_BALANCE: u8 = 4;
 pub(crate) const BLACKCHPOK_ROLE_STOP: u8 = 5;
+// These commands are admitted only by the explicitly scoped history sessions.
+pub(crate) const BLACKCHPOK_ROLE_HISTORY: u8 = 6;
+pub(crate) const BLACKCHPOK_ROLE_EXPLORER: u8 = 7;
 pub(crate) const BLACKCHPOK_ROLE_STOPPED: &[u8] = b"BLACKCHPOK_REVIEW_STOP_V1\n";
 pub(crate) const BLACKCHPOK_ROLE_COMMAND_LIMIT: usize = 64;
 

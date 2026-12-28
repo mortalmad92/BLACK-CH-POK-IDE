@@ -118,3 +118,80 @@ pub(crate) fn blackchpok_failure(output: Output, code: i32) {
     assert!(output.stdout.is_empty());
     assert_eq!(String::from_utf8(output.stderr).unwrap(), format!("BLACKCHPOK_REVIEW_ERROR_V1 {code}\n"));
 }
+
+#[path = "../../src/blackchpok_role_protocol.rs"]
+pub(crate) mod blackchpok_role_protocol;
+
+pub(crate) struct BlackChpokRoleChild {
+    child: std::process::Child,
+    requests: Option<std::sync::mpsc::SyncSender<Vec<u8>>>,
+    responses: std::sync::mpsc::Receiver<std::io::Result<Option<Vec<u8>>>>,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+
+impl BlackChpokRoleChild {
+    pub(crate) fn blackchpok_spawn(exe: &Path, config: &Path, hash: &str, archive: &Path, anchor: &Path,
+        floor: BlackChpokPhaseArchiveFloor) -> Self {
+        let extra=[OsString::from(floor.height.to_string()),blackchpok_hex(&floor.record_digest).into()];
+        Self::blackchpok_spawn_mode(exe,"session",config,hash,archive,anchor,&extra)
+    }
+    pub(crate) fn blackchpok_spawn_mode(exe:&Path,mode:&str,config:&Path,hash:&str,archive:&Path,anchor:&Path,
+        extra:&[OsString])->Self{
+        use blackchpok_role_protocol::*;
+        assert!(matches!(mode,"session"|"segmented-session"|"history-session"));
+        let history=mode!="session";
+        let mut child = Command::new(exe).args(["review", mode])
+            .arg(config).arg(hash).arg(archive).arg(anchor).args(extra)
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn().unwrap();
+        let mut input = child.stdin.take().unwrap();
+        let mut output = child.stdout.take().unwrap();
+        let (requests, receive) = std::sync::mpsc::sync_channel::<Vec<u8>>(1);
+        let (reply, responses) = std::sync::mpsc::sync_channel(1);
+        let worker = std::thread::spawn(move || {
+            if reply.send(blackchpok_read_session_frame(&mut output,history)).is_err() { return; }
+            while let Ok(request) = receive.recv() {
+                let result = blackchpok_write_session_frame(&mut input, &request,history)
+                    .and_then(|_| blackchpok_read_session_frame(&mut output,history));
+                let terminal = !matches!(&result, Ok(Some(_)));
+                if reply.send(result).is_err() || terminal { break; }
+            }
+        });
+        Self { child, requests: Some(requests), responses, worker: Some(worker) }
+    }
+    pub(crate) fn blackchpok_receive(&self) -> Option<Vec<u8>> {
+        self.responses.recv_timeout(std::time::Duration::from_secs(30))
+            .expect("Role session response deadline").expect("Role pipe")
+    }
+    pub(crate) fn blackchpok_request(&self, command: u8,
+        identity: blackchpok_crypto::blackchpok_storage_lease::blackchpok_phase_block_store::BlackChpokPhaseBlockIdentity,
+        payload: &[u8]) -> Option<Vec<u8>> {
+        let mut request = vec![command];
+        request.extend_from_slice(&blackchpok_role_protocol::blackchpok_role_receipt(identity));
+        request.extend_from_slice(payload);
+        self.requests.as_ref().unwrap().send(request).unwrap();
+        self.blackchpok_receive()
+    }
+    pub(crate) fn blackchpok_exit(&mut self, code: i32) {
+        self.requests.take(); // EOF if the child is still awaiting a command.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                assert_eq!(status.code(), Some(code));
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "Role session exit deadline");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        self.worker.take().unwrap().join().unwrap();
+    }
+}
+impl Drop for BlackChpokRoleChild {
+    fn drop(&mut self) {
+        self.requests.take();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        // Do not join a worker blocked sending to a receiver during unwind.
+        self.worker.take();
+    }
+}
+
