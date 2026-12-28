@@ -320,7 +320,7 @@ pub enum BlackChpokPhaseArchiveError {
     RetentionUncertain,
     Capacity,
     Poisoned,
-    Adaptive(super::blackchpok_adaptive_archive::BlackChpokAdaptiveError),
+    Resources(crate::blackchpok_resource_gate::BlackChpokResourceError),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -466,7 +466,25 @@ impl BlackChpokLegacyPhaseArchiveAuthority {
     }
 }
 
-use super::blackchpok_adaptive_archive::{BlackChpokAdaptiveHead,BlackChpokSegmentPhaseAuthority};
+use super::blackchpok_adaptive_archive::{BlackChpokAdaptiveError,BlackChpokAdaptiveHead,BlackChpokSegmentPhaseAuthority};
+// Adaptive export errors already contain a public archive error, which
+// itself contains this authority error. Flatten at the backend boundary
+// rather than introduce a recursive value type or heap-boxed error.
+fn blackchpok_segment_authority_error(error:BlackChpokAdaptiveError)->BlackChpokPhaseArchiveError{
+    use BlackChpokAdaptiveError as A;
+    use BlackChpokPhaseArchiveError as E;
+    match error{
+        A::Scope|A::Conflict=>E::AnchorMismatch,
+        A::Layout|A::Archive(_)=>E::Archive(BlackChpokPhaseBlockStoreError::Layout),
+        A::Budget=>E::Capacity,
+        A::Poisoned=>E::Poisoned,
+        A::Retention=>E::RetentionUncertain,
+        A::Io(kind)=>E::Root(kind),
+        A::Directory(error)=>E::Archive(BlackChpokPhaseBlockStoreError::Directory(error)),
+        A::Storage(error)=>E::Archive(BlackChpokPhaseBlockStoreError::Storage(error)),
+        A::Resources(error)=>E::Resources(error),
+    }
+}
 use crate::blackchpok_resource_gate::BlackChpokResourceGate;
 enum BlackChpokPhaseArchiveBackend{
     Legacy(BlackChpokLegacyPhaseArchiveAuthority),
@@ -493,7 +511,7 @@ impl BlackChpokPhaseArchiveAuthority{
         budget:u64,reserve:u64,gate:std::sync::Arc<BlackChpokResourceGate>)->Result<Self,BlackChpokPhaseArchiveError>{
         Ok(Self{backend:BlackChpokPhaseArchiveBackend::Segmented(
             BlackChpokSegmentPhaseAuthority::blackchpok_initialize(root,anchor,blocks,budget,reserve,gate)
-                .map_err(BlackChpokPhaseArchiveError::Adaptive)?)})
+                .map_err(blackchpok_segment_authority_error)?)})
     }
     /// Both the exact segment head and the independent signer tuple must
     /// be retained by the trusted host; no newest-file recovery.
@@ -502,13 +520,13 @@ impl BlackChpokPhaseArchiveAuthority{
         ->Result<Self,BlackChpokPhaseArchiveError>{
         Ok(Self{backend:BlackChpokPhaseArchiveBackend::Segmented(
             BlackChpokSegmentPhaseAuthority::blackchpok_claim(root,anchor,blocks,budget,reserve,expected,gate)
-                .map_err(BlackChpokPhaseArchiveError::Adaptive)?)})
+                .map_err(blackchpok_segment_authority_error)?)})
     }
     pub fn blackchpok_segment_head(&self)->Result<Option<BlackChpokAdaptiveHead>,BlackChpokPhaseArchiveError>{
         self.blackchpok_identity()?;
         match &self.backend{
             BlackChpokPhaseArchiveBackend::Legacy(_)=>Ok(None),
-            BlackChpokPhaseArchiveBackend::Segmented(a)=>a.blackchpok_head().map(Some).map_err(BlackChpokPhaseArchiveError::Adaptive),
+            BlackChpokPhaseArchiveBackend::Segmented(a)=>a.blackchpok_head().map(Some).map_err(blackchpok_segment_authority_error),
         }
     }
     fn blackchpok_scope(&self)->[u8;48]{
@@ -526,20 +544,20 @@ impl BlackChpokPhaseArchiveAuthority{
     pub fn blackchpok_identity(&self)->Result<BlackChpokPhaseBlockIdentity,BlackChpokPhaseArchiveError>{
         match &self.backend{
             BlackChpokPhaseArchiveBackend::Legacy(a)=>a.blackchpok_identity(),
-            BlackChpokPhaseArchiveBackend::Segmented(a)=>a.blackchpok_identity().map_err(BlackChpokPhaseArchiveError::Adaptive),
+            BlackChpokPhaseArchiveBackend::Segmented(a)=>a.blackchpok_identity().map_err(blackchpok_segment_authority_error),
         }
     }
     pub fn blackchpok_blocks(&self)->Result<&BlackChpokReviewBlocks,BlackChpokPhaseArchiveError>{
         match &self.backend{
             BlackChpokPhaseArchiveBackend::Legacy(a)=>a.blackchpok_blocks(),
-            BlackChpokPhaseArchiveBackend::Segmented(a)=>a.blackchpok_blocks().map_err(BlackChpokPhaseArchiveError::Adaptive),
+            BlackChpokPhaseArchiveBackend::Segmented(a)=>a.blackchpok_blocks().map_err(blackchpok_segment_authority_error),
         }
     }
     pub fn blackchpok_export_latest(&self)->Result<Vec<u8>,BlackChpokPhaseArchiveError>{
         match &self.backend{
             BlackChpokPhaseArchiveBackend::Legacy(a)=>a.blackchpok_export_latest(),
             BlackChpokPhaseArchiveBackend::Segmented(a)=>{
-                let height=a.blackchpok_identity().map_err(BlackChpokPhaseArchiveError::Adaptive)?.head.height;
+                let height=a.blackchpok_identity().map_err(blackchpok_segment_authority_error)?.head.height;
                 let prior=self.blackchpok_floor_at(height.checked_sub(1).ok_or(BlackChpokPhaseArchiveError::Capacity)?)?;
                 self.blackchpok_export_range(prior,height)?.pop().ok_or(BlackChpokPhaseArchiveError::Capacity)
             }
@@ -548,14 +566,14 @@ impl BlackChpokPhaseArchiveAuthority{
     pub fn blackchpok_floor_at(&self,height:u64)->Result<BlackChpokPhaseArchiveFloor,BlackChpokPhaseArchiveError>{
         match &self.backend{
             BlackChpokPhaseArchiveBackend::Legacy(a)=>a.blackchpok_floor_at(height),
-            BlackChpokPhaseArchiveBackend::Segmented(a)=>a.blackchpok_floor_at(height).map_err(BlackChpokPhaseArchiveError::Adaptive),
+            BlackChpokPhaseArchiveBackend::Segmented(a)=>a.blackchpok_floor_at(height).map_err(blackchpok_segment_authority_error),
         }
     }
     pub fn blackchpok_export_range(&self,prior:BlackChpokPhaseArchiveFloor,end:u64)
         ->Result<Vec<Vec<u8>>,BlackChpokPhaseArchiveError>{
         match &self.backend{
             BlackChpokPhaseArchiveBackend::Legacy(a)=>a.blackchpok_export_range(prior,end),
-            BlackChpokPhaseArchiveBackend::Segmented(a)=>a.blackchpok_export_range(prior,end).map_err(BlackChpokPhaseArchiveError::Adaptive),
+            BlackChpokPhaseArchiveBackend::Segmented(a)=>a.blackchpok_export_range(prior,end).map_err(blackchpok_segment_authority_error),
         }
     }
     pub(crate) fn blackchpok_check_batch(&self,target:BlackChpokPhaseArchiveFloor,bundles:&[Vec<u8>])
@@ -585,7 +603,7 @@ impl BlackChpokPhaseArchiveAuthority{
         match &mut self.backend{
             BlackChpokPhaseArchiveBackend::Legacy(a)=>a.blackchpok_publish(proposal,round,prevote,precommit),
             BlackChpokPhaseArchiveBackend::Segmented(a)=>a.blackchpok_publish(proposal,round,prevote,precommit)
-                .map_err(BlackChpokPhaseArchiveError::Adaptive),
+                .map_err(blackchpok_segment_authority_error),
         }
     }
 }
