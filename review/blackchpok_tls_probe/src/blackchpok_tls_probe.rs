@@ -4705,6 +4705,21 @@ mod blackchpok_tests {
                 initial,first,true,&initial_reply,|_,_|panic!("completed fetch"),|_|panic!("completed apply")).is_err());
             host=BlackChpokHistoryRetention::blackchpok_claim(&durable_supervisor.0,&durable_root.0,
                 &durable_anchor.0,history_hash,supervisor_profile,history_genesis,first_receipt).unwrap();
+            // Exercise the real reusable role host at its exact command
+            // limit. Read-only head requests do not change the archive;
+            // reserve the final slot for acknowledged stop and reopen.
+            let revision=first_receipt.revision.to_be_bytes();
+            while session.blackchpok_remaining()>1{
+                assert_eq!(session.blackchpok_request(
+                    super::blackchpok_archive_child::blackchpok_role_protocol::BLACKCHPOK_ROLE_HEAD,
+                    first,&revision).unwrap(),receipt_line(first_receipt,first).into_bytes());
+            }
+            assert_eq!(session.blackchpok_remaining(),1);
+            session.blackchpok_stop(first,&revision);
+            drop(session);
+            let mut session=BlackChpokRoleChild::blackchpok_spawn_mode(exe,"history-retained-session",
+                config,hash,&durable_root.0,&durable_anchor.0,&extra(first_receipt));
+            assert_eq!(session.blackchpok_receive().unwrap(),receipt_line(first_receipt,first).into_bytes());
             let invalid=[history_identities[0],final_identity];
             assert!(sync.blackchpok_run_native(&mut host,&invalid,2,||false,
                 |_,_|panic!("invalid plan fetch"),|_,_|panic!("invalid plan apply"),|_,_|panic!("invalid plan publish")).is_err());

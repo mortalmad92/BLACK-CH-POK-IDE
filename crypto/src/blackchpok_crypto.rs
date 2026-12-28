@@ -82,6 +82,12 @@ pub mod blackchpok_phase_transport;
 #[cfg(feature = "chain-admission")]
 pub mod blackchpok_public_archive;
 
+// Shared native role wire code is also compiled by the separate bins.
+#[cfg(feature = "chain-admission")]
+extern crate self as blackchpok_crypto;
+#[cfg(feature = "chain-admission")]
+pub mod blackchpok_role_process;
+
 #[cfg(feature = "chain-admission")]
 pub mod blackchpok_explorer_attestation;
 
