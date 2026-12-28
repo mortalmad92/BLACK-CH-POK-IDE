@@ -4777,10 +4777,51 @@ mod blackchpok_tests {
             pending_role.blackchpok_verify(&pending_retained).unwrap();
             pending_role.blackchpok_stop(&pending_retained).unwrap();
             drop(pending_retained);
-            let (role,_,retained)=BlackChpokRetainedRole::blackchpok_recover(
+            let (role,mut service_sync,mut service_retained)=BlackChpokRetainedRole::blackchpok_recover(
                 exe,config,&pending_root.0,&pending_anchor.0,&pending_native.0,None,history_hash,profile,
                 &pending_host.0,supervisor_profile,history_genesis,initial_receipt,initial,first,true,
                 |_,_|panic!("completed native intent must not fetch")).unwrap();
+            // The compiled long-lived driver begins from a recovered
+            // receipt, observes idle and an independently pinned update,
+            // uses the existing real authenticated connection, publishes
+            // retained snapshots and acknowledges cooperative stop.
+            use std::sync::atomic::{AtomicBool,Ordering};
+            let stopping=AtomicBool::new(false);
+            let polls=std::cell::Cell::new(0);
+            let views=std::cell::Cell::new(0);
+            let service_fetches=std::cell::Cell::new(0);
+            role.blackchpok_serve(&mut service_sync,&mut service_retained,&stopping,
+                std::time::Duration::from_millis(250),1,
+                |receipt,identity|{
+                    assert_eq!(receipt,first_receipt);
+                    assert_eq!(identity,first);
+                    polls.set(polls.get()+1);
+                    if polls.get()==1{Ok(None)}else{Ok(Some(history_identities.clone()))}
+                },
+                |request,attempt|{
+                    service_fetches.set(service_fetches.get()+1);
+                    exchange(request,attempt)
+                },
+                |receipt,identity,snapshot|{
+                    assert!(std::str::from_utf8(snapshot).unwrap().contains("\"freshness\":\"retained-only\""));
+                    views.set(views.get()+1);
+                    match views.get(){
+                        1=>{assert_eq!(receipt,first_receipt);assert_eq!(identity,first);}
+                        2=>{assert_eq!(receipt.floor,final_floor);assert_eq!(identity,final_identity);
+                            stopping.store(true,Ordering::Release);}
+                        _=>panic!("idle poll must not publish")
+                    }
+                    Ok(())
+                }).unwrap();
+            assert_eq!((polls.get(),views.get(),service_fetches.get()),(2,2,1));
+            assert_eq!(service_sync.blackchpok_retained(),Some(final_floor));
+            let service_receipt=service_retained.blackchpok_receipt(history_hash).unwrap();
+            assert_eq!(service_receipt,BlackChpokHistoryReceipt{revision:4,floor:final_floor});
+            drop(service_retained);
+            let (role,_,retained)=BlackChpokRetainedRole::blackchpok_recover(
+                exe,config,&pending_root.0,&pending_anchor.0,&pending_native.0,None,history_hash,profile,
+                &pending_host.0,supervisor_profile,history_genesis,first_receipt,first,final_identity,true,
+                |_,_|panic!("stopped service must reopen without fetch")).unwrap();
             role.blackchpok_stop(&retained).unwrap();
             let mut session=BlackChpokRoleChild::blackchpok_spawn_mode(exe,"history-retained-session",
                 config,hash,&durable_root.0,&durable_anchor.0,&extra(first_receipt));

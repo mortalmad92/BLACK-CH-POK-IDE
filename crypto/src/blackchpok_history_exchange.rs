@@ -680,6 +680,58 @@ impl<'a> BlackChpokRetainedRole<'a>{
                 publish(receipt,identity,&snapshot)
             })
     }
+    /// Controlled, long-lived synchronization host. Native OS service
+    /// adapters may drive this loop only after their own admission and
+    /// transport approval. No service registration or listener here.
+    /// The plan source supplies independently verified identities, not
+    /// a peer's asserted latest height. A poll returning None is idle,
+    /// not authority to invent a target or reinitialize the archive.
+    /// The host must bound the latency of select/exchange/publish.
+    /// Stop is cooperative between verified commits; cancellation never
+    /// interrupts a local mutation. No outer retry of a failed mutation.
+    pub fn blackchpok_serve(mut self,sync:&mut BlackChpokHistorySync,retention:&mut BlackChpokHistoryRetention,
+        stop:&std::sync::atomic::AtomicBool,poll:std::time::Duration,max_steps:usize,
+        mut select:impl FnMut(BlackChpokHistoryReceipt,BlackChpokPhaseBlockIdentity)
+            ->io::Result<Option<Vec<BlackChpokPhaseBlockIdentity>>>,
+        mut exchange:impl FnMut(&BlackChpokHistoryRequest,usize)->io::Result<Vec<u8>>,
+        mut publish:impl FnMut(BlackChpokHistoryReceipt,BlackChpokPhaseBlockIdentity,&[u8])->io::Result<()>)
+        ->io::Result<()>{
+        use std::{sync::atomic::Ordering,time::{Duration,Instant}};
+        if !(Duration::from_millis(250)..=Duration::from_secs(60)).contains(&poll)
+            ||!(1..=64).contains(&max_steps){return Err(io::ErrorKind::InvalidInput.into());}
+        let (receipt,identity)=self.blackchpok_match(retention)?;
+        if sync.config!=self.config||sync.blackchpok_retained()!=Some(receipt.floor){
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        if !stop.load(Ordering::Acquire){
+            // Republish the retained view once after restart, even if
+            // the previous process stopped after commit but before view
+            // publication. Idle polling does not rewrite the cache.
+            let snapshot=self.blackchpok_snapshot(retention)?;
+            publish(receipt,identity,&snapshot)?;
+        }
+        while !stop.load(Ordering::Acquire){
+            let (receipt,identity)=self.blackchpok_match(retention)?;
+            if sync.blackchpok_retained()!=Some(receipt.floor){
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            if let Some(plan)=select(receipt,identity)?{
+                // Existing bounded plan validates the entire identity
+                // range before any mutation. No new protocol or store.
+                self.blackchpok_run(sync,retention,&plan,max_steps,||stop.load(Ordering::Acquire),
+                    &mut exchange,&mut publish)?;
+            }
+            // Always throttle polling, including an already completed
+            // plan. An unrelated unpark cannot create a busy loop.
+            let deadline=Instant::now()+poll;
+            while !stop.load(Ordering::Acquire){
+                let Some(remaining)=deadline.checked_duration_since(Instant::now())else{break;};
+                std::thread::park_timeout(remaining.min(Duration::from_millis(250)));
+            }
+        }
+        self.blackchpok_stop(retention)
+    }
+
     pub fn blackchpok_stop(mut self,retention:&BlackChpokHistoryRetention)->io::Result<()>{
         let (receipt,identity)=self.blackchpok_match(retention)?;
         if let Some(mut process)=self.process.take(){process.blackchpok_stop(identity,&receipt.revision.to_be_bytes())?;}
