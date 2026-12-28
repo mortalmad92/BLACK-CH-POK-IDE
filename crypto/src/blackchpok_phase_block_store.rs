@@ -522,6 +522,16 @@ impl BlackChpokPhaseArchiveAuthority{
             BlackChpokSegmentPhaseAuthority::blackchpok_claim(root,anchor,blocks,budget,reserve,expected,gate)
                 .map_err(blackchpok_segment_authority_error)?)})
     }
+    /// Offline recovery of the exact segment anchor transition, before
+    /// ordinary signer claim or final signer CAS reconciliation. Both
+    /// segment heads must come from independent trusted retention.
+    pub fn blackchpok_recover_segmented(root:&Path,anchor:&Path,blocks:BlackChpokReviewBlocks,
+        budget:u64,reserve:u64,prior:BlackChpokAdaptiveHead,next:BlackChpokAdaptiveHead,
+        gate:std::sync::Arc<BlackChpokResourceGate>,consent:bool)->Result<Self,BlackChpokPhaseArchiveError>{
+        Ok(Self{backend:BlackChpokPhaseArchiveBackend::Segmented(
+            BlackChpokSegmentPhaseAuthority::blackchpok_recover(root,anchor,blocks,budget,reserve,prior,next,gate,consent)
+                .map_err(blackchpok_segment_authority_error)?)})
+    }
     pub fn blackchpok_segment_head(&self)->Result<Option<BlackChpokAdaptiveHead>,BlackChpokPhaseArchiveError>{
         self.blackchpok_identity()?;
         match &self.backend{
