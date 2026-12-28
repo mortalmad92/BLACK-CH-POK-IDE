@@ -10,9 +10,9 @@
 use crate::{blackchpok_verification_compiler::{BlackChpokCompilerBackend,BlackChpokCompilerError,blackchpok_valid_compiler_profile},
     blackchpok_verification::{blackchpok_open_read,blackchpok_same_revision,blackchpok_single_link},
     blackchpok_queue::BlackChpokWriterLease,blackchpok_durable::blackchpok_sync_directory,
-    blackchpok_os_sha256::{blackchpok_sha256,blackchpok_sha256_bytes,blackchpok_hex_sha256},
+    blackchpok_os_sha256::blackchpok_sha256,
     blackchpok_verification_compiler::blackchpok_native_receipt};
-use std::{collections::BTreeSet,fs::{self,File,OpenOptions},io::{self,Read,Write},
+use std::{fs::{self,File,OpenOptions},io::{self,Read,Write},
     os::{fd::AsRawFd,unix::{fs::{DirBuilderExt,PermissionsExt,OpenOptionsExt,MetadataExt},process::CommandExt}},
     path::{Path,PathBuf},process::{Command,Stdio,ExitStatus},sync::atomic::{AtomicBool,Ordering},thread,time::{Duration,Instant}};
 type BlackChpokResult<T>=Result<T,BlackChpokCompilerError>;
@@ -20,7 +20,12 @@ const BLACKCHPOK_LIMIT:usize=64*1024;
 const BLACKCHPOK_DIAGNOSTICS:usize=256*1024;
 const BLACKCHPOK_READ:u64=(1<<2)|(1<<3);
 const BLACKCHPOK_EXEC:u64=1|(1<<2);
-const BLACKCHPOK_SCRATCH:u64=BLACKCHPOK_READ|(1<<1)|(1<<4)|(1<<5)|(1<<7)|(1<<8)|(1<<14);
+// rustc 1.88 encodes metadata in an rmeta child directory, then renames
+// it into the output directory. REFER is necessary for this cross-directory
+// move, even on the same filesystem. Grant it ONLY below private scratch;
+// both source and destination must satisfy Landlock, never outside scratch.
+const BLACKCHPOK_REFER:u64=1<<13;
+const BLACKCHPOK_SCRATCH:u64=BLACKCHPOK_READ|(1<<1)|(1<<4)|(1<<5)|(1<<7)|(1<<8)|BLACKCHPOK_REFER|(1<<14);
 const BLACKCHPOK_HANDLED:u64=(1<<16)-1;
 const BLACKCHPOK_FENCE:&str="blackchpok_queue.compiler.inflight";
 const BLACKCHPOK_WORK:&str="blackchpok_queue.compiler.work";
@@ -219,7 +224,7 @@ impl BlackChpokLinuxCompiler{
             .map_err(|_|BlackChpokCompilerError::Uncertain)?;
         result
     }
-    fn blackchpok_spawn(&self,source:&str,stop:&AtomicBool,work:&Path)->BlackChpokResult<(ExitStatus,Vec<u8>,bool)>{
+    fn blackchpok_rules(&self,work:&Path)->BlackChpokResult<Vec<(File,u64)>>{
         let mut rules=vec![blackchpok_path_rule(&self.rustc,BLACKCHPOK_EXEC).map_err(blackchpok_unavailable)?,
             blackchpok_path_rule(&self.sysroot.join("lib"),BLACKCHPOK_READ).map_err(blackchpok_unavailable)?,
             blackchpok_path_rule(work,BLACKCHPOK_SCRATCH).map_err(blackchpok_unavailable)?];
@@ -229,9 +234,13 @@ impl BlackChpokLinuxCompiler{
             ("/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",BLACKCHPOK_EXEC)]{
             rules.push(blackchpok_path_rule(Path::new(path),access).map_err(blackchpok_unavailable)?);
         }
+        Ok(rules)
+    }
+    fn blackchpok_spawn(&self,source:&str,stop:&AtomicBool,work:&Path)->BlackChpokResult<(ExitStatus,Vec<u8>,bool)>{
+        let rules=self.blackchpok_rules(work)?;
         let filter=blackchpok_filter();let parent=std::process::id() as i32;
         let mut cmd=Command::new(&self.rustc);
-        cmd.env_clear().env("LANG","C").current_dir(work)
+        cmd.env_clear().env("LANG","C").env("TMPDIR",work).current_dir(work)
             .arg("--sysroot").arg(&self.sysroot)
             .args(["--crate-name","blackchpok_candidate","--crate-type=lib","--edition=2021","--emit=metadata",
                 "--error-format=json","-o","candidate.rmeta","-"])
@@ -341,6 +350,45 @@ mod blackchpok_tests{
         // SAFETY: dedicated trusted hosted CI toolchain and temporary fixture,
         // no actual model source or private project data.
         let mut compiler=unsafe{BlackChpokLinuxCompiler::blackchpok_open(&profile_root,&workspace,&sysroot,pin,&profile)}.unwrap();
+        // Real kernel regression, not just a bitmask assertion. Use the same
+        // sandbox setup with a trusted pinned compiler --version probe.
+        // All mutations are synthetic CI-only fixture files.
+        {
+            use std::{ffi::CString,os::unix::ffi::OsStrExt};
+            let work=profile_root.join("refer_probe");
+            fs::DirBuilder::new().mode(0o700).create(&work).unwrap();
+            let stage=work.join("stage");
+            fs::DirBuilder::new().mode(0o700).create(&stage).unwrap();
+            let source=stage.join("fixture");let dest=work.join("fixture");
+            let incoming=work.join("foreign");let outgoing=workspace.join("escaped");
+            fs::write(&source,b"local fixture").unwrap();
+            let names=[&source,&dest,&secret,&incoming,&outgoing].map(|p|CString::new(p.as_os_str().as_bytes()).unwrap());
+            let rules=compiler.blackchpok_rules(&work).unwrap();
+            assert_eq!(rules.iter().filter(|(_,access)|access&BLACKCHPOK_REFER!=0).count(),1);
+            let filter=blackchpok_filter();let parent=std::process::id() as i32;
+            let mut cmd=Command::new(&compiler.rustc);
+            cmd.env_clear().env("LANG","C").env("TMPDIR",&work).current_dir(&work)
+                .arg("--version").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+            // SAFETY: the child uses only prepared kernel arguments and the
+            // exact same sandbox policy. No user code, allocations or shell.
+            unsafe{cmd.pre_exec(move||{
+                blackchpok_apply(&rules,&filter,parent)?;
+                if syscall(82,names[0].as_ptr(),names[1].as_ptr())!=0{
+                    return Err(io::Error::last_os_error());
+                }
+                // Neither import nor export may cross the scratch boundary.
+                if syscall(82,names[2].as_ptr(),names[3].as_ptr())==0||
+                    syscall(82,names[1].as_ptr(),names[4].as_ptr())==0{
+                    return Err(io::Error::from_raw_os_error(1));
+                }
+                Ok(())
+            });}
+            assert!(cmd.status().expect("isolated REFER probe failed").success());
+            assert!(!source.exists()&&!incoming.exists()&&!outgoing.exists());
+            assert_eq!(fs::read(&dest).unwrap(),b"local fixture");
+            assert_eq!(fs::read(&secret).unwrap(),b"pub const SECRET:u32=42;");
+            fs::remove_dir_all(&work).unwrap();
+        }
         let stop=AtomicBool::new(false);
         use crate::blackchpok_verification_compiler::{blackchpok_verify_candidate,BlackChpokCompilerState};
         // Preserve failure and expose bounded diagnostics only for the
@@ -356,6 +404,7 @@ mod blackchpok_tests{
         let receipt=blackchpok_verify_candidate(&mut compiler,&profile,&denied,&stop).unwrap();
         assert_eq!(receipt.blackchpok_state(),BlackChpokCompilerState::Failed);
         assert!(blackchpok_absent(&profile_root.join(BLACKCHPOK_FENCE)));
-        println!("BLACKCHPOK_NATIVE_COMPILER_CI_METADATA_AND_READ_DENIAL_OK");
+        assert!(blackchpok_absent(&profile_root.join(BLACKCHPOK_WORK)));
+        println!("BLACKCHPOK_NATIVE_COMPILER_CI_METADATA_READ_DENIAL_AND_SCOPED_REFER_OK");
     }
 }

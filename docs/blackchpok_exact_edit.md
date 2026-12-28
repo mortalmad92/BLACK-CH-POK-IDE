@@ -71,3 +71,7 @@ The full exact backup record (including scope, ticket, operation/binding, before
 ## S58 compiled metadata evidence (CI pending)
 
 Optional successful exact candidate metadata receipt is embedded in V2 edit evidence, covered by the existing durable SHA-256 operation claim. V1 evidence remains readable. Receipt is standalone metadata evidence, not a build or proof of compiler trust; compiler-required agent lane rejects unverified Rust publication. No production user mutation or data migration performed.
+
+## S61 compiler evidence recheck (CI pending)
+
+Revalidation invalidates the earlier in-memory compiler receipt before checking again; an unavailable or mismatched backend cannot retain stale approval. Case-insensitive Rust extensions are subject to the same gate. No change to durable evidence formats or existing rollback rules.

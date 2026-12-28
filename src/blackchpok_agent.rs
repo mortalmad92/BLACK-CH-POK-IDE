@@ -317,8 +317,12 @@ impl BlackChpokAgent {
         let profile=self.compiler_profile.clone().ok_or(BlackChpokAgentError::InvalidState)?;
         let review=self.review.as_ref().ok_or(BlackChpokAgentError::InvalidState)?;
         let path=review.blackchpok_path().to_owned();
-        if !path.ends_with(".rs")||review.blackchpok_proposed().len()>65536{return Err(BlackChpokAgentError::InvalidState);}
+        if !blackchpok_rust_source(&path)||review.blackchpok_proposed().len()>65536{return Err(BlackChpokAgentError::InvalidState);}
         let candidate=std::str::from_utf8(review.blackchpok_proposed()).map_err(|_|BlackChpokAgentError::InvalidState)?.to_owned();
+        // An explicit recheck invalidates the previous receipt before any
+        // backend call. Unavailable or mismatched backend cannot leave a
+        // stale successful proof authorizing publication.
+        self.review.as_mut().ok_or(BlackChpokAgentError::InvalidState)?.blackchpok_clear_compiler_receipt();
         self.compiler_attempts+=1;
         let result=blackchpok_verify_candidate(backend,&profile,&candidate,stop);
         let receipt=match result{
@@ -348,7 +352,7 @@ impl BlackChpokAgent {
     {
         if self.phase != BlackChpokAgentPhase::AwaitingEditReview { return Err(BlackChpokAgentError::InvalidState); }
         self.blackchpok_ensure_live()?;
-        if approve&&self.compiler_profile.is_some()&&self.review.as_ref().is_some_and(|r|r.blackchpok_path().ends_with(".rs")&&!r.blackchpok_compiler_verified()){
+        if approve&&self.compiler_profile.is_some()&&self.review.as_ref().is_some_and(|r|blackchpok_rust_source(r.blackchpok_path())&&!r.blackchpok_compiler_verified()){
             return Err(BlackChpokAgentError::Tool(BlackChpokToolCode::PermissionDenied));
         }
         let review = self.review.take().ok_or(BlackChpokAgentError::InvalidState)?;
@@ -417,6 +421,9 @@ impl BlackChpokAgent {
     }
 }
 
+fn blackchpok_rust_source(path:&str)->bool{
+    Path::new(path).extension().is_some_and(|ext|ext.eq_ignore_ascii_case("rs"))
+}
 fn blackchpok_event_bytes(event:&BlackChpokAgentEvent)->usize{
     match event{
         BlackChpokAgentEvent::Read{path,text}=>path.len().saturating_add(text.len()),
@@ -577,5 +584,36 @@ mod blackchpok_tests {
         a.blackchpok_review_edit(true,[1;16],[2;16]).unwrap();
         assert_eq!(fs::read(w.0.join("a.rs")).unwrap(),b"fn g() {}");
         assert_eq!(backend.calls,2);
+    }
+    #[test]
+    fn blackchpok_failed_reverification_revokes_compiler_receipt_and_case_alias(){
+        use crate::blackchpok_verification_compiler::{BlackChpokTestCompiler,BlackChpokCompilerState};
+        let p=BlackChpokTemp::blackchpok_new();let w=BlackChpokTemp::blackchpok_new();
+        fs::write(w.0.join("A.RS"),b"fn f() {}").unwrap();
+        let profile=format!("sha256:{}","a".repeat(64));
+        let mut a=BlackChpokAgent::blackchpok_open(&p.0,&w.0,BlackChpokPermissionMode::Workspace).unwrap();
+        a.blackchpok_require_compiler(&profile).unwrap();
+        a.blackchpok_enqueue("job".into(),"chat".into(),"edit".into(),true,vec![]).unwrap();
+        a.blackchpok_start_next("chat").unwrap();
+        let mut m=BlackChpokScript::blackchpok_new(vec![
+            BlackChpokAgentAction::Read{path:"A.RS".into()},
+            BlackChpokAgentAction::EditExact{path:"A.RS".into(),old:"f()".into(),new:"g()".into(),replace_all:false}
+        ]);
+        let stop=AtomicBool::new(false);
+        a.blackchpok_step(&mut m,100,&stop).unwrap();
+        assert_eq!(a.blackchpok_step(&mut m,100,&stop),Ok(BlackChpokAgentStep::EditReview));
+        assert_eq!(a.blackchpok_review_edit(true,[1;16],[2;16]),Err(BlackChpokAgentError::Tool(BlackChpokToolCode::PermissionDenied)));
+        let mut backend=BlackChpokTestCompiler{profile:profile.clone(),failed:false,calls:0,uncertain:false};
+        assert_eq!(a.blackchpok_verify_edit(&mut backend,&stop),Ok(BlackChpokCompilerState::Compiled));
+        backend.profile=format!("sha256:{}","b".repeat(64));
+        assert_eq!(a.blackchpok_verify_edit(&mut backend,&stop),Err(BlackChpokAgentError::Tool(BlackChpokToolCode::Unavailable)));
+        assert!(!a.blackchpok_edit_review().unwrap().blackchpok_compiler_verified());
+        assert_eq!(a.blackchpok_review_edit(true,[1;16],[2;16]),Err(BlackChpokAgentError::Tool(BlackChpokToolCode::PermissionDenied)));
+        assert_eq!(fs::read(w.0.join("A.RS")).unwrap(),b"fn f() {}");
+        assert_eq!(backend.calls,1);
+        backend.profile=profile;
+        assert_eq!(a.blackchpok_verify_edit(&mut backend,&stop),Ok(BlackChpokCompilerState::Compiled));
+        a.blackchpok_review_edit(true,[1;16],[2;16]).unwrap();
+        assert_eq!(fs::read(w.0.join("A.RS")).unwrap(),b"fn g() {}");
     }
 }

@@ -180,11 +180,12 @@ fn blackchpok_number(row:&BlackChpokJson,key:&str)->Option<u32>{match row.blackc
 pub(crate) fn blackchpok_native_receipt(profile:&str,source:&str,exit:Option<i32>,raw:&[u8],compiled:bool)->Result<Vec<u8>,BlackChpokCompilerError>{
     if !blackchpok_valid_compiler_profile(profile)||raw.len()>256*1024{return Err(BlackChpokCompilerError::InvalidReceipt);}
     let digest=blackchpok_source_digest(source.as_bytes())?;
-    let mut codes=BTreeSet::new();let mut locations=BTreeSet::new();let mut actual_error=false;
+    let mut codes=BTreeSet::new();let mut locations=BTreeSet::new();let mut actual_error=false;let mut reported_error=false;
     for line in raw.split(|&b|b==b'\n').filter(|l|!l.is_empty()){
         let row=blackchpok_decode_json(line).map_err(|_|BlackChpokCompilerError::InvalidReceipt)?;
         if row.blackchpok_field("$message_type").and_then(BlackChpokJson::blackchpok_text)!=Some("diagnostic"){continue;}
-        if row.blackchpok_field("level").and_then(BlackChpokJson::blackchpok_text)!=Some("error"){continue;}
+        if !matches!(row.blackchpok_field("level").and_then(BlackChpokJson::blackchpok_text),Some("error"|"fatal"|"failure-note"|"ice")){continue;}
+        reported_error=true;
         let code=row.blackchpok_field("code").and_then(|v|v.blackchpok_field("code")).and_then(BlackChpokJson::blackchpok_text).filter(|s|blackchpok_code(s));
         if let Some(spans)=row.blackchpok_field("spans").and_then(BlackChpokJson::blackchpok_rows){
             for span in spans{
@@ -198,7 +199,11 @@ pub(crate) fn blackchpok_native_receipt(profile:&str,source:&str,exit:Option<i32
             }
         }
     }
-    let state=match (exit,compiled,actual_error){(Some(0),true,false)=>"compiled",(Some(1),false,true)=>"failed",_=>return Err(BlackChpokCompilerError::Unavailable)};
+    let state=match (exit,compiled,actual_error,reported_error){
+        (Some(0),true,false,false)=>"compiled",
+        (Some(1),false,true,true)=>"failed",
+        _=>return Err(BlackChpokCompilerError::Unavailable),
+    };
     let codes=codes.iter().map(|c|format!("\"{c}\"")).collect::<Vec<_>>().join(",");
     let locations=locations.iter().map(|(c,l,col)|format!(r#"{{"code":"{c}","line":{l},"column":{col}}}"#)).collect::<Vec<_>>().join(",");
     // Only typed codes and bounded input spans; raw compiler messages,
@@ -221,6 +226,16 @@ impl BlackChpokCompilerBackend for BlackChpokTestCompiler{
 #[cfg(test)]
 mod blackchpok_tests{
     use super::*;
+    #[test]
+    fn blackchpok_native_receipt_rejects_unlocated_error_even_on_zero_exit(){
+        let profile=format!("sha256:{}","a".repeat(64));
+        let source="fn f() {}";
+        let raw=br#"{"$message_type":"diagnostic","message":"failed to write candidate.rmeta","code":null,"level":"error","spans":[]}"#;
+        assert!(blackchpok_native_receipt(&profile,source,Some(0),raw,true).is_err());
+        assert!(blackchpok_native_receipt(&profile,source,Some(1),raw,false).is_err());
+        let raw=br#"{"$message_type":"diagnostic","level":"warning","spans":[]}"#;
+        assert!(blackchpok_native_receipt(&profile,source,Some(0),raw,true).is_ok());
+    }
     #[test]
     fn blackchpok_receipt_exact_revision_and_profile(){
         let profile=format!("sha256:{}","a".repeat(64));

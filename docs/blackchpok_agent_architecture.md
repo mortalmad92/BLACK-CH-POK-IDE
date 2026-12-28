@@ -107,3 +107,7 @@ Host-only Linux x86_64 candidate implements existing BlackChpokCompilerBackend; 
 ## S60 Windows LPAC (CI pending)
 
 Windows x64 backend candidate uses a preprovisioned host-admitted LPAC, atomic job assignment, exact suspended-token check, bounded pipe/metadata-only execution, durable fence and shared compiler receipt. Existing AI agent/compiler-required edit policy consumes same SHA-256 proof. Actual Windows build, profile/ACL/loopback and real isolation acceptance not yet established. No product activation.
+
+## S61 receipt integrity (CI pending)
+
+Shared native compiler proof refuses error diagnostics even without a primary span on nominal success. Explicit recheck invalidates prior proof before backend dispatch; case-insensitive Rust file extensions use the same approval gate. Existing SHA-256 durable evidence and host review retained. Linux metadata rename is permitted only in private scratch; native acceptance remains pending exact CI. No Windows or Native V5 product activation.

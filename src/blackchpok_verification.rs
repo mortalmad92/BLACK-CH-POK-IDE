@@ -514,6 +514,7 @@ impl BlackChpokReviewedEdit {
     pub fn blackchpok_before(&self) -> &[u8] { &self.before }
     pub fn blackchpok_proposed(&self) -> &[u8] { &self.after }
     pub(crate) fn blackchpok_compiler_verified(&self)->bool{self.compiler_evidence.is_some()}
+    pub(crate) fn blackchpok_clear_compiler_receipt(&mut self){self.compiler_evidence=None;}
     pub(crate) fn blackchpok_attach_compiler_receipt(&mut self,receipt:&crate::blackchpok_verification_compiler::BlackChpokCompilerReceipt,profile:&str)->Result<(),BlackChpokToolCode>{
         self.compiler_evidence=None;
         self.compiler_evidence=Some(receipt.blackchpok_compiled_evidence(&self.after,profile).ok_or(BlackChpokToolCode::StaleRevision)?);
