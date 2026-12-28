@@ -351,7 +351,7 @@ impl BlackChpokWorkspaceTools {
         let (_, current) = self.blackchpok_resolve(path, false)?;
         if !blackchpok_same_revision(&revision, &current) { return Err(BlackChpokToolCode::StaleRevision); }
         Ok(BlackChpokReviewedEdit { ticket: ticket.clone(), path: path.into(), target,
-            revision, before: expected.to_vec(), after: proposed })
+            revision, before: expected.to_vec(), after: proposed, compiler_evidence:None })
     }
 
     fn blackchpok_check_review(&self, edit: &BlackChpokReviewedEdit) -> Result<(), BlackChpokToolCode> {
@@ -378,6 +378,9 @@ impl BlackChpokWorkspaceTools {
         self.blackchpok_edit_scope(queue, &edit.ticket)?;
         if !blackchpok_nonzero(&id) || !blackchpok_nonzero(&binding) { return Err(BlackChpokToolCode::InvalidArguments); }
         self.blackchpok_check_review(&edit)?;
+        if edit.compiler_evidence.as_ref().is_some_and(|e|!crate::blackchpok_verification_compiler::blackchpok_check_compiled_evidence(e,&edit.after)){
+            return Err(BlackChpokToolCode::StaleRevision);
+        }
         let evidence = BlackChpokEditEvidence::blackchpok_from_review(&edit, id, binding);
         let record = evidence.blackchpok_encode()?;
         let digest=crate::blackchpok_os_sha256::blackchpok_sha256_bytes(&record).map_err(blackchpok_unavailable)?;
@@ -504,11 +507,18 @@ pub struct BlackChpokReviewedEdit {
     revision: Metadata,
     before: Vec<u8>,
     after: Vec<u8>,
+    compiler_evidence:Option<String>,
 }
 impl BlackChpokReviewedEdit {
     pub fn blackchpok_path(&self) -> &str { &self.path }
     pub fn blackchpok_before(&self) -> &[u8] { &self.before }
     pub fn blackchpok_proposed(&self) -> &[u8] { &self.after }
+    pub(crate) fn blackchpok_compiler_verified(&self)->bool{self.compiler_evidence.is_some()}
+    pub(crate) fn blackchpok_attach_compiler_receipt(&mut self,receipt:&crate::blackchpok_verification_compiler::BlackChpokCompilerReceipt,profile:&str)->Result<(),BlackChpokToolCode>{
+        self.compiler_evidence=None;
+        self.compiler_evidence=Some(receipt.blackchpok_compiled_evidence(&self.after,profile).ok_or(BlackChpokToolCode::StaleRevision)?);
+        Ok(())
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BlackChpokEditReceipt { pub id: BlackChpokOperationId, pub binding: BlackChpokOperationId, pub changed: bool, pub evidence_sha256:[u8;32] }
@@ -516,6 +526,7 @@ pub struct BlackChpokEditReceipt { pub id: BlackChpokOperationId, pub binding: B
 pub enum BlackChpokEditObservation { Before, After, Diverged, Unavailable }
 
 const BLACKCHPOK_EVIDENCE_MAGIC: &[u8] = b"BCPQ-EDIT-1";
+const BLACKCHPOK_EVIDENCE_MAGIC_V2: &[u8] = b"BCPQ-EDIT-2";
 const BLACKCHPOK_MAX_EVIDENCE: usize = 2 * BLACKCHPOK_MAX_FILE + 32768;
 fn blackchpok_nonzero(id: &BlackChpokOperationId) -> bool { id.iter().any(|&b| b != 0) }
 fn blackchpok_hex(id: BlackChpokOperationId) -> String {
@@ -567,15 +578,15 @@ fn blackchpok_read_private(path: &Path) -> Result<Vec<u8>, BlackChpokToolCode> {
 // a cryptographic signature. Host must use its private profile/ACL.
 struct BlackChpokEditEvidence {
     ticket: BlackChpokTicket, id: BlackChpokOperationId, binding: BlackChpokOperationId,
-    path: String, before: Vec<u8>, after: Vec<u8>,
+    path: String, before: Vec<u8>, after: Vec<u8>, compiler_evidence:Option<String>,
 }
 impl BlackChpokEditEvidence {
     fn blackchpok_from_review(edit: &BlackChpokReviewedEdit, id: BlackChpokOperationId, binding: BlackChpokOperationId) -> Self {
         Self { ticket: edit.ticket.clone(), id, binding, path: edit.path.clone(),
-            before: edit.before.clone(), after: edit.after.clone() }
+            before: edit.before.clone(), after: edit.after.clone(), compiler_evidence:edit.compiler_evidence.clone() }
     }
     fn blackchpok_encode(&self) -> Result<Vec<u8>, BlackChpokToolCode> {
-        let mut out = BLACKCHPOK_EVIDENCE_MAGIC.to_vec();
+        let mut out = if self.compiler_evidence.is_some(){BLACKCHPOK_EVIDENCE_MAGIC_V2}else{BLACKCHPOK_EVIDENCE_MAGIC}.to_vec();
         out.extend_from_slice(&self.ticket.attempt.to_le_bytes());
         out.extend_from_slice(&self.id);
         out.extend_from_slice(&self.binding);
@@ -587,13 +598,17 @@ impl BlackChpokEditEvidence {
             out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
             out.extend_from_slice(bytes);
         }
+        if let Some(proof)=&self.compiler_evidence{
+            if proof.len()>512||out.len()+4+proof.len()+8>BLACKCHPOK_MAX_EVIDENCE{return Err(BlackChpokToolCode::LimitExceeded);}
+            out.extend_from_slice(&(proof.len() as u32).to_le_bytes());out.extend_from_slice(proof.as_bytes());
+        }
         let sum = blackchpok_checksum(&out);
         out.extend_from_slice(&sum.to_le_bytes());
         Ok(out)
     }
     fn blackchpok_decode(data: &[u8]) -> Result<Self, BlackChpokToolCode> {
         if data.len() > BLACKCHPOK_MAX_EVIDENCE || data.len() < BLACKCHPOK_EVIDENCE_MAGIC.len()+8
-            || !data.starts_with(BLACKCHPOK_EVIDENCE_MAGIC) {
+            || (!data.starts_with(BLACKCHPOK_EVIDENCE_MAGIC)&&!data.starts_with(BLACKCHPOK_EVIDENCE_MAGIC_V2)) {
             return Err(BlackChpokToolCode::InvalidArguments);
         }
         struct BlackChpokEvidenceReader<'a>(&'a [u8]);
@@ -623,6 +638,11 @@ impl BlackChpokEditEvidence {
         let path = r.blackchpok_text()?;
         let before = r.blackchpok_bytes()?;
         let after = r.blackchpok_bytes()?;
+        let compiler_evidence=if data.starts_with(BLACKCHPOK_EVIDENCE_MAGIC_V2){
+            let proof=r.blackchpok_text()?;
+            if proof.len()>512||!crate::blackchpok_verification_compiler::blackchpok_check_compiled_evidence(&proof,&after){return Err(BlackChpokToolCode::StaleRevision);}
+            Some(proof)
+        }else{None};
         if !r.0.is_empty() || attempt == 0 || !blackchpok_nonzero(&id) || !blackchpok_nonzero(&binding)
             || before == after || path.len() > BLACKCHPOK_MAX_PATH || path.is_empty()
             || path.split('/').any(|p| !blackchpok_component(p))
@@ -630,7 +650,7 @@ impl BlackChpokEditEvidence {
             || std::str::from_utf8(&before).is_err() || std::str::from_utf8(&after).is_err() {
             return Err(BlackChpokToolCode::InvalidArguments);
         }
-        Ok(Self { ticket, id, binding, path, before, after })
+        Ok(Self { ticket, id, binding, path, before, after, compiler_evidence })
     }
 }
 

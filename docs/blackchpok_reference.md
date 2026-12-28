@@ -154,3 +154,7 @@ Pinned STABLE `40d155931fb66121775cc0b65c0cdcb255c8cdd8`: inspected full `rust/n
 ## S57 Guardian cryptographic evidence inheritance
 
 Inspected pinned STABLE `40d155931fb66121775cc0b65c0cdcb255c8cdd8` `rust/blackchpok_verification_compiler.rs` receipt/source SHA-256 binding and empty/abc/1000-byte vectors, plus existing inherited queue and Guardian journal/restart tests. Reuse current OS SHA-256 provider rather than historical custom implementation. Full digest of complete evidence record is persisted with exact operation claim before edit; V1/V2 records retain absent digest and cannot silently grant rollback. Exact source/receipt identity and independent recovery review retained. No cryptographic signature or malicious-profile authentication claim. No compiler execution authority added.
+
+## S58 historical Guardian compiler inheritance
+
+Pinned STABLE `40d155931fb66121775cc0b65c0cdcb255c8cdd8` `rust/blackchpok_verification_compiler.rs`: examined typed error/location/suggestion parser, exact source SHA-256 receipt, deterministic additive E0384 repair and historical Docker preflight/cleanup. Reused parser and atomic exact suggestion logic, replaced historical image identity by explicitly admitted compiler+isolation profile digest, rejected Docker/Python harness and custom hash implementation. Historical container runner, offline dependency trial and environment approvals not copied; no replacement unconfined process execution. Synthetic backend tests only. Native OS isolation and real compiler acceptance pending.

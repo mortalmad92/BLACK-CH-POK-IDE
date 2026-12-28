@@ -24,6 +24,7 @@ pub enum BlackChpokAgentEvent {
     EditRejected { path: String },
     ToolRejected(BlackChpokToolCode),
     Retrieved { hits:Vec<crate::blackchpok_rag::BlackChpokHit> },
+    CompilerDiagnostic { path:String,state:crate::blackchpok_verification_compiler::BlackChpokCompilerState,codes:Vec<String>,locations:Vec<crate::blackchpok_verification_compiler::BlackChpokCompilerLocation>,candidate:String,repair:Option<String> },
 }
 
 /// Deliberately no role strings, raw commands, network calls, nested tools,
@@ -84,6 +85,8 @@ pub struct BlackChpokAgent {
     active: Option<BlackChpokAgentActive>,
     review: Option<BlackChpokReviewedEdit>,
     final_text: Option<String>,
+    compiler_profile:Option<String>,
+    compiler_attempts:u8,
 }
 
 impl BlackChpokAgent {
@@ -108,7 +111,7 @@ impl BlackChpokAgent {
         let phase = if queue.blackchpok_paused() || queue.blackchpok_tasks().iter().any(|t| t.recovery_required) {
             BlackChpokAgentPhase::Fenced
         } else { BlackChpokAgentPhase::Idle };
-        Ok(Self { queue, tools, phase, active: None, review: None, final_text: None })
+        Ok(Self { queue, tools, phase, active: None, review: None, final_text: None,compiler_profile:None,compiler_attempts:0 })
     }
     pub fn blackchpok_phase(&self) -> BlackChpokAgentPhase { self.phase }
     pub fn blackchpok_tasks(&self) -> &[crate::blackchpok_queue::BlackChpokTask] { self.queue.blackchpok_tasks() }
@@ -134,6 +137,7 @@ impl BlackChpokAgent {
         let goal = self.queue.blackchpok_tasks().iter().find(|t| t.spec.id == ticket.id)
             .ok_or(BlackChpokAgentError::Storage)?.spec.goal.clone();
         self.active = Some(BlackChpokAgentActive { ticket, goal, events: Vec::new(), last_read: None });
+        self.compiler_attempts=0;
         self.phase = BlackChpokAgentPhase::Running;
         Ok(true)
     }
@@ -295,6 +299,48 @@ impl BlackChpokAgent {
         }
     }
 
+    /// Host sets the immutable task policy before dispatch. This does not
+    /// approve or execute a backend. Manual review mode remains distinct.
+    pub(crate) fn blackchpok_require_compiler(&mut self,profile:&str)->Result<(),BlackChpokAgentError>{
+        if self.phase!=BlackChpokAgentPhase::Idle||!crate::blackchpok_verification_compiler::blackchpok_valid_compiler_profile(profile){
+            return Err(BlackChpokAgentError::InvalidState);
+        }
+        self.compiler_profile=Some(profile.into());Ok(())
+    }
+    /// Explicit foreground step against an independently admitted sandbox.
+    /// Failed candidates return bounded typed diagnostics, not edit authority.
+    pub(crate) fn blackchpok_verify_edit(&mut self,backend:&mut impl crate::blackchpok_verification_compiler::BlackChpokCompilerBackend,
+        stop:&AtomicBool)->Result<crate::blackchpok_verification_compiler::BlackChpokCompilerState,BlackChpokAgentError>{
+        use crate::blackchpok_verification_compiler::{blackchpok_verify_candidate,BlackChpokCompilerError,BlackChpokCompilerState};
+        if self.phase!=BlackChpokAgentPhase::AwaitingEditReview||self.compiler_attempts>=8{return Err(BlackChpokAgentError::InvalidState);}
+        self.blackchpok_ensure_live()?;
+        let profile=self.compiler_profile.clone().ok_or(BlackChpokAgentError::InvalidState)?;
+        let review=self.review.as_ref().ok_or(BlackChpokAgentError::InvalidState)?;
+        let path=review.blackchpok_path().to_owned();
+        if !path.ends_with(".rs")||review.blackchpok_proposed().len()>65536{return Err(BlackChpokAgentError::InvalidState);}
+        let candidate=std::str::from_utf8(review.blackchpok_proposed()).map_err(|_|BlackChpokAgentError::InvalidState)?.to_owned();
+        self.compiler_attempts+=1;
+        let result=blackchpok_verify_candidate(backend,&profile,&candidate,stop);
+        let receipt=match result{
+            Ok(r)=>r,
+            Err(BlackChpokCompilerError::Uncertain)=>{self.blackchpok_stop()?;return Err(BlackChpokAgentError::Storage);}
+            Err(BlackChpokCompilerError::Cancelled)=>{self.blackchpok_stop()?;return Err(BlackChpokAgentError::Cancelled);}
+            Err(_)=>return Err(BlackChpokAgentError::Tool(BlackChpokToolCode::Unavailable)),
+        };
+        self.blackchpok_ensure_live()?;
+        let state=receipt.blackchpok_state();
+        if state==BlackChpokCompilerState::Compiled{
+            self.review.as_mut().ok_or(BlackChpokAgentError::InvalidState)?
+                .blackchpok_attach_compiler_receipt(&receipt,&profile).map_err(BlackChpokAgentError::Tool)?;
+        }else{
+            let repair=receipt.blackchpok_additive_repair(&candidate);
+            self.review=None;
+            self.blackchpok_event(BlackChpokAgentEvent::CompilerDiagnostic{path,state,codes:receipt.blackchpok_codes().to_vec(),
+                locations:receipt.blackchpok_locations().to_vec(),candidate,repair});
+            self.phase=BlackChpokAgentPhase::Running;
+        }
+        Ok(state)
+    }
     /// Trusted UI/host decision. IDs must be allocated by the host, not
     /// supplied by model output. A rejected review never claims an effect.
     pub fn blackchpok_review_edit(&mut self, approve: bool, id: BlackChpokOperationId, binding: BlackChpokOperationId)
@@ -302,6 +348,9 @@ impl BlackChpokAgent {
     {
         if self.phase != BlackChpokAgentPhase::AwaitingEditReview { return Err(BlackChpokAgentError::InvalidState); }
         self.blackchpok_ensure_live()?;
+        if approve&&self.compiler_profile.is_some()&&self.review.as_ref().is_some_and(|r|r.blackchpok_path().ends_with(".rs")&&!r.blackchpok_compiler_verified()){
+            return Err(BlackChpokAgentError::Tool(BlackChpokToolCode::PermissionDenied));
+        }
         let review = self.review.take().ok_or(BlackChpokAgentError::InvalidState)?;
         let path = review.blackchpok_path().to_owned();
         self.active.as_mut().unwrap().last_read = None;
@@ -374,6 +423,7 @@ fn blackchpok_event_bytes(event:&BlackChpokAgentEvent)->usize{
         BlackChpokAgentEvent::Directory{path,entries}=>entries.iter().fold(path.len(),|n,(name,_)|n.saturating_add(name.len()+1)),
         BlackChpokAgentEvent::EditProposed{path}|BlackChpokAgentEvent::EditApplied{path}|BlackChpokAgentEvent::EditRejected{path}=>path.len(),
         BlackChpokAgentEvent::ToolRejected(_)=>1,
+        BlackChpokAgentEvent::CompilerDiagnostic{path,codes,locations,candidate,repair,..}=>path.len().saturating_add(candidate.len()).saturating_add(repair.as_ref().map_or(0,|s|s.len())).saturating_add(codes.len()*8+locations.len()*64),
         BlackChpokAgentEvent::Retrieved{hits}=>hits.iter().fold(0usize,|n,h|n.saturating_add(h.path.len()).saturating_add(h.text.len()).saturating_add(32)),
     }
 }
@@ -499,5 +549,33 @@ mod blackchpok_tests {
         let mut model=BlackChpokScript::blackchpok_new(vec![]);
         assert_eq!(agent.blackchpok_step(&mut model,100,&AtomicBool::new(false)),Err(BlackChpokAgentError::ContextFull));
         assert_eq!(model.calls,0);
+    }
+    #[test]
+    fn blackchpok_compiler_policy_fences_publish_and_returns_repair(){
+        use crate::blackchpok_verification_compiler::{BlackChpokTestCompiler,BlackChpokCompilerState};
+        let p=BlackChpokTemp::blackchpok_new();let w=BlackChpokTemp::blackchpok_new();
+        fs::write(w.0.join("a.rs"),b"fn f() {}").unwrap();
+        let profile=format!("sha256:{}","a".repeat(64));
+        let mut a=BlackChpokAgent::blackchpok_open(&p.0,&w.0,BlackChpokPermissionMode::Workspace).unwrap();
+        a.blackchpok_require_compiler(&profile).unwrap();
+        a.blackchpok_enqueue("job".into(),"chat".into(),"edit".into(),true,vec![]).unwrap();
+        a.blackchpok_start_next("chat").unwrap();
+        let edit=||BlackChpokAgentAction::EditExact{path:"a.rs".into(),old:"f()".into(),new:"g()".into(),replace_all:false};
+        let mut m=BlackChpokScript::blackchpok_new(vec![blackchpok_read(),edit(),edit()]);
+        let stop=AtomicBool::new(false);
+        a.blackchpok_step(&mut m,100,&stop).unwrap();
+        assert_eq!(a.blackchpok_step(&mut m,100,&stop),Ok(BlackChpokAgentStep::EditReview));
+        assert_eq!(a.blackchpok_review_edit(true,[1;16],[2;16]),Err(BlackChpokAgentError::Tool(BlackChpokToolCode::PermissionDenied)));
+        let mut backend=BlackChpokTestCompiler{profile,failed:true,calls:0,uncertain:false};
+        assert_eq!(a.blackchpok_verify_edit(&mut backend,&stop),Ok(BlackChpokCompilerState::Failed));
+        assert!(matches!(a.blackchpok_events().last(),Some(BlackChpokAgentEvent::CompilerDiagnostic{..})));
+        assert_eq!(fs::read(w.0.join("a.rs")).unwrap(),b"fn f() {}");
+        assert_eq!(a.blackchpok_step(&mut m,100,&stop),Ok(BlackChpokAgentStep::EditReview));
+        backend.failed=false;
+        assert_eq!(a.blackchpok_verify_edit(&mut backend,&stop),Ok(BlackChpokCompilerState::Compiled));
+        assert!(a.blackchpok_edit_review().unwrap().blackchpok_compiler_verified());
+        a.blackchpok_review_edit(true,[1;16],[2;16]).unwrap();
+        assert_eq!(fs::read(w.0.join("a.rs")).unwrap(),b"fn g() {}");
+        assert_eq!(backend.calls,2);
     }
 }

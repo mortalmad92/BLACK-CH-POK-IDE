@@ -22,6 +22,7 @@ mod blackchpok_gguf;
 mod blackchpok_model_hub;
 mod blackchpok_exact_edit;
 mod blackchpok_verification;
+mod blackchpok_verification_compiler;
 mod blackchpok_editor;
 mod blackchpok_autonomous_policy;
 mod blackchpok_durable;

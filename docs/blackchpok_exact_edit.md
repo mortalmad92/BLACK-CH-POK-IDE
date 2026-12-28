@@ -67,3 +67,7 @@ Existing Guardian gains immutable before/after backup, durable scoped claim, sta
 ## S57 SHA-256 evidence (CI pending)
 
 The full exact backup record (including scope, ticket, operation/binding, before and after bytes) is hashed by the existing OS SHA-256 provider. Durable queue intent records all 32 bytes before mutation; observation/rollback checks them independently of legacy record checksum. Old records without a digest remain readable as queue records but cannot authorize rollback. No real user data migrated; private profile tampering and physical OS acceptance remain separate gates.
+
+## S58 compiled metadata evidence (CI pending)
+
+Optional successful exact candidate metadata receipt is embedded in V2 edit evidence, covered by the existing durable SHA-256 operation claim. V1 evidence remains readable. Receipt is standalone metadata evidence, not a build or proof of compiler trust; compiler-required agent lane rejects unverified Rust publication. No production user mutation or data migration performed.

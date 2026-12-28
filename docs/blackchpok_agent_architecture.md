@@ -95,3 +95,7 @@ Scoped RAG validates live queue/Guardian access and model identity on exact curr
 ## S56 native bridge boundary (CI pending)
 
 Windows V5 bridge session source implements existing measured token/decode/sampler contract and isolated mean-pooling RAG embedding adapter. Model adapter can expose same trusted embedder through the engine while checking generation position/scope and clearing prepared prompt state. Actual load is unsafe trusted-host-only, no UI caller, independently reviewed exact static build/imports/ACLs required beyond pinned bundle and model. CPU/F16 initial conservative budget; optional embeddings require extra budget. No real runtime execution verified.
+
+## S58 compiler policy (CI pending)
+
+Explicit host configuration before dispatch binds a native compiler profile. Rust candidates need matching metadata receipt before approved publication; failed candidates return typed diagnostics and optional unverified additive repair, up to eight foreground attempts. No compiler process or Docker dependency added. Existing V5 model uses same agent prompt with repair guidance. Independent native isolation, full project compilation and physical acceptance remain open.
