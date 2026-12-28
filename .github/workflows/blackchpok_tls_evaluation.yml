@@ -107,7 +107,9 @@ jobs:
           esac
           sudo -n mkdir -m 0755 "$root"
           ls -ld "$root"
-          for role in chain light_node; do
+          # Segmented history commands also require the protected host-wide
+          # optional storage lease. Match native platform CI provisioning.
+          for role in chain light_node optional_storage; do
             sudo -n touch "$root/blackchpok_${role}.lock"
             sudo -n chmod 0444 "$root/blackchpok_${role}.lock"
           done

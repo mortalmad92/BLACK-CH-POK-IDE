@@ -3499,8 +3499,15 @@ mod blackchpok_tests {
             blackchpok_child_with_prefix(&roles.chain, &["review"], mode, &roles.config,
                 &roles.hash, &segment_root.0, &segment_anchor.0, None, extra, bytes);
         let budget: Vec<OsString> = vec!["33554432".into(), "1048576".into()];
+        // Verify the exact existing native lease contract before attempting
+        // initialization. No test-specific marker creation or fallback.
+        let optional = blackchpok_crypto::blackchpok_host_storage::BlackChpokHostStorageLease::blackchpok_claim()
+            .expect("Segmented TLS history requires a provisioned, available optional storage lease");
+        drop(optional);
         let initial_segment = segment_call("segmented-init", &budget, None);
-        assert!(initial_segment.status.success() && initial_segment.stderr.is_empty());
+        assert!(initial_segment.status.success() && initial_segment.stderr.is_empty(),
+            "Native segmented initialization failed: status={}, stderr={}",
+            initial_segment.status, String::from_utf8_lossy(&initial_segment.stderr));
         let receipt_args = |bytes: &[u8], revision: &str, identity| {
             let text = std::str::from_utf8(bytes).unwrap();
             let mut lines = text.lines();
