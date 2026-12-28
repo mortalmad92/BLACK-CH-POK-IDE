@@ -1150,7 +1150,8 @@ pub(crate) fn blackchpok_native_retained_service(args:&[OsString],
         blackchpok_storage_lease::{blackchpok_phase_block_store::BlackChpokPhaseBlockStore,
             blackchpok_recovery_anchor_store::{BlackChpokHistoryReceipt,BlackChpokHistoryRetention}}};
     use io::ErrorKind as I;
-    if args.len()!=14||args[0]!="retained-offline"||args[13]!="confirm-retained-offline"{
+    if !matches!(args.len(),14|17)||args[0]!="retained-offline"||args[13]!="confirm-retained-offline"
+        ||(args.len()==17&&args[14]!="recover-target"){
         return Err(I::InvalidInput.into());
     }
     let text=|index:usize|args[index].to_str().ok_or(I::InvalidInput);
@@ -1170,11 +1171,19 @@ pub(crate) fn blackchpok_native_retained_service(args:&[OsString],
     let bytes=blackchpok_read_file(config,BLACKCHPOK_BOOTSTRAP_MAX).map_err(|_|I::InvalidData)?;
     let genesis=blackchpok_role_genesis(&bytes,hash).map_err(|_|I::InvalidData)?;
     let initial=BlackChpokPhaseBlockStore::blackchpok_initial(&genesis).map_err(|_|I::InvalidData)?;
-    let mut retention=BlackChpokHistoryRetention::blackchpok_claim(host,archive,anchor,hash,host_profile,
-        BlackChpokPhaseArchiveFloor::blackchpok_from_identity(initial),receipt).map_err(|_|I::PermissionDenied)?;
-    let role=BlackChpokRetainedRole::blackchpok_open_direct(config,archive,anchor,native,Some(cache),
-        hash,native_profile,genesis,&retention,true)?;
-    let mut sync=BlackChpokHistorySync::blackchpok_new(hash,floor)?;
+    let (role,mut sync,mut retention)=if args.len()==17{
+        let target=BlackChpokPhaseArchiveFloor{
+            height:blackchpok_number(text(15)?).map_err(|_|I::InvalidInput)?,
+            record_digest:blackchpok_hex(text(16)?).map_err(|_|I::InvalidInput)?};
+        BlackChpokRetainedRole::blackchpok_recover_direct(config,archive,anchor,native,Some(cache),
+            hash,native_profile,host,host_profile,genesis,receipt,target,true)?
+    }else{
+        let retention=BlackChpokHistoryRetention::blackchpok_claim(host,archive,anchor,hash,host_profile,
+            BlackChpokPhaseArchiveFloor::blackchpok_from_identity(initial),receipt).map_err(|_|I::PermissionDenied)?;
+        let role=BlackChpokRetainedRole::blackchpok_open_direct(config,archive,anchor,native,Some(cache),
+            hash,native_profile,genesis,&retention,true)?;
+        (role,BlackChpokHistorySync::blackchpok_new(hash,floor)?,retention)
+    };
     role.blackchpok_serve_managed(&mut sync,&mut retention,control,std::time::Duration::from_secs(1),1,
         |_,_|Ok(None),|_,_|Err(I::Unsupported.into()),|_,_,_|Ok(()))
 }

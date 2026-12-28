@@ -575,6 +575,66 @@ impl<'a> BlackChpokRetainedRole<'a>{
             current:Some((receipt,identity)),process:None,
             direct:Some(BlackChpokDirectRetained{observer,retention:native,cached:None})})
     }
+    /// Direct service recovery of an independently pinned, already
+    /// published successor. Repair only the exact missing completions
+    /// while retaining the same archive and authority leases. This is
+    /// not a fetch/resume operation: an absent or partial block stays
+    /// fenced, and no child of the same native role is spawned.
+    pub fn blackchpok_recover_direct(config_path:&'a Path,archive:&'a Path,anchor:&'a Path,
+        native_root:&'a Path,cache:Option<&'a Path>,config:[u8;48],native_profile:[u8;48],
+        supervisor_root:&Path,supervisor_profile:[u8;48],genesis:BlackChpokReviewBlocks,
+        prior:BlackChpokHistoryReceipt,target:BlackChpokPhaseArchiveFloor,consent:bool)
+        ->io::Result<(Self,BlackChpokHistorySync,BlackChpokHistoryRetention)>{
+        use io::ErrorKind as E;
+        if !consent||config==[0;48]||native_profile==[0;48]||supervisor_profile==[0;48]
+            ||native_profile==supervisor_profile||prior.floor.height.checked_add(1)!=Some(target.height){
+            return Err(E::PermissionDenied.into());
+        }
+        blackchpok_explorer_cache::blackchpok_check_paths(supervisor_root,archive,anchor,config_path)?;
+        blackchpok_explorer_cache::blackchpok_check_paths(native_root,archive,anchor,config_path)?;
+        blackchpok_explorer_cache::blackchpok_check_paths(native_root,archive,anchor,supervisor_root)?;
+        if let Some(cache)=cache{
+            blackchpok_explorer_cache::blackchpok_check_paths(cache,archive,anchor,config_path)?;
+            blackchpok_explorer_cache::blackchpok_check_paths(cache,archive,anchor,native_root)?;
+            blackchpok_explorer_cache::blackchpok_check_paths(cache,archive,anchor,supervisor_root)?;
+        }
+        let initial=BlackChpokPhaseBlockStore::blackchpok_initial(&genesis).map_err(|_|E::InvalidData)?;
+        let genesis_floor=BlackChpokPhaseArchiveFloor::blackchpok_from_identity(initial);
+        let mut direct=None;
+        let mut current=None;
+        let retention=BlackChpokHistoryRetention::blackchpok_recover_supervised(
+            supervisor_root,native_root,archive,anchor,config,supervisor_profile,
+            genesis_floor,prior,target,consent,|next,pending|{
+                let pair=if pending{
+                    BlackChpokHistoryRetention::blackchpok_recover_verified(native_root,archive,anchor,
+                        config,native_profile,genesis,prior,target,None,true).map_err(|_|())?
+                }else{
+                    // A completed supervisor cannot authorize repair.
+                    let native=BlackChpokHistoryRetention::blackchpok_claim(native_root,archive,anchor,
+                        config,native_profile,genesis_floor,next).map_err(|_|())?;
+                    let observer=BlackChpokPublicObserver::blackchpok_claim_existing(archive,anchor,
+                        genesis,next.floor).map_err(|_|())?;
+                    (native,observer)
+                };
+                let (native,observer)=pair;
+                let identity=observer.blackchpok_identity().map_err(|_|())?;
+                if native.blackchpok_receipt(config).map_err(|_|())?!=next
+                    ||BlackChpokPhaseArchiveFloor::blackchpok_from_identity(identity)!=target{
+                    return Err(());
+                }
+                current=Some((next,identity));
+                direct=Some(BlackChpokDirectRetained{observer,retention:native,cached:None});
+                Ok(())
+            }).map_err(|_|E::PermissionDenied)?;
+        let (receipt,identity)=current.ok_or(E::InvalidData)?;
+        if retention.blackchpok_receipt(config).map_err(|_|E::PermissionDenied)?!=receipt{
+            return Err(E::InvalidData.into());
+        }
+        let role=Self{exe:None,config_path,archive,anchor,native_root,cache,config,profile:native_profile,
+            current:Some((receipt,identity)),process:None,direct};
+        Ok((role,BlackChpokHistorySync::blackchpok_new(config,target)?,retention))
+    }
+
     fn blackchpok_current(&self)->io::Result<(BlackChpokHistoryReceipt,BlackChpokPhaseBlockIdentity)>{
         self.current.ok_or(io::ErrorKind::PermissionDenied.into())
     }

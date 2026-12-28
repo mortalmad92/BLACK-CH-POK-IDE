@@ -30,11 +30,40 @@ use blackchpok_visual::{blackchpok_atom_icon, blackchpok_emblem, blackchpok_lang
 impl BlackChpokTheme {
     fn blackchpok_visuals(self) -> egui::Visuals {
         let mut v = match self { Self::Light => egui::Visuals::light(), _ => egui::Visuals::dark() };
-        v.panel_fill = match self {
-            Self::Dark => egui::Color32::from_rgb(20, 24, 32),
-            Self::Light => egui::Color32::from_rgb(251, 250, 247),
-            Self::Black => egui::Color32::BLACK,
+        // Semantic colors inherited from STABLE blackchpok_ide/theme.py.
+        // Keep native widget states and the existing three-mode setting;
+        // no periodic repaint, preference migration or legacy UI runtime.
+        use egui::Color32 as C;
+        let (panel,editor,input,hover,active,fg,border,accent,selection)=match self{
+            Self::Dark=>(C::from_rgb(25,29,38),C::from_rgb(20,24,32),C::from_rgb(37,43,54),
+                C::from_rgb(48,56,69),C::from_rgb(43,69,62),C::from_rgb(229,233,240),
+                C::from_rgb(51,61,75),C::from_rgb(101,231,172),C::from_rgb(48,75,75)),
+            Self::Light=>(C::from_rgb(247,246,242),C::from_rgb(251,250,247),C::WHITE,
+                C::from_rgb(236,234,222),C::from_rgb(227,225,213),C::from_rgb(38,37,30),
+                C::from_rgb(215,212,198),C::from_rgb(180,83,43),C::from_rgb(240,226,207)),
+            Self::Black=>(C::BLACK,C::BLACK,C::from_rgb(23,23,27),
+                C::from_rgb(37,37,43),C::from_rgb(36,68,60),C::from_rgb(229,233,240),
+                C::from_rgb(61,72,86),C::from_rgb(101,231,172),C::from_rgb(48,75,75)),
         };
+        v.panel_fill=panel;
+        v.window_fill=panel;
+        v.extreme_bg_color=editor;
+        v.widgets.noninteractive.bg_fill=panel;
+        v.widgets.noninteractive.bg_stroke.color=border;
+        v.widgets.noninteractive.fg_stroke.color=fg;
+        v.widgets.inactive.bg_fill=input;
+        v.widgets.inactive.weak_bg_fill=input;
+        v.widgets.inactive.bg_stroke.color=border;
+        v.widgets.inactive.fg_stroke.color=fg;
+        v.widgets.hovered.bg_fill=hover;
+        v.widgets.hovered.weak_bg_fill=hover;
+        v.widgets.hovered.fg_stroke.color=fg;
+        v.widgets.active.bg_fill=active;
+        v.widgets.active.weak_bg_fill=active;
+        v.widgets.active.fg_stroke.color=fg;
+        v.selection.bg_fill=selection;
+        v.selection.stroke.color=fg;
+        v.hyperlink_color=accent;
         v
     }
     fn blackchpok_label(self, language: &BlackChpokLanguage) -> &str {
@@ -341,6 +370,26 @@ fn blackchpok_run(review_cabinet: BlackChpokReviewCabinet, review_open: bool) ->
 #[cfg(test)]
 mod blackchpok_tests {
     use super::*;
+    #[test]
+    fn blackchpok_inherited_palette_preserves_readable_text_and_black_mode(){
+        fn blackchpok_luminance(color:egui::Color32)->f64{
+            let channel=|n:u8|{
+                let v=f64::from(n)/255.0;
+                if v<=0.04045{v/12.92}else{((v+0.055)/1.055).powf(2.4)}
+            };
+            0.2126*channel(color.r())+0.7152*channel(color.g())+0.0722*channel(color.b())
+        }
+        for theme in [BlackChpokTheme::Dark,BlackChpokTheme::Light,BlackChpokTheme::Black]{
+            let v=theme.blackchpok_visuals();
+            for widget in [v.widgets.noninteractive,v.widgets.inactive,v.widgets.hovered,v.widgets.active]{
+                let a=blackchpok_luminance(widget.fg_stroke.color);
+                let b=blackchpok_luminance(widget.bg_fill);
+                assert!((a.max(b)+0.05)/(a.min(b)+0.05)>=4.5);
+            }
+            assert_eq!(v.dark_mode,theme!=BlackChpokTheme::Light);
+        }
+        assert_eq!(BlackChpokTheme::Black.blackchpok_visuals().extreme_bg_color,egui::Color32::BLACK);
+    }
     #[test]
     fn blackchpok_cannot_hide_last_panel() {
         let mut app = BlackChpokVisualFoundation::default();

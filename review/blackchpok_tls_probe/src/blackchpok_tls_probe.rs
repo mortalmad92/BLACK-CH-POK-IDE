@@ -4630,6 +4630,29 @@ mod blackchpok_tests {
                 assert_eq!(std::fs::read(&native_completion).unwrap(),native_exact);
                 assert_eq!(std::fs::read(&local_completion).unwrap(),local_exact);
             }
+            // Same retained recovery for a native service that already
+            // owns the host role. No process spawn or new history write.
+            for file in [&completion,&native_completion,&local_completion]{
+                std::fs::remove_file(file).unwrap();
+            }
+            let recover_direct=|consent|BlackChpokRetainedRole::blackchpok_recover_direct(config,
+                &root.0,&anchor.0,&native_retention.0,Some(&cache.0),history_hash,native_profile,
+                &retention_root.0,profile,blackchpok_test_genesis(&actor,&keys),
+                history_prior_receipt,final_floor,consent);
+            assert!(recover_direct(false).is_err());
+            assert!(!completion.exists()&&!native_completion.exists()&&!local_completion.exists());
+            for _ in 0..2{
+                let (mut role,sync,retained)=recover_direct(true).unwrap();
+                assert_eq!(sync.blackchpok_retained(),Some(final_floor));
+                assert_eq!(retained.blackchpok_receipt(history_hash).unwrap(),history_receipt);
+                role.blackchpok_verify(&retained).unwrap();
+                let snapshot=role.blackchpok_snapshot(&retained).unwrap();
+                assert!(std::str::from_utf8(&snapshot).unwrap().contains("\"freshness\":\"retained-only\""));
+                role.blackchpok_stop(&retained).unwrap();
+                assert_eq!(std::fs::read(&completion).unwrap(),exact);
+                assert_eq!(std::fs::read(&native_completion).unwrap(),native_exact);
+                assert_eq!(std::fs::read(&local_completion).unwrap(),local_exact);
+            }
             let resume_root=BlackChpokPinTestDir::blackchpok_new();
             let resume_anchor=BlackChpokPinTestDir::blackchpok_new();
             let resume_retention=BlackChpokPinTestDir::blackchpok_new();

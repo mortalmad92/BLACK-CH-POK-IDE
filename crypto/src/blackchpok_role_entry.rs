@@ -33,8 +33,9 @@ pub(crate) fn blackchpok_entry(role: BlackChpokArchiveRole) -> std::process::Exi
     // second Light Node or pretending that review IPC is a network.
     #[cfg(any(windows,target_os="linux",target_os="macos"))]
     if args.first().is_some_and(|arg|arg=="service"){
-        if role!=BlackChpokArchiveRole::LightNode||args.len()!=15
-            ||args[1]!="retained-offline"||args[14]!="confirm-retained-offline"{
+        if role!=BlackChpokArchiveRole::LightNode||!matches!(args.len(),15|18)
+            ||args[1]!="retained-offline"||args[14]!="confirm-retained-offline"
+            ||(args.len()==18&&args[15]!="recover-target"){
             eprintln!("BLACKCHPOK_SERVICE_ERROR_V1 2");return ExitCode::from(2);
         }
         use blackchpok_crypto::blackchpok_service_control::{blackchpok_run_system_service,BlackChpokSystemRole};

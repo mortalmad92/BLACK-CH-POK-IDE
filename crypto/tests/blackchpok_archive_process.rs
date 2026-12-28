@@ -1809,7 +1809,52 @@ fn blackchpok_native_roles_scenario(protected: bool) {
         let mut invalid = export.stdout.clone();
         *invalid.last_mut().unwrap() ^= 1;
         blackchpok_failure(call_light("ingest-stdin", Some(prior), &[], Some(&invalid)), 4);
+        // Model an interrupted real service after both authority intents
+        // but before their completion records. The first canonical block
+        // is published by the existing native proof admission path.
+        #[cfg(any(target_os="linux",target_os="macos"))]
+        if prior.height==0{
+            use blackchpok_crypto::blackchpok_storage_lease::blackchpok_recovery_anchor_store::BlackChpokHistoryReceipt;
+            for (root,profile) in [(&native.0,native_profile),(&host.0,host_profile)]{
+                let mut retention=BlackChpokHistoryRetention::blackchpok_claim(root,&light_archive.0,&light_anchor.0,
+                    scope,profile,initial_floor,BlackChpokHistoryReceipt{revision:0,floor:prior}).unwrap();
+                retention.blackchpok_begin(scope,next).unwrap();
+            }
+        }
         blackchpok_success(call_light("ingest-stdin", Some(prior), &[], Some(&export.stdout)), &blackchpok_head(current));
+        #[cfg(any(target_os="linux",target_os="macos"))]
+        if prior.height==0{
+            use blackchpok_crypto::blackchpok_storage_lease::blackchpok_recovery_anchor_store::BlackChpokHistoryReceipt;
+            let mut command=service(light);
+            command.args(["recover-target",&next.height.to_string(),&blackchpok_hex(&next.record_digest)]);
+            let mut child=command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null()).spawn().unwrap();
+            let snapshot=retained_cache.0.join("blackchpok_review_0000000000000003.bin");
+            let deadline=std::time::Instant::now()+std::time::Duration::from_secs(30);
+            while !snapshot.is_file(){
+                if child.try_wait().unwrap().is_some()||std::time::Instant::now()>=deadline{
+                    let _=child.kill();let _=child.wait();panic!("direct recovery service failed admission");
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            let signal=std::process::Command::new("/bin/kill").arg("-TERM").arg(child.id().to_string()).status();
+            let deadline=std::time::Instant::now()+std::time::Duration::from_secs(10);
+            let status=loop{
+                if let Some(status)=child.try_wait().unwrap(){break status;}
+                if std::time::Instant::now()>=deadline{
+                    let _=child.kill();let _=child.wait();panic!("direct recovery service stop timeout");
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            };
+            assert!(signal.unwrap().success()&&status.success());
+            for (root,profile) in [(&native.0,native_profile),(&host.0,host_profile)]{
+                let expected=BlackChpokHistoryReceipt{revision:2,floor:next};
+                let retained=BlackChpokHistoryRetention::blackchpok_claim(root,&light_archive.0,&light_anchor.0,
+                    scope,profile,initial_floor,expected).unwrap();
+                assert_eq!(retained.blackchpok_receipt(scope).unwrap(),expected);
+            }
+            blackchpok_success(call_light("head",Some(next),&[],None),&blackchpok_head(current));
+        }
         blackchpok_failure(call_light("ingest-stdin", Some(next), &[], Some(&export.stdout)), 4);
         proofs.push((bundle, current));
     }
