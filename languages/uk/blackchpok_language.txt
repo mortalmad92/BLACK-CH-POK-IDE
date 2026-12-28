@@ -188,3 +188,12 @@ blackchpok_model_profile_check=Перевірити профіль
 blackchpok_model_profile_candidate=Кандидат параметрів (не дозвіл на запуск)
 blackchpok_model_profile_rejected=Профіль відхилено: непідтримувана можливість, геометрія моделі або бюджет.
 blackchpok_model_native_candidate=Кандидат нативного профілю (вміщення в пам’ять не перевірено)
+
+blackchpok_model_bundle=Цілісність нативного runtime
+blackchpok_model_bundle_notice=Перевірте комплект runtime за SHA-256 маніфесту, отриманим із незалежного джерела. Збіг хешів не дозволяє виконання нативного коду.
+blackchpok_model_bundle_path=Абсолютний шлях папки runtime
+blackchpok_model_bundle_pin=Незалежний SHA-256 маніфесту (нижній регістр)
+blackchpok_model_bundle_check=Перевірити весь комплект
+blackchpok_model_bundle_busy=Перевірка файлів runtime…
+blackchpok_model_bundle_match=Склад відповідає заданому хешу; виконання не погоджено. Файлів
+blackchpok_model_bundle_denied=Комплект відхилено або системний SHA-256 недоступний.

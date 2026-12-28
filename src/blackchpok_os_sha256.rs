@@ -1,0 +1,89 @@
+//! First-party material under BCCL-1.0; see LICENSE. Third-party rights are preserved.
+//! BLACKCHPOK_AI: MODULE=BLACKCHPOK-OS-SHA256; STATE=IMPLEMENTED_UNVERIFIED
+//! PURPOSE: Streaming SHA-256 through OS-provided implementations; no own cryptography.
+//! HANDOFF: docs/blackchpok_handoff.md
+//! Provenance: OS CNG / fixed system SHA-256 utilities.
+#![deny(unsafe_op_in_unsafe_fn)]
+use std::{fs::File,io::{self,Seek,SeekFrom}};
+pub(crate) fn blackchpok_parse_sha256(s:&str)->Option<[u8;32]>{
+    if s.len()!=64||!s.bytes().all(|b|b.is_ascii_digit()||matches!(b,b'a'..=b'f')){return None;}
+    let mut out=[0u8;32];
+    for (i,v) in out.iter_mut().enumerate(){*v=u8::from_str_radix(&s[i*2..i*2+2],16).ok()?;}
+    Some(out)
+}
+pub(crate) fn blackchpok_hex_sha256(digest:[u8;32])->String{
+    use std::fmt::Write;
+    let mut out=String::with_capacity(64);
+    for b in digest{let _=write!(&mut out,"{b:02x}");}
+    out
+}
+pub(crate) fn blackchpok_sha256(file:&mut File)->io::Result<[u8;32]>{
+    file.seek(SeekFrom::Start(0))?;
+    let result=blackchpok_platform_sha256(file);
+    file.seek(SeekFrom::Start(0))?;
+    result
+}
+#[cfg(any(target_os="linux",target_os="macos"))]
+fn blackchpok_platform_sha256(file:&mut File)->io::Result<[u8;32]>{
+    use std::process::{Command,Stdio};
+    #[cfg(target_os="linux")]
+    let mut command=Command::new("/usr/bin/sha256sum");
+    #[cfg(target_os="macos")]
+    let mut command={let mut c=Command::new("/usr/bin/shasum");c.args(["-a","256"]);c};
+    // Fixed OS utility, no shell, no user/model argument, no inherited
+    // environment or output path. The caller retains the original handle.
+    let result=command.env_clear().stdin(Stdio::from(file.try_clone()?))
+        .stderr(Stdio::null()).output()?;
+    if !result.status.success()||result.stdout.len()!=68||&result.stdout[64..]!=b"  -\n"{
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    blackchpok_parse_sha256(std::str::from_utf8(&result.stdout[..64]).map_err(|_|io::ErrorKind::InvalidData)?)
+        .ok_or(io::ErrorKind::InvalidData.into())
+}
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn blackchpok_platform_sha256(file:&mut File)->io::Result<[u8;32]>{
+    use std::{ffi::c_void,io::Read,ptr};
+    type BlackChpokHandle=*mut c_void;
+    #[link(name="bcrypt")]
+    extern "system"{
+        fn BCryptOpenAlgorithmProvider(out:*mut BlackChpokHandle,alg:*const u16,impl_name:*const u16,flags:u32)->i32;
+        fn BCryptGetProperty(object:BlackChpokHandle,property:*const u16,out:*mut u8,size:u32,written:*mut u32,flags:u32)->i32;
+        fn BCryptCreateHash(alg:BlackChpokHandle,out:*mut BlackChpokHandle,object:*mut u8,object_len:u32,secret:*const u8,secret_len:u32,flags:u32)->i32;
+        fn BCryptHashData(hash:BlackChpokHandle,data:*const u8,len:u32,flags:u32)->i32;
+        fn BCryptFinishHash(hash:BlackChpokHandle,out:*mut u8,len:u32,flags:u32)->i32;
+        fn BCryptDestroyHash(hash:BlackChpokHandle)->i32;
+        fn BCryptCloseAlgorithmProvider(alg:BlackChpokHandle,flags:u32)->i32;
+    }
+    struct BlackChpokAlgorithm(BlackChpokHandle);
+    impl Drop for BlackChpokAlgorithm{fn drop(&mut self){unsafe{BCryptCloseAlgorithmProvider(self.0,0);}}}
+    struct BlackChpokHash(BlackChpokHandle);
+    impl Drop for BlackChpokHash{fn drop(&mut self){unsafe{BCryptDestroyHash(self.0);}}}
+    fn blackchpok_status(s:i32)->io::Result<()>{if s<0{Err(io::Error::other("CNG SHA-256 unavailable"))}else{Ok(())}}
+    let name:Vec<u16>="SHA256".encode_utf16().chain(Some(0)).collect();
+    let property:Vec<u16>="ObjectLength".encode_utf16().chain(Some(0)).collect();
+    let mut alg=ptr::null_mut();
+    // SAFETY: synchronous CNG functions, live NUL-terminated strings, initialized output handles.
+    blackchpok_status(unsafe{BCryptOpenAlgorithmProvider(&mut alg,name.as_ptr(),ptr::null(),0)})?;
+    if alg.is_null(){return Err(io::ErrorKind::InvalidData.into());}
+    let alg=BlackChpokAlgorithm(alg);
+    let mut len=0u32;let mut written=0;
+    blackchpok_status(unsafe{BCryptGetProperty(alg.0,property.as_ptr(),(&mut len as *mut u32).cast(),4,&mut written,0)})?;
+    if written!=4||!(1..=1048576).contains(&len){return Err(io::ErrorKind::InvalidData.into());}
+    let mut object=vec![0u8;len as usize];let mut hash=ptr::null_mut();
+    blackchpok_status(unsafe{BCryptCreateHash(alg.0,&mut hash,object.as_mut_ptr(),len,ptr::null(),0,0)})?;
+    if hash.is_null(){return Err(io::ErrorKind::InvalidData.into());}
+    // Object storage stays alive until the hash handle is destroyed.
+    let hash=BlackChpokHash(hash);
+    let mut buf=vec![0u8;1024*1024];
+    loop{
+        let n=file.read(&mut buf)?;
+        if n==0{break;}
+        blackchpok_status(unsafe{BCryptHashData(hash.0,buf.as_ptr(),n as u32,0)})?;
+    }
+    let mut out=[0u8;32];
+    blackchpok_status(unsafe{BCryptFinishHash(hash.0,out.as_mut_ptr(),32,0)})?;
+    Ok(out)
+}
+#[cfg(not(any(windows,target_os="linux",target_os="macos")))]
+fn blackchpok_platform_sha256(_: &mut File)->io::Result<[u8;32]>{Err(io::ErrorKind::Unsupported.into())}

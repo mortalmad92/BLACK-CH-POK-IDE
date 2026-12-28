@@ -78,7 +78,7 @@ fn blackchpok_component(name: &str) -> bool {
             matches!(c, '\\' | ':' | '/' | '<' | '>' | '"' | '|' | '?' | '*' | '~'))
         && !blackchpok_reserved(name) && !blackchpok_protected(name)
 }
-fn blackchpok_linked(m: &Metadata) -> bool {
+pub(crate) fn blackchpok_linked(m: &Metadata) -> bool {
     if m.file_type().is_symlink() { return true; }
     #[cfg(windows)] {
         use std::os::windows::fs::MetadataExt;
@@ -92,19 +92,19 @@ fn blackchpok_linked(m: &Metadata) -> bool {
 }
 
 #[cfg(unix)]
-fn blackchpok_same_revision(a: &Metadata, b: &Metadata) -> bool {
+pub(crate) fn blackchpok_same_revision(a: &Metadata, b: &Metadata) -> bool {
     use std::os::unix::fs::MetadataExt;
     (a.dev(), a.ino(), a.mode(), a.nlink(), a.len(), a.mtime(), a.mtime_nsec(), a.ctime(), a.ctime_nsec())
         == (b.dev(), b.ino(), b.mode(), b.nlink(), b.len(), b.mtime(), b.mtime_nsec(), b.ctime(), b.ctime_nsec())
 }
 #[cfg(windows)]
-fn blackchpok_same_revision(a: &Metadata, b: &Metadata) -> bool {
+pub(crate) fn blackchpok_same_revision(a: &Metadata, b: &Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
     (a.file_attributes(), a.creation_time(), a.last_write_time(), a.file_size())
         == (b.file_attributes(), b.creation_time(), b.last_write_time(), b.file_size())
 }
 #[cfg(not(any(unix, windows)))]
-fn blackchpok_same_revision(_: &Metadata, _: &Metadata) -> bool { false }
+pub(crate) fn blackchpok_same_revision(_: &Metadata, _: &Metadata) -> bool { false }
 
 #[cfg(unix)]
 fn blackchpok_same_root(a: &Metadata, b: &Metadata) -> bool {

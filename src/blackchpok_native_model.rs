@@ -155,3 +155,12 @@ mod blackchpok_tests{
         assert_eq!(engine.blackchpok_generate(&[1,2,3],10,&AtomicBool::new(true)),Err(BlackChpokModelError::Cancelled));
     }
 }
+
+impl<S:BlackChpokNativeSession+crate::blackchpok_rag::BlackChpokLocalEmbedder> crate::blackchpok_rag::BlackChpokLocalEmbedder for BlackChpokNativeModel<S>{
+    fn blackchpok_identity(&self)->&str{self.engine.blackchpok_embedding_identity()}
+    fn blackchpok_embed(&mut self,text:&str)->Result<Vec<f64>,crate::blackchpok_rag::BlackChpokRagError>{
+        // New generation always requires a freshly measured prompt after embedding.
+        self.prepared=None;
+        self.engine.blackchpok_embed(text)
+    }
+}

@@ -188,3 +188,12 @@ blackchpok_model_profile_check=Check profile
 blackchpok_model_profile_candidate=Compatible option candidate (not runtime admission)
 blackchpok_model_profile_rejected=Profile refused: unsupported capability, model geometry or budget.
 blackchpok_model_native_candidate=Native geometry candidate (memory fit unverified)
+
+blackchpok_model_bundle=Native runtime integrity
+blackchpok_model_bundle_notice=Check a flat runtime bundle against an independently obtained manifest SHA-256. Matching hashes do not authorize native execution.
+blackchpok_model_bundle_path=Absolute runtime folder
+blackchpok_model_bundle_pin=Independent manifest SHA-256 (lowercase hex)
+blackchpok_model_bundle_check=Verify complete bundle
+blackchpok_model_bundle_busy=Checking runtime files…
+blackchpok_model_bundle_match=Inventory matches pinned digest; execution not approved. Files
+blackchpok_model_bundle_denied=Bundle refused or system SHA-256 unavailable.

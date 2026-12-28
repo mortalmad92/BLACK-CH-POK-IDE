@@ -105,3 +105,17 @@ impl<S:BlackChpokNativeSession> BlackChpokNativeEngine<S>{
         self.cached=committed;Ok(reply)
     }
 }
+
+impl<S:BlackChpokNativeSession+crate::blackchpok_rag::BlackChpokLocalEmbedder> BlackChpokNativeEngine<S>{
+    pub(crate) fn blackchpok_embedding_identity(&self)->&str{self.session.blackchpok_identity()}
+    pub(crate) fn blackchpok_embed(&mut self,text:&str)->Result<Vec<f64>,crate::blackchpok_rag::BlackChpokRagError>{
+        use crate::blackchpok_rag::BlackChpokRagError;
+        if self.session.blackchpok_cache_scope()!=self.scope{return Err(BlackChpokRagError::ModelMismatch);}
+        let before=self.session.blackchpok_position().map_err(|_|BlackChpokRagError::Embedding)?;
+        let result=self.session.blackchpok_embed(text);
+        if self.session.blackchpok_position().ok()!=Some(before)||self.session.blackchpok_cache_scope()!=self.scope{
+            self.cached.clear();return Err(BlackChpokRagError::Embedding);
+        }
+        result
+    }
+}

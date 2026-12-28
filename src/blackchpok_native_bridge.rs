@@ -1,0 +1,250 @@
+//! First-party material under BCCL-1.0; see LICENSE. Third-party rights are preserved.
+//! BLACKCHPOK_AI: MODULE=BLACKCHPOK-NATIVE-BRIDGE; STATE=IMPLEMENTED_UNVERIFIED
+//! PURPOSE: Windows exact approved statically linked C ABI session; no automatic loading.
+//! HANDOFF: docs/blackchpok_handoff.md
+//! Provenance: 40d155931fb66121775cc0b65c0cdcb255c8cdd8 rust/blackchpok_embedded_runtime.rs.
+#![deny(unsafe_op_in_unsafe_fn)]
+use crate::{blackchpok_agent::BlackChpokModelError,
+    blackchpok_native_engine::BlackChpokNativeSession,
+    blackchpok_native_model::BlackChpokNativeModel,
+    blackchpok_runtime_bundle::{BlackChpokVerifiedBundle,BlackChpokVerifiedModel},
+    blackchpok_rag::{BlackChpokLocalEmbedder,BlackChpokRagError},
+    blackchpok_os_sha256::blackchpok_hex_sha256};
+use std::{ffi::{c_void,c_char,CString},path::Path,sync::atomic::{AtomicBool,Ordering}};
+type BlackChpokResult<T>=Result<T,BlackChpokModelError>;
+static BLACKCHPOK_SESSION_ACTIVE:AtomicBool=AtomicBool::new(false);
+struct BlackChpokSessionLease;
+impl BlackChpokSessionLease{
+    fn blackchpok_claim()->BlackChpokResult<Self>{
+        BLACKCHPOK_SESSION_ACTIVE.compare_exchange(false,true,Ordering::AcqRel,Ordering::Acquire)
+            .map(|_|Self).map_err(|_|BlackChpokModelError::Unavailable)
+    }
+}
+impl Drop for BlackChpokSessionLease{fn drop(&mut self){BLACKCHPOK_SESSION_ACTIVE.store(false,Ordering::Release);}}
+#[link(name="kernel32")]
+extern "system"{
+    fn LoadLibraryExW(path:*const u16,file:*mut c_void,flags:u32)->*mut c_void;
+    fn GetProcAddress(module:*mut c_void,name:*const c_char)->*mut c_void;
+    fn FreeLibrary(module:*mut c_void)->i32;
+}
+struct BlackChpokLibrary(*mut c_void);
+impl BlackChpokLibrary{
+    // SAFETY contract is enforced by the caller's independent admission.
+    unsafe fn blackchpok_open(path:&Path)->BlackChpokResult<Self>{
+        use std::os::windows::ffi::OsStrExt;
+        let wide:Vec<u16>=path.as_os_str().encode_wide().chain(Some(0)).collect();
+        if wide[..wide.len()-1].contains(&0){return Err(BlackChpokModelError::InvalidResponse);}
+        // System32 only for imports. Do not search current directory,
+        // PATH, or the bundle for other DLLs. Already-loaded modules and
+        // transitive system/driver trust still need independent acceptance.
+        let p=unsafe{LoadLibraryExW(wide.as_ptr(),std::ptr::null_mut(),0x800)};
+        if p.is_null(){Err(BlackChpokModelError::Unavailable)}else{Ok(Self(p))}
+    }
+    fn blackchpok_symbol(&self,name:&[u8])->BlackChpokResult<*mut c_void>{
+        let p=unsafe{GetProcAddress(self.0,name.as_ptr().cast())};
+        if p.is_null(){Err(BlackChpokModelError::InvalidResponse)}else{Ok(p)}
+    }
+}
+impl Drop for BlackChpokLibrary{fn drop(&mut self){unsafe{FreeLibrary(self.0);}}}
+type BlackChpokHandle=*mut c_void;
+type BlackChpokAbort=unsafe extern "C" fn(*mut c_void)->bool;
+struct BlackChpokApi{
+    open:unsafe extern "C" fn(*const c_char,*const c_char,u32,i32,u32,u32,u32,bool,i32,bool,u32)->BlackChpokHandle,
+    capabilities:unsafe extern "C" fn()->u32,
+    gpu_free:unsafe extern "C" fn(*const c_char)->u64,
+    close:unsafe extern "C" fn(BlackChpokHandle),
+    context:unsafe extern "C" fn(BlackChpokHandle)->u32,
+    template:unsafe extern "C" fn(BlackChpokHandle,*const *const c_char,*const *const c_char,usize,*mut c_char,i32)->i32,
+    tokenize:unsafe extern "C" fn(BlackChpokHandle,*const c_char,i32,*mut i32,i32)->i32,
+    clear:unsafe extern "C" fn(BlackChpokHandle),
+    trim:unsafe extern "C" fn(BlackChpokHandle,i32)->bool,
+    pos_max:unsafe extern "C" fn(BlackChpokHandle)->i32,
+    decode:unsafe extern "C" fn(BlackChpokHandle,*const i32,i32,i32,bool,BlackChpokAbort,*mut c_void)->i32,
+    sampler:unsafe extern "C" fn()->BlackChpokHandle,
+    sampler_free:unsafe extern "C" fn(BlackChpokHandle),
+    sample:unsafe extern "C" fn(BlackChpokHandle,BlackChpokHandle)->i32,
+    eog:unsafe extern "C" fn(BlackChpokHandle,i32)->bool,
+    piece:unsafe extern "C" fn(BlackChpokHandle,i32,*mut c_char,i32)->i32,
+    embed:unsafe extern "C" fn(BlackChpokHandle,*const c_char,i32,*mut f32,i32,BlackChpokAbort,*mut c_void)->i32,
+}
+impl BlackChpokApi{
+    fn blackchpok_bind(l:&BlackChpokLibrary)->Result<Self,BlackChpokModelError>{
+        // All casts are confined to the stable adapter's named V5 exports;
+        // no llama by-value ABI structures cross the Rust boundary.
+        macro_rules! sym{($n:literal,$t:ty)=>{unsafe{std::mem::transmute::<*mut c_void,$t>(l.blackchpok_symbol(concat!($n,"\0").as_bytes())?)}}}
+        let version=sym!("bc_engine_abi",unsafe extern "C" fn()->u32);
+        if unsafe{version()}!=5{return Err(BlackChpokModelError::InvalidResponse);}
+        Ok(Self{
+            open:sym!("bc_open",unsafe extern "C" fn(*const c_char,*const c_char,u32,i32,u32,u32,u32,bool,i32,bool,u32)->BlackChpokHandle),
+            capabilities:sym!("bc_capabilities",unsafe extern "C" fn()->u32),
+            gpu_free:sym!("bc_gpu_free",unsafe extern "C" fn(*const c_char)->u64),
+            close:sym!("bc_close",unsafe extern "C" fn(BlackChpokHandle)),
+            context:sym!("bc_context",unsafe extern "C" fn(BlackChpokHandle)->u32),
+            template:sym!("bc_template",unsafe extern "C" fn(BlackChpokHandle,*const *const c_char,*const *const c_char,usize,*mut c_char,i32)->i32),
+            tokenize:sym!("bc_tokenize",unsafe extern "C" fn(BlackChpokHandle,*const c_char,i32,*mut i32,i32)->i32),
+            clear:sym!("bc_clear",unsafe extern "C" fn(BlackChpokHandle)),
+            trim:sym!("bc_trim",unsafe extern "C" fn(BlackChpokHandle,i32)->bool),
+            pos_max:sym!("bc_pos_max",unsafe extern "C" fn(BlackChpokHandle)->i32),
+            decode:sym!("bc_decode",unsafe extern "C" fn(BlackChpokHandle,*const i32,i32,i32,bool,BlackChpokAbort,*mut c_void)->i32),
+            sampler:sym!("bc_sampler",unsafe extern "C" fn()->BlackChpokHandle),
+            sampler_free:sym!("bc_sampler_free",unsafe extern "C" fn(BlackChpokHandle)),
+            sample:sym!("bc_sample",unsafe extern "C" fn(BlackChpokHandle,BlackChpokHandle)->i32),
+            eog:sym!("bc_eog",unsafe extern "C" fn(BlackChpokHandle,i32)->bool),
+            piece:sym!("bc_piece",unsafe extern "C" fn(BlackChpokHandle,i32,*mut c_char,i32)->i32),
+            embed:sym!("bc_embed",unsafe extern "C" fn(BlackChpokHandle,*const c_char,i32,*mut f32,i32,BlackChpokAbort,*mut c_void)->i32),
+        })
+    }
+}
+
+unsafe extern "C" fn blackchpok_aborted(data:*mut c_void)->bool{
+    data.is_null()||unsafe{&*data.cast::<AtomicBool>()}.load(Ordering::Acquire)
+}
+fn blackchpok_check(stop:&AtomicBool)->BlackChpokResult<()>{
+    if stop.load(Ordering::Acquire){Err(BlackChpokModelError::Cancelled)}else{Ok(())}
+}
+fn blackchpok_cstr(s:&str)->BlackChpokResult<CString>{CString::new(s).map_err(|_|BlackChpokModelError::InvalidResponse)}
+pub(crate) struct BlackChpokBridgeSession{
+    api:BlackChpokApi,handle:BlackChpokHandle,sampler:BlackChpokHandle,window:u32,scope:[u8;48],
+    embedding_identity:String,embedding_allowed:bool,
+    _library:BlackChpokLibrary,_bundle:BlackChpokVerifiedBundle,_model:BlackChpokVerifiedModel,_lease:BlackChpokSessionLease,
+}
+impl Drop for BlackChpokBridgeSession{
+    fn drop(&mut self){
+        self.blackchpok_end_sampling();
+        unsafe{(self.api.close)(self.handle);}
+    }
+}
+/// Opens the real historical adapter only for a host that has independently
+/// reviewed the exact bundle, its import table, loaded system modules, ACLs,
+/// provenance/license and backend build. Hashes alone are not authorization.
+/// No UI or model call site is permitted until this gate is accepted.
+/// SAFETY: the V5 exports must obey their synchronous ABI, never retain
+/// borrowed pointers or load unapproved code. Caller guarantees exclusive
+/// process/runtime use and trusted non-adversarial storage. RAM is a measured
+/// host budget, not an arbitrary model-supplied number.
+pub(crate) unsafe fn blackchpok_open_admitted_model(mut bundle:BlackChpokVerifiedBundle,
+    mut model:BlackChpokVerifiedModel,available_ram:u64,context:u32,allow_embeddings:bool,
+    stop:&AtomicBool)->BlackChpokResult<BlackChpokNativeModel<BlackChpokBridgeSession>>{
+    blackchpok_check(stop)?;
+    let lease=BlackChpokSessionLease::blackchpok_claim()?;
+    bundle.blackchpok_recheck().map_err(|_|BlackChpokModelError::Unavailable)?;
+    model.blackchpok_recheck().map_err(|_|BlackChpokModelError::Unavailable)?;
+    if model.blackchpok_path().starts_with(bundle.blackchpok_root()){return Err(BlackChpokModelError::Unavailable);}
+    let layout=crate::blackchpok_gguf::blackchpok_inspect_layout(model.blackchpok_path()).map_err(|_|BlackChpokModelError::Unavailable)?;
+    if !(512..=131072).contains(&context)||layout.metadata.context_length.is_none_or(|n|context>n)
+        ||layout.metadata.split_count.is_some_and(|n|n>1){return Err(BlackChpokModelError::ContextUnavailable);}
+    // First admission is conservative CPU/F16 only. Historical GPU/MoE
+    // options remain in native_profile but require measured backend acceptance.
+    use crate::blackchpok_context::{blackchpok_estimate_kv,BlackChpokKvFormat};
+    let shape=layout.metadata.blackchpok_uniform_kv_shape(1).ok_or(BlackChpokModelError::Unavailable)?;
+    let kv=blackchpok_estimate_kv(shape,BlackChpokKvFormat::F16,BlackChpokKvFormat::F16,context,0)
+        .ok_or(BlackChpokModelError::Unavailable)?.payload_bytes;
+    let need=layout.tensor_data_bytes.checked_add(kv).and_then(|n|n.checked_add(2*1024*1024*1024))
+        .ok_or(BlackChpokModelError::Unavailable)?;
+    let embed_need=kv.checked_mul(2).and_then(|n|n.checked_add(2*1024*1024*1024))
+        .and_then(|n|n.checked_add(need)).ok_or(BlackChpokModelError::Unavailable)?;
+    if available_ram<need||(allow_embeddings&&available_ram<embed_need){return Err(BlackChpokModelError::Unavailable);}
+    let folder=blackchpok_cstr(bundle.blackchpok_root().to_str().ok_or(BlackChpokModelError::Unavailable)?)?;
+    let model_name=blackchpok_cstr(model.blackchpok_path().to_str().ok_or(BlackChpokModelError::Unavailable)?)?;
+    blackchpok_check(stop)?;
+    let library=unsafe{BlackChpokLibrary::blackchpok_open(&bundle.blackchpok_bridge())}?;
+    let api=BlackChpokApi::blackchpok_bind(&library)?;
+    let handle=unsafe{(api.open)(folder.as_ptr(),model_name.as_ptr(),context,0,0,0,1,false,0,false,0)};
+    if handle.is_null(){return Err(BlackChpokModelError::Unavailable);}
+    let window=unsafe{(api.context)(handle)};
+    let mut scope=[0u8;48];scope[..32].copy_from_slice(&model.blackchpok_digest());scope[32..].copy_from_slice(&bundle.blackchpok_digest()[..16]);
+    let embedding_identity=format!("blackchpok-v5-mean-l2:{}:{}:{}",blackchpok_hex_sha256(bundle.blackchpok_digest()),blackchpok_hex_sha256(model.blackchpok_digest()),window);
+    let session=BlackChpokBridgeSession{api,handle,sampler:std::ptr::null_mut(),window,scope,embedding_identity,embedding_allowed:allow_embeddings,
+        _library:library,_bundle:bundle,_model:model,_lease:lease};
+    if window<512||window>context{return Err(BlackChpokModelError::Unavailable);}
+    blackchpok_check(stop)?;
+    BlackChpokNativeModel::blackchpok_new(session)
+}
+impl BlackChpokNativeSession for BlackChpokBridgeSession{
+    fn blackchpok_window(&self)->u32{self.window}
+    fn blackchpok_cache_scope(&self)->[u8;48]{self.scope}
+    fn blackchpok_tokenize(&mut self,system:&str,user:&str,stop:&AtomicBool)->BlackChpokResult<Vec<u32>>{
+        blackchpok_check(stop)?;
+        let roles=[blackchpok_cstr("system")?,blackchpok_cstr("user")?];
+        let contents=[blackchpok_cstr(system)?,blackchpok_cstr(user)?];
+        let roles=roles.each_ref().map(|s|s.as_ptr());let contents=contents.each_ref().map(|s|s.as_ptr());
+        let size=system.len().saturating_add(user.len());
+        let mut prompt=vec![0u8;size.saturating_add(1024).min(4*1024*1024)];
+        let mut n=unsafe{(self.api.template)(self.handle,roles.as_ptr(),contents.as_ptr(),2,prompt.as_mut_ptr().cast(),prompt.len() as i32)};
+        if n<=0||n as usize>=4*1024*1024{return Err(BlackChpokModelError::InvalidResponse);}
+        if n as usize>=prompt.len(){
+            prompt.resize(n as usize+1,0);
+            n=unsafe{(self.api.template)(self.handle,roles.as_ptr(),contents.as_ptr(),2,prompt.as_mut_ptr().cast(),prompt.len() as i32)};
+        }
+        if n<=0||n as usize>=prompt.len(){return Err(BlackChpokModelError::InvalidResponse);}
+        prompt.truncate(n as usize);
+        let mut ids=vec![0i32;self.window as usize];
+        let n=unsafe{(self.api.tokenize)(self.handle,prompt.as_ptr().cast(),prompt.len() as i32,ids.as_mut_ptr(),ids.len() as i32)};
+        if n<=0||n as usize>ids.len(){return Err(BlackChpokModelError::ContextUnavailable);}
+        ids.truncate(n as usize);blackchpok_check(stop)?;
+        ids.into_iter().map(|v|u32::try_from(v).map_err(|_|BlackChpokModelError::InvalidResponse)).collect()
+    }
+    fn blackchpok_position(&self)->BlackChpokResult<usize>{
+        let pos=unsafe{(self.api.pos_max)(self.handle)};
+        if pos< -1||pos>=self.window as i32{return Err(BlackChpokModelError::InvalidResponse);}
+        Ok((pos+1) as usize)
+    }
+    fn blackchpok_clear(&mut self)->BlackChpokResult<()>{unsafe{(self.api.clear)(self.handle);}Ok(())}
+    fn blackchpok_trim(&mut self,keep:usize)->BlackChpokResult<()>{
+        if keep>self.window as usize||!unsafe{(self.api.trim)(self.handle,keep as i32)}{return Err(BlackChpokModelError::Unavailable);}Ok(())
+    }
+    fn blackchpok_decode(&mut self,ids:&[u32],position:usize,last:bool,stop:&AtomicBool)->BlackChpokResult<()>{
+        blackchpok_check(stop)?;
+        if ids.is_empty()||ids.len()>512||position.checked_add(ids.len()).is_none_or(|n|n>self.window as usize){return Err(BlackChpokModelError::ContextUnavailable);}
+        let ids=ids.iter().map(|v|i32::try_from(*v).map_err(|_|BlackChpokModelError::InvalidResponse)).collect::<Result<Vec<_>,_>>()?;
+        let rc=unsafe{(self.api.decode)(self.handle,ids.as_ptr(),ids.len() as i32,position as i32,last,blackchpok_aborted,(stop as *const AtomicBool).cast_mut().cast())};
+        if rc==2||stop.load(Ordering::Acquire){return Err(BlackChpokModelError::Cancelled);}
+        if rc!=0{return Err(BlackChpokModelError::Unavailable);}Ok(())
+    }
+    fn blackchpok_begin_sampling(&mut self)->BlackChpokResult<()>{
+        if !self.sampler.is_null(){return Err(BlackChpokModelError::Unavailable);}
+        self.sampler=unsafe{(self.api.sampler)()};
+        if self.sampler.is_null(){Err(BlackChpokModelError::Unavailable)}else{Ok(())}
+    }
+    fn blackchpok_sample(&mut self)->BlackChpokResult<Option<u32>>{
+        if self.sampler.is_null(){return Err(BlackChpokModelError::Unavailable);}
+        let token=unsafe{(self.api.sample)(self.handle,self.sampler)};
+        if token<0{return Err(BlackChpokModelError::InvalidResponse);}
+        if unsafe{(self.api.eog)(self.handle,token)}{Ok(None)}else{Ok(Some(token as u32))}
+    }
+    fn blackchpok_piece(&mut self,token:u32)->BlackChpokResult<Vec<u8>>{
+        let token=i32::try_from(token).map_err(|_|BlackChpokModelError::InvalidResponse)?;
+        let mut piece=vec![0u8;256];
+        let mut n=unsafe{(self.api.piece)(self.handle,token,piece.as_mut_ptr().cast(),piece.len() as i32)};
+        if n<0{
+            let need=n.checked_neg().ok_or(BlackChpokModelError::InvalidResponse)? as usize;
+            if need>65536{return Err(BlackChpokModelError::InvalidResponse);}
+            piece.resize(need,0);n=unsafe{(self.api.piece)(self.handle,token,piece.as_mut_ptr().cast(),piece.len() as i32)};
+        }
+        if n<0||n as usize>piece.len(){return Err(BlackChpokModelError::InvalidResponse);}
+        piece.truncate(n as usize);Ok(piece)
+    }
+    fn blackchpok_end_sampling(&mut self){
+        if !self.sampler.is_null(){unsafe{(self.api.sampler_free)(self.sampler);}self.sampler=std::ptr::null_mut();}
+    }
+}
+impl BlackChpokLocalEmbedder for BlackChpokBridgeSession{
+    fn blackchpok_identity(&self)->&str{&self.embedding_identity}
+    fn blackchpok_embed(&mut self,text:&str)->Result<Vec<f64>,BlackChpokRagError>{
+        if !self.embedding_allowed||!self.sampler.is_null()||text.trim().is_empty()||text.len()>65536||text.contains('\0'){
+            return Err(BlackChpokRagError::Embedding);
+        }
+        let stop=AtomicBool::new(false);
+        let before=self.blackchpok_position().map_err(|_|BlackChpokRagError::Embedding)?;
+        let mut out=vec![0f32;crate::blackchpok_vector_rank::BLACKCHPOK_MAX_DIM];
+        let n=unsafe{(self.api.embed)(self.handle,text.as_ptr().cast(),text.len() as i32,out.as_mut_ptr(),out.len() as i32,
+            blackchpok_aborted,(&stop as *const AtomicBool).cast_mut().cast())};
+        if n<=0||n as usize>out.len()||self.blackchpok_position().ok()!=Some(before){return Err(BlackChpokRagError::Embedding);}
+        out.truncate(n as usize);
+        let mut values=out.into_iter().map(f64::from).collect::<Vec<_>>();
+        let norm=values.iter().map(|v|v*v).sum::<f64>().sqrt();
+        if !norm.is_finite()||norm<=0.0{return Err(BlackChpokRagError::Embedding);}
+        for v in &mut values{*v/=norm;}
+        Ok(values)
+    }
+}

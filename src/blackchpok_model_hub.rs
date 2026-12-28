@@ -16,6 +16,10 @@ pub(crate) struct BlackChpokModelHub{
     path:String,
     worker:Option<Receiver<io::Result<BlackChpokTensorLayout>>>,
     result:Option<io::Result<BlackChpokTensorLayout>>,
+    bundle_path:String,
+    bundle_pin:String,
+    bundle_worker:Option<Receiver<io::Result<usize>>>,
+    bundle_result:Option<io::Result<usize>>,
     profile_help:String,
     profile_context:u32,
     profile_budget_mib:u32,
@@ -49,10 +53,48 @@ impl BlackChpokModelHub{
                 Err(mpsc::TryRecvError::Empty)=>{}
             }
         }
+        if let Some(worker)=&self.bundle_worker{
+            match worker.try_recv(){
+                Ok(result)=>{self.bundle_result=Some(result);self.bundle_worker=None;}
+                Err(mpsc::TryRecvError::Disconnected)=>{self.bundle_result=Some(Err(io::ErrorKind::BrokenPipe.into()));self.bundle_worker=None;}
+                Err(mpsc::TryRecvError::Empty)=>(),
+            }
+        }
+        ui.separator();
+        ui.heading(tr("blackchpok_model_bundle"));
+        ui.label(tr("blackchpok_model_bundle_notice"));
+        let busy=self.worker.is_some()||self.bundle_worker.is_some();
+        let mut changed=false;
+        changed|=ui.add_enabled(!busy,egui::TextEdit::singleline(&mut self.bundle_path).char_limit(4096)
+            .hint_text(tr("blackchpok_model_bundle_path")).desired_width(f32::INFINITY)).changed();
+        changed|=ui.add_enabled(!busy,egui::TextEdit::singleline(&mut self.bundle_pin).char_limit(64)
+            .hint_text(tr("blackchpok_model_bundle_pin")).desired_width(f32::INFINITY)).changed();
+        if changed{self.bundle_result=None;}
+        if ui.add_enabled(!busy&&Path::new(&self.bundle_path).is_absolute()&&
+            crate::blackchpok_os_sha256::blackchpok_parse_sha256(&self.bundle_pin).is_some(),
+            egui::Button::new(tr("blackchpok_model_bundle_check"))).clicked(){
+            let path=PathBuf::from(&self.bundle_path);let pin=self.bundle_pin.clone();
+            let (send,receive)=mpsc::sync_channel(1);let ctx=ui.ctx().clone();
+            self.bundle_result=None;
+            match std::thread::Builder::new().name("blackchpok_bundle_verify".into()).spawn(move||{
+                let result=crate::blackchpok_runtime_bundle::blackchpok_verify_bundle(&path,&pin).map(|bundle|bundle.blackchpok_count());
+                let _=send.send(result);ctx.request_repaint();
+            }){
+                Ok(_)=>self.bundle_worker=Some(receive),
+                Err(e)=>self.bundle_result=Some(Err(e)),
+            }
+        }
+        if self.bundle_worker.is_some(){ui.label(tr("blackchpok_model_bundle_busy"));}
+        if let Some(result)=&self.bundle_result{
+            match result{
+                Ok(count)=>{ui.label(format!("{}: {count}",tr("blackchpok_model_bundle_match")));}
+                Err(_)=>{ui.label(tr("blackchpok_model_bundle_denied"));}
+            }
+        }
         ui.separator();
         ui.heading(tr("blackchpok_model_local"));
         ui.label(tr("blackchpok_model_local_notice"));
-        let busy=self.worker.is_some();
+        let busy=self.worker.is_some()||self.bundle_worker.is_some();
         if ui.add_enabled(!busy,egui::TextEdit::singleline(&mut self.path)
             .hint_text(tr("blackchpok_model_path")).char_limit(4096)).changed(){self.result=None;self.profile=None;}
         let path=PathBuf::from(&self.path);

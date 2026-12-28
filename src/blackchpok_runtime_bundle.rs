@@ -1,0 +1,196 @@
+//! First-party material under BCCL-1.0; see LICENSE. Third-party rights are preserved.
+//! BLACKCHPOK_AI: MODULE=BLACKCHPOK-RUNTIME-BUNDLE; STATE=IMPLEMENTED_UNVERIFIED
+//! PURPOSE: Exact externally pinned flat runtime inventory and model verification, no execution.
+//! HANDOFF: docs/blackchpok_handoff.md
+//! Provenance: Historical STABLE 40d155931fb66121775cc0b65c0cdcb255c8cdd8 runtime bridge admission, strengthened to complete inventory.
+#![forbid(unsafe_code)]
+use crate::{blackchpok_os_sha256::{blackchpok_sha256,blackchpok_parse_sha256},
+    blackchpok_verification::{blackchpok_open_read,blackchpok_single_link,blackchpok_linked,blackchpok_same_revision}};
+use std::{collections::{BTreeMap,BTreeSet},fs::{self,File},io::{self,Read},path::{Path,PathBuf}};
+const BLACKCHPOK_MANIFEST:&str="blackchpok_runtime.sha256";
+#[cfg(windows)]
+const BLACKCHPOK_BRIDGE:&str="blackchpok_native_bridge.dll";
+#[cfg(target_os="macos")]
+const BLACKCHPOK_BRIDGE:&str="libblackchpok_native_bridge.dylib";
+#[cfg(not(any(windows,target_os="macos")))]
+const BLACKCHPOK_BRIDGE:&str="libblackchpok_native_bridge.so";
+const BLACKCHPOK_MAX_FILES:usize=64;
+const BLACKCHPOK_MAX_MANIFEST:u64=65536;
+fn blackchpok_invalid()->io::Error{io::ErrorKind::InvalidData.into()}
+fn blackchpok_denied()->io::Error{io::ErrorKind::PermissionDenied.into()}
+fn blackchpok_name(name:&str)->bool{
+    // Single statically linked bridge only. No additional loadable library,
+    // nested directory, alternate stream, device name or backend plugin.
+    name==BLACKCHPOK_BRIDGE||(name.len()<=128&&name.bytes().all(|b|b.is_ascii_lowercase()||b.is_ascii_digit()||matches!(b,b'_'|b'-'|b'.'))
+        &&["license","notice","readme","provenance"].iter().any(|p|name.starts_with(p))
+        &&(name.ends_with(".txt")||name.ends_with(".md")))
+}
+fn blackchpok_manifest(raw:&str)->io::Result<BTreeMap<String,[u8;32]>>{
+    if raw.is_empty()||!raw.ends_with('\n'){return Err(blackchpok_invalid());}
+    let mut files=BTreeMap::new();
+    for line in raw.lines(){
+        let (digest,name)=line.split_once("  ").ok_or_else(blackchpok_invalid)?;
+        if !blackchpok_name(name)||files.len()>=BLACKCHPOK_MAX_FILES{return Err(blackchpok_invalid());}
+        let digest=blackchpok_parse_sha256(digest).ok_or_else(blackchpok_invalid)?;
+        if files.insert(name.to_owned(),digest).is_some(){return Err(blackchpok_invalid());}
+    }
+    if !files.contains_key(BLACKCHPOK_BRIDGE){return Err(blackchpok_invalid());}
+    Ok(files)
+}
+fn blackchpok_inventory(root:&Path)->io::Result<BTreeSet<String>>{
+    let mut names=BTreeSet::new();
+    for entry in fs::read_dir(root)?{
+        let entry=entry?;
+        let name=entry.file_name().into_string().map_err(|_|blackchpok_invalid())?;
+        let meta=fs::symlink_metadata(entry.path())?;
+        if !meta.is_file()||blackchpok_linked(&meta)||names.len()>BLACKCHPOK_MAX_FILES
+            ||(name!=BLACKCHPOK_MANIFEST&&!blackchpok_name(&name))||!names.insert(name){
+            return Err(blackchpok_denied());
+        }
+    }
+    Ok(names)
+}
+fn blackchpok_open_exact(path:&Path,max:u64)->io::Result<File>{
+    let before=fs::symlink_metadata(path)?;
+    if !before.is_file()||blackchpok_linked(&before)||before.len()==0||before.len()>max{
+        return Err(blackchpok_denied());
+    }
+    let file=blackchpok_open_read(path)?;
+    if !blackchpok_single_link(&file)?||!blackchpok_same_revision(&before,&file.metadata()?){
+        return Err(blackchpok_denied());
+    }
+    Ok(file)
+}
+fn blackchpok_check_digest(file:&mut File,path:&Path,expected:[u8;32])->io::Result<()>{
+    let before=file.metadata()?;
+    if blackchpok_sha256(file)?!=expected{return Err(blackchpok_invalid());}
+    if !blackchpok_single_link(file)?||!blackchpok_same_revision(&before,&file.metadata()?)
+        ||!blackchpok_same_revision(&before,&fs::symlink_metadata(path)?){
+        return Err(blackchpok_denied());
+    }
+    Ok(())
+}
+pub(crate) struct BlackChpokVerifiedBundle{
+    root:PathBuf,digest:[u8;32],files:BTreeMap<String,([u8;32],File)>,manifest:File,
+}
+impl BlackChpokVerifiedBundle{
+    pub(crate) fn blackchpok_count(&self)->usize{self.files.len()}
+    pub(crate) fn blackchpok_digest(&self)->[u8;32]{self.digest}
+    pub(crate) fn blackchpok_bridge(&self)->PathBuf{self.root.join(BLACKCHPOK_BRIDGE)}
+    pub(crate) fn blackchpok_root(&self)->&Path{&self.root}
+    // Recheck the entire inventory, not just the DLL, before entering
+    // the separately approved native execution boundary.
+    pub(crate) fn blackchpok_recheck(&mut self)->io::Result<()>{
+        let actual=blackchpok_inventory(&self.root)?;
+        let expected=self.files.keys().cloned().chain(Some(BLACKCHPOK_MANIFEST.to_owned())).collect::<BTreeSet<_>>();
+        if actual!=expected{return Err(blackchpok_invalid());}
+        blackchpok_check_digest(&mut self.manifest,&self.root.join(BLACKCHPOK_MANIFEST),self.digest)?;
+        for (name,(digest,file)) in &mut self.files{
+            blackchpok_check_digest(file,&self.root.join(name),*digest)?;
+        }
+        if blackchpok_inventory(&self.root)?!=expected{return Err(blackchpok_invalid());}
+        Ok(())
+    }
+}
+/// The expected digest must originate outside the selected folder. A matching
+/// inventory is integrity evidence, NOT trust, licensing or permission to load.
+/// Cooperative filesystem only; Windows handles prevent normal concurrent writes.
+pub(crate) fn blackchpok_verify_bundle(root:&Path,pin:&str)->io::Result<BlackChpokVerifiedBundle>{
+    let digest=blackchpok_parse_sha256(pin).ok_or_else(blackchpok_invalid)?;
+    if !root.is_absolute(){return Err(blackchpok_denied());}
+    let meta=fs::symlink_metadata(root)?;
+    if !meta.is_dir()||blackchpok_linked(&meta){return Err(blackchpok_denied());}
+    let root=root.canonicalize()?;
+    if root.parent().is_none(){return Err(blackchpok_denied());}
+    let path=root.join(BLACKCHPOK_MANIFEST);
+    let mut manifest=blackchpok_open_exact(&path,BLACKCHPOK_MAX_MANIFEST)?;
+    blackchpok_check_digest(&mut manifest,&path,digest)?;
+    let mut text=String::new();
+    (&mut manifest).take(BLACKCHPOK_MAX_MANIFEST+1).read_to_string(&mut text)?;
+    if text.len() as u64>BLACKCHPOK_MAX_MANIFEST{return Err(blackchpok_invalid());}
+    let entries=blackchpok_manifest(&text)?;
+    let expected=entries.keys().cloned().chain(Some(BLACKCHPOK_MANIFEST.to_owned())).collect::<BTreeSet<_>>();
+    if blackchpok_inventory(&root)?!=expected{return Err(blackchpok_invalid());}
+    let mut files=BTreeMap::new();
+    for (name,digest) in entries{
+        let path=root.join(&name);
+        let max=if name==BLACKCHPOK_BRIDGE{1024*1024*1024}else{4*1024*1024};
+        let mut file=blackchpok_open_exact(&path,max)?;
+        blackchpok_check_digest(&mut file,&path,digest)?;
+        files.insert(name,(digest,file));
+    }
+    blackchpok_check_digest(&mut manifest,&root.join(BLACKCHPOK_MANIFEST),digest)?;
+    if blackchpok_inventory(&root)?!=expected{return Err(blackchpok_invalid());}
+    Ok(BlackChpokVerifiedBundle{root,digest,files,manifest})
+}
+pub(crate) struct BlackChpokVerifiedModel{path:PathBuf,digest:[u8;32],_file:File}
+impl BlackChpokVerifiedModel{
+    pub(crate) fn blackchpok_path(&self)->&Path{&self.path}
+    pub(crate) fn blackchpok_digest(&self)->[u8;32]{self.digest}
+    pub(crate) fn blackchpok_recheck(&mut self)->io::Result<()>{blackchpok_check_digest(&mut self._file,&self.path,self.digest)}
+}
+pub(crate) fn blackchpok_verify_model(path:&Path,pin:&str)->io::Result<BlackChpokVerifiedModel>{
+    let digest=blackchpok_parse_sha256(pin).ok_or_else(blackchpok_invalid)?;
+    if !path.is_absolute()||!path.extension().is_some_and(|e|e.eq_ignore_ascii_case("gguf")){return Err(blackchpok_denied());}
+    let before=fs::symlink_metadata(path)?;
+    if blackchpok_linked(&before){return Err(blackchpok_denied());}
+    let path=path.canonicalize()?;
+    let mut file=blackchpok_open_exact(&path,1024u64*1024*1024*1024)?;
+    blackchpok_check_digest(&mut file,&path,digest)?;
+    Ok(BlackChpokVerifiedModel{path,digest,_file:file})
+}
+#[cfg(test)]
+mod blackchpok_tests{
+    use super::*;
+    use crate::blackchpok_os_sha256::blackchpok_hex_sha256;
+    struct BlackChpokTemp(PathBuf);
+    impl BlackChpokTemp{
+        fn blackchpok_new()->Self{
+            let p=std::env::temp_dir().canonicalize().unwrap().join(format!("blackchpok_bundle_{}_{}",std::process::id(),
+                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+            fs::create_dir(&p).unwrap();Self(p)
+        }
+    }
+    impl Drop for BlackChpokTemp{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+    fn blackchpok_digest(path:&Path)->String{blackchpok_hex_sha256(blackchpok_sha256(&mut File::open(path).unwrap()).unwrap())}
+    fn blackchpok_fixture()->(BlackChpokTemp,String){
+        let root=BlackChpokTemp::blackchpok_new();
+        let bridge=root.0.join(BLACKCHPOK_BRIDGE);fs::write(&bridge,b"abc").unwrap();
+        assert_eq!(blackchpok_digest(&bridge),"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        let notice=root.0.join("license.txt");fs::write(&notice,b"fixture only").unwrap();
+        let manifest=root.0.join(BLACKCHPOK_MANIFEST);
+        fs::write(&manifest,format!("{}  {}\n{}  license.txt\n",blackchpok_digest(&bridge),BLACKCHPOK_BRIDGE,blackchpok_digest(&notice))).unwrap();
+        let pin=blackchpok_digest(&manifest);(root,pin)
+    }
+    #[test]
+    fn blackchpok_complete_inventory_and_external_pin(){
+        let (root,pin)=blackchpok_fixture();
+        let mut bundle=blackchpok_verify_bundle(&root.0,&pin).unwrap();
+        assert_eq!(bundle.blackchpok_count(),2);bundle.blackchpok_recheck().unwrap();drop(bundle);
+        assert!(blackchpok_verify_bundle(&root.0,&"0".repeat(64)).is_err());
+        fs::write(root.0.join("extra.dll"),b"extra").unwrap();
+        assert!(blackchpok_verify_bundle(&root.0,&pin).is_err());
+        fs::remove_file(root.0.join("extra.dll")).unwrap();
+        fs::write(root.0.join("license.txt"),b"changed").unwrap();
+        assert!(blackchpok_verify_bundle(&root.0,&pin).is_err());
+    }
+    #[test]
+    fn blackchpok_alias_duplicate_missing_and_model_identity(){
+        let (root,pin)=blackchpok_fixture();
+        let outside=BlackChpokTemp::blackchpok_new();
+        fs::hard_link(root.0.join(BLACKCHPOK_BRIDGE),outside.0.join("alias")).unwrap();
+        assert!(blackchpok_verify_bundle(&root.0,&pin).is_err());
+        fs::remove_file(outside.0.join("alias")).unwrap();
+        fs::remove_file(root.0.join("license.txt")).unwrap();
+        assert!(blackchpok_verify_bundle(&root.0,&pin).is_err());
+        let digest="0".repeat(64);
+        for name in ["../outside.dll","license.txt:stream","LICENSE.TXT","ggml-cpu.dll"]{
+            assert!(blackchpok_manifest(&format!("{digest}  {BLACKCHPOK_BRIDGE}\n{digest}  {name}\n")).is_err());
+        }
+        assert!(blackchpok_manifest(&format!("{digest}  {BLACKCHPOK_BRIDGE}\n{digest}  {BLACKCHPOK_BRIDGE}\n")).is_err());
+        let model=outside.0.join("model.gguf");fs::write(&model,b"model fixture").unwrap();
+        let model_pin=blackchpok_digest(&model);
+        assert!(blackchpok_verify_model(&model,&digest).is_err());
+        let mut selected=blackchpok_verify_model(&model,&model_pin).unwrap();selected.blackchpok_recheck().unwrap();
+    }
+}

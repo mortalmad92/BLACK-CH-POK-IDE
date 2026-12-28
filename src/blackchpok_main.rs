@@ -35,6 +35,11 @@ mod blackchpok_model_json;
 mod blackchpok_native_profile;
 mod blackchpok_native_engine;
 mod blackchpok_native_model;
+mod blackchpok_os_sha256;
+mod blackchpok_runtime_bundle;
+#[cfg(windows)]
+#[allow(unsafe_code)] // Exact independently admitted V5 ABI, no automatic call site.
+mod blackchpok_native_bridge;
 use blackchpok_review_cabinet::BlackChpokReviewCabinet;
 use eframe::egui;
 mod blackchpok_visual;

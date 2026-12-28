@@ -91,3 +91,7 @@ Historical agent now consumes the existing durable queue, guarded observations, 
 ## S55 local semantic context and native token adapter (CI pending)
 
 Scoped RAG validates live queue/Guardian access and model identity on exact current source bytes. Retrieved passages remain data, cannot authorize an edit, and optional enrichment cannot consume the requested reply budget. Native model adapter accepts only exact measured token vectors and one-use prompt identity; typed JSON actions reject unknown fields, duplicates and trailing data. Exclusive native session contract drives bounded decode, exact cache prefix and cancellation. Real trusted backend, dynamic library admission and embedding adapter remain unimplemented in RUST; fixture is test-only.
+
+## S56 native bridge boundary (CI pending)
+
+Windows V5 bridge session source implements existing measured token/decode/sampler contract and isolated mean-pooling RAG embedding adapter. Model adapter can expose same trusted embedder through the engine while checking generation position/scope and clearing prepared prompt state. Actual load is unsafe trusted-host-only, no UI caller, independently reviewed exact static build/imports/ACLs required beyond pinned bundle and model. CPU/F16 initial conservative budget; optional embeddings require extra budget. No real runtime execution verified.
