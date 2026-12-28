@@ -2782,7 +2782,7 @@ mod blackchpok_tests {
         let gate=Arc::new(BlackChpokResourceGate::blackchpok_new(
             BlackChpokResourceLimit{bytes:2*BLACKCHPOK_SEGMENT_WORK_BYTES,slots:2},
             BlackChpokResourceLimit{bytes:BLACKCHPOK_SEGMENT_WORK_BYTES,slots:1}).unwrap());
-        let archive = A::blackchpok_initialize_segmented(&roots[0], &roots[1], blocks,64*1024*1024,1024*1024,gate).unwrap();
+        let archive = A::blackchpok_initialize_segmented(&roots[0], &roots[1], blocks,64*1024*1024,1024*1024,gate.clone()).unwrap();
         let vote_key = Rc::clone(&key);
         let signer = S::blackchpok_initialize(archive, index as u16, &roots[2], &roots[3],
             move |message: &[u8]| Ok(blackchpok_testnet_sign(&vote_key, message))).unwrap();
@@ -2876,9 +2876,19 @@ mod blackchpok_tests {
             retained.extend_from_slice(&segment.digest);
             blackchpok_mesh_write(control,&retained);
             assert_eq!(blackchpok_mesh_read(control),retained,"External segment acknowledgment required");
-            // Evidence is exported only after the node has independently
-            // assembled both certificates and retained the block.
-            blackchpok_mesh_write(control, &bundle);
+            // Export directly from the still-running durable scheduler,
+            // after both supervisor acknowledgments. Do not publish the
+            // proposal/certificates merely because they remain in RAM.
+            use blackchpok_crypto::blackchpok_storage_lease::blackchpok_phase_block_store::BlackChpokPhaseArchiveFloor;
+            let prior=BlackChpokPhaseArchiveFloor::blackchpok_from_identity(receipt.floor.archive);
+            assert!(scheduler.blackchpok_export_retained(accepted.floor,prior,segment.floor).is_err());
+            gate.blackchpok_configure_optional(true).unwrap();
+            assert!(scheduler.blackchpok_export_retained(receipt.floor,prior,segment.floor).is_err());
+            let exported=scheduler.blackchpok_export_retained(accepted.floor,prior,segment.floor).unwrap();
+            assert_eq!(exported.len(),1);
+            assert_eq!(exported[0],bundle);
+            gate.blackchpok_configure_optional(false).unwrap();
+            blackchpok_mesh_write(control,&exported[0]);
         }
         assert_eq!(blackchpok_mesh_read(control), [7]);
         blackchpok_mesh_write(control, &[7]);
@@ -4164,6 +4174,7 @@ mod blackchpok_tests {
             let expected_head = reference.blackchpok_accept(&proposal, 0,
                 &prevotes[0], &precommits[0]).unwrap();
             let mut retained = Vec::new();
+            let mut retained_exports=Vec::new();
             last_priors.clear();
             last_segment_priors.clear();
             for (i, scheduler) in schedulers.iter_mut().enumerate() {
@@ -4185,6 +4196,24 @@ mod blackchpok_tests {
                 // The old proposal cannot be reused under a new parent.
                 assert!(BlackChpokProposalFrame::blackchpok_decode(&encoded).unwrap()
                     .blackchpok_verify(scheduler.blackchpok_blocks().unwrap(), 0).is_err());
+                let prior=BlackChpokPhaseArchiveFloor::blackchpok_from_identity(floor.archive);
+                let target=BlackChpokPhaseArchiveFloor::blackchpok_from_identity(receipt.floor.archive);
+                assert!(scheduler.blackchpok_export_retained(receipt.floor,prior,target).is_err());
+                gates[i].blackchpok_configure_optional(true).unwrap();
+                assert!(scheduler.blackchpok_export_retained(floor,prior,target).is_err());
+                let mut wrong=target;wrong.record_digest[0]^=1;
+                assert!(scheduler.blackchpok_export_retained(receipt.floor,prior,wrong).is_err());
+                let mut wrong=prior;wrong.record_digest[0]^=1;
+                assert!(scheduler.blackchpok_export_retained(receipt.floor,wrong,target).is_err());
+                let priority=gates[i].blackchpok_reserve(BlackChpokResourceLane::Priority,1).unwrap();
+                assert!(scheduler.blackchpok_export_retained(receipt.floor,prior,target).is_err());
+                drop(priority);
+                assert!(scheduler.blackchpok_export_retained(receipt.floor,prior,target).is_err());
+                gates[i].blackchpok_configure_optional(true).unwrap();
+                let exported=scheduler.blackchpok_export_retained(receipt.floor,prior,target).unwrap();
+                assert_eq!(exported.len(),1);
+                retained_exports.push(exported.into_iter().next().unwrap());
+                gates[i].blackchpok_configure_optional(false).unwrap();
                 retained.push(receipt.floor.archive);
             }
             assert!(retained.iter().all(|identity| identity == &retained[0]));
@@ -4195,7 +4224,14 @@ mod blackchpok_tests {
             assert_eq!(before.head.height, height as u64);
             let bundle = BlackChpokPublicBundle { round: 0, proposal: &proposal,
                 prevote: &prevotes[0], precommit: &precommits[0] };
-            let encoded = bundle.blackchpok_encode().unwrap();
+            let expected=bundle.blackchpok_encode().unwrap();
+            let encoded=retained_exports.remove(0);
+            assert_eq!(encoded,expected);
+            for (i,exported) in retained_exports.iter().enumerate(){
+                let expected=BlackChpokPublicBundle{round:0,proposal:&proposal,
+                    prevote:&prevotes[i+1],precommit:&precommits[i+1]}.blackchpok_encode().unwrap();
+                assert_eq!(exported,&expected);
+            }
             let mut invalid = encoded.clone();
             *invalid.last_mut().unwrap() ^= 1;
             let received = blackchpok_testnet_public_transfer(&mut exporter, &mut consumer, &invalid);

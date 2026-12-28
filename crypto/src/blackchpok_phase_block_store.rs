@@ -996,6 +996,26 @@ where S: FnMut(&[u8]) -> Result<[u8;BLACKCHPOK_ML_DSA_SIGNATURE_BYTES], ()>,
         self.authority.blackchpok_floor().map_err(BlackChpokPhaseSchedulerError::Signer)
     }
 
+    /// Export from the scheduler's existing authority without reopening
+    /// its exclusively leased archive. The trusted host supplies its exact
+    /// independently retained signer receipt and both requested floors.
+    /// Segmented exports use the existing optional admission lane; this
+    /// method never re-enables that lane or exposes signing authority.
+    pub fn blackchpok_export_retained(&self,confirmed:BlackChpokPhaseSignerFloor,
+        prior:BlackChpokPhaseArchiveFloor,target:BlackChpokPhaseArchiveFloor)
+        ->Result<Vec<Vec<u8>>,BlackChpokPhaseSchedulerError>{
+        use BlackChpokPhaseSchedulerError as E;
+        let current=self.blackchpok_floor()?;
+        if current!=confirmed{return Err(E::Signer(BlackChpokPhaseSignerError::FloorMismatch));}
+        let map=|error|E::Signer(BlackChpokPhaseSignerError::Archive(error));
+        let archive=&self.authority.archive;
+        if archive.blackchpok_floor_at(target.height).map_err(map)?!=target{
+            return Err(map(BlackChpokPhaseArchiveError::AnchorMismatch));
+        }
+        let bundles=archive.blackchpok_export_range(prior,target.height).map_err(map)?;
+        if self.blackchpok_floor()?!=confirmed{return Err(E::Signer(BlackChpokPhaseSignerError::FloorMismatch));}
+        Ok(bundles)
+    }
     pub fn blackchpok_segment_head(&self)->Result<Option<BlackChpokAdaptiveHead>,BlackChpokPhaseSchedulerError>{
         self.blackchpok_floor()?;
         self.authority.archive.blackchpok_segment_head().map_err(|error|
