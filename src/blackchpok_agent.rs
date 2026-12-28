@@ -23,6 +23,7 @@ pub enum BlackChpokAgentEvent {
     EditApplied { path: String },
     EditRejected { path: String },
     ToolRejected(BlackChpokToolCode),
+    Retrieved { hits:Vec<crate::blackchpok_rag::BlackChpokHit> },
 }
 
 /// Deliberately no role strings, raw commands, network calls, nested tools,
@@ -157,6 +158,35 @@ impl BlackChpokAgent {
         Ok(ticket)
     }
 
+    /// Trusted host supplies the index, model and source; retrieved data
+    /// cannot populate last_read or grant edit authority.
+    pub(crate) fn blackchpok_index_context(&mut self,index:&mut crate::blackchpok_rag::BlackChpokRagIndex,
+        path:&str,embedder:&mut impl crate::blackchpok_rag::BlackChpokLocalEmbedder)->Result<(),crate::blackchpok_rag::BlackChpokRagError>{
+        use crate::blackchpok_rag::BlackChpokRagError;
+        if self.phase!=BlackChpokAgentPhase::Running{return Err(BlackChpokRagError::Scope);}
+        let ticket=self.blackchpok_ensure_live().map_err(|_|BlackChpokRagError::Scope)?;
+        index.blackchpok_index_file(&self.tools,&self.queue,&ticket,path,embedder)
+    }
+    pub(crate) fn blackchpok_retrieve_context(&mut self,index:&crate::blackchpok_rag::BlackChpokRagIndex,
+        query:&str,top_k:usize,embedder:&mut impl crate::blackchpok_rag::BlackChpokLocalEmbedder)->Result<usize,crate::blackchpok_rag::BlackChpokRagError>{
+        use crate::blackchpok_rag::BlackChpokRagError;
+        if self.phase!=BlackChpokAgentPhase::Running{return Err(BlackChpokRagError::Scope);}
+        let ticket=self.blackchpok_ensure_live().map_err(|_|BlackChpokRagError::Scope)?;
+        let hits=index.blackchpok_search(&self.tools,&self.queue,&ticket,query,top_k,embedder)?;
+        let count=hits.len();
+        // Retrieval is optional current evidence, not accumulated authority.
+        // Remove previous retrieval even on an empty successful search.
+        let active=self.active.as_mut().ok_or(BlackChpokRagError::Scope)?;
+        active.events.retain(|e|!matches!(e,BlackChpokAgentEvent::Retrieved{..}));
+        if count>0{
+            let event=BlackChpokAgentEvent::Retrieved{hits};
+            let used=active.events.iter().map(blackchpok_event_bytes).fold(0usize,usize::saturating_add);
+            if active.events.len()>=128||used.saturating_add(blackchpok_event_bytes(&event))>8*1024*1024{return Err(BlackChpokRagError::Capacity);}
+            active.events.push(event);
+        }
+        Ok(count)
+    }
+
     /// One foreground step; no sleeps, hidden retries, tool execution while
     /// waiting for approval, or automatic final acceptance. A context/model
     /// failure leaves the task active for host intervention or explicit stop.
@@ -200,7 +230,7 @@ impl BlackChpokAgent {
             BlackChpokAgentAction::Final{..}=>false,
         }{
             self.blackchpok_event(BlackChpokAgentEvent::ToolRejected(BlackChpokToolCode::LimitExceeded));
-            return Ok(BlackChpokAgentStep::Observation);
+            return Ok(BlackChpokAgentStep::BlackChpokObservation);
         }
         match action {
             BlackChpokAgentAction::Read { path } => {
@@ -344,6 +374,7 @@ fn blackchpok_event_bytes(event:&BlackChpokAgentEvent)->usize{
         BlackChpokAgentEvent::Directory{path,entries}=>entries.iter().fold(path.len(),|n,(name,_)|n.saturating_add(name.len()+1)),
         BlackChpokAgentEvent::EditProposed{path}|BlackChpokAgentEvent::EditApplied{path}|BlackChpokAgentEvent::EditRejected{path}=>path.len(),
         BlackChpokAgentEvent::ToolRejected(_)=>1,
+        BlackChpokAgentEvent::Retrieved{hits}=>hits.iter().fold(0usize,|n,h|n.saturating_add(h.path.len()).saturating_add(h.text.len()).saturating_add(32)),
     }
 }
 fn blackchpok_directory(entries: Vec<BlackChpokEntry>) -> Vec<(String, bool)> {

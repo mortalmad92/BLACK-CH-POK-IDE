@@ -187,3 +187,4 @@ blackchpok_model_profile_help=Paste trusted local backend help output
 blackchpok_model_profile_check=Check profile
 blackchpok_model_profile_candidate=Compatible option candidate (not runtime admission)
 blackchpok_model_profile_rejected=Profile refused: unsupported capability, model geometry or budget.
+blackchpok_model_native_candidate=Native geometry candidate (memory fit unverified)

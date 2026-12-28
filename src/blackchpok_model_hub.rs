@@ -91,6 +91,15 @@ impl BlackChpokModelHub{
                     }
                     if meta.split_count.is_some_and(|n|n>1){ui.label(tr("blackchpok_model_split"));}
                     ui.label(tr("blackchpok_model_unknown"));
+                    // Historical native profile, deliberately no unobserved
+                    // RAM/VRAM/capability budget. This is CPU candidate geometry only.
+                    if let Ok(profile)=crate::blackchpok_native_profile::BlackChpokNativeOptions::blackchpok_for_model(
+                        |name|match name{"BLACKCHPOK_NATIVE_GPU_LAYERS"=>Some("0".into()),
+                            "BLACKCHPOK_NATIVE_CACHE_K"|"BLACKCHPOK_NATIVE_CACHE_V"=>Some("f16".into()),
+                            "BLACKCHPOK_NATIVE_FLASH"=>Some("off".into()),_=>None},
+                        meta,layout.tensor_data_bytes,layout.expert_tensor_bytes,None,None,0){
+                        ui.label(format!("{}: {} · CPU/F16",tr("blackchpok_model_native_candidate"),profile.context));
+                    }
                     use crate::blackchpok_runtime_profile::*;
                     let cpu=BlackChpokHostCpu::blackchpok_detect();
                     ui.label(format!("{}: {} · {}{}{}",tr("blackchpok_model_cpu_threads"),cpu.threads.map_or("?".into(),|n|n.to_string()),

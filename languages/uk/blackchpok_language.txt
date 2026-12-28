@@ -187,3 +187,4 @@ blackchpok_model_profile_help=Вставте довідку довіреного
 blackchpok_model_profile_check=Перевірити профіль
 blackchpok_model_profile_candidate=Кандидат параметрів (не дозвіл на запуск)
 blackchpok_model_profile_rejected=Профіль відхилено: непідтримувана можливість, геометрія моделі або бюджет.
+blackchpok_model_native_candidate=Кандидат нативного профілю (вміщення в пам’ять не перевірено)

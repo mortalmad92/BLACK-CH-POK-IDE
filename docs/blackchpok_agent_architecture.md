@@ -87,3 +87,7 @@ Native historical task queue and scoped scheduler are connected to the existing 
 ## S54 typed agent orchestration (CI pending)
 
 Historical agent now consumes the existing durable queue, guarded observations, exact measured prompt budget and host review. Existing IDE editor stays read-only; only a trusted host may construct workspace mutation mode and supply operation identifiers, never model text. Before/after backup and claim precede replacement, read-back precedes receipt, uncertain effects fence, rollback is separate review. Real adapter, RAG and verification compiler remain open. Script adapter is test-only; no actual inference claimed. No automatic execution in IDE yet.
+
+## S55 local semantic context and native token adapter (CI pending)
+
+Scoped RAG validates live queue/Guardian access and model identity on exact current source bytes. Retrieved passages remain data, cannot authorize an edit, and optional enrichment cannot consume the requested reply budget. Native model adapter accepts only exact measured token vectors and one-use prompt identity; typed JSON actions reject unknown fields, duplicates and trailing data. Exclusive native session contract drives bounded decode, exact cache prefix and cancellation. Real trusted backend, dynamic library admission and embedding adapter remain unimplemented in RUST; fixture is test-only.

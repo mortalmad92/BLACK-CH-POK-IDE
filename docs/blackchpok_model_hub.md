@@ -60,3 +60,7 @@ Existing agent panel contains explicit user-selected local GGUF inspection, boun
 ## S54 runtime profile review (CI pending)
 
 The existing local GGUF Model Hub now exposes process-visible CPU threads/features and an explicit review-only CPU/F16 profile using historical capability declarations and KV payload estimates. User supplies trusted local help output and KV budget excluding weights/scratch. No command execution, external connection, automatic GPU choice, or hardware admission; candidate options remain inert. Other inherited profile choices and catalog are tested in core; native runtime binary identity and actual model performance remain open.
+
+## S55 native profile candidate (CI pending)
+
+Historical native model/context/KV placement policy is reused and Model Hub displays a conservative CPU/F16 geometry candidate with memory fit explicitly unverified. No actual backend loading, GPU capability claim, model download or native generation activation. Exact runtime bundle admission and physical performance remain required.
