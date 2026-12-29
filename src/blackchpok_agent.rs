@@ -468,10 +468,13 @@ impl BlackChpokAgent {
                 return self.blackchpok_propose(&ticket, &path, BlackChpokEdit::Lines { start, end, replacement: &replacement });
             }
             BlackChpokAgentAction::Plan { text, goals } => {
-                // Only a read-only, user-originated planning task can
-                // propose a bounded, non-recursive follow-up batch.
-                if self.tools.blackchpok_mode()!=BlackChpokPermissionMode::ReadOnly
-                    ||text.trim().is_empty()||text.len()>8192||text.contains('\0')
+                // A host-selected Guardian compiler policy also permits
+                // planning. The queue requires a user task with no effect
+                // receipts, and each child retains explicit edit review.
+                // Manual unverified Workspace mode remains excluded.
+                let planning_allowed=self.tools.blackchpok_mode()==BlackChpokPermissionMode::ReadOnly
+                    ||(self.tools.blackchpok_mode()==BlackChpokPermissionMode::Workspace&&self.compiler_profile.is_some());
+                if !planning_allowed||text.trim().is_empty()||text.len()>8192||text.contains('\0')
                     ||self.queue.blackchpok_plan_specs(&ticket,&goals).is_err(){
                     self.blackchpok_event(BlackChpokAgentEvent::ToolRejected(BlackChpokToolCode::InvalidArguments));
                 }else{
@@ -963,6 +966,39 @@ mod blackchpok_tests {
             assert_eq!(queue.blackchpok_tasks()[0].status,if scenario==0{BlackChpokTaskStatus::Done}else{BlackChpokTaskStatus::Paused});
             if scenario!=0{assert!(queue.blackchpok_tasks()[0].recovery_required);}
             assert_eq!(fs::read(w.0.join("a.rs")).unwrap(),b"one\r\ntwo\r\n");
+        }
+    }
+
+    #[test]
+    fn blackchpok_guardian_planning_requires_host_policy_and_no_prior_effect(){
+        for scenario in 0..3{
+            let p=BlackChpokTemp::blackchpok_new();let w=BlackChpokTemp::blackchpok_new();
+            let mut agent=BlackChpokAgent::blackchpok_open(&p.0,&w.0,BlackChpokPermissionMode::Workspace).unwrap();
+            let stop=AtomicBool::new(false);
+            if scenario!=0{
+                agent.blackchpok_require_compiler(&format!("sha256:{}","a".repeat(64))).unwrap();
+            }
+            agent.blackchpok_enqueue("job".into(),"chat".into(),"plan fixture".into(),true,vec![]).unwrap();
+            assert!(agent.blackchpok_start_next("chat").unwrap());
+            if scenario==2{
+                // A real durable claim blocks plan settlement even when
+                // the host already selected a compiler policy.
+                let t=agent.blackchpok_ticket().unwrap();
+                let claim=agent.queue.blackchpok_begin_operation(&t,[7;16],[8;16]).unwrap();
+                agent.queue.blackchpok_finish_operation(claim,crate::blackchpok_queue::BlackChpokOperationOutcome::ConfirmedNoEffect([9;16])).unwrap();
+            }
+            let mut model=BlackChpokScript::blackchpok_new(vec![BlackChpokAgentAction::Plan{
+                text:"bounded plan".into(),goals:vec!["inspect".into(),"repair".into()]}]);
+            let step=agent.blackchpok_step(&mut model,128,&stop).unwrap();
+            if scenario==1{
+                assert_eq!(step,BlackChpokAgentStep::ResultReview);
+                assert_eq!(agent.blackchpok_tasks().len(),1);
+                agent.blackchpok_review_result_cancellable(true,&stop).unwrap();
+                assert_eq!(agent.blackchpok_tasks().len(),3);
+            }else{
+                assert_eq!(step,BlackChpokAgentStep::BlackChpokObservation);
+                assert_eq!(agent.blackchpok_tasks().len(),1);
+            }
         }
     }
 
