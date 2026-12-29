@@ -6,6 +6,8 @@
 #![forbid(unsafe_code)]
 use crate::{blackchpok_autonomous_policy::BlackChpokTaskStatus,
     blackchpok_language::BlackChpokLanguage,
+    blackchpok_agent::{BlackChpokLocalModel,BlackChpokModelError},
+    blackchpok_agent_worker::{BlackChpokAgentWorker,BlackChpokWorkerStatus},
     blackchpok_queue::{BlackChpokNativeQueue,BlackChpokNewTask,BlackChpokTicket,BlackChpokOperationId,BlackChpokOperationState,BlackChpokStagedReview},
     blackchpok_verification::{BlackChpokWorkspaceTools,BlackChpokEditObservation,BlackChpokToolCode,BlackChpokPermissionMode}};
 use eframe::egui;
@@ -99,6 +101,8 @@ pub(crate) struct BlackChpokQueuePanel{
     parent:String,workspace:String,chat:String,goal:String,
     queue:Option<BlackChpokNativeQueue>,
     worker:Option<Receiver<BlackChpokQueueReply>>,
+    agent_worker:Option<BlackChpokAgentWorker>,
+    agent_status:Option<BlackChpokWorkerStatus>,
     inspection:Option<BlackChpokQueueInspection>,
     staged:Option<BlackChpokStagedReview>,
     stage_confirmed:bool,
@@ -106,6 +110,33 @@ pub(crate) struct BlackChpokQueuePanel{
     error:bool,
 }
 impl BlackChpokQueuePanel{
+    /// Trusted host entry point only: the Model Hub's review result does
+    /// not confer native admission. No default or scripted UI loader.
+    pub(crate) fn blackchpok_start_readonly_agent<M,F>(&mut self,workspace:PathBuf,chat:String,factory:F)->io::Result<()>
+    where M:BlackChpokLocalModel+'static,
+          F:FnOnce(&std::sync::atomic::AtomicBool)->Result<M,BlackChpokModelError>+Send+'static{
+        if self.worker.is_some()||self.agent_worker.is_some()||self.staged.is_some()
+            ||!workspace.is_absolute()||chat.trim().is_empty(){return Err(io::ErrorKind::PermissionDenied.into());}
+        let queue=self.queue.as_ref().ok_or(io::ErrorKind::NotFound)?;
+        if queue.blackchpok_paused()||queue.blackchpok_tasks().iter().any(|t|t.recovery_required||t.status==BlackChpokTaskStatus::Active){
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        let queue=self.queue.take().unwrap();
+        self.inspection=None;self.error=false;self.agent_status=None;
+        match BlackChpokAgentWorker::blackchpok_start(queue,workspace,chat,factory){
+            Ok(worker)=>{self.agent_worker=Some(worker);Ok(())}
+            Err(e)=>{self.error=true;Err(e)}
+        }
+    }
+    fn blackchpok_poll_agent(&mut self){
+        if let Some(exit)=self.agent_worker.as_mut().and_then(BlackChpokAgentWorker::blackchpok_poll){
+            self.agent_worker=None;self.queue=exit.queue;
+            match exit.result{
+                Ok(status)=>{self.agent_status=Some(status);self.error=false;}
+                Err(_)=>{self.agent_status=None;self.error=true;}
+            }
+        }
+    }
     fn blackchpok_launch(&mut self,ctx:&egui::Context,work:impl FnOnce()->BlackChpokQueueReply+Send+'static){
         let (tx,rx)=mpsc::sync_channel(1);let ctx=ctx.clone();
         self.error=false;
@@ -129,7 +160,28 @@ impl BlackChpokQueuePanel{
     }
     pub(crate) fn blackchpok_show(&mut self,ui:&mut egui::Ui,language:&BlackChpokLanguage){
         self.blackchpok_poll();
+        self.blackchpok_poll_agent();
         let tr=|key:&str|language.blackchpok_text(key);
+        if let Some(worker)=&mut self.agent_worker{
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+            ui.label(tr(if worker.blackchpok_stopping(){"blackchpok_queue_agent_stopping"}else{"blackchpok_queue_agent_running"}));
+            if let Some(review)=worker.blackchpok_review(){
+                ui.label(tr("blackchpok_queue_agent_review"));
+                ui.add(egui::Label::new(review).selectable(true));
+                if ui.button(tr("blackchpok_queue_agent_accept")).clicked(){worker.blackchpok_accept();}
+            }
+            if ui.add_enabled(!worker.blackchpok_stopping(),egui::Button::new(tr("blackchpok_queue_agent_stop"))).clicked(){
+                worker.blackchpok_stop();
+            }
+            return;
+        }
+        if let Some(status)=self.agent_status{
+            ui.label(tr(match status{
+                BlackChpokWorkerStatus::Accepted=>"blackchpok_queue_agent_accepted",
+                BlackChpokWorkerStatus::Stopped=>"blackchpok_queue_agent_stopped",
+                BlackChpokWorkerStatus::NoTask=>"blackchpok_queue_agent_no_task",
+            }));
+        }
         let busy=self.worker.is_some();
         ui.label(tr("blackchpok_queue_notice"));
         if self.error{ui.label(tr("blackchpok_queue_error"));}
@@ -192,7 +244,7 @@ impl BlackChpokQueuePanel{
             pause=ui.add_enabled(!fault&&!recovery,egui::Button::new(tr(if paused{"blackchpok_queue_resume"}else{"blackchpok_queue_pause"}))).clicked();
             close=ui.button(tr("blackchpok_queue_close")).clicked();
         });
-        if close{self.queue=None;self.inspection=None;self.inspection_pages.clear();self.goal.clear();self.workspace.clear();self.chat.clear();return;}
+        if close{self.queue=None;self.agent_status=None;self.inspection=None;self.inspection_pages.clear();self.goal.clear();self.workspace.clear();self.chat.clear();return;}
         if pause{
             let mut queue=self.queue.take().unwrap();
             self.blackchpok_launch(ui.ctx(),move||{let result=queue.blackchpok_set_paused(!paused);(Some(queue),result,None,None)});
@@ -297,6 +349,106 @@ impl BlackChpokQueuePanel{
 #[cfg(test)]
 mod blackchpok_tests{
     use super::*;
+    #[test]
+    fn blackchpok_panel_background_agent_review_stop_and_lease(){
+        use crate::blackchpok_native_model::blackchpok_tests::blackchpok_fixture_model;
+        use std::{sync::atomic::{AtomicUsize,Ordering},sync::Arc,time::{Duration,Instant}};
+        let base=std::env::temp_dir().canonicalize().unwrap().join(format!("blackchpok_agent_worker_{}_{}",
+            std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&base).unwrap();
+        struct BlackChpokTemp(PathBuf);
+        impl Drop for BlackChpokTemp{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+        let root=BlackChpokTemp(base);
+        let parent=root.0.join("profile");let workspace=root.0.join("workspace");
+        fs::create_dir(&parent).unwrap();fs::create_dir(&workspace).unwrap();
+        fs::write(workspace.join("sample.rs"),b"unchanged").unwrap();
+        let mut panel=BlackChpokQueuePanel::default();
+        panel.queue=Some(blackchpok_open_profile(&parent).unwrap());
+        let count=Arc::new(AtomicUsize::new(0));
+        let wait=|panel:&mut BlackChpokQueuePanel,review:bool|{
+            let deadline=Instant::now()+Duration::from_secs(15);
+            loop{
+                panel.blackchpok_poll_agent();
+                if if review{panel.agent_worker.as_ref().is_some_and(|w|w.blackchpok_review().is_some())}
+                    else{panel.agent_worker.is_none()}{break;}
+                assert!(Instant::now()<deadline,"background agent timeout");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        // Wrong/empty chat never loads a model or reserves a task.
+        let calls=count.clone();
+        panel.blackchpok_start_readonly_agent(workspace.clone(),"chat".into(),move |_|{
+            calls.fetch_add(1,Ordering::SeqCst);Ok(blackchpok_fixture_model(r#"{"action":"final","text":"approved"}"#))
+        }).unwrap();
+        wait(&mut panel,false);
+        assert_eq!(panel.agent_status,Some(BlackChpokWorkerStatus::NoTask));
+        assert_eq!(count.load(Ordering::SeqCst),0);
+        for scenario in 0..2{
+            blackchpok_enqueue_goal(panel.queue.as_mut().unwrap(),&workspace,"chat".into(),"inspect".into()).unwrap();
+            let calls=count.clone();
+            panel.blackchpok_start_readonly_agent(workspace.clone(),"chat".into(),move |_|{
+                calls.fetch_add(1,Ordering::SeqCst);
+                Ok(blackchpok_fixture_model(r#"{"action":"final","text":"approved"}"#))
+            }).unwrap();
+            assert!(panel.queue.is_none());
+            assert!(!panel.agent_worker.as_mut().unwrap().blackchpok_accept());
+            assert!(blackchpok_open_profile(&parent).is_err());
+            if scenario<2{
+                wait(&mut panel,true);
+                let worker=panel.agent_worker.as_mut().unwrap();
+                assert_eq!(worker.blackchpok_review(),Some("approved"));
+                if scenario==0{
+                    assert!(worker.blackchpok_accept());
+                    assert!(!worker.blackchpok_accept());
+                }else{
+                    worker.blackchpok_stop();
+                    assert!(!worker.blackchpok_accept());
+                }
+            }
+            wait(&mut panel,false);
+            let queue=panel.queue.as_ref().unwrap();
+            assert!(blackchpok_open_profile(&parent).is_err());
+            assert_eq!(queue.blackchpok_tasks()[0].result,"approved");
+            assert_eq!(fs::read(workspace.join("sample.rs")).unwrap(),b"unchanged");
+            if scenario==0{
+                assert_eq!(panel.agent_status,Some(BlackChpokWorkerStatus::Accepted));
+                assert_eq!(queue.blackchpok_tasks()[0].status,BlackChpokTaskStatus::Done);
+            }else{
+                assert_eq!(queue.blackchpok_tasks()[1].status,BlackChpokTaskStatus::Paused);
+                assert!(queue.blackchpok_tasks()[1].recovery_required);
+                assert!(queue.blackchpok_tasks()[1].result.is_empty());
+                assert_eq!(panel.agent_status,Some(BlackChpokWorkerStatus::Stopped));
+                // Stop fences further dispatch; do not clear the fence
+                // merely to reach a synthetic failure scenario.
+                assert!(panel.blackchpok_start_readonly_agent(workspace.clone(),"chat".into(),move |_|{
+                    Ok(blackchpok_fixture_model(r#"{"action":"final","text":"wrong"}"#))
+                }).is_err());
+                break;
+            }
+        }
+        assert_eq!(count.load(Ordering::SeqCst),2);
+        drop(panel);
+        let queue=blackchpok_open_profile(&parent).unwrap();
+        assert_eq!(queue.blackchpok_tasks()[0].result,"approved");
+        assert!(queue.blackchpok_tasks()[1].recovery_required);
+        drop(queue);
+        let failure_parent=root.0.join("failure_profile");fs::create_dir(&failure_parent).unwrap();
+        let mut panel=BlackChpokQueuePanel::default();
+        let mut queue=blackchpok_open_profile(&failure_parent).unwrap();
+        blackchpok_enqueue_goal(&mut queue,&workspace,"chat".into(),"unavailable model".into()).unwrap();
+        panel.queue=Some(queue);
+        // Type inference uses a real native adapter for the unreachable
+        // success branch; this deliberately failed factory loads nothing.
+        panel.blackchpok_start_readonly_agent(workspace.clone(),"chat".into(),move |_|{
+            let result=Err(BlackChpokModelError::Unavailable);
+            result.map(|_:()|blackchpok_fixture_model(r#"{"action":"final","text":"wrong"}"#))
+        }).unwrap();
+        wait(&mut panel,false);
+        assert!(panel.error);
+        assert!(panel.queue.as_ref().unwrap().blackchpok_tasks()[0].recovery_required);
+        drop(panel);
+        assert!(blackchpok_open_profile(&failure_parent).unwrap().blackchpok_tasks()[0].recovery_required);
+    }
     #[test]
     fn blackchpok_panel_persists_task_without_dispatch(){
         let base=std::env::temp_dir().canonicalize().unwrap().join(format!("blackchpok_queue_panel_{}_{}",

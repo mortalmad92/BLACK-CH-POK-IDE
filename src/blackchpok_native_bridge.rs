@@ -353,7 +353,8 @@ mod blackchpok_acceptance_tests{
 
         // Same admitted session, actual native model and durable agent. The
         // acceptance fixture creates only an isolated synthetic profile.
-        use crate::{blackchpok_agent::{BlackChpokAgent,BlackChpokAgentStep},
+        use crate::{blackchpok_agent::BlackChpokAgent,
+            blackchpok_agent_worker::{blackchpok_execute_host_review,BlackChpokWorkerStatus},
             blackchpok_queue::BlackChpokNativeQueue,
             blackchpok_autonomous_policy::BlackChpokTaskStatus};
         use std::{fs,path::PathBuf};
@@ -372,12 +373,14 @@ mod blackchpok_acceptance_tests{
         let mut agent=BlackChpokAgent::blackchpok_open(&profile,&workspace,BlackChpokPermissionMode::ReadOnly).unwrap();
         agent.blackchpok_enqueue("native-probe".into(),"native-review".into(),prompt.goal.into(),true,vec![]).unwrap();
         assert!(agent.blackchpok_start_next("native-review").unwrap());
-        assert_eq!(agent.blackchpok_run_to_review(&mut native,128,8,&stop),Ok(BlackChpokAgentStep::ResultReview));
-        assert_eq!(agent.blackchpok_result_review(),Some("BLACKCHPOK_V5_PROBE"));
-        assert_eq!(agent.blackchpok_tasks()[0].status,BlackChpokTaskStatus::Active);
-        assert!(agent.blackchpok_events().is_empty());
-        // Synthetic host explicitly accepts only this known expected result.
-        agent.blackchpok_review_result_cancellable(true,&stop).unwrap();
+        // Same host review boundary as the background IDE worker. Keep
+        // this already-admitted non-Send native session on its own thread.
+        assert_eq!(blackchpok_execute_host_review(&mut agent,&mut native,128,8,&stop,|agent,text|{
+            assert_eq!(text,"BLACKCHPOK_V5_PROBE");
+            assert_eq!(agent.blackchpok_tasks()[0].status,BlackChpokTaskStatus::Active);
+            assert!(agent.blackchpok_events().is_empty());
+            true // synthetic host accepts only the exact known result
+        }),Ok(BlackChpokWorkerStatus::Accepted));
         let queue=agent.blackchpok_release_queue().unwrap();
         drop(queue);
         let queue=BlackChpokNativeQueue::blackchpok_open(&profile).unwrap();

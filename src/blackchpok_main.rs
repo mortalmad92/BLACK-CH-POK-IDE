@@ -36,6 +36,7 @@ mod blackchpok_durable;
 mod blackchpok_queue;
 mod blackchpok_queue_panel;
 mod blackchpok_agent;
+mod blackchpok_agent_worker;
 mod blackchpok_runtime_profile;
 mod blackchpok_vector_rank;
 mod blackchpok_rag;
