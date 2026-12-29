@@ -333,7 +333,7 @@ impl BlackChpokDeviceService{
         if !consent||!root.is_absolute(){return Err(E::Denied);}
         let root=blackchpok_checked_root(root).map_err(|e|E::Io(e.kind()))?;
         for protected in [&self.registry.lease.root,self.policy.blackchpok_root(),self.progress.blackchpok_root()]{
-            if root.starts_with(protected)||protected.starts_with(&root){return Err(E::Scope);}
+            blackchpok_media_disjoint(&root,protected)?;
         }
         let result=(||{
             let challenge=self.blackchpok_prepare(BlackChpokDeviceOperation::Revoke,None,None)?;

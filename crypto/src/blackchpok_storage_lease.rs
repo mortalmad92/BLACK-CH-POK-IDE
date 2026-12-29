@@ -615,9 +615,9 @@ mod blackchpok_tests {
     };
 
     static BLACKCHPOK_SEQ: AtomicUsize = AtomicUsize::new(0);
-    struct BlackChpokTestRoot(PathBuf);
+    pub(super) struct BlackChpokTestRoot(pub(super) PathBuf);
     impl BlackChpokTestRoot {
-        fn blackchpok_new() -> Self {
+        pub(super) fn blackchpok_new() -> Self {
             let base = std::env::temp_dir().canonicalize().unwrap();
             for _ in 0..128 {
                 let n = BLACKCHPOK_SEQ.fetch_add(1, Ordering::Relaxed);

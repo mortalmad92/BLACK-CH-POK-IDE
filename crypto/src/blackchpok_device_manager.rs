@@ -34,7 +34,10 @@ pub enum BlackChpokDeviceError {
 // Inputs are canonical paths from the existing protected-root/OS adapters.
 // This is a path boundary, not an attestation against a hostile OS.
 fn blackchpok_media_disjoint(media:&Path,protected:&Path)->Result<(),BlackChpokDeviceError>{
-    if media.starts_with(protected)||protected.starts_with(media){
+    #[cfg(windows)]
+    let (media,protected)=(PathBuf::from(media.to_string_lossy().to_ascii_lowercase()),
+        PathBuf::from(protected.to_string_lossy().to_ascii_lowercase()));
+    if media.starts_with(&protected)||protected.starts_with(&media){
         return Err(BlackChpokDeviceError::Scope);
     }
     Ok(())
@@ -42,6 +45,20 @@ fn blackchpok_media_disjoint(media:&Path,protected:&Path)->Result<(),BlackChpokD
 #[cfg(test)]
 mod blackchpok_media_scope_tests{
     use super::*;
+    #[test]
+    fn blackchpok_live_registry_refuses_changed_authority_before_revoke(){
+        let root=crate::blackchpok_storage_lease::blackchpok_tests::BlackChpokTestRoot::blackchpok_new();
+        let binding=BlackChpokDeviceBinding{id:[1;48],salt:[2;48],
+            genesis:BlackChpokPhaseArchiveFloor{height:0,record_digest:[3;48]},account:[4;32],budget:1024};
+        let mut registry=BlackChpokDeviceRegistry::blackchpok_initialize(&root.0,&binding,true,|_|Ok(())).unwrap();
+        assert_eq!(registry.blackchpok_head().unwrap().revision,1);
+        let path=root.0.join("blackchpok_review_0000000000000001.bin");
+        let mut bytes=fs::read(&path).unwrap();bytes[0]^=1;fs::write(&path,&bytes).unwrap();
+        assert!(registry.blackchpok_head().is_err());
+        assert!(registry.blackchpok_revoke(|_|panic!("must not publish changed authority")).is_err());
+        assert!(!root.0.join("blackchpok_review_0000000000000002.bin").exists());
+        assert_eq!(fs::read(path).unwrap(),bytes);
+    }
     #[test]
     fn blackchpok_authority_sibling_on_selected_mount_is_denied(){
         let mount=Path::new("fixture").join("usb");
@@ -53,6 +70,8 @@ mod blackchpok_media_scope_tests{
         assert_eq!(blackchpok_media_disjoint(&mount,&mount),Err(BlackChpokDeviceError::Scope));
         assert_eq!(blackchpok_media_disjoint(&mount,Path::new("fixture")),Err(BlackChpokDeviceError::Scope));
         assert!(blackchpok_media_disjoint(&mount,&Path::new("fixture").join("usb_other")).is_ok());
+        #[cfg(windows)]
+        assert_eq!(blackchpok_media_disjoint(&mount,&Path::new("FIXTURE").join("USB").join("registry")),Err(BlackChpokDeviceError::Scope));
     }
 }
 // Sealed: a caller cannot substitute an arbitrary fabricated source.
@@ -548,7 +567,20 @@ impl BlackChpokDeviceRegistry{
         Ok(Self{lease,binding,head:expected,poisoned:false})
     }
     pub fn blackchpok_head(&self)->Result<BlackChpokDeviceRegistryHead,BlackChpokDeviceError>{
-        if self.poisoned{Err(BlackChpokDeviceError::Poisoned)}else{Ok(self.head)}
+        use BlackChpokDeviceError as E;
+        if self.poisoned{return Err(E::Poisoned);}
+        if blackchpok_candidate_count(&self.lease.root,2).map_err(E::Directory)?!=self.head.revision{return Err(E::Conflict);}
+        let first=blackchpok_registry_record(self.binding,false,[0;48]);
+        if blackchpok_read_candidate_bounded(&self.lease.root,1,BLACKCHPOK_DEVICE_REGISTRY_BYTES).map_err(E::Storage)?!=first{
+            return Err(E::Conflict);
+        }
+        let last=if self.head.revision==1{first}else{
+            let bytes=blackchpok_read_candidate_bounded(&self.lease.root,2,BLACKCHPOK_DEVICE_TERMINAL_MAX).map_err(E::Storage)?;
+            if !blackchpok_registry_terminal_valid(&bytes,self.binding,blackchpok_registry_head(1,&first).digest){return Err(E::Conflict);}
+            bytes
+        };
+        if blackchpok_registry_head(self.head.revision,&last)!=self.head{return Err(E::Conflict);}
+        Ok(self.head)
     }
     pub fn blackchpok_revoke(&mut self,retain:impl FnOnce(BlackChpokDeviceRegistryHead)->Result<(),()>)
         ->Result<BlackChpokDeviceRegistryHead,BlackChpokDeviceError>{
@@ -578,7 +610,7 @@ impl BlackChpokDeviceRegistry{
         if self.binding!=binding.blackchpok_digest()?{return Err(E::Scope);}
         let media=BlackChpokPublicMedia::blackchpok_open(root)?;
         let root=media.blackchpok_root().to_path_buf();
-        if root.starts_with(&self.lease.root)||self.lease.root.starts_with(&root){return Err(E::Scope);}
+        blackchpok_media_disjoint(&root,&self.lease.root)?;
         let grant=BlackChpokDeviceGrant{root,id:binding.id,genesis:binding.genesis.record_digest,
             account:binding.account,budget:binding.budget,active:true,public_media:true,native:None};
         Ok(BlackChpokRegisteredGrant{_registry:self,grant})

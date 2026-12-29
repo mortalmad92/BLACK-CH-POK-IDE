@@ -73,7 +73,7 @@ impl BlackChpokDeviceService{
     fn blackchpok_reconnect_lease(&self,policy_root:&Path,media:&Path)->Result<BlackChpokStorageLease,E>{
         let root=blackchpok_checked_root(policy_root).map_err(|e|E::Io(e.kind()))?;
         for p in [&self.registry.lease.root,self.policy.blackchpok_root(),self.progress.blackchpok_root(),media]{
-            if root.starts_with(p)||p.starts_with(&root){return Err(E::Scope);}
+            blackchpok_media_disjoint(&root,p)?;
         }
         BlackChpokStorageLease::blackchpok_claim(&root).map_err(|e|E::Io(e.kind()))
     }
@@ -151,12 +151,25 @@ impl BlackChpokDeviceService{
     }
 }
 impl BlackChpokReconnectPolicy{
-    pub fn blackchpok_head(&self)->Result<BlackChpokReconnectHead,E>{if self.poisoned{Err(E::Poisoned)}else{Ok(self.head)}}
+    pub fn blackchpok_head(&self)->Result<BlackChpokReconnectHead,E>{
+        if self.poisoned{return Err(E::Poisoned);}
+        if blackchpok_candidate_count(&self.lease.root,2).map_err(E::Directory)?!=self.head.revision{return Err(E::Conflict);}
+        let first=blackchpok_read_candidate_bounded(&self.lease.root,1,BLACKCHPOK_RECONNECT_MAX).map_err(E::Storage)?;
+        let original=BlackChpokReconnectHead{revision:1,digest:blackchpok_reconnect_hash(&first)};
+        if self.head.revision==1{
+            if original!=self.head{return Err(E::Conflict);}
+        }else{
+            let terminal=blackchpok_read_candidate_bounded(&self.lease.root,2,BLACKCHPOK_RECONNECT_MAX).map_err(E::Storage)?;
+            if terminal!=blackchpok_reconnect_revocation(original)||blackchpok_reconnect_hash(&terminal)!=self.head.digest{
+                return Err(E::Conflict);
+            }
+        }
+        Ok(self.head)
+    }
     /// Disabling a grant never requires access to the signing key and
     /// never deletes history. Serialized with the live policy lease.
     pub fn blackchpok_revoke(&mut self,retain:impl FnOnce(BlackChpokReconnectHead)->Result<(),()>)->Result<BlackChpokReconnectHead,E>{
-        if self.poisoned||self.head.revision!=1{return Err(E::Denied);}
-        if blackchpok_candidate_count(&self.lease.root,2).map_err(E::Directory)?!=1{return Err(E::Conflict);}
+        if self.blackchpok_head()?.revision!=1{return Err(E::Denied);}
         let mut bytes=BLACKCHPOK_RECONNECT_REVOKE.to_vec();bytes.extend_from_slice(&self.head.digest);
         let head=BlackChpokReconnectHead{revision:2,digest:blackchpok_reconnect_hash(&bytes)};
         self.poisoned=true;
@@ -190,11 +203,11 @@ impl BlackChpokDeviceService{
         ->Result<(PathBuf,PathBuf,[u8;48]),E>{
         let policy=blackchpok_checked_root(policy_root).map_err(|e|E::Io(e.kind()))?;
         let anchor=blackchpok_checked_root(anchor_root).map_err(|e|E::Io(e.kind()))?;
-        if anchor.starts_with(&policy)||policy.starts_with(&anchor){return Err(E::Scope);}
+        blackchpok_media_disjoint(&anchor,&policy)?;
         for path in [self.registry.lease.root.as_path(),self.policy.blackchpok_root(),self.progress.blackchpok_root()]
             .into_iter().chain(media){
-            if anchor.starts_with(path)||path.starts_with(&anchor)
-                ||policy.starts_with(path)||path.starts_with(&policy){return Err(E::Scope);}
+            blackchpok_media_disjoint(&anchor,path)?;
+            blackchpok_media_disjoint(&policy,path)?;
         }
         let mut scoped=b"BLACKCHPOK:DEVICE:RECONNECT:ANCHOR:v1\0".to_vec();
         scoped.extend_from_slice(&self.policy_scope);
@@ -288,9 +301,17 @@ impl BlackChpokDeviceService{
             }
             return Err(E::Conflict);
         }
+        if current==next{
+            if count!=2{return Err(E::Conflict);}
+            let terminal=blackchpok_read_candidate_bounded(&lease.root,2,BLACKCHPOK_RECONNECT_MAX).map_err(E::Storage)?;
+            if terminal!=bytes{return Err(E::Conflict);}
+            return Ok(head);
+        }
         if count==1{
-            if current!=prior{return Err(E::Conflict);}
             blackchpok_store_candidate(&lease.root,2,&bytes).map_err(E::Storage)?;
+        }else{
+            let terminal=blackchpok_read_candidate_bounded(&lease.root,2,BLACKCHPOK_RECONNECT_MAX).map_err(E::Storage)?;
+            if terminal!=bytes{return Err(E::Conflict);}
         }
         blackchpok_resync_candidate(&lease.root,2,&bytes).map_err(E::Storage)?;
         if current==prior{
@@ -327,5 +348,34 @@ impl BlackChpokAnchoredReconnect{
         let anchor=&mut self.anchor;let scope=self.scope;
         self.policy.blackchpok_revoke(|head|
             anchor.blackchpok_compare_and_set(&scope,prior,blackchpok_reconnect_anchor_head(head)).map_err(|_|()))
+    }
+}
+
+#[cfg(test)]
+mod blackchpok_reconnect_integrity_tests{
+    use super::*;
+    #[test]
+    fn blackchpok_live_policy_rejects_changed_record_before_terminal_write(){
+        let root=crate::blackchpok_storage_lease::blackchpok_tests::BlackChpokTestRoot::blackchpok_new();
+        let lease=BlackChpokStorageLease::blackchpok_claim(&root.0).unwrap();
+        // Synthetic retained bytes, not an admitted grant.
+        let bytes=b"fixture retained policy";
+        blackchpok_store_candidate(&lease.root,1,bytes).unwrap();
+        let head=BlackChpokReconnectHead{revision:1,digest:blackchpok_reconnect_hash(bytes)};
+        let floor=BlackChpokPhaseArchiveFloor{height:0,record_digest:[3;48]};
+        let mut policy=BlackChpokReconnectPolicy{lease,head,scope:[1;48],
+            status:BlackChpokDeviceStatus{registry:BlackChpokDeviceRegistryHead{revision:1,digest:[2;48]},progress:floor},
+            target:floor,root:root.0.clone(),volume:None,poisoned:false};
+        assert_eq!(policy.blackchpok_head(),Ok(head));
+        let path=root.0.join("blackchpok_review_0000000000000001.bin");
+        fs::write(&path,b"changed policy").unwrap();
+        assert!(policy.blackchpok_head().is_err());
+        assert!(policy.blackchpok_revoke(|_|panic!("must not retain a changed policy")).is_err());
+        assert!(!root.0.join("blackchpok_review_0000000000000002.bin").exists());
+        fs::write(&path,bytes).unwrap();
+        let next=policy.blackchpok_revoke(|_|Ok(())).unwrap();
+        assert_eq!(policy.blackchpok_head(),Ok(next));
+        fs::write(&path,b"changed original").unwrap();
+        assert!(policy.blackchpok_head().is_err());
     }
 }

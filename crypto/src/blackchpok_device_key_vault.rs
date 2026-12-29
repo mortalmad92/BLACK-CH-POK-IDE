@@ -9,7 +9,7 @@ use std::{io,path::Path};
 use aws_lc_rs::{digest::{digest,SHA384},rand::{SecureRandom,SystemRandom},
     signature::{KeyPair,PqdsaKeyPair,ML_DSA_65_SIGNING}};
 use crate::{BLACKCHPOK_ML_DSA_PUBLIC_BYTES,BLACKCHPOK_ML_DSA_SIGNATURE_BYTES};
-use super::{blackchpok_checked_root,BlackChpokStorageLease,blackchpok_candidate_count};
+use super::{BlackChpokStorageLease,blackchpok_candidate_count};
 use blackchpok_chain_core::blackchpok_checkpoint_store::{blackchpok_store_candidate,blackchpok_read_candidate_bounded,blackchpok_resync_candidate};
 const BLACKCHPOK_KEY_MANIFEST:&[u8]=b"BLACKCHPOK:DEVICE:KEY-MANIFEST:v1\0";
 const BLACKCHPOK_KEY_MANIFEST_BYTES:usize=BLACKCHPOK_KEY_MANIFEST.len()+BLACKCHPOK_ML_DSA_PUBLIC_BYTES;
@@ -103,8 +103,19 @@ pub fn blackchpok_recover_device_key(root:&Path,consent:bool)->io::Result<BlackC
 // Only the Device Service calls this with its internally prepared challenge.
 // There is no public generic signing command.
 pub(super) fn blackchpok_sign_device(root:&Path,expected:&BlackChpokPublic,message:&[u8])->io::Result<BlackChpokSignature>{
-    if !root.is_absolute()||*expected==[0;BLACKCHPOK_ML_DSA_PUBLIC_BYTES]{return Err(blackchpok_denied());}
-    let root=blackchpok_checked_root(root)?;
+    if !root.is_absolute()||*expected==[0;BLACKCHPOK_ML_DSA_PUBLIC_BYTES]
+        ||message.is_empty()||message.len()>8192{return Err(blackchpok_denied());}
+    // No implicit provisioning during signing. Keep the same lease
+    // as create/recover across inventory validation and OS access.
+    let root=super::blackchpok_require_existing_root(root)?;
+    let lease=BlackChpokStorageLease::blackchpok_claim(&root)?;
+    let revision=blackchpok_signing_revision(&lease,expected)?;
+    let seed=blackchpok_platform::blackchpok_load(&lease.root,&blackchpok_locator(expected),revision)?;
+    blackchpok_sign_seed(&seed,expected,message)
+}
+fn blackchpok_signing_revision(lease:&BlackChpokStorageLease,expected:&BlackChpokPublic)->io::Result<u64>{
+    let root=&lease.root;
+    let count=blackchpok_candidate_count(root,2).map_err(|_|blackchpok_invalid())?;
     // Old explicit provisioning used no manifest on Unix and one DPAPI
     // candidate on Windows. Preserve pinned-key access, never rewrite it.
     let manifest_path=root.join("blackchpok_review_0000000000000001.bin");
@@ -119,8 +130,9 @@ pub(super) fn blackchpok_sign_device(root:&Path,expected:&BlackChpokPublic,messa
         Err(e) if e.kind()==io::ErrorKind::NotFound&&!cfg!(windows)=>1,
         Err(e)=>return Err(e),
     };
-    let seed=blackchpok_platform::blackchpok_load(&root,&blackchpok_locator(expected),revision)?;
-    blackchpok_sign_seed(&seed,expected,message)
+    let expected_count=if cfg!(windows){revision}else{revision-1};
+    if count!=expected_count{return Err(blackchpok_denied());}
+    Ok(revision)
 }
 
 #[cfg(windows)]
@@ -345,6 +357,25 @@ mod blackchpok_platform{
 #[cfg(test)]
 mod blackchpok_tests{
     use super::*;
+    #[test]
+    fn blackchpok_signing_requires_complete_leased_inventory(){
+        let root=crate::blackchpok_storage_lease::blackchpok_tests::BlackChpokTestRoot::blackchpok_new();
+        let public=blackchpok_public(&blackchpok_key(&BlackChpokDeviceSeed([1;32])).unwrap()).unwrap();
+        assert!(blackchpok_sign_device(&root.0,&public,b"fixture").is_err());
+        assert_eq!(std::fs::read_dir(&root.0).unwrap().count(),0);
+        let lease=BlackChpokStorageLease::blackchpok_claim(&root.0).unwrap();
+        assert!(blackchpok_sign_device(&root.0,&public,b"fixture").is_err());
+        blackchpok_store_candidate(&lease.root,1,&blackchpok_manifest(&public)).unwrap();
+        if cfg!(windows){
+            assert!(blackchpok_signing_revision(&lease,&public).is_err());
+            blackchpok_store_candidate(&lease.root,2,b"synthetic encrypted placeholder").unwrap();
+        }
+        assert_eq!(blackchpok_signing_revision(&lease,&public).unwrap(),2);
+        let other=blackchpok_public(&blackchpok_key(&BlackChpokDeviceSeed([2;32])).unwrap()).unwrap();
+        assert!(blackchpok_signing_revision(&lease,&other).is_err());
+        std::fs::write(lease.root.join("unexpected"),b"fixture").unwrap();
+        assert!(blackchpok_signing_revision(&lease,&public).is_err());
+    }
     #[test]
     fn blackchpok_operator_seed_must_match_exact_pinned_key(){
         // Synthetic fixed seeds, never a real credential-store operation.

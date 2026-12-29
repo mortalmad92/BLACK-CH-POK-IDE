@@ -208,11 +208,11 @@ impl BlackChpokDeviceService{
         let paths=self.blackchpok_rotation_roots(profile,roots,true)?;
         let old=blackchpok_checked_root(old_vault).map_err(|e|E::Io(e.kind()))?;
         let new=blackchpok_checked_root(new_vault).map_err(|e|E::Io(e.kind()))?;
-        if old.starts_with(&new)||new.starts_with(&old){return Err(E::Scope);}
+        blackchpok_media_disjoint(&old,&new)?;
         for path in paths.iter().map(PathBuf::as_path).chain(
             [self.registry.lease.root.as_path(),self.policy.blackchpok_root(),self.progress.blackchpok_root()]){
             for vault in [&old,&new]{
-                if path.starts_with(vault)||vault.starts_with(path){return Err(E::Scope);}
+                blackchpok_media_disjoint(path,vault)?;
             }
         }
         if self.blackchpok_status()?.registry.revision!=1{return Err(E::Denied);}
