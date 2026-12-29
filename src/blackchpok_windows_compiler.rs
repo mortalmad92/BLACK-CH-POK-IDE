@@ -82,7 +82,7 @@ extern "system"{
     fn GetWindowsDirectoryW(buffer:*mut u16,size:u32)->u32;
     fn GetDriveTypeW(root:*const u16)->u32;
     fn LoadLibraryExW(path:*const u16,file:BlackChpokHandle,flags:u32)->BlackChpokHandle;
-    fn GetProcAddress(module:BlackChpokHandle,name:*const u8)->*mut c_void;
+    fn GetProcAddress(module:BlackChpokHandle,name:*const std::ffi::c_char)->*mut c_void;
     fn FreeLibrary(module:BlackChpokHandle)->i32;
     fn GetProcessHeap()->BlackChpokHandle;
     fn HeapFree(heap:BlackChpokHandle,flags:u32,memory:*mut c_void)->i32;
@@ -181,7 +181,7 @@ fn blackchpok_require_no_loopback(sid:&BlackChpokSid)->BlackChpokResult<()>{
     let module=unsafe{LoadLibraryExW(name.as_ptr(),null_mut(),0x800)};
     if module.is_null(){return Err(BlackChpokCompilerError::Approval);}
     let library=BlackChpokFirewallLibrary(module);
-    let symbol=unsafe{GetProcAddress(library.0,b"NetworkIsolationGetAppContainerConfig\0".as_ptr())};
+    let symbol=unsafe{GetProcAddress(library.0,b"NetworkIsolationGetAppContainerConfig\0".as_ptr().cast())};
     if symbol.is_null(){return Err(BlackChpokCompilerError::Approval);}
     type BlackChpokGetLoopback=unsafe extern "system" fn(*mut u32,*mut *mut BlackChpokSidAndAttributes)->u32;
     // SAFETY: exact named documented Win32 ABI from System32.
