@@ -145,7 +145,16 @@ pub(crate) struct BlackChpokDeviceCabinet{
     rotation_receipt:Option<BlackChpokDeviceRotationReceipt>,
 }
 impl BlackChpokDeviceCabinet{
+    // A host configuration is immutable for this cabinet session.
+    // Switching profiles is a separate receipt-bound transition below;
+    // never let a fresh argument vector inherit old status or consent.
     pub(crate) fn blackchpok_configure(&mut self,args:Vec<OsString>)->bool{
+        if self.job.is_some()||self.setup_args.is_some(){return false;}
+        if let Some(old)=&self.args{return old==&args;}
+        if !Self::blackchpok_valid_config(&args){return false;}
+        self.args=Some(args);true
+    }
+    fn blackchpok_valid_config(args:&[OsString])->bool{
         let filename=if cfg!(windows){"blackchpok_chain.exe"}else{"blackchpok_chain"};
         if !matches!(args.len(),6|7|9|12)||[0,1,3,4,5].iter().any(|&i|!Path::new(&args[i]).is_absolute())
             ||args.get(6).is_some_and(|p|!Path::new(p).is_absolute())
@@ -156,9 +165,11 @@ impl BlackChpokDeviceCabinet{
             ||!args[2].to_str().is_some_and(|s|blackchpok_device_hex(s,48)&&s.bytes().any(|b|b!=b'0')){
             return false;
         }
-        self.args=Some(args);true
+        true
     }
     pub(crate) fn blackchpok_configure_setup(&mut self,args:Vec<OsString>)->bool{
+        if self.job.is_some()||self.args.is_some(){return false;}
+        if let Some(old)=&self.setup_args{return old==&args;}
         let filename=if cfg!(windows){"blackchpok_chain.exe"}else{"blackchpok_chain"};
         if args.len()!=10||[0,1,3,4,5,6,7].iter().any(|&i|!Path::new(&args[i]).is_absolute())
             ||Path::new(&args[0]).file_name()!=Some(OsStr::new(filename))
@@ -168,6 +179,36 @@ impl BlackChpokDeviceCabinet{
             return false;
         }
         self.setup_args=Some(args);true
+    }
+    // Adopt only the exact completed and retained receipt belonging to
+    // this session. The destination is derived from the original inputs,
+    // not supplied by another host request or by the signing response.
+    fn blackchpok_adopt_setup(&mut self)->bool{
+        if self.job.is_some()||!self.setup_retained||self.args.is_some(){return false;}
+        let (Some(args),Some(receipt))=(&self.setup_args,&self.setup_receipt)else{return false;};
+        let path=Path::new(&args[3]).join("blackchpok_review_0000000000000001.bin");
+        let configured=vec![args[0].clone(),path.into_os_string(),receipt.pin.clone().into(),
+            args[4].clone(),args[5].clone(),args[6].clone(),args[7].clone()];
+        if !Self::blackchpok_valid_config(&configured){return false;}
+        let status=receipt.status.clone();
+        self.blackchpok_cancel();
+        self.args=Some(configured);self.status=Some(status);
+        self.setup_args=None;self.setup_receipt=None;self.setup_attempted=false;self.error=None;
+        true
+    }
+    fn blackchpok_adopt_rotation(&mut self)->bool{
+        if self.job.is_some()||!self.rotation_retained||self.setup_args.is_some(){return false;}
+        let (Some(args),Some(receipt))=(&self.args,&self.rotation_receipt)else{return false;};
+        if args.len()!=12||self.status.as_ref()!=Some(&receipt.predecessor){return false;}
+        let path=Path::new(&args[7]).join("blackchpok_review_0000000000000001.bin");
+        let configured=vec![args[0].clone(),path.into_os_string(),receipt.successor.pin.clone().into(),
+            args[8].clone(),args[9].clone(),args[10].clone(),args[11].clone()];
+        if !Self::blackchpok_valid_config(&configured){return false;}
+        let status=receipt.successor.status.clone();
+        self.blackchpok_cancel();
+        self.args=Some(configured);self.status=Some(status);
+        self.rotation_receipt=None;self.rotation_attempted=false;self.error=None;
+        true
     }
     fn blackchpok_start_setup(&mut self,action:BlackChpokSetupAction,ctx:&egui::Context){
         if self.job.is_some()||!self.setup_confirm||self.setup_receipt.is_some()
@@ -197,6 +238,8 @@ impl BlackChpokDeviceCabinet{
         let Some(args)=self.args.clone()else{return;};
         if matches!(action,Some(BlackChpokReconnectAction::Status|BlackChpokReconnectAction::Tick|BlackChpokReconnectAction::Stop))&&args.len()!=9{return;}
         if action==Some(BlackChpokReconnectAction::RecoverProfile)&&!self.recover_confirm{return;}
+        if action==Some(BlackChpokReconnectAction::Stop)&&(!self.stop_confirm||revoke){return;}
+        if action==Some(BlackChpokReconnectAction::Tick)&&(!self.auto_enabled||revoke){return;}
         self.stop_confirm=false;self.recover_confirm=false;
         let prior=if revoke{
             if !self.confirm{return;}
@@ -245,7 +288,9 @@ impl BlackChpokDeviceCabinet{
         if let Some(job)=self.job.take(){
             while let Ok(event)=job.events.try_recv(){
                 match event{
-                    BlackChpokDeviceEvent::Challenge(value)=>self.challenge=Some(value),
+                    BlackChpokDeviceEvent::Challenge(value)=>{
+                        if !job.cancel.load(Ordering::Acquire){self.challenge=Some(value);}
+                    },
                     BlackChpokDeviceEvent::Finished(result)=>{
                         self.challenge=None;self.signature.clear();self.submitted=false;self.blackchpok_finish(result);
                     }
@@ -291,11 +336,7 @@ impl BlackChpokDeviceCabinet{
             ui.label(path.to_string_lossy());
             ui.checkbox(&mut self.setup_retained,tr("blackchpok_device_setup_retained"));
             if ui.add_enabled(self.setup_retained&&self.job.is_none(),egui::Button::new(tr("blackchpok_device_setup_open"))).clicked(){
-                let configured=vec![args[0].clone(),path.into_os_string(),receipt.pin.into(),
-                    args[4].clone(),args[5].clone(),args[6].clone(),args[7].clone()];
-                if self.blackchpok_configure(configured){
-                    self.status=Some(receipt.status);self.setup_args=None;self.setup_receipt=None;
-                }else{self.error=Some(BlackChpokDeviceClientError::Transport);}
+                if !self.blackchpok_adopt_setup(){self.error=Some(BlackChpokDeviceClientError::Transport);}
             }
         }else{
             ui.checkbox(&mut self.setup_confirm,tr("blackchpok_device_setup_confirm"));
@@ -332,12 +373,7 @@ impl BlackChpokDeviceCabinet{
             if ui.button(tr("blackchpok_device_setup_copy_pin")).clicked(){ui.ctx().copy_text(receipt.successor.pin.clone());}
             ui.checkbox(&mut self.rotation_retained,tr("blackchpok_device_setup_retained"));
             if ui.add_enabled(self.rotation_retained&&self.job.is_none(),egui::Button::new(tr("blackchpok_device_setup_open"))).clicked(){
-                let path=Path::new(&args[7]).join("blackchpok_review_0000000000000001.bin");
-                let configured=vec![args[0].clone(),path.into_os_string(),receipt.successor.pin.into(),
-                    args[8].clone(),args[9].clone(),args[10].clone(),args[11].clone()];
-                if self.blackchpok_configure(configured){
-                    self.status=Some(receipt.successor.status);self.rotation_receipt=None;self.rotation_retained=false;
-                }else{self.error=Some(BlackChpokDeviceClientError::Transport);}
+                if !self.blackchpok_adopt_rotation(){self.error=Some(BlackChpokDeviceClientError::Transport);}
             }
             return;
         }
@@ -450,6 +486,51 @@ impl Drop for BlackChpokDeviceCabinet{
 #[cfg(test)]
 mod blackchpok_tests{
     use super::*;
+    #[test]
+    fn blackchpok_device_configuration_and_receipt_adoption_are_scoped(){
+        let root=std::env::temp_dir();
+        let path=|name:&str|root.join(name).into_os_string();
+        let exe=path(if cfg!(windows){"blackchpok_chain.exe"}else{"blackchpok_chain"});
+        let args=vec![exe.clone(),path("config"),"11".repeat(48).into(),path("profile"),
+            path("registry"),path("policy"),path("progress"),path("vault"),
+            "22".repeat(32).into(),"1024".into()];
+        let mut cabinet=BlackChpokDeviceCabinet::default();
+        assert!(cabinet.blackchpok_configure_setup(args.clone()));
+        let mut changed=args.clone();changed[3]=path("other_profile");
+        assert!(!cabinet.blackchpok_configure_setup(changed));
+        let receipt=BlackChpokDeviceSetupReceipt::blackchpok_parse(format!(
+            "BLACKCHPOK_DEVICE_PROFILE_V1 {}\nBLACKCHPOK_DEVICE_STATUS_V1 1 {} 0 {} 1024\n",
+            "33".repeat(48),"44".repeat(48),"55".repeat(48)).as_bytes(),1024).unwrap();
+        cabinet.setup_receipt=Some(receipt.clone());cabinet.setup_attempted=true;
+        assert!(!cabinet.blackchpok_adopt_setup());
+        cabinet.setup_retained=true;
+        assert!(cabinet.blackchpok_adopt_setup());
+        assert_eq!(cabinet.status,Some(receipt.status.clone()));
+        assert_eq!(cabinet.args.as_ref().unwrap()[2],OsString::from(receipt.pin));
+        assert!(!cabinet.blackchpok_configure_setup(args));
+        let current=cabinet.args.clone().unwrap();
+        assert!(cabinet.blackchpok_configure(current.clone()));
+        let mut foreign=current.clone();foreign[2]="66".repeat(48).into();
+        cabinet.confirm=true;
+        assert!(!cabinet.blackchpok_configure(foreign));
+        assert_eq!(cabinet.args,Some(current));
+        assert!(cabinet.confirm);
+        assert!(!cabinet.blackchpok_adopt_rotation());
+        assert!(cabinet.job.is_none());
+    }
+    #[test]
+    fn blackchpok_unconfirmed_reconnect_stop_and_tick_never_launch(){
+        let root=std::env::temp_dir();
+        let path=|name:&str|root.join(name).into_os_string();
+        let mut cabinet=BlackChpokDeviceCabinet::default();
+        assert!(cabinet.blackchpok_configure(vec![path(if cfg!(windows){"blackchpok_chain.exe"}else{"blackchpok_chain"}),
+            path("config"),"11".repeat(48).into(),path("registry"),path("policy"),path("progress"),path("vault"),
+            path("reconnect"),"22".repeat(48).into()]));
+        let ctx=egui::Context::default();
+        cabinet.blackchpok_start_action(false,Some(BlackChpokReconnectAction::Stop),&ctx);
+        cabinet.blackchpok_start_action(false,Some(BlackChpokReconnectAction::Tick),&ctx);
+        assert!(cabinet.job.is_none());
+    }
     #[test]
     fn blackchpok_unconfigured_device_cabinet_never_launches(){
         let mut cabinet=BlackChpokDeviceCabinet::default();

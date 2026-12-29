@@ -457,19 +457,30 @@ mod blackchpok_acceptance_tests{
         let sysroot=dir("BLACKCHPOK_TEST_LPAC_SYSROOT");
         let dirs=[&root,&workspace,&queue_root,&scratch,&sysroot];
         for (i,a) in dirs.iter().enumerate(){for other in &dirs[i+1..]{
-            assert!(!a.starts_with(other)&&!other.starts_with(a));
+            // Same case-insensitive lexical fence as the Windows compiler,
+            // in addition to canonical directory checks above.
+            let a=PathBuf::from(a.to_string_lossy().to_ascii_lowercase());
+            let other=PathBuf::from(other.to_string_lossy().to_ascii_lowercase());
+            assert!(!a.starts_with(&other)&&!other.starts_with(&a));
         }}
         for path in [&root,&workspace,&queue_root,&scratch]{assert!(fs::read_dir(path).unwrap().next().is_none());}
         let bundle=blackchpok_verify_bundle(&PathBuf::from(env("BLACKCHPOK_TEST_V5_BUNDLE")),&env("BLACKCHPOK_TEST_V5_BUNDLE_SHA256")).unwrap();
-        let model=blackchpok_verify_model(&PathBuf::from(env("BLACKCHPOK_TEST_V5_MODEL")),&env("BLACKCHPOK_TEST_V5_MODEL_SHA256")).unwrap();
+        let mut model=blackchpok_verify_model(&PathBuf::from(env("BLACKCHPOK_TEST_V5_MODEL")),&env("BLACKCHPOK_TEST_V5_MODEL_SHA256")).unwrap();
         let ram=env("BLACKCHPOK_TEST_V5_RAM_BYTES").parse::<u64>().unwrap();
+        assert!(!model.blackchpok_path().starts_with(bundle.blackchpok_root()));
+        let layout=model.blackchpok_inspect_layout().unwrap();
+        let budget=crate::blackchpok_native_profile::blackchpok_v5_cpu_budget(&layout,
+            crate::blackchpok_native_profile::BLACKCHPOK_V5_REVIEW_CONTEXT).unwrap();
+        assert!(budget.blackchpok_fits(ram,false),"Insufficient independently measured host RAM budget");
+        // Reject missing or mismatched HTTPS prerequisites before the
+        // compiler opens its control lease or any fixture is written.
+        let (research,body_pin)=blackchpok_physical_https_fixture().unwrap();
         let profile=env("BLACKCHPOK_TEST_LPAC_PROFILE");
         let pin=blackchpok_parse_sha256(&env("BLACKCHPOK_TEST_LPAC_RUSTC_SHA256")).unwrap();
         // SAFETY: independently reviewed pre-existing native sandbox,
         // exact compiler pin and dedicated synthetic directories.
         let compiler=unsafe{BlackChpokWindowsCompiler::blackchpok_open(&root,&workspace,&sysroot,&scratch,pin,&profile)}.unwrap();
         let compiler=BlackChpokWorkerCompiler::blackchpok_new(profile,compiler).unwrap();
-        let (research,body_pin)=blackchpok_physical_https_fixture().unwrap();
         let file=workspace.join("sample.rs");
         fs::OpenOptions::new().write(true).create_new(true).open(&file).unwrap()
             .write_all(b"pub fn f()->u32{1}").unwrap();
