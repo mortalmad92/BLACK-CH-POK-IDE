@@ -839,6 +839,7 @@ mod blackchpok_tests {
         tools.blackchpok_commit_reviewed_edit(&mut queue,review,[1;16],[2;16]).unwrap();
         fs::write(workspace.0.join("a.rs"),b"later edit").unwrap();
         assert_eq!(tools.blackchpok_inspect_edit(&queue,&ticket,[1;16]),Ok(BlackChpokEditObservation::Diverged));
+        assert_eq!(crate::blackchpok_queue_panel::blackchpok_inspect_task_edit(&queue,&ticket,[1;16]),Ok(BlackChpokEditObservation::Diverged));
         assert!(matches!(tools.blackchpok_prepare_rollback(&queue,&ticket,[1;16],&ticket),
             Err(BlackChpokToolCode::StaleRevision)));
         assert_eq!(fs::read(workspace.0.join("a.rs")).unwrap(),b"later edit");
@@ -859,6 +860,7 @@ mod blackchpok_tests {
         bytes[end..].copy_from_slice(&sum.to_le_bytes());
         fs::write(&path,bytes).unwrap();
         assert_eq!(tools.blackchpok_inspect_edit(&queue,&ticket,[1;16]),Err(BlackChpokToolCode::StaleRevision));
+        assert_eq!(crate::blackchpok_queue_panel::blackchpok_inspect_task_edit(&queue,&ticket,[1;16]),Err(BlackChpokToolCode::StaleRevision));
         assert!(matches!(tools.blackchpok_prepare_rollback(&queue,&ticket,[1;16],&ticket),
             Err(BlackChpokToolCode::StaleRevision)));
         assert_eq!(fs::read(workspace.0.join("a.rs")).unwrap(),"one\r\nтри\r\n".as_bytes());

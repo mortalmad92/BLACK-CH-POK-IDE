@@ -299,6 +299,18 @@ pub(crate) mod blackchpok_tests{
         assert!(interrupted.blackchpok_receipts().unwrap().is_empty());
         assert!(interrupted.result.is_empty());
         assert_eq!(tools.blackchpok_inspect_edit(&queue,&ticket,[1;16]),Ok(BlackChpokEditObservation::After));
+        // Same read-only inspector used by the IDE, against actual persisted
+        // compiler/Guardian evidence while the next task is still fenced.
+        use crate::blackchpok_queue_panel::blackchpok_inspect_task_edit;
+        assert_eq!(blackchpok_inspect_task_edit(&queue,&ticket,[1;16]),Ok(BlackChpokEditObservation::After));
+        let mut stale=ticket.clone();stale.attempt=0;
+        assert!(blackchpok_inspect_task_edit(&queue,&stale,[1;16]).is_err());
+        assert!(blackchpok_inspect_task_edit(&queue,&ticket,[3;16]).is_err());
+        let interrupted_ticket=BlackChpokTicket{id:interrupted.spec.id.clone(),chat_id:interrupted.spec.chat_id.clone(),
+            workspace:interrupted.spec.workspace.clone(),attempt:interrupted.attempt};
+        assert!(blackchpok_inspect_task_edit(&queue,&interrupted_ticket,[1;16]).is_err());
+        assert!(queue.blackchpok_tasks()[1].recovery_required);
+        assert_eq!(fs::read(&path).unwrap(),repaired);
         println!("BLACKCHPOK_GUARDIAN_CANCELLED_RECHECK_DURABLE_OK");
     }
     #[test]

@@ -214,3 +214,7 @@ Historical STABLE local_model/embedded_runtime reviewed (exact blobs in architec
 ## S81 — Guardian review cancellation
 
 Historical STABLE rust/blackchpok_verification_compiler.rs e7945eb40647d326ae89069f5de947ac57a721f0 reviewed. Reuse current exact metadata receipt, guarded edit and durable queue; do not port old process/repair runner. Preserve uncertain containment and changed profile ahead of stop, stop ahead of ordinary failures; extend actual isolated compiler/agent fixture to second-task cancelled recheck and durable reopen. Source-only successor CI pending. No change to C bridge, transport, Chain cap or admission.
+
+## S82 — Guardian evidence in IDE queue
+
+Historical STABLE rust/blackchpok_queue.rs a3703fd7298363f81c2d9a003e2ac6d40b410a98 and rust/blackchpok_verification.rs 3a3247c8625f4dd0f324359df34e229198ddb094 reviewed. Reuse exact current queue/Guardian receipt and before/after/diverged comparison, not a legacy recovery runner. Localized, paginated journal review and explicit async read-only inspection do not clear fences or grant retry. Actual compiler integration fixture and existing divergence/corruption regression extended. See S82 architecture for exact evidence and limits.
