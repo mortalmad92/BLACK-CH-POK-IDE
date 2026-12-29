@@ -167,10 +167,20 @@ pub struct BlackChpokQueueGate {
 pub fn blackchpok_next_ready(tasks: &[BlackChpokQueueTask<'_>], chat_id: &str, gate: BlackChpokQueueGate)
     -> Result<Option<usize>, &'static str>
 {
+    blackchpok_next_ready_bounded(tasks,chat_id,gate,16384)
+}
+// Only the native paged queue invokes this after validating its complete
+// committed graph. Keep the original public bounded scheduling contract.
+pub(crate) fn blackchpok_next_ready_paged(tasks:&[BlackChpokQueueTask<'_>],chat_id:&str,gate:BlackChpokQueueGate)
+    ->Result<Option<usize>,&'static str>{
+    blackchpok_next_ready_bounded(tasks,chat_id,gate,131072)
+}
+fn blackchpok_next_ready_bounded(tasks:&[BlackChpokQueueTask<'_>],chat_id:&str,gate:BlackChpokQueueGate,max:usize)
+    ->Result<Option<usize>,&'static str>{
     use std::collections::HashMap;
     if chat_id.is_empty() { return Err("Missing dispatch chat scope"); }
     if gate.paused || gate.running || gate.storage_fault || gate.recovery_blocked { return Ok(None); }
-    if tasks.len() > 16384 { return Err("Queue bounds"); }
+    if tasks.len()>max{return Err("Queue bounds");}
     let mut by_id = HashMap::with_capacity(tasks.len());
     for blackchpok_task in tasks {
         if blackchpok_task.id.is_empty() || by_id.insert(blackchpok_task.id, blackchpok_task).is_some() {

@@ -11,7 +11,7 @@
 //! replacement. Physical power-loss guarantees still require hardware blackchpok_tests.
 #![forbid(unsafe_code)]
 
-use crate::blackchpok_autonomous_policy::{blackchpok_next_ready, BlackChpokQueueGate, BlackChpokQueueTask, BlackChpokTaskStatus};
+use crate::blackchpok_autonomous_policy::{blackchpok_next_ready, blackchpok_next_ready_paged, BlackChpokQueueGate, BlackChpokQueueTask, BlackChpokTaskStatus};
 use crate::blackchpok_durable::{blackchpok_lock_writer, blackchpok_unlock_writer, blackchpok_publish_replace, blackchpok_sync_directory, blackchpok_writer_options};
 use std::{collections::HashSet, fs::{self, File, OpenOptions}, io::{self, Read, Write},
     path::{Path, PathBuf}};
@@ -22,6 +22,13 @@ const BLACKCHPOK_MAGIC: &[u8] = b"BCPQNEW03";
 // New profiles only. Exact backward text references; no external archive authority.
 const BLACKCHPOK_MAGIC_V4: &[u8] = b"BCPQNEW04";
 const BLACKCHPOK_MAGIC_V5: &[u8] = b"BCPQNEW05";
+const BLACKCHPOK_MAGIC_V6: &[u8] = b"BCPQNEW06";
+const BLACKCHPOK_METADATA_PAGE_ROWS:usize=128;
+const BLACKCHPOK_METADATA_MAX_PAGES:usize=4096;
+// Transitional resident metadata ceiling, independent of the active codec.
+// Never let a corrupt page directory cause unlimited allocation.
+const BLACKCHPOK_METADATA_MAX_ROWS:usize=131072;
+const BLACKCHPOK_METADATA_MAX_COST:usize=256*1024*1024;
 const BLACKCHPOK_TEXT_REFERENCE: u64 = 1u64 << 63;
 const BLACKCHPOK_MAX_OPERATIONS: usize = 4096;
 const BLACKCHPOK_MAX_BYTES: usize = 64 * 1024 * 1024;
@@ -159,7 +166,10 @@ fn blackchpok_valid_spec(s: &BlackChpokNewTask) -> bool {
         && s.dependencies.iter().collect::<HashSet<_>>().len() == s.dependencies.len()
 }
 fn blackchpok_validate(state: &BlackChpokQueueState) -> io::Result<()> {
-    if state.tasks.len() > BLACKCHPOK_MAX_TASKS { return Err(blackchpok_invalid("Queue bounds")); }
+    blackchpok_validate_mode(state,false,BLACKCHPOK_MAX_TASKS)
+}
+fn blackchpok_validate_mode(state:&BlackChpokQueueState,external:bool,max:usize)->io::Result<()>{
+    if state.tasks.len()>max{return Err(blackchpok_invalid("Queue bounds"));}
     use std::collections::HashMap;
     let mut ids: HashMap<&str, (&str, &str)> = HashMap::new();
     let mut chats: HashMap<&str, &str> = HashMap::new();
@@ -173,7 +183,10 @@ fn blackchpok_validate(state: &BlackChpokQueueState) -> io::Result<()> {
         // The enqueue contract admits only existing, same-scope prerequisites.
         // Validate the persisted graph too, rather than trusting its blackchpok_checksum.
         let scope = (t.spec.chat_id.as_str(), t.spec.workspace.as_str());
-        if t.spec.dependencies.iter().any(|d| ids.get(d.as_str()).copied() != Some(scope)) {
+        if t.spec.dependencies.iter().any(|d|match ids.get(d.as_str()){
+            Some(prior)=>*prior!=scope,
+            None=>!external,
+        }) {
             return Err(blackchpok_invalid("Invalid persisted prerequisite"));
         }
         if chats.insert(scope.0, scope.1).is_some_and(|old| old != scope.1) {
@@ -221,7 +234,10 @@ fn blackchpok_encode(state: &BlackChpokQueueState) -> io::Result<Vec<u8>> {
 // Existing V1/V2/V3 profiles retain their existing V3 write path. No
 // automatic upgrade of a previously committed profile to V4.
 fn blackchpok_encode_mode(state:&BlackChpokQueueState,compact:bool)->io::Result<Vec<u8>>{
-    blackchpok_validate(state)?;
+    blackchpok_encode_mode_external(state,compact,false)
+}
+fn blackchpok_encode_mode_external(state:&BlackChpokQueueState,compact:bool,external:bool)->io::Result<Vec<u8>>{
+    if external{blackchpok_validate_mode(state,true,BLACKCHPOK_MAX_TASKS)?;}else{blackchpok_validate(state)?;}
     let mut out = if compact{BLACKCHPOK_MAGIC_V4}else{BLACKCHPOK_MAGIC}.to_vec();
     let mut seen=std::collections::HashMap::<(usize,&str),usize>::new();
     let mut expanded_extra=0usize;
@@ -316,6 +332,9 @@ fn blackchpok_compact_text(r:&mut BlackChpokQueueReader<'_>,tasks:&[BlackChpokTa
     Ok(value.clone())
 }
 fn blackchpok_decode(bytes: &[u8]) -> io::Result<BlackChpokQueueState> {
+    blackchpok_decode_external(bytes,false)
+}
+fn blackchpok_decode_external(bytes:&[u8],external:bool)->io::Result<BlackChpokQueueState>{
     let legacy = bytes.starts_with(BLACKCHPOK_MAGIC_V1);
     let v2=bytes.starts_with(BLACKCHPOK_MAGIC_V2);
     let compact=bytes.starts_with(BLACKCHPOK_MAGIC_V4);
@@ -372,7 +391,9 @@ fn blackchpok_decode(bytes: &[u8]) -> io::Result<BlackChpokQueueState> {
             status, recovery_required, attempt, result, journal });
     }
     if !r.0.is_empty() { return Err(blackchpok_invalid("Trailing queue data")); }
-    let state = BlackChpokQueueState { generation, paused, tasks }; blackchpok_validate(&state)?; Ok(state)
+    let state = BlackChpokQueueState { generation, paused, tasks };
+    if external{blackchpok_validate_mode(&state,true,BLACKCHPOK_MAX_TASKS)?;}else{blackchpok_validate(&state)?;}
+    Ok(state)
 }
 
 pub(crate) fn blackchpok_plain_file(path: &Path) -> io::Result<bool> {
@@ -617,8 +638,11 @@ fn blackchpok_validate_catalog(state:&BlackChpokQueueState,cold:&BlackChpokColdC
     Ok(())
 }
 fn blackchpok_encode_segmented(state:&BlackChpokQueueState,cold:&BlackChpokColdCatalog)->io::Result<Vec<u8>>{
+    blackchpok_encode_segmented_external(state,cold,false)
+}
+fn blackchpok_encode_segmented_external(state:&BlackChpokQueueState,cold:&BlackChpokColdCatalog,external:bool)->io::Result<Vec<u8>>{
     blackchpok_validate_catalog(state,cold)?;
-    let inner=blackchpok_encode(state)?;
+    let inner=blackchpok_encode_mode_external(state,true,external)?;
     let mut out=BLACKCHPOK_MAGIC_V5.to_vec();
     blackchpok_put_num(&mut out,inner.len() as u64)?;
     if inner.len()>BLACKCHPOK_MAX_BYTES-out.len(){return Err(blackchpok_invalid("Catalog bytes"));}
@@ -638,7 +662,13 @@ fn blackchpok_encode_segmented(state:&BlackChpokQueueState,cold:&BlackChpokColdC
     Ok(out)
 }
 fn blackchpok_decode_snapshot(bytes:&[u8])->io::Result<(BlackChpokQueueState,BlackChpokColdCatalog)>{
-    if !bytes.starts_with(BLACKCHPOK_MAGIC_V5){return Ok((blackchpok_decode(bytes)?,BlackChpokColdCatalog::new()));}
+    blackchpok_decode_segmented_external(bytes,false)
+}
+fn blackchpok_decode_segmented_external(bytes:&[u8],external:bool)->io::Result<(BlackChpokQueueState,BlackChpokColdCatalog)>{
+    if !bytes.starts_with(BLACKCHPOK_MAGIC_V5){
+        if external{return Err(blackchpok_invalid("Paged segment format"));}
+        return Ok((blackchpok_decode(bytes)?,BlackChpokColdCatalog::new()));
+    }
     if bytes.len()>BLACKCHPOK_MAX_BYTES||bytes.len()<BLACKCHPOK_MAGIC_V5.len()+24{
         return Err(blackchpok_invalid("Segmented snapshot bounds"));
     }
@@ -650,7 +680,7 @@ fn blackchpok_decode_snapshot(bytes:&[u8])->io::Result<(BlackChpokQueueState,Bla
     let len=r.blackchpok_count(BLACKCHPOK_MAX_BYTES)?;
     let inner=r.blackchpok_take(len)?;
     if !inner.starts_with(BLACKCHPOK_MAGIC_V4){return Err(blackchpok_invalid("Segmented inner format"));}
-    let state=blackchpok_decode(inner)?;
+    let state=blackchpok_decode_external(inner,external)?;
     let count=r.blackchpok_count(state.tasks.len())?;
     let mut cold=BlackChpokColdCatalog::with_capacity(count);
     let mut previous=None;
@@ -772,6 +802,146 @@ fn blackchpok_verify_catalog_files(root:&Path,state:&BlackChpokQueueState,cold:&
     }
     Ok(())
 }
+// Immutable metadata pages are addressed by their exact OS SHA-256.
+// The root commits their order, lengths and row counts together with the
+// mutable suffix. No directory scan or highest-filename recovery authority.
+#[derive(Clone,Debug,PartialEq,Eq)]
+struct BlackChpokMetadataPage{rows:usize,len:usize,digest:[u8;32]}
+
+fn blackchpok_page_path(root:&Path,pin:&BlackChpokMetadataPage)->PathBuf{
+    root.join(format!("blackchpok_metadata_{}.v1",crate::blackchpok_os_sha256::blackchpok_hex_sha256(pin.digest)))
+}
+fn blackchpok_page_prefix(pages:&[BlackChpokMetadataPage])->io::Result<usize>{
+    if pages.len()>BLACKCHPOK_METADATA_MAX_PAGES{return Err(blackchpok_invalid("Metadata page count"));}
+    let mut total=0usize;
+    let mut digests=HashSet::new();
+    for pin in pages{
+        if !(1..=BLACKCHPOK_METADATA_PAGE_ROWS).contains(&pin.rows)||pin.len==0
+            ||pin.len>BLACKCHPOK_MAX_BYTES||pin.digest==[0;32]||!digests.insert(pin.digest){
+            return Err(blackchpok_invalid("Metadata page reference"));
+        }
+        total=total.checked_add(pin.rows).filter(|n|*n<=BLACKCHPOK_METADATA_MAX_ROWS)
+            .ok_or_else(||blackchpok_invalid("Metadata row budget"))?;
+    }
+    Ok(total)
+}
+fn blackchpok_metadata_cost(tasks:&[BlackChpokTask])->io::Result<usize>{
+    let mut total=0usize;
+    for t in tasks{
+        let mut cost=512usize.saturating_add(t.spec.id.len()).saturating_add(t.spec.chat_id.len())
+            .saturating_add(t.spec.workspace.len()).saturating_add(t.spec.goal.len()).saturating_add(t.result.len());
+        for dep in &t.spec.dependencies{cost=cost.saturating_add(32).saturating_add(dep.len());}
+        cost=cost.saturating_add(t.journal.as_ref().map_or(0,|j|j.len().saturating_mul(128)));
+        total=total.checked_add(cost).filter(|n|*n<=BLACKCHPOK_METADATA_MAX_COST)
+            .ok_or_else(||blackchpok_invalid("Resident metadata budget"))?;
+    }
+    Ok(total)
+}
+fn blackchpok_page_eligible(task:&BlackChpokTask)->bool{
+    matches!(task.status,BlackChpokTaskStatus::Done|BlackChpokTaskStatus::Failed)
+        &&!task.recovery_required&&task.attempt!=0
+        &&task.blackchpok_journal_summary().is_some_and(|s|s.blackchpok_resolved())
+}
+fn blackchpok_partition(state:&BlackChpokQueueState,cold:&BlackChpokColdCatalog,start:usize,end:usize)
+    ->io::Result<(BlackChpokQueueState,BlackChpokColdCatalog)>{
+    let rows=state.tasks.get(start..end).ok_or_else(||blackchpok_invalid("Metadata partition"))?;
+    let pins=rows.iter().filter_map(|t|cold.get(&t.spec.id).map(|p|(t.spec.id.clone(),p.clone()))).collect();
+    Ok((BlackChpokQueueState{generation:state.generation,paused:state.paused,tasks:rows.to_vec()},pins))
+}
+fn blackchpok_encode_paged(state:&BlackChpokQueueState,cold:&BlackChpokColdCatalog,pages:&[BlackChpokMetadataPage])->io::Result<Vec<u8>>{
+    blackchpok_validate_mode(state,false,BLACKCHPOK_METADATA_MAX_ROWS)?;
+    blackchpok_validate_catalog(state,cold)?;
+    blackchpok_metadata_cost(&state.tasks)?;
+    let prefix=blackchpok_page_prefix(pages)?;
+    if prefix>state.tasks.len()||!state.tasks[..prefix].iter().all(blackchpok_page_eligible){
+        return Err(blackchpok_invalid("Metadata prefix"));
+    }
+    let (tail,pins)=blackchpok_partition(state,cold,prefix,state.tasks.len())?;
+    let inner=blackchpok_encode_segmented_external(&tail,&pins,true)?;
+    let mut out=BLACKCHPOK_MAGIC_V6.to_vec();
+    blackchpok_put_num(&mut out,pages.len() as u64)?;
+    for pin in pages{
+        blackchpok_put_num(&mut out,pin.rows as u64)?;
+        blackchpok_put_num(&mut out,pin.len as u64)?;
+        if out.len()>BLACKCHPOK_MAX_BYTES-32{return Err(blackchpok_invalid("Metadata directory bytes"));}
+        out.extend_from_slice(&pin.digest);
+    }
+    blackchpok_put_num(&mut out,inner.len() as u64)?;
+    if inner.len()>BLACKCHPOK_MAX_BYTES-out.len(){return Err(blackchpok_invalid("Paged root bytes"));}
+    out.extend_from_slice(&inner);
+    let sum=blackchpok_checksum(&out);
+    blackchpok_put_num(&mut out,sum)?;
+    Ok(out)
+}
+fn blackchpok_decode_root(root:&Path,bytes:&[u8])->io::Result<(BlackChpokQueueState,BlackChpokColdCatalog,Option<Vec<BlackChpokMetadataPage>>)>{
+    if !bytes.starts_with(BLACKCHPOK_MAGIC_V6){
+        let (state,cold)=blackchpok_decode_snapshot(bytes)?;
+        return Ok((state,cold,None));
+    }
+    if bytes.len()>BLACKCHPOK_MAX_BYTES||bytes.len()<BLACKCHPOK_MAGIC_V6.len()+24{return Err(blackchpok_invalid("Paged root bounds"));}
+    let (body,sum)=bytes.split_at(bytes.len()-8);
+    if blackchpok_checksum(body)!=u64::from_le_bytes(sum.try_into().unwrap()){return Err(blackchpok_invalid("Paged root checksum"));}
+    let mut r=BlackChpokQueueReader(&body[BLACKCHPOK_MAGIC_V6.len()..]);
+    let count=r.blackchpok_count(BLACKCHPOK_METADATA_MAX_PAGES)?;
+    let mut pages=Vec::with_capacity(count);
+    for _ in 0..count{
+        pages.push(BlackChpokMetadataPage{rows:r.blackchpok_count(BLACKCHPOK_METADATA_PAGE_ROWS)?,
+            len:r.blackchpok_count(BLACKCHPOK_MAX_BYTES)?,digest:r.blackchpok_take(32)?.try_into().unwrap()});
+    }
+    let prefix=blackchpok_page_prefix(&pages)?;
+    let len=r.blackchpok_count(BLACKCHPOK_MAX_BYTES)?;
+    let (tail,mut cold)=blackchpok_decode_segmented_external(r.blackchpok_take(len)?,true)?;
+    if !r.0.is_empty()||prefix.saturating_add(tail.tasks.len())>BLACKCHPOK_METADATA_MAX_ROWS{
+        return Err(blackchpok_invalid("Paged root rows or trailing bytes"));
+    }
+    let mut cost=blackchpok_metadata_cost(&tail.tasks)?;
+    let mut tasks=Vec::with_capacity(prefix+tail.tasks.len());
+    for pin in &pages{
+        let path=blackchpok_page_path(root,pin);
+        blackchpok_absent(&path.with_extension("v1.staged"))?;
+        let raw=blackchpok_read_bounded(&path,pin.len)?.ok_or_else(||blackchpok_denied("Metadata page missing"))?;
+        if raw.len()!=pin.len||crate::blackchpok_os_sha256::blackchpok_sha256_bytes(&raw)?!=pin.digest{
+            return Err(blackchpok_denied("Metadata page changed"));
+        }
+        let (page,pins)=blackchpok_decode_segmented_external(&raw,true)?;
+        if page.paused||page.generation>tail.generation||page.tasks.len()!=pin.rows
+            ||!page.tasks.iter().all(blackchpok_page_eligible){
+            return Err(blackchpok_invalid("Metadata page identity"));
+        }
+        cost=cost.checked_add(blackchpok_metadata_cost(&page.tasks)?).filter(|n|*n<=BLACKCHPOK_METADATA_MAX_COST)
+            .ok_or_else(||blackchpok_invalid("Resident metadata budget"))?;
+        for (id,pin) in pins{if cold.insert(id,pin).is_some(){return Err(blackchpok_invalid("Duplicate paged catalog identity"));}}
+        tasks.extend(page.tasks);
+    }
+    tasks.extend(tail.tasks);
+    let state=BlackChpokQueueState{generation:tail.generation,paused:tail.paused,tasks};
+    // External dependency references are accepted only after validating the
+    // entire ordered committed graph. No page alone can grant readiness.
+    blackchpok_validate_mode(&state,false,BLACKCHPOK_METADATA_MAX_ROWS)?;
+    blackchpok_validate_catalog(&state,&cold)?;
+    Ok((state,cold,Some(pages)))
+}
+fn blackchpok_publish_metadata_page(root:&Path,state:&BlackChpokQueueState,cold:&BlackChpokColdCatalog,start:usize,end:usize)
+    ->io::Result<BlackChpokMetadataPage>{
+    let (mut page,pins)=blackchpok_partition(state,cold,start,end)?;
+    if page.tasks.is_empty()||page.tasks.len()>BLACKCHPOK_METADATA_PAGE_ROWS||!page.tasks.iter().all(blackchpok_page_eligible){
+        return Err(blackchpok_invalid("Unsettled metadata page"));
+    }
+    page.paused=false;
+    // The generation is intrinsic to this immutable range, not the mutable
+    // root revision; exact retry after a crash uses the same address.
+    page.generation=page.tasks.iter().map(|t|t.attempt).max().unwrap();
+    let raw=blackchpok_encode_segmented_external(&page,&pins,true)?;
+    let pin=BlackChpokMetadataPage{rows:page.tasks.len(),len:raw.len(),
+        digest:crate::blackchpok_os_sha256::blackchpok_sha256_bytes(&raw)?};
+    let path=blackchpok_page_path(root,&pin);
+    blackchpok_publish_exact(root,&path,&path.with_extension("v1.staged"),&raw)?;
+    // The root cannot reference a page before its publication is durable.
+    OpenOptions::new().write(true).open(&path)?.sync_all()?;
+    blackchpok_sync_directory(root)?;
+    Ok(pin)
+}
+
 fn blackchpok_refuse_missing_snapshot(root:&Path)->io::Result<()>{
     // A lost root snapshot is not an empty queue if any previous archive
     // or recovery evidence remains. Do not discover or promote tasks from it.
@@ -779,7 +949,7 @@ fn blackchpok_refuse_missing_snapshot(root:&Path)->io::Result<()>{
         let entry=entry?;
         let name=entry.file_name();
         let name=name.to_string_lossy();
-        if name.starts_with("blackchpok_checkpoint_")||name.starts_with("blackchpok_history_")
+        if name.starts_with("blackchpok_checkpoint_")||name.starts_with("blackchpok_history_")||name.starts_with("blackchpok_metadata_")
             ||name.starts_with("blackchpok_queue.blackchpok_archive."){
             return Err(blackchpok_denied("Missing committed queue with retained archive"));
         }
@@ -795,6 +965,7 @@ pub struct BlackChpokNativeQueue {
     fault: bool,
     cold:BlackChpokColdCatalog,
     segmented:bool,
+    pages:Option<Vec<BlackChpokMetadataPage>>,
 }
 
 impl BlackChpokNativeQueue {
@@ -804,30 +975,38 @@ impl BlackChpokNativeQueue {
     pub fn blackchpok_open(root: &Path) -> io::Result<Self> {
         let root = blackchpok_profile(root)?;
         let lease = BlackChpokWriterLease::blackchpok_acquire(&root)?;
-        Self::blackchpok_open_locked(root, lease,false)
+        Self::blackchpok_open_locked(root, lease,false,false)
     }
 
+    #[cfg(test)]
     pub(crate) fn blackchpok_open_segmented(root:&Path)->io::Result<Self>{
         let root=blackchpok_profile(root)?;
         let lease=BlackChpokWriterLease::blackchpok_acquire(&root)?;
-        Self::blackchpok_open_locked(root,lease,true)
+        Self::blackchpok_open_locked(root,lease,true,false)
     }
 
-    fn blackchpok_open_locked(root: PathBuf, lease: BlackChpokWriterLease,new_segmented:bool) -> io::Result<Self> {
+    pub(crate) fn blackchpok_open_paged(root:&Path)->io::Result<Self>{
+        let root=blackchpok_profile(root)?;
+        let lease=BlackChpokWriterLease::blackchpok_acquire(&root)?;
+        Self::blackchpok_open_locked(root,lease,true,true)
+    }
+
+    fn blackchpok_open_locked(root: PathBuf, lease: BlackChpokWriterLease,new_segmented:bool,new_paged:bool) -> io::Result<Self> {
         blackchpok_absent(&root.join(BLACKCHPOK_STAGED))?;
         blackchpok_absent(&root.join(BLACKCHPOK_RECOVERY_STAGE))?;
-        let (state,disk,cold,segmented)=match blackchpok_read_snapshot(&root.join(BLACKCHPOK_SNAPSHOT))?{
+        let (state,disk,cold,segmented,pages)=match blackchpok_read_snapshot(&root.join(BLACKCHPOK_SNAPSHOT))?{
             Some(bytes)=>{
-                let (state,cold)=blackchpok_decode_snapshot(&bytes)?;
+                let (state,cold,pages)=blackchpok_decode_root(&root,&bytes)?;
                 blackchpok_verify_catalog_files(&root,&state,&cold)?;
-                (state,Some(BlackChpokDiskRevision::blackchpok_from_bytes(&bytes)?),cold,bytes.starts_with(BLACKCHPOK_MAGIC_V5))
+                (state,Some(BlackChpokDiskRevision::blackchpok_from_bytes(&bytes)?),cold,
+                    pages.is_some()||bytes.starts_with(BLACKCHPOK_MAGIC_V5),pages)
             }
             None=>{
                 blackchpok_refuse_missing_snapshot(&root)?;
-                (BlackChpokQueueState::default(),None,BlackChpokColdCatalog::new(),new_segmented)
+                (BlackChpokQueueState::default(),None,BlackChpokColdCatalog::new(),new_segmented,new_paged.then(Vec::new))
             }
         };
-        let mut q = Self { root, _lease: lease, state, disk, fault: false,cold,segmented };
+        let mut q = Self { root, _lease: lease, state, disk, fault: false,cold,segmented,pages };
         if q.state.tasks.iter().any(|t| t.status == BlackChpokTaskStatus::Active) {
             let mut next = q.state.clone();
             for t in &mut next.tasks {
@@ -848,14 +1027,14 @@ impl BlackChpokNativeQueue {
         let _lease = BlackChpokWriterLease::blackchpok_acquire(&root)?;
         let committed = blackchpok_read_snapshot(&root.join(BLACKCHPOK_SNAPSHOT))?
             .ok_or_else(|| blackchpok_denied("Committed queue missing; offline review required"))?;
-        let (state,cold)=blackchpok_decode_snapshot(&committed)?;
+        let (state,cold,_)=blackchpok_decode_root(&root,&committed)?;
         blackchpok_verify_catalog_files(&root,&state,&cold)?;
         let staged = blackchpok_read_snapshot(&root.join(BLACKCHPOK_STAGED))?
             .ok_or_else(|| blackchpok_denied("No staged queue to review"))?;
         let recovery = blackchpok_read_snapshot(&root.join(BLACKCHPOK_RECOVERY_STAGE))?;
         Ok(BlackChpokStagedReview {
             root, committed, committed_generation: state.generation,
-            staged_generation: blackchpok_decode_snapshot(&staged).ok().map(|(s,_)| s.generation),
+            staged_generation: blackchpok_decode_root(&root,&staged).ok().map(|(s,_,_)| s.generation),
             staged_bytes: staged.len(), recovery_bytes: recovery.as_ref().map(Vec::len),
             staged, recovery,
         })
@@ -878,7 +1057,7 @@ impl BlackChpokNativeQueue {
             || blackchpok_read_snapshot(&stage)?.as_deref() != Some(review.staged.as_slice())
             || blackchpok_read_snapshot(&recovery)? != review.recovery
         { return Err(blackchpok_denied("Reviewed queue revisions changed")); }
-        let (mut state,cold)=blackchpok_decode_snapshot(&review.committed)?;
+        let (mut state,cold,pages)=blackchpok_decode_root(&root,&review.committed)?;
         blackchpok_verify_catalog_files(&root,&state,&cold)?;
         state.generation = state.generation.checked_add(1).ok_or_else(|| blackchpok_invalid("Queue generation"))?;
         state.paused = true;
@@ -888,7 +1067,9 @@ impl BlackChpokNativeQueue {
                 task.recovery_required = true;
             }
         }
-        let bytes=if review.committed.starts_with(BLACKCHPOK_MAGIC_V5){
+        let bytes=if let Some(pages)=&pages{
+            blackchpok_encode_paged(&state,&cold,pages)?
+        }else if review.committed.starts_with(BLACKCHPOK_MAGIC_V5){
             blackchpok_encode_segmented(&state,&cold)?
         }else{blackchpok_encode_mode(&state,review.committed.starts_with(BLACKCHPOK_MAGIC_V4))?};
         blackchpok_archive(&root, "committed", &review.committed)?;
@@ -916,7 +1097,7 @@ impl BlackChpokNativeQueue {
         }
         fs::remove_file(&stage)?;
         blackchpok_sync_directory(&root)?;
-        Self::blackchpok_open_locked(root, lease,false)
+        Self::blackchpok_open_locked(root, lease,false,false)
     }
 
     pub fn blackchpok_tasks(&self) -> &[BlackChpokTask] { &self.state.tasks }
@@ -1002,14 +1183,15 @@ impl BlackChpokNativeQueue {
             ||self.state.tasks.iter().any(|t|t.recovery_required||t.status==BlackChpokTaskStatus::Active){
             return Err(blackchpok_denied("Cold history requires idle queue"));
         }
-        let limit=if self.segmented{BLACKCHPOK_MAX_TASKS}else{BLACKCHPOK_COLD_LIMIT};
+        let prefix=self.pages.as_deref().map(blackchpok_page_prefix).transpose()?.unwrap_or(0);
+        let limit=if self.pages.is_some(){BLACKCHPOK_METADATA_MAX_ROWS}else if self.segmented{BLACKCHPOK_MAX_TASKS}else{BLACKCHPOK_COLD_LIMIT};
         if self.cold.len()>=limit{return Ok(0);}
         let mut indices=self.state.tasks.iter().enumerate().filter(|(_,t)|t.spec.workspace==workspace&&blackchpok_history_eligible(t))
             .map(|(i,t)|(i,t.attempt)).collect::<Vec<_>>();
         indices.sort_unstable_by_key(|&(_,attempt)|std::cmp::Reverse(attempt));
         let count=BLACKCHPOK_COLD_BATCH.min(limit-self.cold.len());
         let candidates=indices.into_iter().skip(BLACKCHPOK_HOT_TAIL).rev().map(|(i,_)|i)
-            .filter(|&i|{let t=&self.state.tasks[i];t.result.len()>=BLACKCHPOK_COLD_MIN_RESULT&&!self.blackchpok_is_cold(t)})
+            .filter(|&i|{let t=&self.state.tasks[i];i>=prefix&&t.result.len()>=BLACKCHPOK_COLD_MIN_RESULT&&!self.blackchpok_is_cold(t)})
             .take(count).collect::<Vec<_>>();
         if candidates.is_empty(){return Ok(0);}
         if !self.blackchpok_matches_disk()?{
@@ -1231,8 +1413,38 @@ impl BlackChpokNativeQueue {
         }
         if matched!=self.cold.len(){return Err(blackchpok_denied("Cold task missing"));}
         next.generation=self.state.generation.checked_add(1).ok_or_else(||blackchpok_invalid("Queue generation"))?;
-        let bytes=blackchpok_encode_segmented(&next,&cold)?;
-        self.blackchpok_publish_state(next,bytes)?;
+        if let Some(old_pages)=&self.pages{
+            let mut pages=old_pages.clone();
+            let prefix=blackchpok_page_prefix(&pages)?;
+            if next.tasks.get(..prefix)!=self.state.tasks.get(..prefix){return Err(blackchpok_denied("Frozen metadata mutation"));}
+            blackchpok_validate_mode(&next,false,BLACKCHPOK_METADATA_MAX_ROWS)?;
+            blackchpok_validate_catalog(&next,&cold)?;
+            blackchpok_metadata_cost(&next.tasks)?;
+            // Archive a contiguous settled prefix, never an unfinished row.
+            // Batch publication avoids an extra page write for each turn.
+            let eligible=next.tasks[prefix..].iter().take_while(|t|blackchpok_page_eligible(t)).count();
+            let eligible=eligible.min(next.tasks.len().saturating_sub(prefix).saturating_sub(BLACKCHPOK_HOT_TAIL));
+            if eligible>=BLACKCHPOK_METADATA_PAGE_ROWS&&pages.len()<BLACKCHPOK_METADATA_MAX_PAGES{
+                if !self.blackchpok_matches_disk()?{self.fault=true;return Err(blackchpok_denied("Queue revision changed"));}
+                // Each page has the same bounded V5 codec. If a page of
+                // large rows cannot fit, halve the row count before I/O.
+                let mut count=BLACKCHPOK_METADATA_PAGE_ROWS;
+                loop{
+                    let (page,pins)=blackchpok_partition(&next,&cold,prefix,prefix+count)?;
+                    if blackchpok_encode_segmented_external(&page,&pins,true).is_ok(){break;}
+                    if count==1{return Err(blackchpok_invalid("Metadata row too large"));}
+                    count/=2;
+                }
+                let pin=blackchpok_publish_metadata_page(&self.root,&next,&cold,prefix,prefix+count)?;
+                pages.push(pin);
+            }
+            let bytes=blackchpok_encode_paged(&next,&cold,&pages)?;
+            self.blackchpok_publish_state(next,bytes)?;
+            self.pages=Some(pages);
+        }else{
+            let bytes=blackchpok_encode_segmented(&next,&cold)?;
+            self.blackchpok_publish_state(next,bytes)?;
+        }
         self.cold=cold;
         Ok(())
     }
@@ -1286,8 +1498,9 @@ impl BlackChpokNativeQueue {
     /// must independently authorize effects via Guardian and operation journal.
     pub fn blackchpok_reserve(&mut self, chat: &str, workspace: &str) -> io::Result<Option<BlackChpokTicket>> {
         if chat.trim().is_empty() || workspace.trim().is_empty() { return Err(blackchpok_denied("Missing task scope")); }
-        let dependencies: Vec<Vec<&str>> = self.state.tasks.iter().map(|t|
-            t.spec.dependencies.iter().map(String::as_str).collect()).collect();
+        let prefix=self.pages.as_deref().map(blackchpok_page_prefix).transpose()?.unwrap_or(0);
+        let dependencies: Vec<Vec<&str>> = self.state.tasks.iter().enumerate().map(|(i,t)|
+            if i<prefix{Vec::new()}else{t.spec.dependencies.iter().map(String::as_str).collect()}).collect();
         let views: Vec<_> = self.state.tasks.iter().zip(&dependencies).map(|(t, deps)| BlackChpokQueueTask {
             id: &t.spec.id, chat_id: &t.spec.chat_id, status: t.status,
             from_user: t.spec.from_user, recovery_required: t.recovery_required,
@@ -1299,7 +1512,8 @@ impl BlackChpokNativeQueue {
         if self.state.tasks.iter().any(|t| t.spec.chat_id == chat && t.spec.workspace != workspace) {
             return Err(blackchpok_denied("Queue workspace mismatch"));
         }
-        let index = blackchpok_next_ready(&views, chat, gate).map_err(blackchpok_invalid)?;
+        let index=if self.pages.is_some(){blackchpok_next_ready_paged(&views,chat,gate)}else{blackchpok_next_ready(&views,chat,gate)}
+            .map_err(blackchpok_invalid)?;
         let Some(index) = index else { return Ok(None); };
         let mut next = self.state.clone();
         let t = &mut next.tasks[index];
@@ -1314,7 +1528,8 @@ impl BlackChpokNativeQueue {
 
     fn blackchpok_ticket_index(&self, ticket: &BlackChpokTicket) -> io::Result<usize> {
         if ticket.attempt == 0 { return Err(blackchpok_denied("Invalid dispatch ticket")); }
-        self.state.tasks.iter().position(|t| t.blackchpok_ticket() == *ticket)
+        self.state.tasks.iter().position(|t|t.attempt==ticket.attempt&&t.spec.id==ticket.id
+            &&t.spec.chat_id==ticket.chat_id&&t.spec.workspace==ticket.workspace)
             .ok_or_else(|| blackchpok_denied("Stale or foreign dispatch ticket"))
     }
 
@@ -1450,7 +1665,8 @@ impl BlackChpokNativeQueue {
         if self.fault||self.state.paused||self.state.tasks.iter().any(|t|t.recovery_required)
             ||parent.status!=BlackChpokTaskStatus::Active||!parent.spec.from_user
             ||parent.blackchpok_receipts().is_none_or(|rows|!rows.is_empty())
-            ||!(1..=8).contains(&goals.len())||self.state.tasks.len().saturating_add(goals.len())>BLACKCHPOK_MAX_TASKS{
+            ||!(1..=8).contains(&goals.len())||self.state.tasks.len().saturating_add(goals.len())>
+                if self.pages.is_some(){BLACKCHPOK_METADATA_MAX_ROWS}else{BLACKCHPOK_MAX_TASKS}{
             return Err(blackchpok_denied("Plan scope or capacity"));
         }
         let mut specs=Vec::with_capacity(goals.len());
@@ -1942,6 +2158,83 @@ mod blackchpok_tests {
         catalog.insert("orphan".into(),BlackChpokColdResult{digest:[1;32],len:4096,checkpoint_len:5000});
         assert!(blackchpok_encode_segmented(&state,&catalog).is_err());
     }
+    #[test]
+    fn blackchpok_paged_metadata_crosses_legacy_row_limit_and_preserves_graph(){
+        let root=BlackChpokTemp::blackchpok_new();
+        // Synthetic committed fixture: no model, workspace effects or
+        // thousands of individual fsyncs. Every dependency crosses a page.
+        let mut state=BlackChpokQueueState{generation:BLACKCHPOK_MAX_TASKS as u64,paused:false,tasks:Vec::new()};
+        for i in 0..BLACKCHPOK_MAX_TASKS{
+            let id=format!("done_{i}");
+            let deps=if i==0{Vec::new()}else{vec![format!("done_{}",i-1)]};
+            let mut spec=blackchpok_spec(&id,true,&[]);
+            spec.dependencies=deps;
+            state.tasks.push(BlackChpokTask{spec,status:BlackChpokTaskStatus::Done,recovery_required:false,
+                attempt:i as u64+1,result:"ok".into(),journal:Some(Vec::new())});
+        }
+        let cold=BlackChpokColdCatalog::new();
+        let mut pages=Vec::new();
+        for start in (0..state.tasks.len()).step_by(BLACKCHPOK_METADATA_PAGE_ROWS){
+            pages.push(blackchpok_publish_metadata_page(&root.0,&state,&cold,start,start+BLACKCHPOK_METADATA_PAGE_ROWS).unwrap());
+        }
+        let raw=blackchpok_encode_paged(&state,&cold,&pages).unwrap();
+        assert!(raw.len()<16384);
+        fs::write(root.0.join(BLACKCHPOK_SNAPSHOT),&raw).unwrap();
+        let mut q=BlackChpokNativeQueue::blackchpok_open_paged(&root.0).unwrap();
+        assert_eq!(q.blackchpok_tasks().len(),BLACKCHPOK_MAX_TASKS);
+        assert!(q.blackchpok_enqueue(blackchpok_spec("done_0",true,&[])).is_err());
+        q.blackchpok_enqueue(blackchpok_spec("next",true,&["done_0","done_16383"])).unwrap();
+        let t=q.blackchpok_reserve("chat","trusted-root").unwrap().unwrap();
+        assert_eq!(t.id,"next");
+        q.blackchpok_settle_verified(&t,BlackChpokVerifiedOutcome::Completed,"accepted".into()).unwrap();
+        assert!(q.blackchpok_reserve("chat","trusted-root").unwrap().is_none());
+        assert_eq!(q.pages.as_ref().unwrap(),&pages);
+        drop(q);
+        let q=BlackChpokNativeQueue::blackchpok_open(&root.0).unwrap();
+        assert_eq!(q.blackchpok_tasks().len(),BLACKCHPOK_MAX_TASKS+1);
+        assert_eq!(q.blackchpok_tasks().last().unwrap().result,"accepted");
+        drop(q);
+        let path=blackchpok_page_path(&root.0,&pages[0]);
+        let original=fs::read(&path).unwrap();
+        fs::write(&path,b"damaged metadata").unwrap();
+        assert!(BlackChpokNativeQueue::blackchpok_open(&root.0).is_err());
+        assert_eq!(fs::read(&path).unwrap(),b"damaged metadata");
+        fs::write(&path,original).unwrap();
+        assert!(BlackChpokNativeQueue::blackchpok_open(&root.0).is_ok());
+    }
+
+    #[test]
+    fn blackchpok_paged_metadata_automatically_freezes_only_settled_prefix(){
+        let root=BlackChpokTemp::blackchpok_new();
+        let mut q=BlackChpokNativeQueue::blackchpok_open_paged(&root.0).unwrap();
+        // Inject synthetic committed metadata through the same root codec.
+        let n=BLACKCHPOK_METADATA_PAGE_ROWS+BLACKCHPOK_HOT_TAIL;
+        let mut next=BlackChpokQueueState{generation:n as u64,paused:false,tasks:Vec::new()};
+        for i in 0..n{
+            next.tasks.push(BlackChpokTask{spec:blackchpok_spec(&format!("job_{i}"),true,&[]),
+                status:BlackChpokTaskStatus::Done,recovery_required:false,attempt:i as u64+1,
+                result:"done".into(),journal:Some(Vec::new())});
+        }
+        let bytes=blackchpok_encode_paged(&next,&BlackChpokColdCatalog::new(),&[]).unwrap();
+        q.blackchpok_publish_state(next,bytes).unwrap();
+        q.blackchpok_enqueue(blackchpok_spec("next",true,&["job_0"])).unwrap();
+        let pages=q.pages.clone().unwrap();
+        assert_eq!(pages.len(),1);
+        assert_eq!(pages[0].rows,BLACKCHPOK_METADATA_PAGE_ROWS);
+        let original=fs::read(blackchpok_page_path(&root.0,&pages[0])).unwrap();
+        let mut changed=q.state.clone();
+        changed.tasks[0].spec.goal="altered".into();
+        assert!(q.blackchpok_commit(changed).is_err());
+        let t=q.blackchpok_reserve("chat","trusted-root").unwrap().unwrap();
+        assert_eq!(t.id,"next");
+        assert_eq!(q.pages.as_ref().unwrap(),&pages);
+        assert_eq!(fs::read(blackchpok_page_path(&root.0,&pages[0])).unwrap(),original);
+        drop(q);
+        let q=BlackChpokNativeQueue::blackchpok_open(&root.0).unwrap();
+        assert!(q.blackchpok_tasks().last().unwrap().recovery_required);
+        assert!(q.blackchpok_tasks()[..BLACKCHPOK_METADATA_PAGE_ROWS].iter().all(blackchpok_page_eligible));
+    }
+
     #[test]
     fn blackchpok_checkpoint_rejects_unsettled_and_truncated_rows(){
         let root=BlackChpokTemp::blackchpok_new();
