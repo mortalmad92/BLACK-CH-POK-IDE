@@ -100,7 +100,7 @@ pub(crate) mod blackchpok_tests{
     use super::*;
     use crate::blackchpok_verification::BlackChpokPermissionMode;
     use std::collections::VecDeque;
-    struct BlackChpokFixture{position:usize,scope:[u8;48],output:VecDeque<Option<u32>>,piece:Vec<u8>}
+    struct BlackChpokFixture{position:usize,scope:[u8;48],output:VecDeque<Option<u32>>,piece:Vec<u8>,cleanup_stop:Option<std::sync::Arc<AtomicBool>>,cleanup_drift:bool}
     impl BlackChpokNativeSession for BlackChpokFixture{
         fn blackchpok_window(&self)->u32{2048}
         fn blackchpok_cache_scope(&self)->[u8;48]{self.scope}
@@ -114,7 +114,10 @@ pub(crate) mod blackchpok_tests{
         fn blackchpok_begin_sampling(&mut self)->BlackChpokResult<()>{Ok(())}
         fn blackchpok_sample(&mut self)->BlackChpokResult<Option<u32>>{self.output.pop_front().ok_or(BlackChpokModelError::Unavailable)}
         fn blackchpok_piece(&mut self,_:u32)->BlackChpokResult<Vec<u8>>{Ok(self.piece.clone())}
-        fn blackchpok_end_sampling(&mut self){}
+        fn blackchpok_end_sampling(&mut self){
+            if let Some(stop)=self.cleanup_stop.take(){stop.store(true,std::sync::atomic::Ordering::Release);}
+            if std::mem::take(&mut self.cleanup_drift){self.position=0;}
+        }
     }
     impl crate::blackchpok_rag::BlackChpokLocalEmbedder for BlackChpokFixture{
         fn blackchpok_identity(&self)->&str{"test-session-only"}
@@ -140,8 +143,24 @@ pub(crate) mod blackchpok_tests{
         assert!(engine.blackchpok_embed("mutate").is_err());
         assert_eq!(engine.blackchpok_generate(&[1,2,3],10,&stop).unwrap().cached_tokens,0);
     }
+    #[test]
+    fn blackchpok_native_cleanup_fences_completion_and_cache(){
+        use std::sync::{Arc,atomic::Ordering};
+        let stop=Arc::new(AtomicBool::new(false));
+        let mut fixture=blackchpok_fixture();
+        fixture.cleanup_stop=Some(stop.clone());
+        let mut engine=BlackChpokNativeEngine::blackchpok_new(fixture).unwrap();
+        assert_eq!(engine.blackchpok_generate(&[1,2,3],10,&stop),Err(BlackChpokModelError::Cancelled));
+        stop.store(false,Ordering::Release);
+        assert_eq!(engine.blackchpok_generate(&[1,2,3],10,&stop).unwrap().cached_tokens,0);
+        let mut fixture=blackchpok_fixture();
+        fixture.cleanup_drift=true;
+        let mut engine=BlackChpokNativeEngine::blackchpok_new(fixture).unwrap();
+        assert_eq!(engine.blackchpok_generate(&[1,2,3],10,&stop),Err(BlackChpokModelError::Unavailable));
+        assert_eq!(engine.blackchpok_generate(&[1,2,3],10,&stop).unwrap().cached_tokens,0);
+    }
     fn blackchpok_fixture()->BlackChpokFixture{
-        BlackChpokFixture{position:0,scope:[1;48],output:vec![Some(9),None,Some(9),None].into(),piece:br#"{"action":"final","text":"ok"}"#.to_vec()}
+        BlackChpokFixture{position:0,scope:[1;48],output:vec![Some(9),None,Some(9),None].into(),piece:br#"{"action":"final","text":"ok"}"#.to_vec(),cleanup_stop:None,cleanup_drift:false}
     }
     /// Scripted native session only: actual adapter/agent path, not V5 inference.
     pub(crate) fn blackchpok_fixture_model(raw:&str)->impl BlackChpokLocalModel+crate::blackchpok_rag::BlackChpokLocalEmbedder{

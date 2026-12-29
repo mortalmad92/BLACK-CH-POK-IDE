@@ -33,6 +33,23 @@ foreach ($item in $headers.GetEnumerator()) {
 }
 @("Status: REVIEW ONLY - NOT ADMITTED","BlackChpok: $env:GITHUB_SHA","llama.cpp: $upstream","Runner: $env:RUNNER_OS $env:RUNNER_ARCH") | Set-Content -Encoding utf8 (Join-Path $evidence 'blackchpok_provenance.txt')
 cmake --version | Tee-Object -FilePath (Join-Path $evidence 'blackchpok_cmake_version.txt')
+# The hosted Windows image changed from VS 2022 to VS 2026. Discover
+# the installed complete C++ instance, allow only reviewed generator families,
+# and use that same explicit instance for both builds.
+$vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+if (-not (Test-Path -LiteralPath $vswhere -PathType Leaf)) { throw 'Missing Visual Studio instance locator' }
+$instances = @((& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -format json -utf8 | Out-String | ConvertFrom-Json))
+if ($instances.Count -ne 1 -or -not $instances[0].isComplete -or -not $instances[0].isLaunchable) { throw 'Expected one complete C++ Visual Studio instance' }
+$instance = $instances[0]
+$generator = switch (([version]$instance.installationVersion).Major) {
+    17 { 'Visual Studio 17 2022' }
+    18 { 'Visual Studio 18 2026' }
+    default { throw 'Unreviewed Visual Studio generator family' }
+}
+$capabilities = cmake -E capabilities | Out-String | ConvertFrom-Json
+if ($generator -cnotin @($capabilities.generators | ForEach-Object { $_.name })) { throw "CMake does not support $generator" }
+$generatorArgs = @('-G',$generator,'-A','x64','-T','host=x64',"-DCMAKE_GENERATOR_INSTANCE=$($instance.installationPath)")
+@("Generator: $generator","Instance: $($instance.installationPath)","Version: $($instance.installationVersion)") | Tee-Object -FilePath (Join-Path $evidence 'blackchpok_visual_studio.txt')
 $flags = @(
     '-DBUILD_SHARED_LIBS=OFF','-DGGML_BACKEND_DL=OFF','-DGGML_CPU=ON',
     '-DGGML_NATIVE=OFF','-DGGML_CPU_ALL_VARIANTS=OFF','-DGGML_STATIC=OFF',
@@ -51,7 +68,7 @@ $flags = @(
     '-DLLAMA_CONNECT=OFF','-DLLAMA_OPENSSL=OFF','-DLLAMA_LLGUIDANCE=OFF','-DLLAMA_BUILD_MTMD=OFF',
     '-DFETCHCONTENT_FULLY_DISCONNECTED=ON'
 )
-cmake -S $source -B $build -G 'Visual Studio 17 2022' -A x64 @flags
+cmake -S $source -B $build @generatorArgs @flags
 Copy-Item (Join-Path $build 'CMakeCache.txt') (Join-Path $evidence 'blackchpok_upstream_cache.txt')
 $cache = Get-Content -LiteralPath (Join-Path $build 'CMakeCache.txt')
 foreach ($required in @('BUILD_SHARED_LIBS:BOOL=OFF','GGML_BACKEND_DL:BOOL=OFF','GGML_CPU:BOOL=ON','GGML_AVX2:BOOL=ON','GGML_AVX512:BOOL=OFF','GGML_AVAILABLE_BACKENDS:INTERNAL=ggml-cpu')) {
@@ -61,7 +78,7 @@ cmake --build $build --config Release --target llama --parallel 2
 $archives = @('src/Release/llama.lib','ggml/src/Release/ggml.lib','ggml/src/Release/ggml-cpu.lib','ggml/src/Release/ggml-base.lib') | ForEach-Object { Join-Path $build $_ }
 foreach ($file in $archives) { if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing static archive: $file" } }
 $archiveArg = ($archives -join ';').Replace('\','/')
-cmake -S $bridge -B $bridgeBuild -G 'Visual Studio 17 2022' -A x64 "-DBLACKCHPOK_LLAMA_INCLUDE=$source/include" "-DBLACKCHPOK_GGML_INCLUDE=$source/ggml/include" "-DBLACKCHPOK_STATIC_ARCHIVES=$archiveArg" -DBLACKCHPOK_ENABLE_CPU_MOE=OFF -DBLACKCHPOK_BUILD_GATE_TESTS=ON -DCMAKE_SHARED_LINKER_FLAGS_INIT=/MAP
+cmake -S $bridge -B $bridgeBuild @generatorArgs "-DBLACKCHPOK_LLAMA_INCLUDE=$source/include" "-DBLACKCHPOK_GGML_INCLUDE=$source/ggml/include" "-DBLACKCHPOK_STATIC_ARCHIVES=$archiveArg" -DBLACKCHPOK_ENABLE_CPU_MOE=OFF -DBLACKCHPOK_BUILD_GATE_TESTS=ON -DCMAKE_SHARED_LINKER_FLAGS_INIT=/MAP
 Copy-Item (Join-Path $bridgeBuild 'CMakeCache.txt') (Join-Path $evidence 'blackchpok_bridge_cache.txt')
 cmake --build $bridgeBuild --config Release --target blackchpok_native_bridge blackchpok_native_bridge_gate_test --parallel 2
 $dll = Join-Path $bridgeBuild 'Release/blackchpok_native_bridge.dll'
