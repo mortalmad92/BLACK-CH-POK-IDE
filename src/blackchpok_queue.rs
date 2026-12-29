@@ -834,8 +834,15 @@ struct BlackChpokMetadataPage{rows:usize,len:usize,digest:[u8;32]}
 struct BlackChpokArchivedRow{page:usize,row:usize,result_len:usize,dependency_count:usize,goal_len:usize,goal_has_nul:bool,checkpointed:bool}
 type BlackChpokIdentityIndex=std::collections::HashMap<String,usize>;
 fn blackchpok_identity_index(state:&BlackChpokQueueState)->io::Result<BlackChpokIdentityIndex>{
-    let mut index=BlackChpokIdentityIndex::with_capacity(state.tasks.len());
-    for (i,t) in state.tasks.iter().enumerate(){
+    blackchpok_identity_suffix(state,0)
+}
+// Only mutable IDs need a resident hash table; committed archive IDs
+// are routed through verified page filters and exact row comparisons.
+fn blackchpok_identity_suffix(state:&BlackChpokQueueState,start:usize)->io::Result<BlackChpokIdentityIndex>{
+    let tail=state.tasks.get(start..).ok_or_else(||blackchpok_invalid("Identity suffix bounds"))?;
+    let mut index=BlackChpokIdentityIndex::with_capacity(tail.len());
+    for (offset,t) in tail.iter().enumerate(){
+        let i=start+offset;
         if index.insert(t.spec.id.clone(),i).is_some(){return Err(blackchpok_invalid("Duplicate task identity"));}
     }
     Ok(index)
@@ -865,6 +872,7 @@ fn blackchpok_metadata_lookup_bytes(pin:&BlackChpokMetadataPage,page:&BlackChpok
 // Filter hits are only hints; compare exact keys in a digest-pinned run.
 struct BlackChpokArchiveRoute{
     filter:[u64;128],
+    chat_ids:[u64;128],
     // Derived hints only: exact canonical pages decide lexical rank and
     // goal equality. No per-task goal string is retained in RAM.
     goal_terms:[u64;128],
@@ -889,9 +897,10 @@ impl BlackChpokArchiveRoute{
     fn blackchpok_may_contain(&self,id:&str)->bool{blackchpok_route_contains(&self.filter,id)}
 }
 fn blackchpok_archive_route(root:&Path,pin:&BlackChpokMetadataPage,page:&BlackChpokQueueState)->io::Result<BlackChpokArchiveRoute>{
-    let mut route=BlackChpokArchiveRoute{filter:[0;128],goal_terms:[0;128],goal_exact:[0;128],lookup:None};
+    let mut route=BlackChpokArchiveRoute{filter:[0;128],chat_ids:[0;128],goal_terms:[0;128],goal_exact:[0;128],lookup:None};
     for task in &page.tasks{
         blackchpok_route_insert(&mut route.filter,&task.spec.id);
+        blackchpok_route_insert(&mut route.chat_ids,&task.spec.chat_id);
         blackchpok_route_insert(&mut route.goal_exact,task.spec.goal.trim());
         // Same lexical window, tokenizer and normalization as agent recall.
         // Filter negatives cannot discard a matching goal; positives are
@@ -1237,7 +1246,7 @@ impl BlackChpokNativeQueue {
                 (BlackChpokQueueState::default(),None,BlackChpokColdCatalog::new(),new_segmented,new_paged.then(Vec::new),Vec::new(),Vec::new())
             }
         };
-        let identities=blackchpok_identity_index(&state)?;
+        let identities=blackchpok_identity_suffix(&state,archived.len())?;
         let archived_cost=blackchpok_metadata_cost(&state.tasks[..archived.len()])?;
         let mut q = Self { root, _lease: lease, state, disk, fault: false,cold,segmented,pages,archived,archive_routes,identities,archived_cost };
         if q.blackchpok_active_tasks().iter().any(|t| t.status == BlackChpokTaskStatus::Active) {
@@ -1348,10 +1357,37 @@ impl BlackChpokNativeQueue {
     fn blackchpok_disk_archive_identity(&self,id:&str)->io::Result<Option<BlackChpokIndexedArchiveRow>>{
         blackchpok_lookup_archive_index(&self.root,self.pages.as_deref().unwrap_or(&[]),&self.archive_routes,self.state.generation,id)
     }
-    pub(crate) fn blackchpok_recall_goal_eligible(&self,task:&BlackChpokTask)->bool{
-        let (len,has_nul)=self.blackchpok_archived_row(&task.spec.id)
-            .map_or((task.spec.goal.len(),task.spec.goal.contains('\0')),|r|(r.goal_len,r.goal_has_nul));
-        !has_nul&&task.spec.id.len().saturating_add(len)<8192
+    // Recall already visits exact global ordinals. Do not route the same
+    // archived identity again merely to inspect its bounded projection.
+    pub(crate) fn blackchpok_recall_metadata(&self,ordinal:usize)->Option<(bool,usize,bool)>{
+        let task=self.state.tasks.get(ordinal)?;
+        let archived=self.archived.get(ordinal);
+        let cold=self.cold.get(&task.spec.id);
+        let (len,has_nul)=archived.map_or((task.spec.goal.len(),task.spec.goal.contains('\0')),|r|(r.goal_len,r.goal_has_nul));
+        let result_len=cold.map(|c|c.len).or_else(||archived.map(|r|r.result_len)).unwrap_or(task.result.len());
+        Some((!has_nul&&task.spec.id.len().saturating_add(len)<8192,result_len,cold.is_some()||archived.is_some()))
+    }
+
+    // A verified global graph binds each chat to exactly one workspace.
+    // Use the first exact match; a routing filter alone never establishes scope.
+    pub(crate) fn blackchpok_scope_conflict(&self,chat:&str,workspace:&str)->bool{
+        if let Some(task)=self.blackchpok_active_tasks().iter().find(|t|t.spec.chat_id==chat){
+            return task.spec.workspace!=workspace;
+        }
+        let pages=self.pages.as_deref().unwrap_or(&[]);
+        if pages.len()!=self.archive_routes.len(){return true;}
+        let mut offset=0usize;
+        for (pin,route) in pages.iter().zip(&self.archive_routes){
+            let Some(end)=offset.checked_add(pin.rows)else{return true;};
+            if blackchpok_route_contains(&route.chat_ids,chat){
+                let Some(rows)=self.state.tasks.get(offset..end)else{return true;};
+                if let Some(task)=rows.iter().find(|t|t.spec.chat_id==chat){
+                    return task.spec.workspace!=workspace;
+                }
+            }
+            offset=end;
+        }
+        offset!=self.archived.len()
     }
 
     // Exact global duplicate goal admission. A negative filter is built
@@ -1363,7 +1399,7 @@ impl BlackChpokNativeQueue {
         }
         if !self.blackchpok_matches_disk()?{return Err(blackchpok_denied("Goal lookup revision changed"));}
         for (number,route) in self.archive_routes.iter().enumerate(){
-            if !blackchpok_route_contains(&route.goal_exact,goal){continue;}
+            if !blackchpok_route_contains(&route.chat_ids,chat)||!blackchpok_route_contains(&route.goal_exact,goal){continue;}
             let (page,_)=self.blackchpok_read_frozen_page(number)?;
             if page.tasks.iter().any(|t|t.spec.chat_id==chat&&t.spec.workspace==workspace&&t.spec.goal.trim()==goal){
                 return Ok(true);
@@ -1382,6 +1418,7 @@ impl BlackChpokNativeQueue {
         for (number,route) in self.archive_routes.iter().enumerate(){
             let pin=self.pages.as_ref().and_then(|p|p.get(number)).ok_or_else(||blackchpok_denied("Recall page missing"))?;
             let end=offset.checked_add(pin.rows).ok_or_else(||blackchpok_invalid("Recall ordinal"))?;
+            if !blackchpok_route_contains(&route.chat_ids,chat){offset=end;continue;}
             let rows=self.state.tasks.get(offset..end).ok_or_else(||blackchpok_denied("Recall page bounds"))?;
             let relevant=rows.iter().any(|t|t.spec.chat_id==chat&&t.spec.workspace==workspace&&blackchpok_history_eligible(t));
             let matching=relevant&&terms.iter().any(|term|blackchpok_route_contains(&route.goal_terms,term));
@@ -1437,7 +1474,23 @@ impl BlackChpokNativeQueue {
     }
 
     fn blackchpok_task_index(&self,id:&str)->Option<usize>{
-        self.identities.get(id).copied().filter(|&i|self.state.tasks.get(i).is_some_and(|t|t.spec.id==id))
+        if let Some(&i)=self.identities.get(id){
+            return (i>=self.archived.len()&&self.state.tasks.get(i).is_some_and(|t|t.spec.id==id)).then_some(i);
+        }
+        let pages=self.pages.as_deref().unwrap_or(&[]);
+        if pages.len()!=self.archive_routes.len(){return None;}
+        let mut offset=0usize;
+        for (pin,route) in pages.iter().zip(&self.archive_routes){
+            let end=offset.checked_add(pin.rows)?;
+            if route.blackchpok_may_contain(id){
+                let rows=self.state.tasks.get(offset..end)?;
+                if let Some(row)=rows.iter().position(|t|t.spec.id==id){
+                    return Some(offset+row);
+                }
+            }
+            offset=end;
+        }
+        None
     }
     pub(crate) fn blackchpok_task_exists(&self,id:&str)->bool{
         self.blackchpok_task_index(id).is_some()
@@ -1957,7 +2010,7 @@ impl BlackChpokNativeQueue {
                 if t.attempt!=0||self.blackchpok_task_exists(&t.spec.id){
                     return Err(blackchpok_denied("New task identity or attempt"));
                 }
-                if self.state.tasks.iter().any(|prior|prior.spec.chat_id==t.spec.chat_id&&prior.spec.workspace!=t.spec.workspace){
+                if self.blackchpok_scope_conflict(&t.spec.chat_id,&t.spec.workspace){
                     return Err(blackchpok_invalid("Conflicting persisted workspace"));
                 }
             }
@@ -2034,22 +2087,23 @@ impl BlackChpokNativeQueue {
             return Err(blackchpok_invalid("Resident metadata budget"));
         }
         let bytes=blackchpok_encode_paged_tail(&next,&cold,&pages)?;
-        // Prepare all replacement ordinals before I/O. The old immutable
-        // prefix stays in place; only mutable/newly frozen rows are moved.
-        let mut replacement=BlackChpokIdentityIndex::with_capacity(frozen.len()+next.tasks.len());
-        for (offset,t) in frozen.iter().chain(&next.tasks).enumerate(){
-            if replacement.insert(t.spec.id.clone(),prefix+offset).is_some(){
+        // Prepare only mutable replacement ordinals before I/O. Frozen
+        // IDs remain in the exact page projection and disk index, not a
+        // second per-row hash table. Publish before changing RAM routing.
+        let next_prefix=prefix+frozen.len();
+        let mut replacement=BlackChpokIdentityIndex::with_capacity(next.tasks.len());
+        for (offset,t) in next.tasks.iter().enumerate(){
+            if replacement.insert(t.spec.id.clone(),next_prefix+offset).is_some(){
                 return Err(blackchpok_invalid("Duplicate mutable identity"));
             }
         }
         let revision=self.blackchpok_persist_revision(&bytes)?;
-        for t in &self.state.tasks[prefix..]{self.identities.remove(&t.spec.id);}
         self.state.tasks.truncate(prefix);
         self.state.tasks.extend(frozen);
         self.state.tasks.extend(next.tasks);
         self.state.generation=next.generation;
         self.state.paused=next.paused;
-        self.identities.extend(replacement);
+        self.identities=replacement;
         self.archived.extend(locators);
         self.archived_cost=archived_cost;
         self.pages=Some(pages);
@@ -2060,6 +2114,7 @@ impl BlackChpokNativeQueue {
     }
 
     fn blackchpok_publish_state(&mut self,next:BlackChpokQueueState,bytes:Vec<u8>)->io::Result<()>{
+        if !self.archived.is_empty(){return Err(blackchpok_denied("Archived state requires paged publication"));}
         let count=self.state.tasks.len();
         if next.tasks.len()<count||self.state.tasks.iter().zip(&next.tasks).any(|(a,b)|a.spec.id!=b.spec.id){
             return Err(blackchpok_denied("Committed task identity mutation"));
@@ -2131,7 +2186,8 @@ impl BlackChpokNativeQueue {
     }
 
     // Frozen rows have passed global graph validation and cannot be active,
-    // pending or recovery-required. Reuse the committed identity index.
+    // pending or recovery-required. Route their identities through verified
+    // page projections; exact pages and checkpoints are checked before dispatch.
     fn blackchpok_ready_paged(&self,chat:&str)->Option<usize>{
         if self.state.paused||self.fault{return None;}
         let prefix=self.archived.len();
@@ -2158,7 +2214,7 @@ impl BlackChpokNativeQueue {
     /// must independently authorize effects via Guardian and operation journal.
     pub fn blackchpok_reserve(&mut self, chat: &str, workspace: &str) -> io::Result<Option<BlackChpokTicket>> {
         if chat.trim().is_empty() || workspace.trim().is_empty() { return Err(blackchpok_denied("Missing task scope")); }
-        if self.state.tasks.iter().any(|t| t.spec.chat_id == chat && t.spec.workspace != workspace) {
+        if self.blackchpok_scope_conflict(chat,workspace) {
             return Err(blackchpok_denied("Queue workspace mismatch"));
         }
         let index=if self.pages.is_some(){
@@ -2857,6 +2913,14 @@ mod blackchpok_tests {
         let mut q=BlackChpokNativeQueue::blackchpok_open_paged(&root.0).unwrap();
         assert_eq!(q.blackchpok_tasks().len(),BLACKCHPOK_MAX_TASKS);
         assert_eq!(q.archived.len(),BLACKCHPOK_MAX_TASKS);
+        assert!(q.identities.is_empty());
+        assert_eq!(q.blackchpok_task_index("done_0"),Some(0));
+        assert_eq!(q.blackchpok_task_index("done_16383"),Some(BLACKCHPOK_MAX_TASKS-1));
+        assert_eq!(q.blackchpok_task_index("missing"),None);
+        assert_eq!(q.blackchpok_recall_metadata(0),Some((true,2,true)));
+        assert!(q.blackchpok_scope_conflict("chat","another-root"));
+        assert!(!q.blackchpok_scope_conflict("chat","trusted-root"));
+        assert!(!q.blackchpok_scope_conflict("new-chat","another-root"));
         let first=q.blackchpok_tasks()[0].blackchpok_ticket();
         assert_eq!(q.blackchpok_tasks()[0].result.capacity(),0);
         assert!(q.blackchpok_tasks()[0].blackchpok_receipts().is_none());
@@ -2983,6 +3047,10 @@ mod blackchpok_tests {
         let raw=blackchpok_encode_paged(&state,&BlackChpokColdCatalog::new(),&[]).unwrap();
         q.blackchpok_publish_state(state,raw).unwrap();
         q.blackchpok_enqueue(blackchpok_spec("dependent",true,&["row_0","row_1"])).unwrap();
+        assert_eq!(q.identities.len(),q.blackchpok_active_tasks().len());
+        assert!(!q.identities.contains_key("row_0"));
+        assert_eq!(q.blackchpok_task_index("row_0"),Some(0));
+        assert_eq!(q.blackchpok_task_index("dependent"),Some(n));
         let page=blackchpok_page_path(&root.0,&q.pages.as_ref().unwrap()[0]);
         let lookup=page.with_extension("v1.lookup");
         let index=fs::read(&lookup).unwrap();
@@ -3011,6 +3079,8 @@ mod blackchpok_tests {
         fs::remove_file(&lookup).unwrap();
         let mut q=BlackChpokNativeQueue::blackchpok_open(&root.0).unwrap();
         assert!(!lookup.exists());
+        assert_eq!(q.identities.len(),q.blackchpok_active_tasks().len());
+        assert_eq!(q.blackchpok_task_index("row_0"),Some(0));
         let indexed=q.blackchpok_disk_archive_identity("row_0").unwrap().unwrap();
         assert_eq!(indexed.row,0);
         assert_eq!(indexed.attempt,first.attempt);

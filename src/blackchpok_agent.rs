@@ -163,7 +163,7 @@ impl BlackChpokAgent {
             return Err(BlackChpokAgentError::InvalidState);
         }
         let workspace=self.tools.blackchpok_workspace().to_str().ok_or(BlackChpokAgentError::InvalidState)?;
-        if self.queue.blackchpok_tasks().iter().any(|t|t.spec.chat_id==chat&&t.spec.workspace!=workspace){
+        if self.queue.blackchpok_scope_conflict(chat,workspace){
             return Err(BlackChpokAgentError::Tool(BlackChpokToolCode::PermissionDenied));
         }
         // Explicitly repeated completed goals remain permitted.
@@ -723,8 +723,7 @@ fn blackchpok_prior_results(queue:&BlackChpokNativeQueue,
     let eligible=|t:&crate::blackchpok_queue::BlackChpokTask|t.spec.id!=current.spec.id
         &&t.spec.chat_id==current.spec.chat_id&&t.spec.workspace==current.spec.workspace
         &&t.status==BlackChpokTaskStatus::Done&&!t.recovery_required
-        &&t.blackchpok_journal_summary().is_some_and(|s|s.pending==0&&s.uncertain==0)
-        &&queue.blackchpok_result_len(t)!=0&&queue.blackchpok_recall_goal_eligible(t);
+        &&t.blackchpok_journal_summary().is_some_and(|s|s.pending==0&&s.uncertain==0);
     // Bounded local lexical relevance, not an embedding/semantic claim.
     // Direct dependencies outrank matches, matches outrank recent fallback.
     let terms=current.spec.goal.split(|c:char|!c.is_alphanumeric()&&c!='_')
@@ -750,8 +749,10 @@ fn blackchpok_prior_results(queue:&BlackChpokNativeQueue,
     let tasks=queue.blackchpok_tasks();
     if queue.blackchpok_visit_recall_goals(&current.spec.chat_id,&current.spec.workspace,&terms,|i,t,goal|{
         if !eligible(t){return;}
+        let Some((goal_eligible,result_len,is_cold))=queue.blackchpok_recall_metadata(i)else{return;};
+        if !goal_eligible||result_len==0{return;}
         let rank=std::cmp::Reverse((direct.contains(t.spec.id.as_str()),score(goal,&t.result),t.attempt,i));
-        let (heap,limit)=if queue.blackchpok_is_cold(t){(&mut cold,32)}else{(&mut hot,64)};
+        let (heap,limit)=if is_cold{(&mut cold,32)}else{(&mut hot,64)};
         if heap.len()<limit{heap.push(rank);}
         else if heap.peek().is_some_and(|worst|rank.0>worst.0){heap.pop();heap.push(rank);}
     }).is_err(){return Vec::new();}
