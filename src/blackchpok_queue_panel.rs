@@ -186,6 +186,9 @@ mod blackchpok_tests{
         let mut agent=BlackChpokAgent::blackchpok_from_queue(queue,&workspace,BlackChpokPermissionMode::ReadOnly).unwrap();
         assert!(!agent.blackchpok_start_next("other-chat").unwrap());
         assert!(agent.blackchpok_start_next("chat").unwrap());
+        // A dispatch attempt is a durable queue generation, not a count.
+        let attempt=agent.blackchpok_tasks()[0].attempt;
+        assert!(attempt>0);
         let stop=AtomicBool::new(false);
         let mut model=blackchpok_fixture_model(r#"{"action":"read","path":"sample.rs"}"#);
         assert_eq!(agent.blackchpok_step(&mut model,100,&stop),Ok(BlackChpokAgentStep::BlackChpokObservation));
@@ -196,7 +199,7 @@ mod blackchpok_tests{
         drop(agent);
         let queue=blackchpok_open_profile(&parent).unwrap();
         assert_eq!(queue.blackchpok_tasks()[0].status,BlackChpokTaskStatus::Done);
-        assert_eq!(queue.blackchpok_tasks()[0].attempt,1);
+        assert_eq!(queue.blackchpok_tasks()[0].attempt,attempt);
         assert_eq!(fs::read(workspace.join("sample.rs")).unwrap(),b"pub fn sample() {}");
     }
 }
