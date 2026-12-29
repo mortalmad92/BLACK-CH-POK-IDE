@@ -1032,9 +1032,10 @@ impl BlackChpokNativeQueue {
         let staged = blackchpok_read_snapshot(&root.join(BLACKCHPOK_STAGED))?
             .ok_or_else(|| blackchpok_denied("No staged queue to review"))?;
         let recovery = blackchpok_read_snapshot(&root.join(BLACKCHPOK_RECOVERY_STAGE))?;
+        let staged_generation=blackchpok_decode_root(&root,&staged).ok().map(|(s,_,_)|s.generation);
         Ok(BlackChpokStagedReview {
             root, committed, committed_generation: state.generation,
-            staged_generation: blackchpok_decode_root(&root,&staged).ok().map(|(s,_,_)| s.generation),
+            staged_generation,
             staged_bytes: staged.len(), recovery_bytes: recovery.as_ref().map(Vec::len),
             staged, recovery,
         })
@@ -1430,7 +1431,9 @@ impl BlackChpokNativeQueue {
                 // large rows cannot fit, halve the row count before I/O.
                 let mut count=BLACKCHPOK_METADATA_PAGE_ROWS;
                 loop{
-                    let (page,pins)=blackchpok_partition(&next,&cold,prefix,prefix+count)?;
+                    let (mut page,pins)=blackchpok_partition(&next,&cold,prefix,prefix+count)?;
+                    page.paused=false;
+                    page.generation=page.tasks.iter().map(|t|t.attempt).max().unwrap();
                     if blackchpok_encode_segmented_external(&page,&pins,true).is_ok(){break;}
                     if count==1{return Err(blackchpok_invalid("Metadata row too large"));}
                     count/=2;
@@ -1666,7 +1669,7 @@ impl BlackChpokNativeQueue {
             ||parent.status!=BlackChpokTaskStatus::Active||!parent.spec.from_user
             ||parent.blackchpok_receipts().is_none_or(|rows|!rows.is_empty())
             ||!(1..=8).contains(&goals.len())||self.state.tasks.len().saturating_add(goals.len())>
-                if self.pages.is_some(){BLACKCHPOK_METADATA_MAX_ROWS}else{BLACKCHPOK_MAX_TASKS}{
+                (if self.pages.is_some(){BLACKCHPOK_METADATA_MAX_ROWS}else{BLACKCHPOK_MAX_TASKS}){
             return Err(blackchpok_denied("Plan scope or capacity"));
         }
         let mut specs=Vec::with_capacity(goals.len());
