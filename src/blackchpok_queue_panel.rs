@@ -8,7 +8,7 @@ use crate::{blackchpok_autonomous_policy::BlackChpokTaskStatus,
     blackchpok_language::BlackChpokLanguage,
     blackchpok_agent::{BlackChpokLocalModel,BlackChpokModelError},
     blackchpok_agent_worker::{BlackChpokAgentWorker,BlackChpokWorkerStatus,BlackChpokWorkerCompiler},
-    blackchpok_queue::{BlackChpokNativeQueue,BlackChpokNewTask,BlackChpokTicket,BlackChpokOperationId,BlackChpokOperationState,BlackChpokOperationReceipt,BlackChpokStagedReview},
+    blackchpok_queue::{BlackChpokNativeQueue,BlackChpokNewTask,BlackChpokTicket,BlackChpokOperationId,BlackChpokOperationState,BlackChpokOperationReceipt,BlackChpokStagedReview,BlackChpokDisplayRow},
     blackchpok_verification::{BlackChpokWorkspaceTools,BlackChpokEditObservation,BlackChpokToolCode,BlackChpokPermissionMode}};
 use eframe::egui;
 use std::{collections::BTreeMap,fs,io,path::{Path,PathBuf},sync::mpsc::{self,Receiver}};
@@ -72,7 +72,7 @@ fn blackchpok_enqueue_goal(queue:&mut BlackChpokNativeQueue,root:&Path,chat:Stri
     let workspace=workspace.to_str().ok_or(io::ErrorKind::InvalidInput)?.to_owned();
     // A local monotonic identifier under the exclusive queue writer.
     // This is not a cryptographic authorization token.
-    let mut number=queue.blackchpok_tasks().len().checked_add(1).ok_or(io::ErrorKind::InvalidInput)?;
+    let mut number=queue.blackchpok_task_count().checked_add(1).ok_or(io::ErrorKind::InvalidInput)?;
     let id=loop{
         let id=format!("blackchpok_task_{number}");
         if !queue.blackchpok_task_exists(&id){break id;}
@@ -97,7 +97,7 @@ struct BlackChpokQueueInspection{
 struct BlackChpokHistoryView{ticket:BlackChpokTicket,result:Option<String>,receipts:Option<Vec<BlackChpokOperationReceipt>>,dependencies:Option<Vec<String>>,goal:Option<String>}
 #[derive(Clone,Copy)]
 enum BlackChpokHistoryRequest{Result,Journal,Spec}
-type BlackChpokQueueReply=(Option<BlackChpokNativeQueue>,io::Result<()>,Option<BlackChpokQueueInspection>,Option<BlackChpokStagedReview>,Option<BlackChpokHistoryView>);
+type BlackChpokQueueReply=(Option<BlackChpokNativeQueue>,io::Result<()>,Option<BlackChpokQueueInspection>,Option<BlackChpokStagedReview>,Option<BlackChpokHistoryView>,Option<Vec<BlackChpokDisplayRow>>);
 const BLACKCHPOK_RECEIPTS_PER_PAGE:usize=32;
 #[derive(Default)]
 pub(crate) struct BlackChpokQueuePanel{
@@ -113,6 +113,7 @@ pub(crate) struct BlackChpokQueuePanel{
     stage_confirmed:bool,
     inspection_pages:BTreeMap<String,usize>,
     task_page:usize,
+    display_rows:Option<Vec<BlackChpokDisplayRow>>,
     history_view:Option<BlackChpokHistoryView>,
     error:bool,
 }
@@ -148,7 +149,7 @@ impl BlackChpokQueuePanel{
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         let queue=self.queue.take().unwrap();
-        self.inspection=None;self.history_view=None;self.error=false;self.agent_status=None;
+        self.inspection=None;self.history_view=None;self.display_rows=None;self.error=false;self.agent_status=None;
         self.agent_goal_notice=None;
         let started=if let Some(compiler)=compiler{
             BlackChpokAgentWorker::blackchpok_start_guardian(queue,workspace,chat,factory,compiler)
@@ -178,6 +179,7 @@ impl BlackChpokQueuePanel{
         self.error=false;
         self.inspection=None;
         self.history_view=None;
+        self.display_rows=None;
         self.staged=None;
         self.stage_confirmed=false;
         match std::thread::Builder::new().name("blackchpok_queue_io".into()).spawn(move||{
@@ -190,7 +192,7 @@ impl BlackChpokQueuePanel{
     fn blackchpok_poll(&mut self){
         let Some(worker)=&self.worker else{return;};
         match worker.try_recv(){
-            Ok((queue,result,inspection,staged,history))=>{self.queue=queue;self.error=result.is_err();self.inspection=inspection;self.staged=staged;self.history_view=history;self.stage_confirmed=false;self.worker=None;}
+            Ok((queue,result,inspection,staged,history,rows))=>{self.queue=queue;self.error=result.is_err();self.inspection=inspection;self.staged=staged;self.history_view=history;self.display_rows=rows;self.stage_confirmed=false;self.worker=None;}
             Err(mpsc::TryRecvError::Disconnected)=>{self.worker=None;self.error=true;}
             Err(mpsc::TryRecvError::Empty)=>(),
         }
@@ -282,7 +284,7 @@ impl BlackChpokQueuePanel{
                     let review=self.staged.take().expect("reviewed stage");
                     let confirmed=std::mem::take(&mut self.stage_confirmed);
                     self.blackchpok_launch(ui.ctx(),move||match blackchpok_confirm_profile_stage(review,confirmed){
-                        Ok(queue)=>(Some(queue),Ok(()),None,None,None),Err(e)=>(None,Err(e),None,None,None),
+                        Ok(queue)=>(Some(queue),Ok(()),None,None,None,None),Err(e)=>(None,Err(e),None,None,None,None),
                     });
                 }
                 return;
@@ -293,14 +295,14 @@ impl BlackChpokQueuePanel{
             if ui.add_enabled(valid,egui::Button::new(tr("blackchpok_queue_open"))).clicked(){
                 let parent=PathBuf::from(&self.parent);
                 self.blackchpok_launch(ui.ctx(),move||match blackchpok_open_profile(&parent){
-                    Ok(queue)=>(Some(queue),Ok(()),None,None,None),Err(e)=>(None,Err(e),None,None,None),
+                    Ok(queue)=>(Some(queue),Ok(()),None,None,None,None),Err(e)=>(None,Err(e),None,None,None,None),
                 });
                 return;
             }
             if ui.add_enabled(valid,egui::Button::new(tr("blackchpok_queue_stage_inspect"))).clicked(){
                 let parent=PathBuf::from(&self.parent);
                 self.blackchpok_launch(ui.ctx(),move||match blackchpok_inspect_profile_stage(&parent){
-                    Ok(review)=>(None,Ok(()),None,Some(review),None),Err(e)=>(None,Err(e),None,None,None),
+                    Ok(review)=>(None,Ok(()),None,Some(review),None,None),Err(e)=>(None,Err(e),None,None,None,None),
                 });
             }
             return;
@@ -310,7 +312,7 @@ impl BlackChpokQueuePanel{
         let recovery=queue.blackchpok_active_tasks().iter().any(|task|task.recovery_required);
         let fault=queue.blackchpok_storage_fault();
         ui.horizontal_wrapped(|ui|{
-            ui.label(format!("{}: {}",tr("blackchpok_queue_total"),queue.blackchpok_tasks().len()));
+            ui.label(format!("{}: {}",tr("blackchpok_queue_total"),queue.blackchpok_task_count()));
             if paused{ui.label(tr("blackchpok_queue_paused"));}
             if recovery||fault{ui.label(tr("blackchpok_queue_fenced"));}
         });
@@ -319,10 +321,10 @@ impl BlackChpokQueuePanel{
             pause=ui.add_enabled(!fault&&!recovery,egui::Button::new(tr(if paused{"blackchpok_queue_resume"}else{"blackchpok_queue_pause"}))).clicked();
             close=ui.button(tr("blackchpok_queue_close")).clicked();
         });
-        if close{self.queue=None;self.agent_status=None;self.agent_goal.clear();self.agent_goal_notice=None;self.inspection=None;self.history_view=None;self.inspection_pages.clear();self.task_page=0;self.goal.clear();self.workspace.clear();self.chat.clear();return;}
+        if close{self.queue=None;self.agent_status=None;self.agent_goal.clear();self.agent_goal_notice=None;self.inspection=None;self.history_view=None;self.inspection_pages.clear();self.display_rows=None;self.task_page=0;self.goal.clear();self.workspace.clear();self.chat.clear();return;}
         if pause{
             let mut queue=self.queue.take().unwrap();
-            self.blackchpok_launch(ui.ctx(),move||{let result=queue.blackchpok_set_paused(!paused);(Some(queue),result,None,None,None)});
+            self.blackchpok_launch(ui.ctx(),move||{let result=queue.blackchpok_set_paused(!paused);(Some(queue),result,None,None,None,None)});
             return;
         }
         ui.add(egui::TextEdit::singleline(&mut self.workspace).char_limit(4096).hint_text(tr("blackchpok_queue_workspace")).desired_width(f32::INFINITY));
@@ -332,7 +334,7 @@ impl BlackChpokQueuePanel{
             egui::Button::new(tr("blackchpok_queue_add"))).clicked(){
             let mut queue=self.queue.take().unwrap();
             let root=PathBuf::from(&self.workspace);let chat=self.chat.trim().to_owned();let goal=self.goal.clone();
-            self.blackchpok_launch(ui.ctx(),move||{let result=blackchpok_enqueue_goal(&mut queue,&root,chat,goal);(Some(queue),result,None,None,None)});
+            self.blackchpok_launch(ui.ctx(),move||{let result=blackchpok_enqueue_goal(&mut queue,&root,chat,goal);(Some(queue),result,None,None,None,None)});
             return;
         }
         let queue=self.queue.as_ref().unwrap();
@@ -341,7 +343,7 @@ impl BlackChpokQueuePanel{
         // Bounded rendering of the entire retained task history, not
         // just the most recent 100. No extra disk write on navigation.
         const BLACKCHPOK_TASKS_PER_PAGE:usize=32;
-        let page_count=queue.blackchpok_tasks().len().div_ceil(BLACKCHPOK_TASKS_PER_PAGE).max(1);
+        let page_count=queue.blackchpok_task_count().div_ceil(BLACKCHPOK_TASKS_PER_PAGE).max(1);
         let previous_page=self.task_page;
         self.task_page=self.task_page.min(page_count-1);
         ui.horizontal_wrapped(|ui|{
@@ -349,10 +351,22 @@ impl BlackChpokQueuePanel{
             ui.label(format!("{}: {} / {}",tr("blackchpok_queue_history_page"),self.task_page+1,page_count));
             if ui.add_enabled(self.task_page+1<page_count,egui::Button::new(tr("blackchpok_queue_next"))).clicked(){self.task_page+=1;}
         });
-        if self.task_page!=previous_page{self.history_view=None;self.inspection_pages.clear();}
+        if self.task_page!=previous_page{self.history_view=None;self.display_rows=None;self.inspection_pages.clear();}
+        if self.display_rows.is_none(){
+            let queue=self.queue.take().unwrap();
+            let page=self.task_page;
+            self.blackchpok_launch(ui.ctx(),move||{
+                match queue.blackchpok_display_page(page){
+                    Ok(rows)=>(Some(queue),Ok(()),None,None,None,Some(rows)),
+                    Err(e)=>(Some(queue),Err(e),None,None,None,Some(Vec::new())),
+                }
+            });
+            return;
+        }
         let pages=&mut self.inspection_pages;
         let mut history_request=None;
-        for task in queue.blackchpok_tasks().iter().rev().skip(self.task_page*BLACKCHPOK_TASKS_PER_PAGE).take(BLACKCHPOK_TASKS_PER_PAGE){
+        for row in self.display_rows.as_ref().unwrap(){
+            let task=&row.task;
             let status=tr(match task.status{
                 BlackChpokTaskStatus::Pending=>"blackchpok_queue_pending",BlackChpokTaskStatus::Active=>"blackchpok_queue_active",
                 BlackChpokTaskStatus::Done=>"blackchpok_queue_done",BlackChpokTaskStatus::Failed=>"blackchpok_queue_failed",
@@ -371,13 +385,13 @@ impl BlackChpokQueuePanel{
             }else if ui.add_enabled(!fault,egui::Button::new(tr("blackchpok_queue_load_goal"))).clicked(){
                 history_request=Some((ticket,BlackChpokHistoryRequest::Spec));
             }
-            if task.status==BlackChpokTaskStatus::Done&&!task.recovery_required&&!fault&&queue.blackchpok_result_len(task)!=0{
+            if task.status==BlackChpokTaskStatus::Done&&!task.recovery_required&&!fault&&row.result_len!=0{
                 // Cold content is loaded only on explicit expansion action,
                 // on the existing I/O worker, never every repaint.
                 let ticket=BlackChpokTicket{id:task.spec.id.clone(),chat_id:task.spec.chat_id.clone(),workspace:task.spec.workspace.clone(),attempt:task.attempt};
                 ui.push_id(&task.spec.id,|ui|{
                     ui.collapsing(tr("blackchpok_queue_result"),|ui|{
-                        if !queue.blackchpok_is_cold(task){
+                        if !row.cold{
                             ui.add(egui::Label::new(task.result.as_str()).selectable(true));
                         }else if let Some(result)=self.history_view.as_ref().filter(|v|v.ticket==ticket).and_then(|v|v.result.as_deref()){
                             ui.add(egui::Label::new(result).selectable(true));
@@ -387,7 +401,7 @@ impl BlackChpokQueuePanel{
                     });
                 });
             }
-            let dependency_count=queue.blackchpok_dependency_count(task);
+            let dependency_count=row.dependency_count;
             if dependency_count!=0{
                 ui.push_id(("blackchpok_dependencies",&task.spec.id),|ui|{
                     ui.collapsing(format!("{}: {dependency_count}",tr("blackchpok_queue_dependencies")),|ui|{
@@ -470,6 +484,7 @@ impl BlackChpokQueuePanel{
         if let Some((ticket,want))=history_request{
             let queue=self.queue.take().unwrap();
             let existing=self.history_view.take().filter(|v|v.ticket==ticket);
+            let rows=self.display_rows.take();
             self.blackchpok_launch(ui.ctx(),move||{
                 let mut view=existing.unwrap_or_else(||BlackChpokHistoryView{ticket:ticket.clone(),result:None,receipts:None,dependencies:None,goal:None});
                 let result=match want{
@@ -481,15 +496,16 @@ impl BlackChpokQueuePanel{
                 };
                 // Never keep stale cached evidence after a failed read.
                 let view=result.is_ok().then_some(view);
-                (Some(queue),result,None,None,view)
+                (Some(queue),result,None,None,view,rows)
             });
         }else if let Some((ticket,id))=request{
             let queue=self.queue.take().unwrap();
             let history=self.history_view.take().filter(|v|v.ticket==ticket);
+            let rows=self.display_rows.take();
             self.blackchpok_launch(ui.ctx(),move||{
                 let observation=blackchpok_inspect_task_edit(&queue,&ticket,id);
                 let history=if observation.is_ok(){history}else{None};
-                (Some(queue),Ok(()),Some(BlackChpokQueueInspection{ticket,id,observation}),None,history)
+                (Some(queue),Ok(()),Some(BlackChpokQueueInspection{ticket,id,observation}),None,history,rows)
             });
         }
     }
@@ -749,7 +765,7 @@ mod blackchpok_tests{
         blackchpok_wait(&mut panel,|p|p.agent_worker.is_none());
         assert_eq!(panel.agent_status,Some(BlackChpokWorkerStatus::Stopped));
         let queue=panel.queue.as_ref().unwrap();
-        assert_eq!(queue.blackchpok_tasks().len(),4);
+        assert_eq!(queue.blackchpok_task_count(),4);
         assert_eq!(queue.blackchpok_tasks()[0].result,plan);
         assert_eq!(queue.blackchpok_tasks()[1].result,"priority result");
         assert_eq!(queue.blackchpok_tasks()[2].result,"planned result");

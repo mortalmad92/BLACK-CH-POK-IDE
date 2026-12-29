@@ -77,6 +77,13 @@ pub struct BlackChpokTicket {
     pub attempt: u64,
 }
 
+pub(crate) struct BlackChpokDisplayRow{
+    pub(crate) task:BlackChpokTask,
+    pub(crate) cold:bool,
+    pub(crate) result_len:usize,
+    pub(crate) dependency_count:usize,
+}
+
 /// Opaque locally bound identity; the trusted host assigns it to an exact
 /// Guardian-approved operation. Never use model arguments, paths or secrets.
 pub type BlackChpokOperationId = [u8; 16];
@@ -1348,6 +1355,48 @@ impl BlackChpokNativeQueue {
     /// exact display-spec, receipt and result readers for archived data.
     pub fn blackchpok_tasks(&self) -> &[BlackChpokTask] { &self.state.tasks }
 
+    pub(crate) fn blackchpok_task_count(&self)->usize{
+        self.archived.len()+self.blackchpok_active_tasks().len()
+    }
+
+    // Bounded presentation rows; immutable history is read from the pinned
+    // pages, not the resident archive projection. No disk writes on reads.
+    pub(crate) fn blackchpok_display_page(&self,page:usize)->io::Result<Vec<BlackChpokDisplayRow>>{
+        const PAGE:usize=32;
+        if self.fault||!self.blackchpok_matches_disk()?{return Err(blackchpok_denied("Display revision changed"));}
+        let total=self.blackchpok_task_count();
+        let end=total.saturating_sub(page.checked_mul(PAGE).ok_or_else(||blackchpok_invalid("Display page"))?);
+        let start=end.saturating_sub(PAGE);
+        let prefix=self.archived.len();
+        let mut rows=Vec::with_capacity(end-start);
+        let mut offset=0usize;
+        for (number,pin) in self.pages.as_deref().unwrap_or(&[]).iter().enumerate(){
+            let next=offset.checked_add(pin.rows).ok_or_else(||blackchpok_invalid("Display ordinal"))?;
+            if offset<end&&next>start{
+                let (mut page,pins)=self.blackchpok_read_frozen_page(number)?;
+                let mut locators=Vec::new();
+                blackchpok_release_page_results(&mut page.tasks,&pins,number,&mut locators)?;
+                for (i,task) in page.tasks.into_iter().enumerate(){
+                    if (start..end).contains(&(offset+i)){
+                        let locator=locators[i];
+                        rows.push(BlackChpokDisplayRow{task,cold:true,result_len:locator.result_len,dependency_count:locator.dependency_count});
+                    }
+                }
+            }
+            offset=next;
+        }
+        if offset!=prefix{return Err(blackchpok_denied("Display directory mismatch"));}
+        for i in start.max(prefix)..end{
+            let task=self.blackchpok_active_tasks().get(i-prefix).ok_or_else(||blackchpok_denied("Display active row missing"))?;
+            let cold=self.cold.get(&task.spec.id);
+            rows.push(BlackChpokDisplayRow{task:task.clone(),cold:cold.is_some(),result_len:cold.map_or(task.result.len(),|p|p.len),
+                dependency_count:task.spec.dependencies.len()});
+        }
+        if rows.len()!=end-start||!self.blackchpok_matches_disk()?{return Err(blackchpok_denied("Display revision changed"));}
+        rows.reverse();
+        Ok(rows)
+    }
+
     /// Mutable suffix only; archived rows are immutable settled history.
     /// Do not scan history for recovery, running state or hot-goal admission.
     pub(crate) fn blackchpok_active_tasks(&self)->&[BlackChpokTask]{
@@ -1582,44 +1631,43 @@ impl BlackChpokNativeQueue {
         }
         Ok(full)
     }
-    // Do not dispatch from stale in-memory Done evidence if an archived
-    // prerequisite has disappeared or been damaged since opening the queue.
-    // Group by page: at most one page hash per distinct archived prerequisite page.
-    fn blackchpok_verify_archived_dependencies(&self,task:&BlackChpokTask)->io::Result<()>{
-        let mut groups=std::collections::BTreeMap::<usize,Vec<(usize,BlackChpokArchivedRow)>>::new();
+    // Resolve prerequisites from active identities or verified disk runs.
+    // A failed settled prerequisite is not ready; damage is an error.
+    // At the dispatch/effect boundary also verify referenced payloads.
+    fn blackchpok_dependencies_ready(&self,task:&BlackChpokTask,payload:bool)->io::Result<bool>{
+        let mut groups=std::collections::BTreeMap::<usize,Vec<(&str,BlackChpokIndexedArchiveRow)>>::new();
+        let mut ready=true;
         for dep in &task.spec.dependencies{
-            let i=self.blackchpok_task_index(dep).ok_or_else(||blackchpok_denied("Dependency missing"))?;
-            if let Some(&locator)=self.archived.get(i){
-                groups.entry(locator.page).or_default().push((i,locator));
+            if let Some(&i)=self.identities.get(dep){
+                let row=self.state.tasks.get(i).ok_or_else(||blackchpok_denied("Dependency missing"))?;
+                if row.spec.id!=*dep||row.spec.chat_id!=task.spec.chat_id||row.spec.workspace!=task.spec.workspace{
+                    return Err(blackchpok_denied("Dependency scope"));
+                }
+                if row.status!=BlackChpokTaskStatus::Done||row.recovery_required{ready=false;continue;}
+                if payload&&self.segmented{
+                    if let Some(pin)=self.cold.get(dep){blackchpok_load_checkpoint(&self.root,row,pin)?;}
+                }
+            }else{
+                let index=self.blackchpok_disk_archive_identity(dep)?.ok_or_else(||blackchpok_denied("Dependency missing"))?;
+                groups.entry(index.page).or_default().push((dep.as_str(),index));
             }
         }
         for (number,rows) in groups{
             let (page,pins)=self.blackchpok_read_frozen_page(number)?;
-            for (i,locator) in rows{
-                let full=self.blackchpok_verify_frozen_row(&self.state.tasks[i],locator,&page,&pins)?;
-                if full.status!=BlackChpokTaskStatus::Done||full.recovery_required{
-                    return Err(blackchpok_denied("Archived dependency not completed"));
-                }
-                // The page pins external payloads but does not contain them.
-                // Verify the referenced checkpoint before relying on it.
-                if let Some(pin)=pins.get(&full.spec.id){
-                    blackchpok_load_checkpoint(&self.root,full,pin)?;
+            for (id,index) in rows{
+                let ticket=BlackChpokTicket{id:id.to_owned(),chat_id:task.spec.chat_id.clone(),workspace:task.spec.workspace.clone(),attempt:index.attempt};
+                let full=Self::blackchpok_exact_archive_ticket(&ticket,&index,&page)?;
+                if full.status!=BlackChpokTaskStatus::Done||full.recovery_required{ready=false;continue;}
+                if payload{
+                    if let Some(pin)=pins.get(id){blackchpok_load_checkpoint(&self.root,full,pin)?;}
                 }
             }
         }
-        // V5/V6 cold results in the mutable suffix also have authoritative
-        // external payloads. Never grant a ticket from a damaged reference.
-        if self.segmented{
-            for dep in &task.spec.dependencies{
-                let i=self.blackchpok_task_index(dep).ok_or_else(||blackchpok_denied("Dependency missing"))?;
-                if self.archived.get(i).is_none(){
-                    let row=&self.state.tasks[i];
-                    if let Some(pin)=self.cold.get(dep){
-                        blackchpok_load_checkpoint(&self.root,row,pin)?;
-                    }
-                }
-            }
-        }
+        Ok(ready)
+    }
+
+    fn blackchpok_verify_archived_dependencies(&self,task:&BlackChpokTask)->io::Result<()>{
+        if !self.blackchpok_dependencies_ready(task,true)?{return Err(blackchpok_denied("Dependency not completed"));}
         Ok(())
     }
 
@@ -1881,14 +1929,21 @@ impl BlackChpokNativeQueue {
             ||!self.blackchpok_matches_disk()?{
             return Err(blackchpok_denied("History recovery requires a committed idle queue"));
         }
-        let eligible=|t:&&BlackChpokTask|t.spec.workspace==workspace&&blackchpok_history_eligible(t);
-        let latest=self.state.tasks.iter().filter(eligible).map(|t|t.attempt).max();
-        for task in self.state.tasks.iter().filter(eligible){
+        let mut latest:Option<BlackChpokTicket>=None;
+        let mut observe=|task:&BlackChpokTask|->io::Result<()>{
+            if task.spec.workspace!=workspace||!blackchpok_history_eligible(task){return Ok(());}
+            let ticket=task.blackchpok_ticket();
             let stage=self.blackchpok_history_path(task.attempt).with_extension("v1.staged");
-            if blackchpok_plain_file(&stage)?||Some(task.attempt)==latest{
-                self.blackchpok_archive_accepted(&task.blackchpok_ticket())?;
-            }
+            if blackchpok_plain_file(&stage)?{self.blackchpok_archive_accepted(&ticket)?;}
+            if latest.as_ref().is_none_or(|old|ticket.attempt>old.attempt){latest=Some(ticket);}
+            Ok(())
+        };
+        for number in 0..self.pages.as_deref().unwrap_or(&[]).len(){
+            let (page,_)=self.blackchpok_read_frozen_page(number)?;
+            for task in &page.tasks{observe(task)?;}
         }
+        for task in self.blackchpok_active_tasks(){observe(task)?;}
+        if let Some(ticket)=latest{self.blackchpok_archive_accepted(&ticket)?;}
         Ok(())
     }
 
@@ -2229,29 +2284,23 @@ impl BlackChpokNativeQueue {
         let mut next = self.blackchpok_mutable_state(); next.paused = paused; self.blackchpok_commit_mutable(next)
     }
 
-    // Frozen rows have passed global graph validation and cannot be active,
-    // pending or recovery-required. Route their identities through verified
-    // page projections; exact pages and checkpoints are checked before dispatch.
-    fn blackchpok_ready_paged(&self,chat:&str)->Option<usize>{
-        if self.state.paused||self.fault{return None;}
+    // Schedule only the mutable tail. Archived dependency status and
+    // scope come from the exact committed disk index/page, never RAM rows.
+    fn blackchpok_ready_paged(&self,chat:&str)->io::Result<Option<usize>>{
+        if self.state.paused||self.fault{return Ok(None);}
         let prefix=self.archived.len();
-        let tail=&self.state.tasks[prefix..];
-        if tail.iter().any(|t|t.recovery_required||t.status==BlackChpokTaskStatus::Active){return None;}
+        let tail=self.blackchpok_active_tasks();
+        if tail.iter().any(|t|t.recovery_required||t.status==BlackChpokTaskStatus::Active){return Ok(None);}
         let mut first_agent=None;
         for (offset,t) in tail.iter().enumerate(){
             if t.spec.chat_id!=chat||t.status!=BlackChpokTaskStatus::Pending{continue;}
-            let ready=t.spec.dependencies.iter().all(|d|self.blackchpok_task_index(d).is_some_and(|i|{
-                let dep=&self.state.tasks[i];
-                i<prefix+offset&&dep.spec.chat_id==t.spec.chat_id&&dep.spec.workspace==t.spec.workspace
-                    &&dep.status==BlackChpokTaskStatus::Done&&!dep.recovery_required
-            }));
-            if ready{
+            if self.blackchpok_dependencies_ready(t,false)?{
                 let i=prefix+offset;
-                if t.spec.from_user{return Some(i);}
+                if t.spec.from_user{return Ok(Some(i));}
                 if first_agent.is_none(){first_agent=Some(i);}
             }
         }
-        first_agent
+        Ok(first_agent)
     }
 
     /// Returns a dispatch ticket only after durable reservation. The caller
@@ -2262,7 +2311,10 @@ impl BlackChpokNativeQueue {
             return Err(blackchpok_denied("Queue workspace mismatch"));
         }
         let index=if self.pages.is_some(){
-            self.blackchpok_ready_paged(chat)
+            match self.blackchpok_ready_paged(chat){
+                Ok(index)=>index,
+                Err(e)=>{self.fault=true;return Err(e);}
+            }
         }else{
             let dependencies:Vec<Vec<&str>>=self.state.tasks.iter().map(|t|t.spec.dependencies.iter().map(String::as_str).collect()).collect();
             let views:Vec<_>=self.state.tasks.iter().zip(&dependencies).map(|(t,deps)|BlackChpokQueueTask{
@@ -2998,8 +3050,12 @@ mod blackchpok_tests {
             recovery_required:t.recovery_required,dependencies:deps,
         }).collect::<Vec<_>>();
         let gate=BlackChpokQueueGate{paused:false,storage_fault:false,recovery_blocked:false,running:false};
-        assert_eq!(q.blackchpok_ready_paged("chat"),
-            crate::blackchpok_autonomous_policy::blackchpok_next_ready_paged(&views,"chat",gate).unwrap());
+        let expected=crate::blackchpok_autonomous_policy::blackchpok_next_ready_paged(&views,"chat",gate).unwrap();
+        assert_eq!(q.blackchpok_ready_paged("chat").unwrap(),expected);
+        let saved=q.state.tasks[0].status;
+        q.state.tasks[0].status=BlackChpokTaskStatus::Failed;
+        assert_eq!(q.blackchpok_ready_paged("chat").unwrap(),expected);
+        q.state.tasks[0].status=saved;
         let t=q.blackchpok_reserve("chat","trusted-root").unwrap().unwrap();
         assert_eq!(t.id,"next");
         q.blackchpok_settle_verified(&t,BlackChpokVerifiedOutcome::Completed,"accepted".into()).unwrap();
@@ -3216,6 +3272,11 @@ mod blackchpok_tests {
         q.state.tasks[0]=saved_first;
         q.state.tasks[1]=saved_second;
         q.archived[0]=saved_locator;
+        let page=q.blackchpok_display_page(0).unwrap();
+        assert_eq!(page.len(),32);
+        let older=q.blackchpok_display_page(4).unwrap();
+        assert!(older.iter().all(|r|r.cold));
+        assert_eq!(older.last().unwrap().task.spec.id,"done_0");
         let mut foreign=first;foreign.chat_id="other".into();
         q.blackchpok_visit_history(&[foreign],|_,r|assert!(r.is_err())).unwrap();
         assert!(q.blackchpok_visit_history(&vec![second;65],|_,_|panic!("oversized batch")).is_err());

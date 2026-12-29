@@ -170,7 +170,7 @@ impl BlackChpokAgent {
         if self.queue.blackchpok_active_tasks().iter().any(|t|t.spec.chat_id==chat&&t.spec.workspace==workspace
             &&t.spec.from_user&&matches!(t.status,BlackChpokTaskStatus::Pending|BlackChpokTaskStatus::Active)
             &&t.spec.goal.trim()==goal.trim()){return Ok(());}
-        let mut number=self.queue.blackchpok_tasks().len().checked_add(1).ok_or(BlackChpokAgentError::Storage)?;
+        let mut number=self.queue.blackchpok_task_count().checked_add(1).ok_or(BlackChpokAgentError::Storage)?;
         let id=loop{
             let id=format!("blackchpok_task_{number}");
             if !self.queue.blackchpok_task_exists(&id){break id;}
