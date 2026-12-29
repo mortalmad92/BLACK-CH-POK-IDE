@@ -1451,24 +1451,63 @@ impl BlackChpokNativeQueue {
         self.blackchpok_archived_row(&task.spec.id).map_or(task.spec.dependencies.len(),|r|r.dependency_count)
     }
 
-    /// Verified global ID lookup across the V6 root's immutable disk pages.
-    /// Route using the committed ordinal; the pinned page and its sorted
-    /// lookup sidecar are checked before returning an exact archived spec.
-    /// Never synthesize a missing dependency list from a projection.
+    // Read-only consumers bind tickets directly to the active identity
+    // table or the disk index and root-pinned page. No historical RAM
+    // projection is needed to recover a spec, result or Guardian receipt.
+    fn blackchpok_active_ticket(&self,ticket:&BlackChpokTicket)->io::Result<Option<usize>>{
+        if ticket.attempt==0{return Err(blackchpok_denied("Invalid dispatch ticket"));}
+        let Some(&i)=self.identities.get(&ticket.id)else{return Ok(None);};
+        if i<self.archived.len()||self.state.tasks.get(i).is_none_or(|t|t.blackchpok_ticket()!=*ticket){
+            return Err(blackchpok_denied("Stale or foreign dispatch ticket"));
+        }
+        Ok(Some(i))
+    }
+
+    fn blackchpok_archive_ticket(&self,ticket:&BlackChpokTicket)->io::Result<BlackChpokIndexedArchiveRow>{
+        let index=self.blackchpok_disk_archive_identity(&ticket.id)?
+            .ok_or_else(||blackchpok_denied("Archived identity missing"))?;
+        if ticket.attempt==0||index.attempt!=ticket.attempt{
+            return Err(blackchpok_denied("Stale archive ticket"));
+        }
+        Ok(index)
+    }
+
+    fn blackchpok_exact_archive_ticket<'a>(ticket:&BlackChpokTicket,index:&BlackChpokIndexedArchiveRow,
+        page:&'a BlackChpokQueueState)->io::Result<&'a BlackChpokTask>{
+        let task=page.tasks.get(index.row).ok_or_else(||blackchpok_denied("Archive row missing"))?;
+        if task.blackchpok_ticket()!=*ticket||task.spec.dependencies!=index.dependencies{
+            return Err(blackchpok_denied("Archive ticket or index mismatch"));
+        }
+        Ok(task)
+    }
+
+    fn blackchpok_read_archive_ticket(&self,ticket:&BlackChpokTicket,payload:bool)->io::Result<BlackChpokTask>{
+        let index=self.blackchpok_archive_ticket(ticket)?;
+        let (page,pins)=self.blackchpok_read_frozen_page(index.page)?;
+        let task=Self::blackchpok_exact_archive_ticket(ticket,&index,&page)?;
+        if payload{
+            if let Some(pin)=pins.get(&task.spec.id){
+                return blackchpok_load_checkpoint(&self.root,task,pin);
+            }
+        }
+        Ok(task.clone())
+    }
+
+    fn blackchpok_read_ticket_payload(&self,ticket:&BlackChpokTicket)->io::Result<BlackChpokTask>{
+        if let Some(i)=self.blackchpok_active_ticket(ticket)?{
+            let task=&self.state.tasks[i];
+            if let Some(pin)=self.cold.get(&task.spec.id){
+                return blackchpok_load_checkpoint(&self.root,task,pin);
+            }
+            return Ok(task.clone());
+        }
+        self.blackchpok_read_archive_ticket(ticket,true)
+    }
+
     pub(crate) fn blackchpok_read_display_spec(&self,ticket:&BlackChpokTicket)->io::Result<BlackChpokNewTask>{
         if self.fault||!self.blackchpok_matches_disk()?{return Err(blackchpok_denied("Queue revision changed"));}
-        let i=self.blackchpok_ticket_index(ticket)?;
-        let stub=&self.state.tasks[i];
-        if let Some(locator)=self.archived.get(i).copied(){
-            let index=self.blackchpok_disk_archive_identity(&ticket.id)?
-                .ok_or_else(||blackchpok_denied("Archived identity missing"))?;
-            let full=self.blackchpok_read_frozen_row(stub,locator)?;
-            if index.page!=locator.page||index.row!=locator.row||index.attempt!=ticket.attempt||index.dependencies!=full.spec.dependencies{
-                return Err(blackchpok_denied("Archive index disagrees with exact spec"));
-            }
-            return Ok(full.spec);
-        }
-        Ok(stub.spec.clone())
+        if let Some(i)=self.blackchpok_active_ticket(ticket)?{return Ok(self.state.tasks[i].spec.clone());}
+        Ok(self.blackchpok_read_archive_ticket(ticket,false)?.spec)
     }
 
     fn blackchpok_checkpoint_path(&self,attempt:u64)->PathBuf{
@@ -1542,10 +1581,6 @@ impl BlackChpokNativeQueue {
             return Err(blackchpok_denied("Metadata row changed"));
         }
         Ok(full)
-    }
-    fn blackchpok_read_frozen_row(&self,stub:&BlackChpokTask,locator:BlackChpokArchivedRow)->io::Result<BlackChpokTask>{
-        let (page,pins)=self.blackchpok_read_frozen_page(locator.page)?;
-        Ok(self.blackchpok_verify_frozen_row(stub,locator,&page,&pins)?.clone())
     }
     // Do not dispatch from stale in-memory Done evidence if an archived
     // prerequisite has disappeared or been damaged since opening the queue.
@@ -1639,13 +1674,10 @@ impl BlackChpokNativeQueue {
     /// Load exact archived receipts only on explicit inspection.
     pub(crate) fn blackchpok_read_display_receipts(&self,ticket:&BlackChpokTicket)->io::Result<Vec<BlackChpokOperationReceipt>>{
         if self.fault||!self.blackchpok_matches_disk()?{return Err(blackchpok_denied("Queue revision changed"));}
-        let i=self.blackchpok_ticket_index(ticket)?;
-        let stub=&self.state.tasks[i];
-        if let Some(locator)=self.archived.get(i).copied(){
-            let full=self.blackchpok_read_frozen_row(stub,locator)?;
-            return full.journal.ok_or_else(||blackchpok_denied("Archive journal missing"));
+        if let Some(i)=self.blackchpok_active_ticket(ticket)?{
+            return self.state.tasks[i].journal.clone().ok_or_else(||blackchpok_denied("Journal unavailable"));
         }
-        stub.journal.clone().ok_or_else(||blackchpok_denied("Journal unavailable"))
+        self.blackchpok_read_archive_ticket(ticket,false)?.journal.ok_or_else(||blackchpok_denied("Archive journal missing"))
     }
 
     /// Explicit host UI read: verify the current committed revision first.
@@ -1653,10 +1685,14 @@ impl BlackChpokNativeQueue {
     /// canonical result; V5 must never synthesize a missing payload.
     pub(crate) fn blackchpok_read_display_result(&self,ticket:&BlackChpokTicket)->io::Result<String>{
         if self.fault||!self.blackchpok_matches_disk()?{return Err(blackchpok_denied("Queue revision changed"));}
-        let i=self.blackchpok_ticket_index(ticket)?;
+        let Some(i)=self.blackchpok_active_ticket(ticket)? else{
+            let task=self.blackchpok_read_archive_ticket(ticket,true)?;
+            if task.status!=BlackChpokTaskStatus::Done||task.recovery_required{return Err(blackchpok_denied("Unaccepted result"));}
+            return Ok(task.result);
+        };
         let task=&self.state.tasks[i];
         if task.status!=BlackChpokTaskStatus::Done||task.recovery_required{return Err(blackchpok_denied("Unaccepted result"));}
-        if !self.blackchpok_is_cold(task){return Ok(task.result.clone());}
+        if !self.cold.contains_key(&task.spec.id){return Ok(task.result.clone());}
         match self.blackchpok_load_cold(task){
             Ok(full)=>Ok(full.result),
             Err(e) if self.segmented=>Err(e),
@@ -1805,10 +1841,8 @@ impl BlackChpokNativeQueue {
         if self.fault||!self.blackchpok_matches_disk()?{
             return Err(blackchpok_denied("Queue revision changed"));
         }
-        let stub=&self.state.tasks[self.blackchpok_ticket_index(ticket)?];
-        let restored;
-        let task=if self.blackchpok_is_cold(stub){restored=self.blackchpok_load_cold(stub)?;&restored}else{stub};
-        let bytes=blackchpok_history_bytes(task)?;
+        let task=self.blackchpok_read_ticket_payload(ticket)?;
+        let bytes=blackchpok_history_bytes(&task)?;
         let path=self.blackchpok_history_path(ticket.attempt);
         let stage=path.with_extension("v1.staged");
         let existing=blackchpok_history_read(&path)?;
@@ -1862,11 +1896,9 @@ impl BlackChpokNativeQueue {
     /// authority; old unstaged tasks may fall back to its exact original.
     /// Any stage, conflicting segment or storage fault excludes optional recall.
     pub(crate) fn blackchpok_read_history(&self,ticket:&BlackChpokTicket)->io::Result<(String,String)>{
-        let stub=&self.state.tasks[self.blackchpok_ticket_index(ticket)?];
-        if self.fault||!blackchpok_history_eligible(stub){return Err(blackchpok_denied("Unaccepted history"));}
-        let restored;
-        let task=if self.blackchpok_is_cold(stub){restored=self.blackchpok_load_cold(stub)?;&restored}else{stub};
-        self.blackchpok_read_history_record(task)
+        if self.fault||!self.blackchpok_matches_disk()?{return Err(blackchpok_denied("History revision changed"));}
+        let task=self.blackchpok_read_ticket_payload(ticket)?;
+        self.blackchpok_read_history_record(&task)
     }
 
     fn blackchpok_read_history_record(&self,task:&BlackChpokTask)->io::Result<(String,String)>{
@@ -1901,24 +1933,23 @@ impl BlackChpokNativeQueue {
         if tickets.len()>64||self.fault||!self.blackchpok_matches_disk()?{
             return Err(blackchpok_denied("History visit fenced"));
         }
-        let mut pages=std::collections::BTreeMap::<usize,Vec<(usize,usize,BlackChpokArchivedRow)>>::new();
+        let mut pages=std::collections::BTreeMap::<usize,Vec<(usize,BlackChpokIndexedArchiveRow)>>::new();
         for (ordinal,ticket) in tickets.iter().enumerate(){
-            match self.blackchpok_ticket_index(ticket){
-                Ok(i) if self.archived.get(i).is_some()=>{
-                    let locator=self.archived[i];
-                    pages.entry(locator.page).or_default().push((ordinal,i,locator));
-                }
-                Ok(_)=>visit(ordinal,self.blackchpok_read_history(ticket)),
+            match self.blackchpok_active_ticket(ticket){
+                Ok(Some(_))=>visit(ordinal,self.blackchpok_read_history(ticket)),
+                Ok(None)=>match self.blackchpok_archive_ticket(ticket){
+                    Ok(index)=>pages.entry(index.page).or_default().push((ordinal,index)),
+                    Err(e)=>visit(ordinal,Err(e)),
+                },
                 Err(e)=>visit(ordinal,Err(e)),
             }
         }
         for (number,rows) in pages{
             match self.blackchpok_read_frozen_page(number){
                 Ok((page,pins))=>{
-                    for (ordinal,i,locator) in rows{
-                        let stub=&self.state.tasks[i];
+                    for (ordinal,index) in rows{
                         let result=(||{
-                            let full=self.blackchpok_verify_frozen_row(stub,locator,&page,&pins)?;
+                            let full=Self::blackchpok_exact_archive_ticket(&tickets[ordinal],&index,&page)?;
                             if let Some(pin)=pins.get(&full.spec.id){
                                 let restored=blackchpok_load_checkpoint(&self.root,full,pin)?;
                                 self.blackchpok_read_history_record(&restored)
@@ -1928,7 +1959,7 @@ impl BlackChpokNativeQueue {
                     }
                 }
                 Err(e)=>{
-                    for (ordinal,_,_) in rows{
+                    for (ordinal,_) in rows{
                         visit(ordinal,Err(io::Error::new(e.kind(),"Archived page unavailable")));
                     }
                 }
@@ -2272,18 +2303,8 @@ impl BlackChpokNativeQueue {
     pub(crate) fn blackchpok_edit_receipt(&self, ticket: &BlackChpokTicket, id: BlackChpokOperationId)
         -> io::Result<BlackChpokOperationReceipt>
     {
-        let i = self.blackchpok_ticket_index(ticket)?;
-        if self.fault || !self.blackchpok_matches_disk()? {
-            return Err(blackchpok_denied("Queue storage fenced"));
-        }
-        let stub=&self.state.tasks[i];
-        let restored;
-        let task=if let Some(locator)=self.archived.get(i).copied(){
-            restored=self.blackchpok_read_frozen_row(stub,locator)?;
-            &restored
-        }else{stub};
-        task.blackchpok_receipts().and_then(|rows| rows.iter().find(|r| r.id == id))
-            .cloned().ok_or_else(|| blackchpok_denied("Operation evidence unavailable"))
+        let rows=self.blackchpok_read_display_receipts(ticket)?;
+        rows.into_iter().find(|r|r.id==id).ok_or_else(||blackchpok_denied("Operation evidence unavailable"))
     }
 
     /// Read-only dispatch must still be bound to the exact live ticket and
@@ -3169,9 +3190,32 @@ mod blackchpok_tests {
         assert!(q.blackchpok_tasks()[1].spec.dependencies.is_empty());
         assert_eq!(q.blackchpok_read_display_spec(&second).unwrap().dependencies,vec!["done_0".to_owned()]);
         let second=q.blackchpok_tasks()[1].blackchpok_ticket();
+        // Read-only archive access must not depend on historical RAM
+        // identity/status/locator projections. Temporarily remove them
+        // from the synthetic fixture; restore before testing mutations.
+        let saved_first=q.state.tasks[0].clone();
+        let saved_second=q.state.tasks[1].clone();
+        q.state.tasks[0].spec.id.clear();
+        q.state.tasks[0].spec.workspace.clear();
+        q.state.tasks[1].status=BlackChpokTaskStatus::Failed;
+        let saved_locator=q.archived[0];
+        q.archived[0].row=usize::MAX;
+        assert_eq!(q.blackchpok_read_display_result(&first).unwrap(),"accepted");
+        assert_eq!(q.blackchpok_read_display_spec(&second).unwrap().dependencies,vec!["done_0".to_owned()]);
+        assert!(q.blackchpok_read_display_receipts(&first).unwrap().is_empty());
+        assert_eq!(q.blackchpok_read_history(&first).unwrap().1,"accepted");
         let mut recalled=Vec::new();
         q.blackchpok_visit_history(&[first.clone(),second.clone()],|i,r|recalled.push((i,r.unwrap().1))).unwrap();
         assert_eq!(recalled,vec![(0,"accepted".to_owned()),(1,"accepted".to_owned())]);
+        let mut wrong=first.clone();
+        wrong.attempt+=1;
+        assert!(q.blackchpok_read_display_spec(&wrong).is_err());
+        wrong=first.clone();
+        wrong.workspace="foreign".into();
+        assert!(q.blackchpok_read_display_result(&wrong).is_err());
+        q.state.tasks[0]=saved_first;
+        q.state.tasks[1]=saved_second;
+        q.archived[0]=saved_locator;
         let mut foreign=first;foreign.chat_id="other".into();
         q.blackchpok_visit_history(&[foreign],|_,r|assert!(r.is_err())).unwrap();
         assert!(q.blackchpok_visit_history(&vec![second;65],|_,_|panic!("oversized batch")).is_err());
