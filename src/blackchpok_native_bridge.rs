@@ -128,6 +128,22 @@ pub(crate) unsafe fn blackchpok_open_admitted_model(bundle:BlackChpokVerifiedBun
     let session=unsafe{blackchpok_open_admitted_session(bundle,model,available_ram,context,allow_embeddings,stop)}?;
     BlackChpokNativeModel::blackchpok_new(session)
 }
+/// Transfer independently admitted file handles to the real worker, not a
+/// loaded DLL/session. The non-Send model is created, used and destroyed
+/// on that worker. Model Hub review alone must never call this constructor.
+/// SAFETY: identical independent ABI, provenance, dependency, ACL and
+/// measured resource requirements as blackchpok_open_admitted_model.
+/// Admission must remain valid through invocation and session teardown.
+pub(crate) unsafe fn blackchpok_admitted_model_factory(bundle:BlackChpokVerifiedBundle,
+    model:BlackChpokVerifiedModel,available_ram:u64,context:u32,allow_embeddings:bool)
+    ->impl FnOnce(&AtomicBool)->BlackChpokResult<BlackChpokNativeModel<BlackChpokBridgeSession>>+Send+'static{
+    move|stop|{
+        // SAFETY: the trusted caller has independently admitted this
+        // exact bundle/model pair, including execution on this worker.
+        unsafe{blackchpok_open_admitted_model(bundle,model,available_ram,context,allow_embeddings,stop)}
+    }
+}
+
 // Same trusted-host gate and exclusive lease for the physical ABI rehearsal.
 // Private: no new caller authority, unchecked constructor or second model load.
 unsafe fn blackchpok_open_admitted_session(mut bundle:BlackChpokVerifiedBundle,
@@ -390,5 +406,95 @@ mod blackchpok_acceptance_tests{
         assert!(fs::read_dir(&workspace).unwrap().next().is_none());
         drop(queue);
         println!("BLACKCHPOK_V5_PHYSICAL_AGENT_QUEUE_OK");
+    }
+
+    // Separate acceptance gate for the actual continuous worker. Ordinary
+    // CI cannot load a user-selected DLL or model. Run only on an admitted
+    // physical host; one native session is retained across both goals.
+    #[test]
+    #[ignore="requires independently reviewed V5 native pair and measured RAM budget"]
+    fn blackchpok_v5_admitted_continuous_worker_rehearsal(){
+        use crate::{blackchpok_agent_worker::{BlackChpokAgentWorker,BlackChpokWorkerStatus},
+            blackchpok_queue::{BlackChpokNativeQueue,BlackChpokNewTask},
+            blackchpok_autonomous_policy::BlackChpokTaskStatus};
+        use std::{fs,path::PathBuf,time::{Duration,Instant}};
+        assert_eq!(std::env::var("BLACKCHPOK_TEST_V5_ADMITTED").as_deref(),Ok("explicit-host-review"));
+        let bundle_path=PathBuf::from(std::env::var_os("BLACKCHPOK_TEST_V5_BUNDLE").unwrap());
+        let model_path=PathBuf::from(std::env::var_os("BLACKCHPOK_TEST_V5_MODEL").unwrap());
+        let bundle_pin=std::env::var("BLACKCHPOK_TEST_V5_BUNDLE_SHA256").unwrap();
+        let model_pin=std::env::var("BLACKCHPOK_TEST_V5_MODEL_SHA256").unwrap();
+        let ram=std::env::var("BLACKCHPOK_TEST_V5_RAM_BYTES").unwrap().parse::<u64>().unwrap();
+        let bundle=blackchpok_verify_bundle(&bundle_path,&bundle_pin).unwrap();
+        let model=blackchpok_verify_model(&model_path,&model_pin).unwrap();
+        struct BlackChpokProbeRoot(PathBuf);
+        impl Drop for BlackChpokProbeRoot{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+        let root=std::env::temp_dir().canonicalize().unwrap().join(format!("blackchpok_v5_continuous_{}_{}",
+            std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&root).unwrap();
+        let root=BlackChpokProbeRoot(root);
+        let profile=root.0.join("profile");
+        let workspace=root.0.join("workspace");
+        fs::create_dir(&profile).unwrap();
+        fs::create_dir(&workspace).unwrap();
+        let workspace=workspace.canonicalize().unwrap();
+        let mut queue=BlackChpokNativeQueue::blackchpok_open_paged(&profile).unwrap();
+        queue.blackchpok_enqueue(BlackChpokNewTask{id:"native-worker-first".into(),chat_id:"native-worker".into(),
+            workspace:workspace.to_str().unwrap().into(),
+            goal:"Return only a final action JSON object with text BLACKCHPOK_WORKER_FIRST. Do not read or edit files.".into(),
+            from_user:true,dependencies:vec![]}).unwrap();
+        // SAFETY: this ignored physical test requires independently
+        // reviewed exact ABI and dependency admission, not hash matching
+        // or the environment interlock alone.
+        let factory=unsafe{blackchpok_admitted_model_factory(bundle,model,ram,
+            crate::blackchpok_native_profile::BLACKCHPOK_V5_REVIEW_CONTEXT,false)};
+        let mut worker=BlackChpokAgentWorker::blackchpok_start_continuous(queue,workspace.clone(),"native-worker".into(),factory).unwrap();
+        fn blackchpok_wait(worker:&mut BlackChpokAgentWorker,condition:impl Fn(&BlackChpokAgentWorker)->bool){
+            let deadline=Instant::now()+Duration::from_secs(300);
+            loop{
+                if let Some(exit)=worker.blackchpok_poll(){panic!("Native worker exited: {:?}",exit.result);}
+                if condition(worker){return;}
+                assert!(Instant::now()<deadline,"Native worker physical acceptance deadline");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        assert!(!worker.blackchpok_accept());
+        blackchpok_wait(&mut worker,|w|w.blackchpok_review().is_some());
+        assert!(!worker.blackchpok_review_is_edit());
+        assert_eq!(worker.blackchpok_review(),Some("BLACKCHPOK_WORKER_FIRST"));
+        assert!(worker.blackchpok_accept());
+        assert!(!worker.blackchpok_accept());
+        blackchpok_wait(&mut worker,|w|w.blackchpok_idle());
+        assert!(worker.blackchpok_submit_goal("Return only a final action JSON object with text BLACKCHPOK_WORKER_SECOND. Do not read or edit files."));
+        blackchpok_wait(&mut worker,|w|w.blackchpok_review().is_some());
+        assert_eq!(worker.blackchpok_take_goal_ack(),Some(Ok(())));
+        assert_eq!(worker.blackchpok_review(),Some("BLACKCHPOK_WORKER_SECOND"));
+        assert!(worker.blackchpok_accept());
+        blackchpok_wait(&mut worker,|w|w.blackchpok_idle());
+        let stats=worker.blackchpok_metrics().unwrap();
+        assert_eq!(stats.model_loads,1);
+        assert_eq!(stats.accepted_tasks,2);
+        assert_eq!(stats.review_count,2);
+        assert!(stats.model.is_some());
+        worker.blackchpok_stop();
+        let deadline=Instant::now()+Duration::from_secs(30);
+        let exit=loop{
+            if let Some(exit)=worker.blackchpok_poll(){break exit;}
+            assert!(Instant::now()<deadline,"Native worker stop deadline");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(exit.result,Ok(BlackChpokWorkerStatus::Stopped));
+        drop(exit.queue.unwrap());
+        assert!(!BLACKCHPOK_SESSION_ACTIVE.load(Ordering::Acquire));
+        let queue=BlackChpokNativeQueue::blackchpok_open(&profile).unwrap();
+        assert_eq!(queue.blackchpok_tasks().len(),2);
+        for task in queue.blackchpok_tasks(){
+            assert_eq!(task.status,BlackChpokTaskStatus::Done);
+            assert!(!task.recovery_required);
+            assert!(task.blackchpok_receipts().unwrap().is_empty());
+        }
+        assert_eq!(queue.blackchpok_tasks()[0].result,"BLACKCHPOK_WORKER_FIRST");
+        assert_eq!(queue.blackchpok_tasks()[1].result,"BLACKCHPOK_WORKER_SECOND");
+        assert!(fs::read_dir(&workspace).unwrap().next().is_none());
+        println!("BLACKCHPOK_V5_PHYSICAL_CONTINUOUS_WORKER_OK");
     }
 }
