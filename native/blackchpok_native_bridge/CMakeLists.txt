@@ -29,3 +29,19 @@ if(BLACKCHPOK_ENABLE_CPU_MOE)
 endif()
 # Archive extension alone does not prove static linkage. Independently inspect
 # the final import table and build provenance before runtime admission.
+
+# Explicit synthetic negative fixture. Never runs or ships by default.
+# Like the bridge itself, configure/link only against reviewed inputs.
+option(BLACKCHPOK_BUILD_GATE_TESTS "Build isolated native backend admission regression" OFF)
+if(BLACKCHPOK_BUILD_GATE_TESTS)
+  enable_testing()
+  add_executable(blackchpok_native_bridge_gate_test blackchpok_native_bridge_gate_test.c)
+  target_compile_features(blackchpok_native_bridge_gate_test PRIVATE c_std_11)
+  set_target_properties(blackchpok_native_bridge_gate_test PROPERTIES LINKER_LANGUAGE CXX)
+  target_include_directories(blackchpok_native_bridge_gate_test PRIVATE "${BLACKCHPOK_LLAMA_INCLUDE}" "${BLACKCHPOK_GGML_INCLUDE}")
+  target_link_libraries(blackchpok_native_bridge_gate_test PRIVATE ${BLACKCHPOK_STATIC_ARCHIVES})
+  if(BLACKCHPOK_ENABLE_CPU_MOE)
+    target_compile_definitions(blackchpok_native_bridge_gate_test PRIVATE BC_ENABLE_CPU_MOE=1)
+  endif()
+  add_test(NAME blackchpok_native_bridge_static_gate COMMAND blackchpok_native_bridge_gate_test)
+endif()

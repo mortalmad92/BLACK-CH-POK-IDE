@@ -122,9 +122,17 @@ impl Drop for BlackChpokBridgeSession{
 /// borrowed pointers or load unapproved code. Caller guarantees exclusive
 /// process/runtime use and trusted non-adversarial storage. RAM is a measured
 /// host budget, not an arbitrary model-supplied number.
-pub(crate) unsafe fn blackchpok_open_admitted_model(mut bundle:BlackChpokVerifiedBundle,
-    mut model:BlackChpokVerifiedModel,available_ram:u64,context:u32,allow_embeddings:bool,
+pub(crate) unsafe fn blackchpok_open_admitted_model(bundle:BlackChpokVerifiedBundle,
+    model:BlackChpokVerifiedModel,available_ram:u64,context:u32,allow_embeddings:bool,
     stop:&AtomicBool)->BlackChpokResult<BlackChpokNativeModel<BlackChpokBridgeSession>>{
+    let session=unsafe{blackchpok_open_admitted_session(bundle,model,available_ram,context,allow_embeddings,stop)}?;
+    BlackChpokNativeModel::blackchpok_new(session)
+}
+// Same trusted-host gate and exclusive lease for the physical ABI rehearsal.
+// Private: no new caller authority, unchecked constructor or second model load.
+unsafe fn blackchpok_open_admitted_session(mut bundle:BlackChpokVerifiedBundle,
+    mut model:BlackChpokVerifiedModel,available_ram:u64,context:u32,allow_embeddings:bool,
+    stop:&AtomicBool)->BlackChpokResult<BlackChpokBridgeSession>{
     blackchpok_check(stop)?;
     let lease=BlackChpokSessionLease::blackchpok_claim()?;
     bundle.blackchpok_recheck().map_err(|_|BlackChpokModelError::Unavailable)?;
@@ -161,7 +169,7 @@ pub(crate) unsafe fn blackchpok_open_admitted_model(mut bundle:BlackChpokVerifie
         _library:library,_bundle:bundle,_model:model,_lease:lease};
     if window<512||window>context{return Err(BlackChpokModelError::Unavailable);}
     blackchpok_check(stop)?;
-    BlackChpokNativeModel::blackchpok_new(session)
+    Ok(session)
 }
 impl BlackChpokNativeSession for BlackChpokBridgeSession{
     fn blackchpok_window(&self)->u32{self.window}
@@ -267,6 +275,22 @@ mod blackchpok_acceptance_tests{
         drop(lease);
         let _next=BlackChpokSessionLease::blackchpok_claim().unwrap();
     }
+    #[test]
+    fn blackchpok_v5_abort_callback_observes_host_stop(){
+        let stop=AtomicBool::new(false);
+        let data=(&stop as *const AtomicBool).cast_mut().cast();
+        assert!(!unsafe{blackchpok_aborted(data)});
+        stop.store(true,Ordering::Release);
+        assert!(unsafe{blackchpok_aborted(data)});
+        assert!(unsafe{blackchpok_aborted(std::ptr::null_mut())});
+    }
+    // The independent CPU acceptance lane must exercise a callback invoked
+    // by the native decode, not just a pre-cancelled Rust generation.
+    unsafe extern "C" fn blackchpok_acceptance_abort(data:*mut c_void)->bool{
+        if data.is_null(){return true;}
+        unsafe{&*data.cast::<AtomicBool>()}.store(true,Ordering::Release);
+        true
+    }
     // Explicit physical-host acceptance only. This cannot be run by
     // ordinary CI, Model Hub discovery or an AI-generated tool action.
     #[test]
@@ -284,7 +308,30 @@ mod blackchpok_acceptance_tests{
         // SAFETY: This ignored test is only for a host that has already
         // independently accepted the complete V5 ABI and its dependencies.
         // The environment opt-in is a test interlock, NOT an attestation.
-        let mut native=unsafe{blackchpok_open_admitted_model(bundle,model,ram,2048,true,&stop)}.unwrap();
+        let mut session=unsafe{blackchpok_open_admitted_session(bundle,model,ram,2048,true,&stop)}.unwrap();
+        let ids=session.blackchpok_tokenize("Synthetic CPU abort rehearsal.","Return a short test response.",&stop).unwrap();
+        assert!(!ids.is_empty()&&ids.len()<=512);
+        let native_ids=ids.iter().map(|v|i32::try_from(*v).unwrap()).collect::<Vec<_>>();
+        assert_eq!(session.blackchpok_position().unwrap(),0);
+        let called=AtomicBool::new(false);
+        // Upstream exact reviewed CPU ABI returns 2 on aborted decode; the
+        // callback is synchronous and may be invoked by worker threads.
+        // Its stack data lives through the entire call.
+        let rc=unsafe{(session.api.decode)(session.handle,native_ids.as_ptr(),
+            native_ids.len() as i32,0,true,blackchpok_acceptance_abort,
+            (&called as *const AtomicBool).cast_mut().cast())};
+        assert!(called.load(Ordering::Acquire),"native abort callback was not called");
+        assert_eq!(rc,2,"native decode did not report abort");
+        session.blackchpok_clear().unwrap();
+        assert_eq!(session.blackchpok_position().unwrap(),0);
+        // Successful decode with the ordinary non-cancelled callback
+        // demonstrates that the aborted context can be cleared and reused.
+        session.blackchpok_decode(&ids,0,true,&stop).unwrap();
+        assert_eq!(session.blackchpok_position().unwrap(),ids.len());
+        session.blackchpok_clear().unwrap();
+        assert_eq!(session.blackchpok_position().unwrap(),0);
+        println!("BLACKCHPOK_V5_NATIVE_ABORT_CALLBACK_OK");
+        let mut native=BlackChpokNativeModel::blackchpok_new(session).unwrap();
         let prompt=BlackChpokAgentPrompt{
             goal:"Return only a final action JSON object with the text BLACKCHPOK_V5_PROBE. Do not read or edit files.",
             events:&[],mode:BlackChpokPermissionMode::ReadOnly,
