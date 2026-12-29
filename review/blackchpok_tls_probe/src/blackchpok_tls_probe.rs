@@ -1544,10 +1544,14 @@ mod blackchpok_tests {
         hint.extend_from_slice(&signature);
         let batch = blackchpok_exchange_encode(network, &[(&public, &hint)]).unwrap();
         // Fixed single-record fixture. Never allocate from a peer-declared length.
-        let mut received_batch = vec![0;batch.len()];
+        let batch_len=batch.len();
         let mut exchange = BlackChpokDiscoveryExchange::blackchpok_new(network, &[source_identity],
             &[BlackChpokDiscoveryTarget { pin: scope.publisher, role }], now()).unwrap();
-        assert_eq!(exchange.blackchpok_next_source(now()), Ok(Some(source_identity)));
+        use blackchpok_crypto::blackchpok_resource_gate::{BlackChpokResourceGate,BlackChpokResourceLimit};
+        let discovery_gate=BlackChpokResourceGate::blackchpok_new(
+            BlackChpokResourceLimit{bytes:blackchpok_crypto::blackchpok_discovery_hint::BLACKCHPOK_EXCHANGE_MAX_BYTES*2+1,slots:2},
+            BlackChpokResourceLimit{bytes:1,slots:1}).unwrap();
+        discovery_gate.blackchpok_configure_optional(true).unwrap();
         let mut offer = vec![0;BLACKCHPOK_ENDPOINT_WIRE_BYTES];
         std::thread::scope(|threads| {
             let relay = threads.spawn(move || {
@@ -1562,8 +1566,12 @@ mod blackchpok_tests {
                 server.write_all(&wire).unwrap();
                 server.flush().unwrap();
             });
-            client.read_exact(&mut received_batch).unwrap();
-            let outcomes = exchange.blackchpok_receive(now(), authenticated_source, &received_batch).unwrap();
+            let outcomes=exchange.blackchpok_poll_source(&now,&discovery_gate,|pin,buffer|{
+                assert_eq!(pin,authenticated_source);
+                client.read_exact(&mut buffer[..batch_len])?;
+                Ok((authenticated_source,batch_len))
+            }).unwrap().unwrap();
+            assert_eq!(discovery_gate.blackchpok_snapshot().unwrap().optional.slots,0);
             assert_eq!(outcomes.len(), 1);
             let admitted = outcomes[0].unwrap();
             assert_eq!(exchange.blackchpok_candidates(now(), role).unwrap(), vec![admitted]);
