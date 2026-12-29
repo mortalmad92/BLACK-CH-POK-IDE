@@ -266,3 +266,9 @@ blackchpok_queue_agent_prompt_tokens=Токени промптів заверш�
 blackchpok_queue_agent_generated_tokens=Згенеровані токени завершених викликів
 blackchpok_queue_agent_cached_tokens=Повторно використані токени промптів
 blackchpok_queue_history_page=Сторінка історії задач
+
+blackchpok_model_ram_observed=Доступна / загальна RAM на момент перевірки
+blackchpok_model_ram_required=Оцінка RAM для CPU/F16, контекст 2048 із запасом
+blackchpok_model_ram_estimate_fits=Спостережена RAM відповідає оцінці; допуск рушія ще необхідний.
+blackchpok_model_ram_estimate_insufficient=Спостереженої RAM недостатньо за оцінкою.
+blackchpok_model_ram_estimate_unknown=Доступна RAM невідома; сумісність не підтверджено.

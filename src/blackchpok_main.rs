@@ -39,6 +39,8 @@ mod blackchpok_agent;
 mod blackchpok_agent_worker;
 mod blackchpok_public_research;
 mod blackchpok_runtime_profile;
+#[allow(unsafe_code)] // Read-only OS memory observation, historical platform ABI.
+mod blackchpok_host_memory;
 mod blackchpok_vector_rank;
 mod blackchpok_rag;
 mod blackchpok_model_json;

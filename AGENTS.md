@@ -191,3 +191,8 @@ Freeze expansion of product functionality. Keep all previously approved capabili
 ## 2026-12-29 — integrated TURBO execution reaffirmation
 
 - Owner reaffirms complete vertical subsystem batches rather than serial micro-stages. Keep one coherent fast-forward implementation/test/documentation batch, reuse verified historical source evidence, parallelize independent inspection, and avoid redundant CI. Do not replace unresolved acceptance gates with a larger version number or an unverified maturity increment. Preserve explicit effect/review authority and the existing full-matrix milestone rule.
+
+## 2026-12-30 — Rust-only implementation and historical reuse first
+
+- All new first-party application implementation code is Rust. Historical Python is read-only reference: manually reimplement suitable behavior, algorithms and tests in Rust; do not introduce Python product runtime, subprocess bridge, translation pipeline or migration objective. Retain existing audit/reference tools and independently gated native provider boundaries; replacing those requires a scoped verified decision, not deletion to meet a file count.
+- Inventory historical main/STABLE and relevant earlier Rust/Python revisions against canonical RUST and HANDOFF. Prefer exact compatible Rust source/tests with provenance, adapt only incompatible interfaces, port historical Python behavior only when no suitable Rust exists, and create new code only for genuine gaps. Preserve accepted behavior, security, platform and data contracts. No new dependency, actual migration, live network, costs or production. Record actual reused/rejected material and acceptance evidence in existing reference/progress/handoff documents.

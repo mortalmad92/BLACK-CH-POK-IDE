@@ -8,6 +8,7 @@
 use crate::{blackchpok_context::{blackchpok_estimate_kv,BlackChpokKvFormat},
     blackchpok_gguf::{blackchpok_inspect_layout,BlackChpokTensorLayout},
     blackchpok_language::BlackChpokLanguage};
+use crate::blackchpok_host_memory::BlackChpokHostMemory;
 use eframe::egui;
 use std::{io,path::{Path,PathBuf},sync::mpsc::{self,Receiver}};
 
@@ -15,8 +16,8 @@ use std::{io,path::{Path,PathBuf},sync::mpsc::{self,Receiver}};
 pub(crate) struct BlackChpokModelHub{
     path:String,
     model_pin:String,
-    worker:Option<Receiver<io::Result<(BlackChpokTensorLayout,bool)>>>,
-    result:Option<io::Result<(BlackChpokTensorLayout,bool)>>,
+    worker:Option<Receiver<io::Result<(BlackChpokTensorLayout,bool,BlackChpokHostMemory)>>>,
+    result:Option<io::Result<(BlackChpokTensorLayout,bool,BlackChpokHostMemory)>>,
     bundle_path:String,
     bundle_pin:String,
     bundle_worker:Option<Receiver<io::Result<usize>>>,
@@ -120,11 +121,14 @@ impl BlackChpokModelHub{
             let (send,receive)=mpsc::sync_channel(1);
             let ctx=ui.ctx().clone();
             match std::thread::Builder::new().name("blackchpok_model_inspection".into()).spawn(move||{
-                let result=(||->io::Result<(BlackChpokTensorLayout,bool)>{
-                    if pin.is_empty(){return blackchpok_inspect_layout(&path).map(|layout|(layout,false));}
-                    let mut selected=crate::blackchpok_runtime_bundle::blackchpok_verify_model(&path,&pin)?;
-                    let layout=selected.blackchpok_inspect_layout()?;
-                    Ok((layout,true))
+                let result=(||->io::Result<(BlackChpokTensorLayout,bool,BlackChpokHostMemory)>{
+                    let (layout,pinned)=if pin.is_empty(){(blackchpok_inspect_layout(&path)?,false)}else{
+                        let mut selected=crate::blackchpok_runtime_bundle::blackchpok_verify_model(&path,&pin)?;
+                        (selected.blackchpok_inspect_layout()?,true)
+                    };
+                    // Capture exactly one observation per explicit inspection.
+                    // Do not poll the OS or modify preferences during repaint.
+                    Ok((layout,pinned,BlackChpokHostMemory::blackchpok_detect()))
                 })();
                 let _=send.send(result);
                 ctx.request_repaint();
@@ -170,7 +174,7 @@ impl BlackChpokModelHub{
         if let Some(result)=&self.result{
             match result{
                 Err(_)=>{ui.label(tr("blackchpok_model_invalid"));}
-                Ok((layout,pinned))=>{
+                Ok((layout,pinned,memory))=>{
                     if *pinned{ui.label(tr("blackchpok_model_pin_match"));}
                     let meta=&layout.metadata;
                     ui.label(format!("{} {}",tr("blackchpok_model_architecture"),meta.architecture));
@@ -188,8 +192,22 @@ impl BlackChpokModelHub{
                     }
                     if meta.split_count.is_some_and(|n|n>1){ui.label(tr("blackchpok_model_split"));}
                     ui.label(tr("blackchpok_model_unknown"));
-                    // Historical native profile, deliberately no unobserved
-                    // RAM/VRAM/capability budget. This is CPU candidate geometry only.
+                    // Historical native memory observation and existing exact
+                    // CPU/F16 budget: estimate only, not runtime admission.
+                    let mib=|bytes:Option<u64>|bytes.map_or_else(||"?".into(),|n|format!("{:.0}",n as f64/1048576.));
+                    ui.label(format!("{}: {} / {} MiB",tr("blackchpok_model_ram_observed"),
+                        mib(memory.available_bytes),mib(memory.total_bytes)));
+                    if let Ok(budget)=crate::blackchpok_native_profile::blackchpok_v5_cpu_budget(
+                        layout,crate::blackchpok_native_profile::BLACKCHPOK_V5_REVIEW_CONTEXT){
+                        ui.label(format!("{}: {} MiB",tr("blackchpok_model_ram_required"),mib(Some(budget.generation_bytes))));
+                        ui.label(tr(match memory.available_bytes{
+                            Some(n) if budget.blackchpok_fits(n,false)=>"blackchpok_model_ram_estimate_fits",
+                            Some(_)=>"blackchpok_model_ram_estimate_insufficient",
+                            None=>"blackchpok_model_ram_estimate_unknown",
+                        }));
+                    }
+                    // Keep the review-only geometry candidate unchanged;
+                    // no automatic model load or GPU placement.
                     if let Ok(profile)=crate::blackchpok_native_profile::BlackChpokNativeOptions::blackchpok_for_model(
                         |name|match name{"BLACKCHPOK_NATIVE_GPU_LAYERS"=>Some("0".into()),
                             "BLACKCHPOK_NATIVE_CACHE_K"|"BLACKCHPOK_NATIVE_CACHE_V"=>Some("f16".into()),

@@ -31,6 +31,9 @@ mod blackchpok_validator_session;
 mod blackchpok_validator_scenario;
 
 #[cfg(test)]
+#[path = "../../../src/blackchpok_os_sha256.rs"]
+mod blackchpok_os_sha256;
+#[cfg(test)]
 #[path = "../../../src/blackchpok_readonly_client.rs"]
 mod blackchpok_readonly_client;
 

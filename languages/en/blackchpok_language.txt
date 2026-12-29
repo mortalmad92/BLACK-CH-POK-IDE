@@ -266,3 +266,9 @@ blackchpok_queue_agent_prompt_tokens=Completed-call prompt tokens
 blackchpok_queue_agent_generated_tokens=Completed-call generated tokens
 blackchpok_queue_agent_cached_tokens=Reused prompt tokens
 blackchpok_queue_history_page=Task history page
+
+blackchpok_model_ram_observed=Available / total host RAM at inspection
+blackchpok_model_ram_required=Estimated CPU/F16 2048-context RAM with headroom
+blackchpok_model_ram_estimate_fits=Observed RAM meets the estimate; runtime admission still required.
+blackchpok_model_ram_estimate_insufficient=Observed RAM is below the estimate.
+blackchpok_model_ram_estimate_unknown=Available RAM is unknown; no fit claim.
