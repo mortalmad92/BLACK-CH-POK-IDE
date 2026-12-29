@@ -197,6 +197,34 @@ impl BlackChpokDiscoveryLookup{
 }
 fn blackchpok_distance(target:&[u8;48],peer:&[u8;48])->[u8;48]{std::array::from_fn(|i|target[i]^peer[i])}
 
+// Review transport response framing. Explicit empty response is distinct
+// from EOF, a truncated read or a legacy unframed response. The caller
+// must use an independently authenticated stream with bounded deadlines.
+const BLACKCHPOK_LOOKUP_RESPONSE_DOMAIN:&[u8]=b"BLACKCHPOK:DISCOVERY:RESPONSE:v1\0";
+fn blackchpok_lookup_response_size(len:usize)->bool{
+    len==0||(len>=BLACKCHPOK_EXCHANGE_HEADER+BLACKCHPOK_EXCHANGE_RECORD_BYTES
+        &&len<=BLACKCHPOK_EXCHANGE_MAX_BYTES
+        &&(len-BLACKCHPOK_EXCHANGE_HEADER)%BLACKCHPOK_EXCHANGE_RECORD_BYTES==0)
+}
+pub fn blackchpok_write_lookup_response(io:&mut impl std::io::Write,body:Option<&[u8]>)->std::io::Result<()>{
+    let body=body.unwrap_or(&[]);
+    if !blackchpok_lookup_response_size(body.len()){return Err(std::io::ErrorKind::InvalidData.into());}
+    io.write_all(BLACKCHPOK_LOOKUP_RESPONSE_DOMAIN)?;
+    io.write_all(&(body.len() as u32).to_be_bytes())?;
+    io.write_all(body)?;
+    io.flush()
+}
+pub fn blackchpok_read_lookup_response(io:&mut impl std::io::Read,buffer:&mut [u8])->std::io::Result<usize>{
+    use std::io::ErrorKind as E;
+    let mut prefix=[0u8;BLACKCHPOK_LOOKUP_RESPONSE_DOMAIN.len()+4];
+    io.read_exact(&mut prefix)?;
+    if !prefix.starts_with(BLACKCHPOK_LOOKUP_RESPONSE_DOMAIN){return Err(E::InvalidData.into());}
+    let len=u32::from_be_bytes(prefix[BLACKCHPOK_LOOKUP_RESPONSE_DOMAIN.len()..].try_into().map_err(|_|E::InvalidData)?) as usize;
+    if !blackchpok_lookup_response_size(len)||len>buffer.len(){return Err(E::InvalidData.into());}
+    io.read_exact(&mut buffer[..len])?;
+    Ok(len)
+}
+
 // The carrier's public transport key pin is separate from a target's raw
 // discovery-key pin. The local provisioner authorizes both independently.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -428,6 +456,8 @@ impl BlackChpokDiscoveryExchange {
                     report.deferred=visited[..self.sources.len()].iter().filter(|seen|!**seen).count();
                     return Ok(report);
                 }
+                // A cooperative stop is not another failed route to try.
+                Err(P::Transport(std::io::ErrorKind::Interrupted))=>return Err(P::Transport(std::io::ErrorKind::Interrupted)),
                 Err(P::Transport(_))|Err(P::Discovery(E::Authority|E::Layout|E::Scope|E::Expired))=>report.failed+=1,
                 Err(error)=>return Err(error),
             }
@@ -530,6 +560,84 @@ impl BlackChpokDiscoveryExchange {
         -> Result<Vec<BlackChpokDiscoveryHint>, BlackChpokDiscoveryError> {
         self.blackchpok_advance(now)?;
         self.table.blackchpok_candidates(now, role)
+    }
+}
+
+/// Shared role scheduler for an independently admitted transport host.
+/// No sockets, keys, persistence, site, background thread or authority
+/// creation. Product entrypoints must not start it without transport review.
+pub struct BlackChpokRoleDiscovery{
+    local_role:BlackChpokDiscoveryRole,
+    exchange:BlackChpokDiscoveryExchange,
+    schedule:Vec<(BlackChpokDiscoveryLookup,u64,u32)>,
+    cursor:usize,
+}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct BlackChpokRoleDiscoveryTick{
+    pub local_role:BlackChpokDiscoveryRole,
+    pub target_role:BlackChpokDiscoveryRole,
+    pub report:BlackChpokDiscoverySearch,
+}
+impl BlackChpokRoleDiscovery{
+    pub fn blackchpok_new(network:[u8;48],local_role:BlackChpokDiscoveryRole,
+        local_transport:[u8;48],local_discovery:[u8;48],sources:&[[u8;48]],
+        targets:&[BlackChpokDiscoveryTarget],now:u64)->Result<Self,BlackChpokDiscoveryError>{
+        use BlackChpokDiscoveryError as E;
+        if local_transport==[0;48]||local_discovery==[0;48]||local_transport==local_discovery
+            ||sources.iter().any(|pin|*pin==local_transport||*pin==local_discovery)
+            ||targets.iter().any(|target|target.pin==local_discovery||target.pin==local_transport){
+            return Err(E::Authority);
+        }
+        let exchange=BlackChpokDiscoveryExchange::blackchpok_new(network,sources,targets,now)?;
+        let schedule=targets.iter().map(|target|Ok((BlackChpokDiscoveryLookup::blackchpok_for_pin(
+            network,target.pin,target.role)?,now,0))).collect::<Result<Vec<_>,BlackChpokDiscoveryError>>()?;
+        Ok(Self{local_role,exchange,schedule,cursor:0})
+    }
+    /// One due target per tick; all roles share the same admission,
+    /// work credits and signed cache. A cached hint is not reachability.
+    /// Only the host owns the clock, cancellation and transport.
+    pub fn blackchpok_tick(&mut self,mut clock:impl FnMut()->u64,
+        stop:&std::sync::atomic::AtomicBool,gate:&crate::blackchpok_resource_gate::BlackChpokResourceGate,
+        mut fetch:impl FnMut([u8;48],&[u8],&mut [u8])->std::io::Result<([u8;48],usize)>)
+        ->Result<Option<BlackChpokRoleDiscoveryTick>,BlackChpokDiscoveryPollError>{
+        use BlackChpokDiscoveryPollError as P;
+        use std::{io::ErrorKind as E,sync::atomic::Ordering};
+        if stop.load(Ordering::Acquire){return Ok(None);}
+        let now=clock();
+        self.exchange.blackchpok_advance(now).map_err(P::Discovery)?;
+        let mut selected=None;
+        for _ in 0..self.schedule.len(){
+            let i=self.cursor;
+            self.cursor=(i+1)%self.schedule.len();
+            if self.schedule[i].1<=now{selected=Some(i);break;}
+        }
+        let Some(i)=selected else{return Ok(None);};
+        let (lookup,_,failures)=self.schedule[i];
+        // Install a due-time fence before dispatch, including denied or
+        // cancelled work. One external wake cannot create a busy loop.
+        self.schedule[i].1=now.saturating_add(15);
+        let result=self.exchange.blackchpok_lookup(lookup,&mut clock,gate,|pin,query,out|{
+            if stop.load(Ordering::Acquire){return Err(E::Interrupted.into());}
+            let response=fetch(pin,query,out);
+            if stop.load(Ordering::Acquire){return Err(E::Interrupted.into());}
+            response
+        });
+        let finished=clock();
+        self.exchange.blackchpok_advance(finished).map_err(P::Discovery)?;
+        if stop.load(Ordering::Acquire){return Ok(None);}
+        let mut report=result?;
+        // Check expiration again after the last transport/clock read.
+        report.exact=report.exact.filter(|hint|hint.expires>finished);
+        let (due,failures)=if let Some(hint)=report.exact{(hint.expires,0)}else{
+            let failures=failures.saturating_add(1);
+            (finished.saturating_add((15u64<<failures.saturating_sub(1).min(3)).min(120)),failures)
+        };
+        self.schedule[i]=(lookup,due,failures);
+        Ok(Some(BlackChpokRoleDiscoveryTick{local_role:self.local_role,target_role:lookup.role,report}))
+    }
+    pub fn blackchpok_candidates(&mut self,now:u64,role:BlackChpokDiscoveryRole)
+        ->Result<Vec<BlackChpokDiscoveryHint>,BlackChpokDiscoveryError>{
+        self.exchange.blackchpok_candidates(now,role)
     }
 }
 
@@ -1135,6 +1243,73 @@ mod blackchpok_tests {
         });
         assert!(matches!(error,Err(P::Resource(_))));
         assert_eq!(gate.blackchpok_snapshot().unwrap().optional.slots,0);
+    }
+
+    #[test]
+    fn blackchpok_lookup_response_framing_bounds_and_distinguishes_empty(){
+        use std::io::{Cursor,ErrorKind};
+        let mut empty=Vec::new();
+        blackchpok_write_lookup_response(&mut empty,None).unwrap();
+        let mut buffer=vec![0;BLACKCHPOK_EXCHANGE_MAX_BYTES];
+        assert_eq!(blackchpok_read_lookup_response(&mut empty.as_slice(),&mut buffer).unwrap(),0);
+        assert_eq!(blackchpok_read_lookup_response(&mut &b""[..],&mut buffer).unwrap_err().kind(),ErrorKind::UnexpectedEof);
+        let body=vec![7;BLACKCHPOK_EXCHANGE_MAX_BYTES];
+        let mut wire=Vec::new();
+        blackchpok_write_lookup_response(&mut wire,Some(&body)).unwrap();
+        wire.extend_from_slice(b"next");
+        let mut stream=Cursor::new(wire);
+        assert_eq!(blackchpok_read_lookup_response(&mut stream,&mut buffer).unwrap(),body.len());
+        assert_eq!(buffer,body);
+        assert_eq!(&stream.get_ref()[stream.position() as usize..],b"next");
+        for len in [1,BLACKCHPOK_EXCHANGE_MAX_BYTES+1,usize::MAX.min(u32::MAX as usize)]{
+            let mut bad=BLACKCHPOK_LOOKUP_RESPONSE_DOMAIN.to_vec();
+            bad.extend_from_slice(&(len as u32).to_be_bytes());
+            assert_eq!(blackchpok_read_lookup_response(&mut bad.as_slice(),&mut buffer).unwrap_err().kind(),ErrorKind::InvalidData);
+        }
+    }
+
+    #[test]
+    fn blackchpok_role_scheduler_fairness_expiry_and_stop(){
+        use crate::blackchpok_resource_gate::{BlackChpokResourceGate,BlackChpokResourceLimit};
+        use BlackChpokDiscoveryRole as R;
+        use std::sync::atomic::{AtomicBool,Ordering};
+        let network=[1;48];let roles=[R::Chain,R::LightNode,R::Ide];
+        let keys=roles.iter().map(|_|blackchpok_key()).collect::<Vec<_>>();
+        let targets=keys.iter().zip(roles).map(|(key,role)|BlackChpokDiscoveryTarget{pin:blackchpok_pin(key),role}).collect::<Vec<_>>();
+        let gate=BlackChpokResourceGate::blackchpok_new(
+            BlackChpokResourceLimit{bytes:BLACKCHPOK_EXCHANGE_MAX_BYTES*2+1,slots:2},
+            BlackChpokResourceLimit{bytes:1,slots:1}).unwrap();
+        gate.blackchpok_configure_optional(true).unwrap();
+        for local in roles{
+            let mut session=BlackChpokRoleDiscovery::blackchpok_new(network,local,[6;48],[7;48],
+                &[[8;48],[9;48]],&targets,100).unwrap();
+            let stop=AtomicBool::new(false);
+            // All targets share two credits per source. Fairly visit
+            // each target without creating separate budget pools.
+            for (i,role) in roles.into_iter().enumerate(){
+                let public=blackchpok_public(&keys[i]);
+                let wire=blackchpok_wire(&keys[i],network,role,100);
+                let batch=blackchpok_exchange_encode(network,&[(&public,&wire)]).unwrap();
+                let result=session.blackchpok_tick(||100,&stop,&gate,|pin,query,out|{
+                    assert_eq!(BlackChpokDiscoveryLookup::blackchpok_decode(query).unwrap().role,role);
+                    out[..batch.len()].copy_from_slice(&batch);Ok((pin,batch.len()))
+                }).unwrap().unwrap();
+                assert_eq!(result.local_role,local);
+                assert_eq!(result.target_role,role);
+                assert!(result.report.exact.is_some());
+            }
+            assert!(session.blackchpok_tick(||101,&stop,&gate,|_,_,_|panic!("not due")).unwrap().is_none());
+            let mut calls=0;
+            assert!(session.blackchpok_tick(||220,&stop,&gate,|_,_,_|{
+                calls+=1;stop.store(true,Ordering::Release);Err(std::io::ErrorKind::ConnectionReset.into())
+            }).unwrap().is_none());
+            assert_eq!(calls,1);
+            assert!(session.blackchpok_candidates(220,R::Chain).unwrap().is_empty());
+            assert!(session.blackchpok_tick(||221,&stop,&gate,|_,_,_|panic!("stopped")).unwrap().is_none());
+            assert_eq!(gate.blackchpok_snapshot().unwrap().optional.slots,0);
+        }
+        assert!(BlackChpokRoleDiscovery::blackchpok_new(network,R::Ide,[8;48],[7;48],
+            &[[8;48]],&targets,100).is_err());
     }
 
     #[test]

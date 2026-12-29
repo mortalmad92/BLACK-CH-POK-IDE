@@ -1506,7 +1506,8 @@ mod blackchpok_tests {
             BlackChpokOwnerPolicyFloor, BlackChpokOwnerPolicyTrust, blackchpok_owner_policy_message,
             blackchpok_endpoint_message, BLACKCHPOK_ENDPOINT_WIRE_BYTES,
             blackchpok_discovery_message, blackchpok_exchange_encode, BlackChpokDiscoveryExchange,
-            BlackChpokDiscoveryTarget,BlackChpokDiscoveryLookup,BLACKCHPOK_LOOKUP_BYTES,
+            BlackChpokDiscoveryTarget,BlackChpokRoleDiscovery,BLACKCHPOK_LOOKUP_BYTES,
+            blackchpok_read_lookup_response,blackchpok_write_lookup_response,
         };
         use std::{net::{Ipv4Addr, TcpListener}, time::{Instant, Duration}};
         let (consumer_key, consumer_pin) = blackchpok_ephemeral_identity();
@@ -1546,7 +1547,10 @@ mod blackchpok_tests {
         let batch = blackchpok_exchange_encode(network, &[(&public, &hint)]).unwrap();
         // Fixed single-record fixture. Never allocate from a peer-declared length.
         let batch_len=batch.len();
-        let mut exchange = BlackChpokDiscoveryExchange::blackchpok_new(network, &[source_identity],
+        use blackchpok_crypto::blackchpok_discovery_hint::BlackChpokDiscoveryRole as R;
+        let local_role=match role{R::Chain=>R::LightNode,R::LightNode=>R::Ide,R::Ide=>R::Chain};
+        let mut exchange = BlackChpokRoleDiscovery::blackchpok_new(network,local_role,recipient,
+            hash(b"synthetic local discovery identity"),&[source_identity],
             &[BlackChpokDiscoveryTarget { pin: scope.publisher, role }], now()).unwrap();
         use blackchpok_crypto::blackchpok_resource_gate::{BlackChpokResourceGate,BlackChpokResourceLimit};
         let discovery_gate=BlackChpokResourceGate::blackchpok_new(
@@ -1573,7 +1577,7 @@ mod blackchpok_tests {
             upstream.join().unwrap();
         });
         drop(up_client);
-        let lookup=BlackChpokDiscoveryLookup::blackchpok_for_pin(network,scope.publisher,role).unwrap();
+        let stopped=std::sync::atomic::AtomicBool::new(false);
         let serving_gate=BlackChpokResourceGate::blackchpok_new(
             BlackChpokResourceLimit{bytes:blackchpok_crypto::blackchpok_discovery_hint::BLACKCHPOK_EXCHANGE_MAX_BYTES*2+1,slots:2},
             BlackChpokResourceLimit{bytes:1,slots:1}).unwrap();
@@ -1589,7 +1593,7 @@ mod blackchpok_tests {
                     let reply=body.unwrap();
                     assert_eq!(reply.len(),batch_len);
                     assert_eq!(relay_gate.blackchpok_snapshot().unwrap().optional.slots,1);
-                    server.write_all(reply)?;server.flush()
+                    blackchpok_write_lookup_response(&mut server,Some(reply))
                 }).unwrap();
                 let mut received = [0;32];
                 server.read_exact(&mut received).unwrap();
@@ -1600,12 +1604,14 @@ mod blackchpok_tests {
                 server.write_all(&wire).unwrap();
                 server.flush().unwrap();
             });
-            let result=exchange.blackchpok_lookup(lookup,&now,&discovery_gate,|pin,query,buffer|{
+            let tick=exchange.blackchpok_tick(&now,&stopped,&discovery_gate,|pin,query,buffer|{
                 assert_eq!(pin,authenticated_source);
                 client.write_all(query)?;client.flush()?;
-                client.read_exact(&mut buffer[..batch_len])?;
-                Ok((authenticated_source,batch_len))
-            }).unwrap();
+                let len=blackchpok_read_lookup_response(&mut client,buffer)?;
+                Ok((authenticated_source,len))
+            }).unwrap().unwrap();
+            assert_eq!((tick.local_role,tick.target_role),(local_role,role));
+            let result=tick.report;
             assert_eq!(discovery_gate.blackchpok_snapshot().unwrap().optional.slots,0);
             assert_eq!((result.attempted,result.failed),(1,0));
             let admitted=result.exact.unwrap();
