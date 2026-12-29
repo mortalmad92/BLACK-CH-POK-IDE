@@ -202,6 +202,7 @@ impl eframe::App for BlackChpokVisualFoundation {
     }
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.review_cabinet.blackchpok_poll(ctx);
+        let review_was_open = self.review_open;
         self.blackchpok_capture_window(ctx);
         let pointer_down = ctx.input(|input| input.pointer.primary_down());
         // Capture a completed panel gesture on its release frame as well.
@@ -313,7 +314,10 @@ impl eframe::App for BlackChpokVisualFoundation {
                 });
             self.review_open = open;
         }
-        if !self.review_open {self.review_cabinet.blackchpok_cancel_device();}
+        if !self.review_open {
+            self.review_cabinet.blackchpok_cancel_device();
+            if review_was_open { self.review_cabinet.blackchpok_close_review(); }
+        }
         if self.preferences.language != initial_language { ctx.request_repaint(); }
         self.blackchpok_autosave(ctx);
         self.panel_gesture = pointer_down;

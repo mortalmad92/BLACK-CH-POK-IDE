@@ -1606,6 +1606,9 @@ fn blackchpok_native_roles_export_and_independently_verify_two_blocks() {
     // under the existing serialized mandatory native CI gate.
     blackchpok_native_roles_scenario(false);
     blackchpok_native_roles_scenario(true);
+    if std::env::var_os("BLACKCHPOK_TEST_IDE_QUERY_BIN").is_some() {
+        println!("BLACKCHPOK_CHAIN_LIGHT_IDE_QUERY_VERTICAL_OK");
+    }
 }
 
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
@@ -1868,6 +1871,46 @@ fn blackchpok_native_roles_scenario(protected: bool) {
         blackchpok_failure(call_chain("balance", Some(floor), &args, None), 2);
     }
     assert_eq!(current.head.height, 2);
+    // On the designated isolated CI lane, exercise the actual IDE entrypoint
+    // against the independently replayed Light Node, not a mock response.
+    if let Some(ide) = std::env::var_os("BLACKCHPOK_TEST_IDE_QUERY_BIN") {
+        use blackchpok_crypto::blackchpok_storage_lease::blackchpok_phase_block_store::BlackChpokPhaseBlockIdentity;
+        let ide = PathBuf::from(ide);
+        let expected_name = if cfg!(windows) { "blackchpok.exe" } else { "blackchpok" };
+        assert!(ide.is_absolute() && ide.is_file() && ide.file_name() == Some(std::ffi::OsStr::new(expected_name)));
+        let query = |identity: BlackChpokPhaseBlockIdentity, extra: &[OsString]| {
+            let mut args: Vec<OsString> = vec![identity.head.height.to_string().into(),
+                blackchpok_hex(&identity.head.block).into(), blackchpok_hex(&identity.head.state).into(),
+                blackchpok_hex(&identity.record_digest).into()];
+            args.extend_from_slice(extra);
+            // Existing bounded child supervisor. The first positional
+            // argument after --review-query is the Light Node executable.
+            blackchpok_child_with_prefix(&ide, &["--review-query"], light.to_str().unwrap(),
+                &config, &config_hash, &light_archive.0, &light_anchor.0, None, &args, None)
+        };
+        let rejected = |output: Output, error: &str| {
+            assert_eq!(output.status.code(), Some(2), "{output:?}");
+            assert!(output.stdout.is_empty());
+            assert_eq!(output.stderr, format!("BLACKCHPOK_IDE_REVIEW_QUERY_ERROR_V1 {error}\n").as_bytes());
+        };
+        blackchpok_success(query(current, &[]), &blackchpok_head(current));
+        for (account, amount) in [([1;32], 70u128), ([2;32], 30u128)] {
+            let args = [OsString::from(format!("{}:0", blackchpok_hex(&[1;32]))),
+                OsString::from(blackchpok_hex(&account))];
+            blackchpok_success(query(current, &args), &(blackchpok_head(current)
+                + &format!("BLACKCHPOK_REVIEW_BALANCE_V1 {amount} TEST 2 100 100 0 0\n")));
+        }
+        let mut wrong = current;
+        wrong.head.state[0] ^= 1;
+        rejected(query(wrong, &[]), "Scope");
+        rejected(query(first, &[]), "Role(4)");
+        let lease = BlackChpokHostLease::blackchpok_claim(BlackChpokHostRole::LightNode).unwrap();
+        rejected(query(current, &[]), "Role(6)");
+        drop(lease);
+        blackchpok_success(query(current, &[]), &blackchpok_head(current));
+        blackchpok_success(call_light("head", Some(floor), &[], None), &blackchpok_head(current));
+        assert!(BlackChpokHostLease::blackchpok_claim(BlackChpokHostRole::Ide).is_ok());
+    }
     // Explicit Chain archival command, independent retained segment root.
     // The source archive remains intact and exports identical proof bytes.
     let adaptive_root=BlackChpokProcessDir::blackchpok_new();

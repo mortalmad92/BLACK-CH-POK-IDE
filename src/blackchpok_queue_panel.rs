@@ -176,5 +176,27 @@ mod blackchpok_tests{
         let queue=blackchpok_open_profile(&parent).unwrap();
         assert_eq!(queue.blackchpok_tasks()[0].spec.goal,"inspect");
         assert_eq!(queue.blackchpok_tasks()[0].attempt,0);
+        // Continue the same real queue profile into the existing native
+        // model adapter/agent. A scripted session is not physical inference.
+        use crate::{blackchpok_agent::{BlackChpokAgent,BlackChpokAgentStep},
+            blackchpok_native_model::blackchpok_tests::blackchpok_fixture_model,
+            blackchpok_verification::BlackChpokPermissionMode};
+        use std::sync::atomic::AtomicBool;
+        fs::write(workspace.join("sample.rs"),b"pub fn sample() {}").unwrap();
+        let mut agent=BlackChpokAgent::blackchpok_from_queue(queue,&workspace,BlackChpokPermissionMode::ReadOnly).unwrap();
+        assert!(!agent.blackchpok_start_next("other-chat").unwrap());
+        assert!(agent.blackchpok_start_next("chat").unwrap());
+        let stop=AtomicBool::new(false);
+        let mut model=blackchpok_fixture_model(r#"{"action":"read","path":"sample.rs"}"#);
+        assert_eq!(agent.blackchpok_step(&mut model,100,&stop),Ok(BlackChpokAgentStep::BlackChpokObservation));
+        let mut model=blackchpok_fixture_model(r#"{"action":"final","text":"inspection complete"}"#);
+        assert_eq!(agent.blackchpok_step(&mut model,100,&stop),Ok(BlackChpokAgentStep::ResultReview));
+        assert_eq!(agent.blackchpok_tasks()[0].status,BlackChpokTaskStatus::Active);
+        agent.blackchpok_review_result(true).unwrap();
+        drop(agent);
+        let queue=blackchpok_open_profile(&parent).unwrap();
+        assert_eq!(queue.blackchpok_tasks()[0].status,BlackChpokTaskStatus::Done);
+        assert_eq!(queue.blackchpok_tasks()[0].attempt,1);
+        assert_eq!(fs::read(workspace.join("sample.rs")).unwrap(),b"pub fn sample() {}");
     }
 }

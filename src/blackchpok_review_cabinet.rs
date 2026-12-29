@@ -55,6 +55,7 @@ struct BlackChpokJob {
     replies: mpsc::Receiver<(BlackChpokSnapshot, bool)>,
     worker: JoinHandle<Result<(), E>>,
     busy: bool,
+    closing: bool,
 }
 fn blackchpok_session_worker(args: &[OsString], cancel: &AtomicBool,
     commands: mpsc::Receiver<BlackChpokSessionCommand>, replies: mpsc::Sender<(BlackChpokSnapshot, bool)>)
@@ -112,7 +113,7 @@ impl BlackChpokReviewCabinet {
         let (send, replies) = mpsc::channel();
         match std::thread::Builder::new().name("blackchpok_review_session".into())
             .spawn(move || blackchpok_session_worker(&args, &flag, receive, send)) {
-            Ok(worker) => self.job = Some(BlackChpokJob { cancel, commands, replies, worker, busy: true }),
+            Ok(worker) => self.job = Some(BlackChpokJob { cancel, commands, replies, worker, busy: true, closing: false }),
             Err(_) => self.result = Some(Err(E::Launch)),
         }
         ctx.request_repaint();
@@ -120,6 +121,19 @@ impl BlackChpokReviewCabinet {
     pub(crate) fn blackchpok_configure_device(&mut self,args:Vec<OsString>)->bool{self.device.blackchpok_configure(args)}
     pub(crate) fn blackchpok_configure_device_setup(&mut self,args:Vec<OsString>)->bool{self.device.blackchpok_configure_setup(args)}
     pub(crate) fn blackchpok_cancel_device(&mut self){self.device.blackchpok_cancel();}
+    // Closing the cabinet must not keep a hidden Light Node lease.
+    // Idle sessions stop via the acknowledged protocol; active requests
+    // are cancelled. An already closing worker is never restarted.
+    pub(crate) fn blackchpok_close_review(&mut self) {
+        if let Some(job) = &mut self.job {
+            if job.closing { return; }
+            job.closing = true;
+            if job.busy || job.commands.try_send(BlackChpokSessionCommand::Stop).is_err() {
+                job.cancel.store(true, Ordering::Release);
+            }
+            job.busy = true;
+        }
+    }
     pub(crate) fn blackchpok_poll(&mut self, ctx: &egui::Context) {
         self.device.blackchpok_poll(ctx);
         if let Some(job) = &mut self.job {
@@ -127,7 +141,8 @@ impl BlackChpokReviewCabinet {
                 self.result = Some(Ok(snapshot));
                 // The last accepted snapshot cannot authorize a new command
                 // while the worker is completing the reserved stop.
-                job.busy = closing || job.cancel.load(Ordering::Acquire);
+                job.closing |= closing;
+                job.busy = job.closing || job.cancel.load(Ordering::Acquire);
             }
             if !job.worker.is_finished() {
                 ctx.request_repaint_after(std::time::Duration::from_millis(100));
@@ -215,6 +230,7 @@ impl BlackChpokReviewCabinet {
                     if ui.button(tr("blackchpok_review_cancel")).clicked() { job.cancel.store(true, Ordering::Release); }
                 } else if ui.button(tr("blackchpok_review_stop_session")).clicked()
                     && job.commands.try_send(BlackChpokSessionCommand::Stop).is_ok() {
+                    job.closing = true;
                     job.busy = true;
                 }
             }
@@ -283,6 +299,26 @@ mod blackchpok_tests {
         assert_eq!(unknown.balance, BlackChpokBalance::Unknown);
         let exact = BlackChpokSnapshot::blackchpok_parse((head + "BLACKCHPOK_REVIEW_BALANCE_V1 70 TEST 2 100 100 0 0\n").as_bytes()).unwrap();
         assert_eq!(exact.balance, BlackChpokBalance::Known("0.70".into(), "TEST".into()));
+    }
+    #[test]
+    fn blackchpok_cabinet_close_fences_hidden_session() {
+        for busy in [false,true] {
+            let (commands, receive) = mpsc::sync_channel(1);
+            let (_send, replies) = mpsc::channel();
+            let cancel = Arc::new(AtomicBool::new(false));
+            let worker = std::thread::spawn(|| Ok(()));
+            let mut cabinet = BlackChpokReviewCabinet::default();
+            cabinet.job = Some(BlackChpokJob{cancel:cancel.clone(),commands,replies,worker,busy,closing:false});
+            cabinet.blackchpok_close_review();
+            cabinet.blackchpok_close_review();
+            assert!(cabinet.job.as_ref().unwrap().busy && cabinet.job.as_ref().unwrap().closing);
+            assert_eq!(cancel.load(Ordering::Acquire),busy);
+            if busy { assert!(matches!(receive.try_recv(),Err(mpsc::TryRecvError::Empty))); }
+            else { assert!(matches!(receive.try_recv(),Ok(BlackChpokSessionCommand::Stop))); }
+            assert!(matches!(receive.try_recv(),Err(mpsc::TryRecvError::Empty)));
+            cabinet.blackchpok_start(&egui::Context::default());
+            assert!(matches!(receive.try_recv(),Err(mpsc::TryRecvError::Empty)));
+        }
     }
     #[test]
     fn blackchpok_cabinet_unconfigured_never_launches() {

@@ -78,7 +78,7 @@ jobs:
           esac
           sudo -n mkdir -m 0755 "$root"
           ls -ld "$root"
-          for role in chain light_node optional_storage; do
+          for role in chain light_node optional_storage ide; do
             sudo -n touch "$root/blackchpok_${role}.lock"
             sudo -n chmod 0444 "$root/blackchpok_${role}.lock"
           done
@@ -89,13 +89,31 @@ jobs:
           cargo +1.88.0-${{ matrix.target }} check --target "${{ matrix.target }}" --manifest-path crypto/Cargo.toml --locked --all-targets
           cargo +1.88.0-${{ matrix.target }} test --target "${{ matrix.target }}" --manifest-path crypto/Cargo.toml --locked --features chain-admission
           cargo +1.88.0-${{ matrix.target }} test --target "${{ matrix.target }}" --manifest-path crypto/Cargo.toml --locked --release --features chain-admission
+          # Extend the existing native role scenario on one representative
+          # lane, without a separate replay or additional dependency graph.
+          # The full matrix keeps its existing native gates on every platform.
+          unset BLACKCHPOK_TEST_IDE_QUERY_BIN
+          if [[ "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]; then
+            ide_target="${RUNNER_TEMP}/blackchpok_ide_vertical_target"
+            cargo +1.88.0-${{ matrix.target }} build --target "${{ matrix.target }}" --locked --bin blackchpok --target-dir "$ide_target"
+            ide_bin="$ide_target/${{ matrix.target }}/debug/blackchpok"
+            test -x "$ide_bin"
+          fi
           for profile in debug release; do
             flags=(--locked)
+            if [[ "$profile" == debug && "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]; then
+              export BLACKCHPOK_TEST_IDE_QUERY_BIN="$ide_bin"
+            else
+              unset BLACKCHPOK_TEST_IDE_QUERY_BIN
+            fi
             if [[ "$profile" == release ]]; then flags+=(--release); fi
             log="${RUNNER_TEMP}/blackchpok_native_roles_$profile.log"
             cargo +1.88.0-${{ matrix.target }} test --target "${{ matrix.target }}" --manifest-path crypto/Cargo.toml "${flags[@]}" --features chain-admission --test blackchpok_archive_process blackchpok_native_roles_export_and_independently_verify_two_blocks -- --exact --ignored --nocapture | tee "$log"
             grep -F 'test blackchpok_native_roles_export_and_independently_verify_two_blocks ... ok' "$log"
             grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$log"
+            if [[ -n "${BLACKCHPOK_TEST_IDE_QUERY_BIN:-}" ]]; then
+              test "$(grep -Fxc 'BLACKCHPOK_CHAIN_LIGHT_IDE_QUERY_VERTICAL_OK' "$log")" = 1
+            fi
           done
   blackchpok_ide:
     if: github.ref == 'refs/heads/RUST' && github.event.repository.private == false
