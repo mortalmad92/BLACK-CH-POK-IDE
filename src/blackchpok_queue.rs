@@ -1145,62 +1145,271 @@ fn blackchpok_encode_paged_tail(tail:&BlackChpokQueueState,cold:&BlackChpokColdC
     blackchpok_put_num(&mut out,sum)?;
     Ok(out)
 }
-// The segment codec has already validated local IDs, scopes and attempts.
- // Resolve external backward edges and global collisions with bounded
- // batches. Prior pages are verified in order, so a first exact chat
- // match is sufficient to establish its previously validated scope.
-fn blackchpok_validate_prior_pages(root:&Path,pages:&[BlackChpokMetadataPage],routes:&[BlackChpokArchiveRoute],
-    generation:u64,tasks:&[BlackChpokTask])->io::Result<()>{
-    use std::collections::HashMap;
-    if pages.len()!=routes.len(){return Err(blackchpok_denied("Startup directory mismatch"));}
-    let local:HashMap<&str,usize>=tasks.iter().enumerate().map(|(i,t)|(t.spec.id.as_str(),i)).collect();
-    if local.len()!=tasks.len(){return Err(blackchpok_invalid("Duplicate local identity"));}
-    for (batch,rows) in tasks.chunks(32).enumerate(){
-        let mut required=HashMap::<&str,(&str,&str)>::new();
-        let mut chats=HashMap::<&str,&str>::new();
-        let ids:HashSet<&str>=rows.iter().map(|t|t.spec.id.as_str()).collect();
-        let attempts:HashSet<u64>=rows.iter().filter(|t|t.attempt!=0).map(|t|t.attempt).collect();
-        let attempt_keys=attempts.iter().map(u64::to_string).collect::<Vec<_>>();
-        for (offset,t) in rows.iter().enumerate(){
-            let scope=(t.spec.chat_id.as_str(),t.spec.workspace.as_str());
-            chats.insert(scope.0,scope.1);
-            for dep in &t.spec.dependencies{
-                if let Some(&i)=local.get(dep.as_str()){
-                    let prior=&tasks[i];
-                    if i>=batch*32+offset||prior.spec.chat_id!=scope.0||prior.spec.workspace!=scope.1{
-                        return Err(blackchpok_invalid("Invalid local prerequisite"));
-                    }
-                }else if required.insert(dep.as_str(),scope).is_some_and(|old|old!=scope){
-                    return Err(blackchpok_invalid("Conflicting external prerequisite scope"));
-                }
-            }
-        }
-        for (pin,route) in pages.iter().zip(routes).rev(){
-            if !ids.iter().any(|id|route.blackchpok_may_contain(id))
-                &&!required.keys().any(|id|route.blackchpok_may_contain(id))
-                &&!chats.keys().any(|chat|blackchpok_route_contains(&route.chat_ids,chat))
-                &&!attempt_keys.iter().any(|key|blackchpok_route_contains(&route.attempts,key)){
-                continue;
-            }
-            let (page,_)=blackchpok_read_routed_page(root,pin,route,generation)?;
-            for t in &page.tasks{
-                let s=&t.spec;
-                if ids.contains(s.id.as_str())||attempts.contains(&t.attempt){
-                    return Err(blackchpok_invalid("Duplicate global identity or attempt"));
-                }
-                if let Some(workspace)=chats.remove(s.chat_id.as_str()){
-                    if workspace!=s.workspace.as_str(){return Err(blackchpok_invalid("Conflicting persisted workspace"));}
-                }
-                if let Some(scope)=required.remove(s.id.as_str()){
-                    if scope!=(s.chat_id.as_str(),s.workspace.as_str()){
-                        return Err(blackchpok_invalid("Invalid external prerequisite scope"));
-                    }
-                }
-            }
-        }
-        if !required.is_empty(){return Err(blackchpok_invalid("Missing external prerequisite"));}
+// Exact external merge validation. The canonical page stream is read
+// once, in root order. ID definitions, prerequisite references, attempt
+// uniqueness and chat/workspace binding become sorted facts. The merge
+// tree spills only derived validation facts, never task bodies, into a
+// private per-open scratch directory. No scratch file is recovery authority.
+const BLACKCHPOK_GRAPH_BATCH_BYTES:usize=4*1024*1024;
+const BLACKCHPOK_GRAPH_BATCH_FACTS:usize=8192;
+#[derive(Debug,PartialEq,Eq,PartialOrd,Ord)]
+struct BlackChpokGraphFact{
+    kind:u8, key:String, ordinal:u64, reference:bool, value:String,
+}
+fn blackchpok_write_graph_fact(w:&mut impl Write,f:&BlackChpokGraphFact)->io::Result<()>{
+    w.write_all(&[f.kind,u8::from(f.reference)])?;
+    w.write_all(&f.ordinal.to_le_bytes())?;
+    for text in [&f.key,&f.value]{
+        let n=u32::try_from(text.len()).map_err(|_|blackchpok_invalid("Graph fact length"))?;
+        w.write_all(&n.to_le_bytes())?;
+        w.write_all(text.as_bytes())?;
     }
     Ok(())
+}
+fn blackchpok_read_graph_fact(r:&mut impl Read,remaining:&mut u64)->io::Result<Option<BlackChpokGraphFact>>{
+    if *remaining==0{
+        let mut trailing=[0u8;1];
+        if r.read(&mut trailing)?!=0{return Err(blackchpok_invalid("Trailing graph run data"));}
+        return Ok(None);
+    }
+    let mut tag=[0u8;2];
+    r.read_exact(&mut tag)?;
+    if tag[0]>2||tag[1]>1||(tag[0]!=0&&tag[1]!=0){return Err(blackchpok_invalid("Graph fact tag"));}
+    let mut order=[0u8;8];
+    r.read_exact(&mut order)?;
+    let mut text=|max:usize|->io::Result<String>{
+        let mut length=[0u8;4];
+        r.read_exact(&mut length)?;
+        let n=u32::from_le_bytes(length) as usize;
+        if n>max{return Err(blackchpok_invalid("Graph fact bounds"));}
+        let mut data=vec![0u8;n];
+        r.read_exact(&mut data)?;
+        String::from_utf8(data).map_err(|_|blackchpok_invalid("Graph fact UTF-8"))
+    };
+    let key=text(BLACKCHPOK_MAX_ID)?;
+    let value=text(BLACKCHPOK_MAX_FIELD)?;
+    *remaining-=1;
+    Ok(Some(BlackChpokGraphFact{kind:tag[0],key,ordinal:u64::from_le_bytes(order),reference:tag[1]!=0,value}))
+}
+struct BlackChpokGraphScratch{path:PathBuf,next:u64}
+impl BlackChpokGraphScratch{
+    fn blackchpok_new(root:&Path)->io::Result<Self>{
+        use std::sync::atomic::{AtomicU64,Ordering};
+        static BLACKCHPOK_GRAPH_NONCE:AtomicU64=AtomicU64::new(0);
+        for _ in 0..32{
+            let nonce=BLACKCHPOK_GRAPH_NONCE.fetch_add(1,Ordering::Relaxed);
+            let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                .map_err(|_|blackchpok_denied("Graph scratch clock"))?.as_nanos();
+            let path=root.join(format!("blackchpok_validation_{}_{now:032x}_{nonce:016x}",std::process::id()));
+            let mut builder=fs::DirBuilder::new();
+            #[cfg(unix)]{
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            match builder.create(&path){
+                Ok(())=>return Ok(Self{path,next:0}),
+                Err(e) if e.kind()==io::ErrorKind::AlreadyExists=>continue,
+                Err(e)=>return Err(e),
+            }
+        }
+        Err(blackchpok_denied("Graph scratch collision"))
+    }
+    fn blackchpok_run(&mut self)->io::Result<BlackChpokGraphRun>{
+        let path=self.path.join(format!("blackchpok_run_{:016x}",self.next));
+        self.next=self.next.checked_add(1).ok_or_else(||blackchpok_invalid("Graph run ordinal"))?;
+        let mut options=OpenOptions::new();
+        options.read(true).write(true).create_new(true);
+        #[cfg(unix)]{
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let file=options.open(&path)?;
+        Ok(BlackChpokGraphRun{path,file:Some(file),count:0,len:0,digest:[0;32]})
+    }
+}
+impl Drop for BlackChpokGraphScratch{
+    fn drop(&mut self){
+        // Never recursively remove, scan, reuse, or promote old scratch.
+        // A crash may leave private derived files for explicit cleanup.
+        let _=fs::remove_dir(&self.path);
+    }
+}
+struct BlackChpokGraphRun{path:PathBuf,file:Option<File>,count:u64,len:u64,digest:[u8;32]}
+impl BlackChpokGraphRun{
+    fn blackchpok_seal(&mut self,count:u64)->io::Result<()>{
+        let file=self.file.as_mut().ok_or_else(||blackchpok_denied("Graph run closed"))?;
+        self.len=file.metadata()?.len();
+        self.digest=crate::blackchpok_os_sha256::blackchpok_sha256(file)?;
+        self.count=count;
+        Ok(())
+    }
+    fn blackchpok_verify(&mut self)->io::Result<()>{
+        let file=self.file.as_mut().ok_or_else(||blackchpok_denied("Graph run closed"))?;
+        if file.metadata()?.len()!=self.len||crate::blackchpok_os_sha256::blackchpok_sha256(file)?!=self.digest{
+            return Err(blackchpok_denied("Graph validation run changed"));
+        }
+        Ok(())
+    }
+}
+impl Drop for BlackChpokGraphRun{
+    fn drop(&mut self){
+        // Close the exact created handle before removing its scratch file,
+        // including on Windows. Never remove a preexisting file.
+        drop(self.file.take());
+        let _=fs::remove_file(&self.path);
+    }
+}
+fn blackchpok_merge_graph_runs(mut a:BlackChpokGraphRun,mut b:BlackChpokGraphRun,mut out:BlackChpokGraphRun)
+    ->io::Result<BlackChpokGraphRun>{
+    a.blackchpok_verify()?;
+    b.blackchpok_verify()?;
+    let count=a.count.checked_add(b.count).ok_or_else(||blackchpok_invalid("Graph fact count"))?;
+    let mut na=a.count;
+    let mut nb=b.count;
+    {
+        let mut ar=io::BufReader::new(a.file.as_mut().ok_or_else(||blackchpok_denied("Graph run closed"))?);
+        let mut br=io::BufReader::new(b.file.as_mut().ok_or_else(||blackchpok_denied("Graph run closed"))?);
+        let mut w=io::BufWriter::new(out.file.as_mut().ok_or_else(||blackchpok_denied("Graph run closed"))?);
+        let mut left=blackchpok_read_graph_fact(&mut ar,&mut na)?;
+        let mut right=blackchpok_read_graph_fact(&mut br,&mut nb)?;
+        while left.is_some()||right.is_some(){
+            if left.as_ref().is_some_and(|l|right.as_ref().is_none_or(|r|l<=r)){
+                blackchpok_write_graph_fact(&mut w,left.as_ref().unwrap())?;
+                left=blackchpok_read_graph_fact(&mut ar,&mut na)?;
+            }else{
+                blackchpok_write_graph_fact(&mut w,right.as_ref().unwrap())?;
+                right=blackchpok_read_graph_fact(&mut br,&mut nb)?;
+            }
+        }
+        w.flush()?;
+    }
+    // Recheck the exact source handles after consumption. A malformed or
+    // changed scratch run cannot authorize a graph or yield a new ticket.
+    a.blackchpok_verify()?;
+    b.blackchpok_verify()?;
+    out.blackchpok_seal(count)?;
+    Ok(out)
+}
+#[derive(Default)]
+struct BlackChpokGraphCheck{first:Option<BlackChpokGraphFact>}
+impl BlackChpokGraphCheck{
+    fn blackchpok_observe(&mut self,f:BlackChpokGraphFact)->io::Result<()>{
+        if let Some(old)=&self.first{
+            match (f.kind,f.key.as_str()).cmp(&(old.kind,old.key.as_str())){
+                std::cmp::Ordering::Less=>return Err(blackchpok_invalid("Unsorted graph facts")),
+                std::cmp::Ordering::Equal=>{
+                    match f.kind{
+                        0 if f.reference&&f.ordinal>old.ordinal&&f.value==old.value=>return Ok(()),
+                        0=>return Err(blackchpok_invalid("Duplicate identity or invalid prerequisite")),
+                        1=>return Err(blackchpok_invalid("Duplicate dispatch generation")),
+                        2 if f.value==old.value=>return Ok(()),
+                        _=>return Err(blackchpok_invalid("Conflicting persisted workspace")),
+                    }
+                }
+                std::cmp::Ordering::Greater=>(),
+            }
+        }
+        // A reference that sorts before its unique definition is missing
+        // or forward. A later definition cannot retroactively authorize it.
+        if f.reference{return Err(blackchpok_invalid("Missing or forward prerequisite"));}
+        self.first=Some(f);
+        Ok(())
+    }
+}
+struct BlackChpokGraphSorter{
+    root:PathBuf,batch:Vec<BlackChpokGraphFact>,bytes:usize,ordinal:u64,
+    // Drop runs before the scratch directory. At most one run per binary
+    // merge level, plus the two input/output handles during a merge.
+    runs:Vec<Option<BlackChpokGraphRun>>,scratch:Option<BlackChpokGraphScratch>,
+}
+impl BlackChpokGraphSorter{
+    fn blackchpok_new(root:&Path)->Self{
+        Self{root:root.to_owned(),batch:Vec::new(),bytes:0,ordinal:0,runs:Vec::new(),scratch:None}
+    }
+    fn blackchpok_run(&mut self)->io::Result<BlackChpokGraphRun>{
+        if self.scratch.is_none(){self.scratch=Some(BlackChpokGraphScratch::blackchpok_new(&self.root)?);}
+        self.scratch.as_mut().unwrap().blackchpok_run()
+    }
+    fn blackchpok_push(&mut self,f:BlackChpokGraphFact)->io::Result<()>{
+        let charge=std::mem::size_of::<BlackChpokGraphFact>()+f.key.len()+f.value.len();
+        if !self.batch.is_empty()&&(self.batch.len()>=BLACKCHPOK_GRAPH_BATCH_FACTS
+            ||self.bytes.saturating_add(charge)>BLACKCHPOK_GRAPH_BATCH_BYTES){
+            self.blackchpok_flush()?;
+        }
+        self.bytes=self.bytes.checked_add(charge).ok_or_else(||blackchpok_invalid("Graph batch bytes"))?;
+        self.batch.push(f);
+        Ok(())
+    }
+    fn blackchpok_tasks(&mut self,tasks:&[BlackChpokTask])->io::Result<()>{
+        for t in tasks{
+            let s=&t.spec;
+            let ordinal=self.ordinal;
+            self.ordinal=self.ordinal.checked_add(1).ok_or_else(||blackchpok_invalid("Graph task ordinal"))?;
+            self.blackchpok_push(BlackChpokGraphFact{kind:0,key:s.id.clone(),ordinal,reference:false,value:s.chat_id.clone()})?;
+            self.blackchpok_push(BlackChpokGraphFact{kind:2,key:s.chat_id.clone(),ordinal,reference:false,value:s.workspace.clone()})?;
+            if t.attempt!=0{
+                self.blackchpok_push(BlackChpokGraphFact{kind:1,key:format!("{:016x}",t.attempt),ordinal,reference:false,value:String::new()})?;
+            }
+            for dep in &s.dependencies{
+                self.blackchpok_push(BlackChpokGraphFact{kind:0,key:dep.clone(),ordinal,reference:true,value:s.chat_id.clone()})?;
+            }
+        }
+        Ok(())
+    }
+    fn blackchpok_flush(&mut self)->io::Result<()>{
+        if self.batch.is_empty(){return Ok(());}
+        let mut run=self.blackchpok_run()?;
+        self.batch.sort_unstable();
+        {
+            let mut writer=io::BufWriter::new(run.file.as_mut().ok_or_else(||blackchpok_denied("Graph run closed"))?);
+            for f in &self.batch{blackchpok_write_graph_fact(&mut writer,f)?;}
+            writer.flush()?;
+        }
+        run.blackchpok_seal(self.batch.len() as u64)?;
+        self.batch.clear();
+        self.bytes=0;
+        // Binary carry: every fact participates in O(log runs) merges,
+        // without rescanning the committed predecessor pages.
+        let mut level=0usize;
+        loop{
+            if level==self.runs.len(){self.runs.push(Some(run));break;}
+            if let Some(prior)=self.runs[level].take(){
+                let out=self.blackchpok_run()?;
+                run=blackchpok_merge_graph_runs(prior,run,out)?;
+                level+=1;
+            }else{self.runs[level]=Some(run);break;}
+        }
+        Ok(())
+    }
+    fn blackchpok_finish(mut self)->io::Result<()>{
+        let mut check=BlackChpokGraphCheck::default();
+        if self.runs.is_empty(){
+            // Small histories remain read-only: no scratch files at all.
+            self.batch.sort_unstable();
+            for f in self.batch.drain(..){check.blackchpok_observe(f)?;}
+            return Ok(());
+        }
+        self.blackchpok_flush()?;
+        let mut result:Option<BlackChpokGraphRun>=None;
+        for level in 0..self.runs.len(){
+            if let Some(run)=self.runs[level].take(){
+                result=Some(if let Some(prior)=result.take(){
+                    let out=self.blackchpok_run()?;
+                    blackchpok_merge_graph_runs(prior,run,out)?
+                }else{run});
+            }
+        }
+        let mut run=result.ok_or_else(||blackchpok_invalid("Graph merge missing"))?;
+        run.blackchpok_verify()?;
+        let mut remaining=run.count;
+        {
+            let mut reader=io::BufReader::new(run.file.as_mut().ok_or_else(||blackchpok_denied("Graph run closed"))?);
+            while let Some(f)=blackchpok_read_graph_fact(&mut reader,&mut remaining)?{
+                check.blackchpok_observe(f)?;
+            }
+        }
+        run.blackchpok_verify()
+    }
 }
 fn blackchpok_decode_root(root:&Path,bytes:&[u8])->io::Result<(BlackChpokQueueState,BlackChpokColdCatalog,Option<Vec<BlackChpokMetadataPage>>,usize,Vec<BlackChpokArchiveRoute>)>{
     if !bytes.starts_with(BLACKCHPOK_MAGIC_V6){
@@ -1223,18 +1432,19 @@ fn blackchpok_decode_root(root:&Path,bytes:&[u8])->io::Result<(BlackChpokQueueSt
     prefix.checked_add(tail.tasks.len()).ok_or_else(||blackchpok_invalid("Paged root row overflow"))?;
     if !r.0.is_empty(){return Err(blackchpok_invalid("Paged root trailing bytes"));}
     blackchpok_metadata_cost(&tail.tasks)?;
-    // Validate in committed order. Only the current segment and one
-    // candidate predecessor page are decoded simultaneously; all earlier
-    // rows are represented by bounded per-page routing hints.
+    // Read each canonical page once, in committed order. Global graph
+    // checks use exact externally sorted facts, not probabilistic filters.
     let mut routes=Vec::with_capacity(pages.len());
-    for (number,pin) in pages.iter().enumerate(){
+    let mut graph=BlackChpokGraphSorter::blackchpok_new(root);
+    for pin in &pages{
         let (page,pins)=blackchpok_read_metadata_page(root,pin,tail.generation)?;
         let route=blackchpok_archive_route(root,pin,&page)?;
-        blackchpok_validate_prior_pages(root,&pages[..number],&routes,tail.generation,&page.tasks)?;
+        graph.blackchpok_tasks(&page.tasks)?;
         blackchpok_verify_catalog_files(root,&page,&pins)?;
         routes.push(route);
     }
-    blackchpok_validate_prior_pages(root,&pages,&routes,tail.generation,&tail.tasks)?;
+    graph.blackchpok_tasks(&tail.tasks)?;
+    graph.blackchpok_finish()?;
     blackchpok_validate_catalog(&tail,&cold)?;
     Ok((tail,cold,Some(pages),prefix,routes))
 }
@@ -2984,6 +3194,46 @@ mod blackchpok_tests {
         assert_eq!(blackchpok_publish_metadata_page(&root.0,&state,&cold,0,1).unwrap(),pin);
         assert!(!stage.exists());
         assert_eq!(fs::read(&path).unwrap(),exact);
+    }
+
+    #[test]
+    fn blackchpok_external_graph_merges_exact_runs_and_fences_changed_scratch(){
+        let root=BlackChpokTemp::blackchpok_new();
+        let make=|id:&str,attempt:u64,deps:&[&str]|BlackChpokTask{
+            spec:blackchpok_spec(id,true,deps),status:BlackChpokTaskStatus::Done,
+            recovery_required:false,attempt,result:"accepted".into(),
+            journal:Some(Vec::new()),archived_journal:None};
+        let first=make("first",1,&[]);
+        let second=make("second",2,&["first"]);
+        let third=make("third",3,&["second"]);
+        let mut graph=BlackChpokGraphSorter::blackchpok_new(&root.0);
+        graph.blackchpok_tasks(&[first.clone()]).unwrap();
+        graph.blackchpok_flush().unwrap();
+        graph.blackchpok_tasks(&[second.clone()]).unwrap();
+        graph.blackchpok_flush().unwrap();
+        graph.blackchpok_tasks(&[third.clone()]).unwrap();
+        graph.blackchpok_flush().unwrap();
+        graph.blackchpok_finish().unwrap();
+        assert_eq!(fs::read_dir(&root.0).unwrap().count(),0);
+        for bad in [first.clone(),make("late",1,&[]),make("forward",4,&["absent"])]{
+            let mut graph=BlackChpokGraphSorter::blackchpok_new(&root.0);
+            graph.blackchpok_tasks(&[first.clone()]).unwrap();
+            graph.blackchpok_flush().unwrap();
+            graph.blackchpok_tasks(&[bad]).unwrap();
+            assert!(graph.blackchpok_finish().is_err());
+            assert_eq!(fs::read_dir(&root.0).unwrap().count(),0);
+        }
+        let mut graph=BlackChpokGraphSorter::blackchpok_new(&root.0);
+        graph.blackchpok_tasks(&[first]).unwrap();
+        graph.blackchpok_flush().unwrap();
+        let path=graph.runs[0].as_ref().unwrap().path.clone();
+        fs::write(&path,b"changed scratch").unwrap();
+        assert!(graph.blackchpok_finish().is_err());
+        assert_eq!(fs::read_dir(&root.0).unwrap().count(),0);
+        let mut graph=BlackChpokGraphSorter::blackchpok_new(&root.0);
+        graph.blackchpok_tasks(&[third,second]).unwrap();
+        assert!(graph.blackchpok_finish().is_err());
+        assert_eq!(fs::read_dir(&root.0).unwrap().count(),0);
     }
 
     #[test]
