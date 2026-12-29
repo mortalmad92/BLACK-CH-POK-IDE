@@ -177,22 +177,28 @@ impl BlackChpokAgentWorker{
         ->io::Result<Self>
     where M:BlackChpokLocalModel+'static,
           F:FnOnce(&AtomicBool)->Result<M,BlackChpokModelError>+Send+'static{
-        Self::blackchpok_spawn(queue,workspace,chat,factory,false,None)
+        Self::blackchpok_spawn(queue,workspace,chat,factory,false,None,None)
     }
     pub(crate) fn blackchpok_start_continuous<M,F>(queue:BlackChpokNativeQueue,workspace:PathBuf,chat:String,factory:F)
         ->io::Result<Self>
     where M:BlackChpokLocalModel+'static,
           F:FnOnce(&AtomicBool)->Result<M,BlackChpokModelError>+Send+'static{
-        Self::blackchpok_spawn(queue,workspace,chat,factory,true,None)
+        Self::blackchpok_spawn(queue,workspace,chat,factory,true,None,None)
     }
     pub(crate) fn blackchpok_start_guardian<M,F>(queue:BlackChpokNativeQueue,workspace:PathBuf,chat:String,factory:F,
         compiler:BlackChpokWorkerCompiler)->io::Result<Self>
     where M:BlackChpokLocalModel+'static,
           F:FnOnce(&AtomicBool)->Result<M,BlackChpokModelError>+Send+'static{
-        Self::blackchpok_spawn(queue,workspace,chat,factory,true,Some(compiler))
+        Self::blackchpok_spawn(queue,workspace,chat,factory,true,Some(compiler),None)
+    }
+    pub(crate) fn blackchpok_start_guardian_research<M,F>(queue:BlackChpokNativeQueue,workspace:PathBuf,chat:String,factory:F,
+        compiler:BlackChpokWorkerCompiler,research:crate::blackchpok_public_research::BlackChpokPublicResearch)->io::Result<Self>
+    where M:BlackChpokLocalModel+'static,
+          F:FnOnce(&AtomicBool)->Result<M,BlackChpokModelError>+Send+'static{
+        Self::blackchpok_spawn(queue,workspace,chat,factory,true,Some(compiler),Some(research))
     }
     fn blackchpok_spawn<M,F>(queue:BlackChpokNativeQueue,workspace:PathBuf,chat:String,factory:F,continuous:bool,
-        mut compiler:Option<BlackChpokWorkerCompiler>)
+        mut compiler:Option<BlackChpokWorkerCompiler>,mut research:Option<crate::blackchpok_public_research::BlackChpokPublicResearch>)
         ->io::Result<Self>
     where M:BlackChpokLocalModel+'static,
           F:FnOnce(&AtomicBool)->Result<M,BlackChpokModelError>+Send+'static{
@@ -262,6 +268,9 @@ impl BlackChpokAgentWorker{
                         }
                     }
                     let model=model.as_mut().ok_or(E::InvalidState)?;
+                    if let Some(research)=research.as_mut(){
+                        agent.blackchpok_collect_public_research(research,&flag)?;
+                    }
                     let requested=blackchpok_worker_reply_budget(model.blackchpok_context_window());
                     let mut ask=|agent:&mut BlackChpokAgent,kind:BlackChpokWorkerReviewKind,text:&str|->Result<Option<BlackChpokWorkerDecision>,E>{
                         sequence=sequence.checked_add(1).ok_or(E::Storage)?;

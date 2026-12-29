@@ -144,6 +144,25 @@ pub(crate) unsafe fn blackchpok_admitted_model_factory(bundle:BlackChpokVerified
     }
 }
 
+/// Unified trusted-host entry to the actual native model + continuous
+/// Guardian queue panel, optionally with independently admitted public
+/// research. It transfers verified file handles and existing compiler
+/// authority; the UI and model cannot construct this admission.
+/// SAFETY: same independent V5 ABI, provenance, dependency, ACL, runtime
+/// and measured resource admission as blackchpok_admitted_model_factory.
+/// Compiler and research must already be independently admitted for this
+/// workspace/session. This does not turn a matching digest into approval.
+pub(crate) unsafe fn blackchpok_start_admitted_guardian_agent(
+    panel:&mut crate::blackchpok_queue_panel::BlackChpokQueuePanel,workspace:std::path::PathBuf,chat:String,
+    bundle:BlackChpokVerifiedBundle,model:BlackChpokVerifiedModel,available_ram:u64,context:u32,allow_embeddings:bool,
+    compiler:crate::blackchpok_agent_worker::BlackChpokWorkerCompiler,
+    research:Option<crate::blackchpok_public_research::BlackChpokPublicResearch>)->std::io::Result<()>{
+    let factory=unsafe{blackchpok_admitted_model_factory(bundle,model,available_ram,context,allow_embeddings)};
+    if let Some(research)=research{
+        panel.blackchpok_start_guardian_research_agent(workspace,chat,factory,compiler,research)
+    }else{panel.blackchpok_start_guardian_agent(workspace,chat,factory,compiler)}
+}
+
 // Same trusted-host gate and exclusive lease for the physical ABI rehearsal.
 // Private: no new caller authority, unchecked constructor or second model load.
 unsafe fn blackchpok_open_admitted_session(mut bundle:BlackChpokVerifiedBundle,

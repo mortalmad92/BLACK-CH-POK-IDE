@@ -123,12 +123,12 @@ impl BlackChpokQueuePanel{
     pub(crate) fn blackchpok_start_readonly_agent<M,F>(&mut self,workspace:PathBuf,chat:String,factory:F)->io::Result<()>
     where M:BlackChpokLocalModel+'static,
           F:FnOnce(&std::sync::atomic::AtomicBool)->Result<M,BlackChpokModelError>+Send+'static{
-        self.blackchpok_start_agent(workspace,chat,factory,false,None)
+        self.blackchpok_start_agent(workspace,chat,factory,false,None,None)
     }
     pub(crate) fn blackchpok_start_continuous_agent<M,F>(&mut self,workspace:PathBuf,chat:String,factory:F)->io::Result<()>
     where M:BlackChpokLocalModel+'static,
           F:FnOnce(&std::sync::atomic::AtomicBool)->Result<M,BlackChpokModelError>+Send+'static{
-        self.blackchpok_start_agent(workspace,chat,factory,true,None)
+        self.blackchpok_start_agent(workspace,chat,factory,true,None,None)
     }
     /// Explicit trusted-host entry; model and isolated compiler admission
     /// are external prerequisites, not granted by the queue panel.
@@ -136,10 +136,16 @@ impl BlackChpokQueuePanel{
         compiler:BlackChpokWorkerCompiler)->io::Result<()>
     where M:BlackChpokLocalModel+'static,
           F:FnOnce(&std::sync::atomic::AtomicBool)->Result<M,BlackChpokModelError>+Send+'static{
-        self.blackchpok_start_agent(workspace,chat,factory,true,Some(compiler))
+        self.blackchpok_start_agent(workspace,chat,factory,true,Some(compiler),None)
+    }
+    pub(crate) fn blackchpok_start_guardian_research_agent<M,F>(&mut self,workspace:PathBuf,chat:String,factory:F,
+        compiler:BlackChpokWorkerCompiler,research:crate::blackchpok_public_research::BlackChpokPublicResearch)->io::Result<()>
+    where M:BlackChpokLocalModel+'static,
+          F:FnOnce(&std::sync::atomic::AtomicBool)->Result<M,BlackChpokModelError>+Send+'static{
+        self.blackchpok_start_agent(workspace,chat,factory,true,Some(compiler),Some(research))
     }
     fn blackchpok_start_agent<M,F>(&mut self,workspace:PathBuf,chat:String,factory:F,continuous:bool,
-        compiler:Option<BlackChpokWorkerCompiler>)->io::Result<()>
+        compiler:Option<BlackChpokWorkerCompiler>,research:Option<crate::blackchpok_public_research::BlackChpokPublicResearch>)->io::Result<()>
     where M:BlackChpokLocalModel+'static,
           F:FnOnce(&std::sync::atomic::AtomicBool)->Result<M,BlackChpokModelError>+Send+'static{
         if self.worker.is_some()||self.agent_worker.is_some()||self.staged.is_some()
@@ -152,7 +158,9 @@ impl BlackChpokQueuePanel{
         self.inspection=None;self.history_view=None;self.display_rows=None;self.error=false;self.agent_status=None;
         self.agent_goal_notice=None;
         let started=if let Some(compiler)=compiler{
-            BlackChpokAgentWorker::blackchpok_start_guardian(queue,workspace,chat,factory,compiler)
+            if let Some(research)=research{
+                BlackChpokAgentWorker::blackchpok_start_guardian_research(queue,workspace,chat,factory,compiler,research)
+            }else{BlackChpokAgentWorker::blackchpok_start_guardian(queue,workspace,chat,factory,compiler)}
         }else if continuous{BlackChpokAgentWorker::blackchpok_start_continuous(queue,workspace,chat,factory)}
             else{BlackChpokAgentWorker::blackchpok_start(queue,workspace,chat,factory)};
         match started{
@@ -636,7 +644,9 @@ mod blackchpok_tests{
         let profile=format!("sha256:{}","a".repeat(64));
         let compiler=BlackChpokWorkerCompiler::blackchpok_new(profile.clone(),BlackChpokTestCompiler{
             profile,failed:false,calls:0,uncertain:false}).unwrap();
-        panel.blackchpok_start_guardian_agent(workspace.clone(),"chat".into(),move |_|{
+        let research_calls=std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let research=crate::blackchpok_public_research::BlackChpokPublicResearch::blackchpok_fixture(research_calls.clone());
+        panel.blackchpok_start_guardian_research_agent(workspace.clone(),"chat".into(),move |_|{
             Ok(blackchpok_fixture_sequence(&[
                 r#"{"action":"read","path":"sample.rs"}"#,
                 r#"{"action":"edit_exact","path":"sample.rs","old":"{1}","new":"{9}","replace_all":false}"#,
@@ -644,7 +654,7 @@ mod blackchpok_tests{
                 r#"{"action":"edit_exact","path":"sample.rs","old":"{1}","new":"{2}","replace_all":false}"#,
                 r#"{"action":"final","text":"finished"}"#,
             ]))
-        },compiler).unwrap();
+        },compiler,research).unwrap();
         fn blackchpok_wait(panel:&mut BlackChpokQueuePanel,condition:impl Fn(&BlackChpokQueuePanel)->bool){
             let deadline=Instant::now()+Duration::from_secs(15);
             loop{
@@ -658,6 +668,7 @@ mod blackchpok_tests{
         blackchpok_wait(&mut panel,review);
         let worker=panel.agent_worker.as_mut().unwrap();
         assert!(worker.blackchpok_review_is_edit());
+        assert_eq!(research_calls.load(std::sync::atomic::Ordering::Relaxed),1);
         assert!(worker.blackchpok_review().unwrap().contains("{9}"));
         assert_eq!(fs::read(&path).unwrap(),b"pub fn f()->u32{1}");
         assert!(worker.blackchpok_reject_edit());

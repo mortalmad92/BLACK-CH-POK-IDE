@@ -25,6 +25,7 @@ pub enum BlackChpokAgentEvent {
     ToolRejected(BlackChpokToolCode),
     Retrieved { hits:Vec<crate::blackchpok_rag::BlackChpokHit> },
     PriorResult { task_id:String, goal:String, result:String },
+    PublicResearch { url:String, sha256:[u8;32], text:String },
     CompilerDiagnostic { path:String,state:crate::blackchpok_verification_compiler::BlackChpokCompilerState,codes:Vec<String>,locations:Vec<crate::blackchpok_verification_compiler::BlackChpokCompilerLocation>,candidate:String,repair:Option<String> },
 }
 
@@ -247,6 +248,27 @@ impl BlackChpokAgent {
         Ok(count)
     }
 
+    /// Optional host-admitted public document data. The transport never
+    /// receives the task, workspace, prompt, model or edit authority.
+    pub(crate) fn blackchpok_collect_public_research(&mut self,research:&mut crate::blackchpok_public_research::BlackChpokPublicResearch,
+        stop:&AtomicBool)->Result<(),BlackChpokAgentError>{
+        if self.phase!=BlackChpokAgentPhase::Running{return Err(BlackChpokAgentError::InvalidState);}
+        self.blackchpok_ensure_live()?;
+        let documents=research.blackchpok_collect(stop).map_err(|e|if e.kind()==std::io::ErrorKind::Interrupted{
+            BlackChpokAgentError::Cancelled
+        }else{BlackChpokAgentError::Tool(BlackChpokToolCode::Unavailable)})?;
+        self.blackchpok_ensure_live()?;
+        let active=self.active.as_mut().ok_or(BlackChpokAgentError::InvalidState)?;
+        active.events.retain(|e|!matches!(e,BlackChpokAgentEvent::PublicResearch{..}));
+        let events=documents.iter().map(|d|BlackChpokAgentEvent::PublicResearch{
+            url:d.url.clone(),sha256:d.sha256,text:d.text.clone()
+        }).collect::<Vec<_>>();
+        let bytes=active.events.iter().chain(&events).map(blackchpok_event_bytes).fold(0usize,usize::saturating_add);
+        if active.events.len()+events.len()>=128||bytes>8*1024*1024{return Err(BlackChpokAgentError::ContextFull);}
+        active.events.extend(events);
+        Ok(())
+    }
+
     // Recheck exact retrieved excerpt ranges before model input, once per
     // source. A hit is optional context, never edit authority.
     fn blackchpok_revalidate_retrieval(&mut self,ticket:&BlackChpokTicket){
@@ -402,7 +424,7 @@ impl BlackChpokAgent {
         let reduced;
         // Only optional advice may be removed. Guarded reads, tool events
         // and Guardian diagnostics remain exact and ordered.
-        let optional=|e:&BlackChpokAgentEvent|matches!(e,BlackChpokAgentEvent::PriorResult{..}|BlackChpokAgentEvent::Retrieved{..});
+        let optional=|e:&BlackChpokAgentEvent|matches!(e,BlackChpokAgentEvent::PriorResult{..}|BlackChpokAgentEvent::Retrieved{..}|BlackChpokAgentEvent::PublicResearch{..});
         let needs_room=match &measured{
             Ok(n)=>blackchpok_bounded_output_tokens(window,*n,requested_tokens,None)!=Ok(requested_tokens),
             Err(BlackChpokModelError::ContextUnavailable)=>true,
@@ -816,6 +838,7 @@ fn blackchpok_event_bytes(event:&BlackChpokAgentEvent)->usize{
         BlackChpokAgentEvent::ToolRejected(_)=>1,
         BlackChpokAgentEvent::CompilerDiagnostic{path,codes,locations,candidate,repair,..}=>path.len().saturating_add(candidate.len()).saturating_add(repair.as_ref().map_or(0,|s|s.len())).saturating_add(codes.len()*8+locations.len()*64),
         BlackChpokAgentEvent::PriorResult{task_id,goal,result}=>task_id.len().saturating_add(goal.len()).saturating_add(result.len()),
+        BlackChpokAgentEvent::PublicResearch{url,text,..}=>url.len().saturating_add(text.len()).saturating_add(32),
         BlackChpokAgentEvent::Retrieved{hits}=>hits.iter().fold(0usize,|n,h|n.saturating_add(h.path.len()).saturating_add(h.text.len()).saturating_add(32)),
     }
 }
