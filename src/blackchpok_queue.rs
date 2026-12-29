@@ -21,6 +21,7 @@ const BLACKCHPOK_MAGIC_V2: &[u8] = b"BCPQNEW02";
 const BLACKCHPOK_MAGIC: &[u8] = b"BCPQNEW03";
 // New profiles only. Exact backward text references; no external archive authority.
 const BLACKCHPOK_MAGIC_V4: &[u8] = b"BCPQNEW04";
+const BLACKCHPOK_MAGIC_V5: &[u8] = b"BCPQNEW05";
 const BLACKCHPOK_TEXT_REFERENCE: u64 = 1u64 << 63;
 const BLACKCHPOK_MAX_OPERATIONS: usize = 4096;
 const BLACKCHPOK_MAX_BYTES: usize = 64 * 1024 * 1024;
@@ -591,7 +592,81 @@ const BLACKCHPOK_COLD_MIN_RESULT:usize=4096;
 const BLACKCHPOK_CHECKPOINT_INDEX_MAGIC:&[u8]=b"BCPCIDX01";
 const BLACKCHPOK_CHECKPOINT_INDEX_MAX:usize=2*BLACKCHPOK_MAX_ID+128;
 
+#[derive(Clone,Debug,PartialEq,Eq)]
 struct BlackChpokColdResult{digest:[u8;32],len:usize,checkpoint_len:usize}
+type BlackChpokColdCatalog=std::collections::HashMap<String,BlackChpokColdResult>;
+
+// V5 is selected only for newly created native IDE profiles. The atomic
+// snapshot retains the complete scheduling graph, exact task identities,
+// outcomes and Guardian receipts. Only accepted result payloads move out.
+// The global catalog is committed together with those metadata rows.
+fn blackchpok_validate_catalog(state:&BlackChpokQueueState,cold:&BlackChpokColdCatalog)->io::Result<()>{
+    let mut attempts=HashSet::new();
+    let mut matched=0;
+    for task in &state.tasks{
+        if task.attempt!=0&&!attempts.insert(task.attempt){return Err(blackchpok_invalid("Duplicate dispatch generation"));}
+        if let Some(pin)=cold.get(&task.spec.id){
+            if !blackchpok_history_eligible(task)||!task.result.is_empty()||pin.len==0||pin.len>BLACKCHPOK_MAX_FIELD
+                ||pin.checkpoint_len<pin.len||pin.checkpoint_len>BLACKCHPOK_MAX_BYTES||pin.digest==[0;32]{
+                return Err(blackchpok_invalid("Invalid cold catalog entry"));
+            }
+            matched+=1;
+        }
+    }
+    if matched!=cold.len(){return Err(blackchpok_invalid("Orphan cold catalog entry"));}
+    Ok(())
+}
+fn blackchpok_encode_segmented(state:&BlackChpokQueueState,cold:&BlackChpokColdCatalog)->io::Result<Vec<u8>>{
+    blackchpok_validate_catalog(state,cold)?;
+    let inner=blackchpok_encode(state)?;
+    let mut out=BLACKCHPOK_MAGIC_V5.to_vec();
+    blackchpok_put_num(&mut out,inner.len() as u64)?;
+    if inner.len()>BLACKCHPOK_MAX_BYTES-out.len(){return Err(blackchpok_invalid("Catalog bytes"));}
+    out.extend_from_slice(&inner);
+    blackchpok_put_num(&mut out,cold.len() as u64)?;
+    for (index,task) in state.tasks.iter().enumerate(){
+        if let Some(pin)=cold.get(&task.spec.id){
+            blackchpok_put_num(&mut out,index as u64)?;
+            blackchpok_put_num(&mut out,pin.len as u64)?;
+            blackchpok_put_num(&mut out,pin.checkpoint_len as u64)?;
+            if out.len()>BLACKCHPOK_MAX_BYTES-32{return Err(blackchpok_invalid("Catalog bytes"));}
+            out.extend_from_slice(&pin.digest);
+        }
+    }
+    let sum=blackchpok_checksum(&out);
+    blackchpok_put_num(&mut out,sum)?;
+    Ok(out)
+}
+fn blackchpok_decode_snapshot(bytes:&[u8])->io::Result<(BlackChpokQueueState,BlackChpokColdCatalog)>{
+    if !bytes.starts_with(BLACKCHPOK_MAGIC_V5){return Ok((blackchpok_decode(bytes)?,BlackChpokColdCatalog::new()));}
+    if bytes.len()>BLACKCHPOK_MAX_BYTES||bytes.len()<BLACKCHPOK_MAGIC_V5.len()+24{
+        return Err(blackchpok_invalid("Segmented snapshot bounds"));
+    }
+    let (body,sum)=bytes.split_at(bytes.len()-8);
+    if blackchpok_checksum(body)!=u64::from_le_bytes(sum.try_into().unwrap()){
+        return Err(blackchpok_invalid("Segmented snapshot checksum"));
+    }
+    let mut r=BlackChpokQueueReader(&body[BLACKCHPOK_MAGIC_V5.len()..]);
+    let len=r.blackchpok_count(BLACKCHPOK_MAX_BYTES)?;
+    let inner=r.blackchpok_take(len)?;
+    if !inner.starts_with(BLACKCHPOK_MAGIC_V4){return Err(blackchpok_invalid("Segmented inner format"));}
+    let state=blackchpok_decode(inner)?;
+    let count=r.blackchpok_count(state.tasks.len())?;
+    let mut cold=BlackChpokColdCatalog::with_capacity(count);
+    let mut previous=None;
+    for _ in 0..count{
+        let index=r.blackchpok_count(state.tasks.len())?;
+        if previous.is_some_and(|p|index<=p){return Err(blackchpok_invalid("Catalog order"));}
+        previous=Some(index);
+        let task=state.tasks.get(index).ok_or_else(||blackchpok_invalid("Catalog task index"))?;
+        let pin=BlackChpokColdResult{len:r.blackchpok_count(BLACKCHPOK_MAX_FIELD)?,
+            checkpoint_len:r.blackchpok_count(BLACKCHPOK_MAX_BYTES)?,digest:r.blackchpok_take(32)?.try_into().unwrap()};
+        if cold.insert(task.spec.id.clone(),pin).is_some(){return Err(blackchpok_invalid("Duplicate catalog task"));}
+    }
+    if !r.0.is_empty(){return Err(blackchpok_invalid("Trailing catalog data"));}
+    blackchpok_validate_catalog(&state,&cold)?;
+    Ok((state,cold))
+}
 
 // Each immutable index record is addressed directly by dispatch generation.
 // The exact canonical task and checkpoint digest bind the entire scope,
@@ -668,13 +743,58 @@ fn blackchpok_decode_checkpoint(bytes:&[u8])->io::Result<BlackChpokTask>{
     Ok(task)
 }
 
+fn blackchpok_checkpoint_path_for(root:&Path,attempt:u64)->PathBuf{
+    root.join(format!("blackchpok_checkpoint_{attempt:016x}.v1"))
+}
+fn blackchpok_load_checkpoint(root:&Path,stub:&BlackChpokTask,cold:&BlackChpokColdResult)->io::Result<BlackChpokTask>{
+    let path=blackchpok_checkpoint_path_for(root,stub.attempt);
+    let index=path.with_extension("v1.index");
+    blackchpok_absent(&path.with_extension("v1.staged"))?;
+    blackchpok_absent(&index.with_extension("v1.index.staged"))?;
+    let expected=blackchpok_checkpoint_index_bytes(stub,cold)?;
+    if blackchpok_read_bounded(&index,BLACKCHPOK_CHECKPOINT_INDEX_MAX)?.as_deref()!=Some(expected.as_slice()){
+        return Err(blackchpok_denied("Checkpoint index changed"));
+    }
+    let bytes=blackchpok_read_bounded(&path,cold.checkpoint_len)?.ok_or_else(||blackchpok_denied("Checkpoint missing"))?;
+    if bytes.len()!=cold.checkpoint_len||crate::blackchpok_os_sha256::blackchpok_sha256_bytes(&bytes)?!=cold.digest{
+        return Err(blackchpok_denied("Checkpoint digest or length changed"));
+    }
+    let mut full=blackchpok_decode_checkpoint(&bytes)?;
+    let result=std::mem::take(&mut full.result);
+    if &full!=stub||result.len()!=cold.len{return Err(blackchpok_denied("Checkpoint identity changed"));}
+    full.result=result;
+    Ok(full)
+}
+fn blackchpok_verify_catalog_files(root:&Path,state:&BlackChpokQueueState,cold:&BlackChpokColdCatalog)->io::Result<()>{
+    // One complete record at a time; never hydrate the archive into RAM.
+    for task in &state.tasks{
+        if let Some(pin)=cold.get(&task.spec.id){blackchpok_load_checkpoint(root,task,pin)?;}
+    }
+    Ok(())
+}
+fn blackchpok_refuse_missing_snapshot(root:&Path)->io::Result<()>{
+    // A lost root snapshot is not an empty queue if any previous archive
+    // or recovery evidence remains. Do not discover or promote tasks from it.
+    for entry in fs::read_dir(root)?{
+        let entry=entry?;
+        let name=entry.file_name();
+        let name=name.to_string_lossy();
+        if name.starts_with("blackchpok_checkpoint_")||name.starts_with("blackchpok_history_")
+            ||name.starts_with("blackchpok_queue.blackchpok_archive."){
+            return Err(blackchpok_denied("Missing committed queue with retained archive"));
+        }
+    }
+    Ok(())
+}
+
 pub struct BlackChpokNativeQueue {
     root: PathBuf,
     _lease: BlackChpokWriterLease,
     state: BlackChpokQueueState,
     disk: Option<BlackChpokDiskRevision>,
     fault: bool,
-    cold:std::collections::HashMap<String,BlackChpokColdResult>,
+    cold:BlackChpokColdCatalog,
+    segmented:bool,
 }
 
 impl BlackChpokNativeQueue {
@@ -684,17 +804,30 @@ impl BlackChpokNativeQueue {
     pub fn blackchpok_open(root: &Path) -> io::Result<Self> {
         let root = blackchpok_profile(root)?;
         let lease = BlackChpokWriterLease::blackchpok_acquire(&root)?;
-        Self::blackchpok_open_locked(root, lease)
+        Self::blackchpok_open_locked(root, lease,false)
     }
 
-    fn blackchpok_open_locked(root: PathBuf, lease: BlackChpokWriterLease) -> io::Result<Self> {
+    pub(crate) fn blackchpok_open_segmented(root:&Path)->io::Result<Self>{
+        let root=blackchpok_profile(root)?;
+        let lease=BlackChpokWriterLease::blackchpok_acquire(&root)?;
+        Self::blackchpok_open_locked(root,lease,true)
+    }
+
+    fn blackchpok_open_locked(root: PathBuf, lease: BlackChpokWriterLease,new_segmented:bool) -> io::Result<Self> {
         blackchpok_absent(&root.join(BLACKCHPOK_STAGED))?;
         blackchpok_absent(&root.join(BLACKCHPOK_RECOVERY_STAGE))?;
-        let (state,disk)=match blackchpok_read_snapshot(&root.join(BLACKCHPOK_SNAPSHOT))?{
-            Some(bytes)=>(blackchpok_decode(&bytes)?,Some(BlackChpokDiskRevision::blackchpok_from_bytes(&bytes)?)),
-            None=>(BlackChpokQueueState::default(),None),
+        let (state,disk,cold,segmented)=match blackchpok_read_snapshot(&root.join(BLACKCHPOK_SNAPSHOT))?{
+            Some(bytes)=>{
+                let (state,cold)=blackchpok_decode_snapshot(&bytes)?;
+                blackchpok_verify_catalog_files(&root,&state,&cold)?;
+                (state,Some(BlackChpokDiskRevision::blackchpok_from_bytes(&bytes)?),cold,bytes.starts_with(BLACKCHPOK_MAGIC_V5))
+            }
+            None=>{
+                blackchpok_refuse_missing_snapshot(&root)?;
+                (BlackChpokQueueState::default(),None,BlackChpokColdCatalog::new(),new_segmented)
+            }
         };
-        let mut q = Self { root, _lease: lease, state, disk, fault: false,cold:std::collections::HashMap::new() };
+        let mut q = Self { root, _lease: lease, state, disk, fault: false,cold,segmented };
         if q.state.tasks.iter().any(|t| t.status == BlackChpokTaskStatus::Active) {
             let mut next = q.state.clone();
             for t in &mut next.tasks {
@@ -715,13 +848,14 @@ impl BlackChpokNativeQueue {
         let _lease = BlackChpokWriterLease::blackchpok_acquire(&root)?;
         let committed = blackchpok_read_snapshot(&root.join(BLACKCHPOK_SNAPSHOT))?
             .ok_or_else(|| blackchpok_denied("Committed queue missing; offline review required"))?;
-        let state = blackchpok_decode(&committed)?;
+        let (state,cold)=blackchpok_decode_snapshot(&committed)?;
+        blackchpok_verify_catalog_files(&root,&state,&cold)?;
         let staged = blackchpok_read_snapshot(&root.join(BLACKCHPOK_STAGED))?
             .ok_or_else(|| blackchpok_denied("No staged queue to review"))?;
         let recovery = blackchpok_read_snapshot(&root.join(BLACKCHPOK_RECOVERY_STAGE))?;
         Ok(BlackChpokStagedReview {
             root, committed, committed_generation: state.generation,
-            staged_generation: blackchpok_decode(&staged).ok().map(|s| s.generation),
+            staged_generation: blackchpok_decode_snapshot(&staged).ok().map(|(s,_)| s.generation),
             staged_bytes: staged.len(), recovery_bytes: recovery.as_ref().map(Vec::len),
             staged, recovery,
         })
@@ -744,7 +878,8 @@ impl BlackChpokNativeQueue {
             || blackchpok_read_snapshot(&stage)?.as_deref() != Some(review.staged.as_slice())
             || blackchpok_read_snapshot(&recovery)? != review.recovery
         { return Err(blackchpok_denied("Reviewed queue revisions changed")); }
-        let mut state = blackchpok_decode(&review.committed)?;
+        let (mut state,cold)=blackchpok_decode_snapshot(&review.committed)?;
+        blackchpok_verify_catalog_files(&root,&state,&cold)?;
         state.generation = state.generation.checked_add(1).ok_or_else(|| blackchpok_invalid("Queue generation"))?;
         state.paused = true;
         for task in &mut state.tasks {
@@ -753,7 +888,9 @@ impl BlackChpokNativeQueue {
                 task.recovery_required = true;
             }
         }
-        let bytes=blackchpok_encode_mode(&state,review.committed.starts_with(BLACKCHPOK_MAGIC_V4))?;
+        let bytes=if review.committed.starts_with(BLACKCHPOK_MAGIC_V5){
+            blackchpok_encode_segmented(&state,&cold)?
+        }else{blackchpok_encode_mode(&state,review.committed.starts_with(BLACKCHPOK_MAGIC_V4))?};
         blackchpok_archive(&root, "committed", &review.committed)?;
         blackchpok_archive(&root, "staged", &review.staged)?;
         if let Some(old) = &review.recovery {
@@ -779,13 +916,13 @@ impl BlackChpokNativeQueue {
         }
         fs::remove_file(&stage)?;
         blackchpok_sync_directory(&root)?;
-        Self::blackchpok_open_locked(root, lease)
+        Self::blackchpok_open_locked(root, lease,false)
     }
 
     pub fn blackchpok_tasks(&self) -> &[BlackChpokTask] { &self.state.tasks }
 
     fn blackchpok_checkpoint_path(&self,attempt:u64)->PathBuf{
-        self.root.join(format!("blackchpok_checkpoint_{attempt:016x}.v1"))
+        blackchpok_checkpoint_path_for(&self.root,attempt)
     }
 
     pub(crate) fn blackchpok_is_cold(&self,task:&BlackChpokTask)->bool{
@@ -832,24 +969,29 @@ impl BlackChpokNativeQueue {
 
     fn blackchpok_load_cold(&self,stub:&BlackChpokTask)->io::Result<BlackChpokTask>{
         let cold=self.cold.get(&stub.spec.id).ok_or_else(||blackchpok_denied("Cold identity missing"))?;
-        let path=self.blackchpok_checkpoint_path(stub.attempt);
-        let index=self.blackchpok_checkpoint_index_path(stub.attempt);
-        blackchpok_absent(&path.with_extension("v1.staged"))?;
-        blackchpok_absent(&index.with_extension("v1.index.staged"))?;
-        let expected=blackchpok_checkpoint_index_bytes(stub,cold)?;
-        if blackchpok_read_bounded(&index,BLACKCHPOK_CHECKPOINT_INDEX_MAX)?.as_deref()!=Some(expected.as_slice()){
-            return Err(blackchpok_denied("Checkpoint index changed"));
+        blackchpok_load_checkpoint(&self.root,stub,cold)
+    }
+
+    /// Explicit host UI read: verify the current committed revision first.
+    /// A legacy derived copy may be replaced in memory by the exact
+    /// canonical result; V5 must never synthesize a missing payload.
+    pub(crate) fn blackchpok_read_display_result(&self,ticket:&BlackChpokTicket)->io::Result<String>{
+        if self.fault||!self.blackchpok_matches_disk()?{return Err(blackchpok_denied("Queue revision changed"));}
+        let i=self.blackchpok_ticket_index(ticket)?;
+        let task=&self.state.tasks[i];
+        if task.status!=BlackChpokTaskStatus::Done||task.recovery_required{return Err(blackchpok_denied("Unaccepted result"));}
+        if !self.blackchpok_is_cold(task){return Ok(task.result.clone());}
+        match self.blackchpok_load_cold(task){
+            Ok(full)=>Ok(full.result),
+            Err(e) if self.segmented=>Err(e),
+            Err(_)=>{
+                let original=blackchpok_decode(&self.blackchpok_read_current()?)?;
+                let mut full=original.tasks.into_iter().nth(i).ok_or_else(||blackchpok_denied("Cold task missing"))?;
+                let result=std::mem::take(&mut full.result);
+                if &full!=task||result.len()!=self.blackchpok_result_len(task){return Err(blackchpok_denied("Cold task changed"));}
+                Ok(result)
+            }
         }
-        let bytes=blackchpok_read_bounded(&path,cold.checkpoint_len)?.ok_or_else(||blackchpok_denied("Checkpoint missing"))?;
-        if bytes.len()!=cold.checkpoint_len{return Err(blackchpok_denied("Checkpoint length changed"));}
-        if crate::blackchpok_os_sha256::blackchpok_sha256_bytes(&bytes)?!=cold.digest{
-            return Err(blackchpok_denied("Checkpoint digest changed"));
-        }
-        let mut full=blackchpok_decode_checkpoint(&bytes)?;
-        let result=std::mem::take(&mut full.result);
-        if &full!=stub||result.len()!=cold.len{return Err(blackchpok_denied("Checkpoint identity changed"));}
-        full.result=result;
-        Ok(full)
     }
 
     /// Only idle committed tasks outside the newest tail qualify. The full
@@ -860,11 +1002,12 @@ impl BlackChpokNativeQueue {
             ||self.state.tasks.iter().any(|t|t.recovery_required||t.status==BlackChpokTaskStatus::Active){
             return Err(blackchpok_denied("Cold history requires idle queue"));
         }
-        if self.cold.len()>=BLACKCHPOK_COLD_LIMIT{return Ok(0);}
+        let limit=if self.segmented{BLACKCHPOK_MAX_TASKS}else{BLACKCHPOK_COLD_LIMIT};
+        if self.cold.len()>=limit{return Ok(0);}
         let mut indices=self.state.tasks.iter().enumerate().filter(|(_,t)|t.spec.workspace==workspace&&blackchpok_history_eligible(t))
             .map(|(i,t)|(i,t.attempt)).collect::<Vec<_>>();
         indices.sort_unstable_by_key(|&(_,attempt)|std::cmp::Reverse(attempt));
-        let count=BLACKCHPOK_COLD_BATCH.min(BLACKCHPOK_COLD_LIMIT-self.cold.len());
+        let count=BLACKCHPOK_COLD_BATCH.min(limit-self.cold.len());
         let candidates=indices.into_iter().skip(BLACKCHPOK_HOT_TAIL).rev().map(|(i,_)|i)
             .filter(|&i|{let t=&self.state.tasks[i];t.result.len()>=BLACKCHPOK_COLD_MIN_RESULT&&!self.blackchpok_is_cold(t)})
             .take(count).collect::<Vec<_>>();
@@ -878,7 +1021,21 @@ impl BlackChpokNativeQueue {
             let cold=self.blackchpok_publish_checkpoint(task)?;
             published.push((i,cold));
         }
-        // All candidates succeeded before any RAM mutation.
+        // All candidates succeeded before any RAM mutation. V5 publishes
+        // the authoritative catalog and metadata atomically before eviction.
+        if self.segmented{
+            let mut next=self.state.clone();
+            let mut catalog=self.cold.clone();
+            let mut released=0usize;
+            for (i,pin) in published{
+                let task=&mut next.tasks[i];
+                released=released.saturating_add(self.state.tasks[i].result.capacity());
+                catalog.insert(task.spec.id.clone(),pin);
+                task.result=String::new();
+            }
+            self.blackchpok_commit_segmented(next,catalog)?;
+            return Ok(released);
+        }
         let mut released=0usize;
         for (i,cold) in published{
             let task=&mut self.state.tasks[i];
@@ -930,7 +1087,9 @@ impl BlackChpokNativeQueue {
 
     /// Preserve the existing complete-task API when returning the queue to
     /// the UI. No disk write, and no trust in a missing/corrupt derived copy.
-    pub(crate) fn blackchpok_restore_cold(&mut self)->io::Result<()>{
+    #[cfg(test)]
+    fn blackchpok_restore_cold(&mut self)->io::Result<()>{
+        if self.segmented{return Err(blackchpok_denied("Segmented catalog is authoritative"));}
         if self.cold.is_empty(){return Ok(());}
         if self.fault||!self.blackchpok_matches_disk()?{
             return Err(blackchpok_denied("Queue revision changed"));
@@ -991,7 +1150,7 @@ impl BlackChpokNativeQueue {
     /// backfill older unstaged history or retry any accepted task.
     pub(crate) fn blackchpok_recover_history(&self,workspace:&str)->io::Result<()>{
         if workspace.is_empty()||self.fault||self.state.paused
-            ||self.state.tasks.iter().any(|t|t.recovery_required)
+            ||self.state.tasks.iter().any(|t|t.recovery_required||t.status==BlackChpokTaskStatus::Active)
             ||!self.blackchpok_matches_disk()?{
             return Err(blackchpok_denied("History recovery requires a committed idle queue"));
         }
@@ -1045,11 +1204,40 @@ impl BlackChpokNativeQueue {
 
     fn blackchpok_commit(&mut self, mut next: BlackChpokQueueState) -> io::Result<()> {
         if self.fault { return Err(blackchpok_denied("Queue storage fenced")); }
+        if self.segmented{return self.blackchpok_commit_segmented(next,self.cold.clone());}
         next.generation = self.state.generation.checked_add(1).ok_or_else(|| blackchpok_invalid("Queue generation"))?;
         if let Err(e)=self.blackchpok_restore_cold_into(&mut next){self.fault=true;return Err(e);}
         let bytes=if self.disk.is_none_or(|pin|pin.compact){
             blackchpok_encode(&next)?
         }else{blackchpok_encode_mode(&next,false)?};
+        for task in &mut next.tasks{
+            if self.cold.contains_key(&task.spec.id){task.result=String::new();}
+        }
+        self.blackchpok_publish_state(next,bytes)
+    }
+
+    fn blackchpok_commit_segmented(&mut self,mut next:BlackChpokQueueState,cold:BlackChpokColdCatalog)->io::Result<()>{
+        if self.fault||!self.segmented{return Err(blackchpok_denied("Segmented queue fenced"));}
+        // Existing cold rows and catalog pins are immutable. New references
+        // are admitted only through the exact durable checkpoint path.
+        let mut matched=0;
+        for (i,old) in self.state.tasks.iter().enumerate(){
+            if let Some(pin)=self.cold.get(&old.spec.id){
+                if next.tasks.get(i)!=Some(old)||cold.get(&old.spec.id)!=Some(pin){
+                    return Err(blackchpok_denied("Cold task mutation"));
+                }
+                matched+=1;
+            }
+        }
+        if matched!=self.cold.len(){return Err(blackchpok_denied("Cold task missing"));}
+        next.generation=self.state.generation.checked_add(1).ok_or_else(||blackchpok_invalid("Queue generation"))?;
+        let bytes=blackchpok_encode_segmented(&next,&cold)?;
+        self.blackchpok_publish_state(next,bytes)?;
+        self.cold=cold;
+        Ok(())
+    }
+
+    fn blackchpok_publish_state(&mut self,next:BlackChpokQueueState,bytes:Vec<u8>)->io::Result<()>{
         let revision=BlackChpokDiskRevision::blackchpok_from_bytes(&bytes)?;
         let path = self.root.join(BLACKCHPOK_SNAPSHOT);
         let stage = self.root.join(BLACKCHPOK_STAGED);
@@ -1069,9 +1257,6 @@ impl BlackChpokNativeQueue {
             Ok(())
         })();
         if let Err(e) = result { self.fault = true; return Err(e); }
-        for task in &mut next.tasks{
-            if self.cold.contains_key(&task.spec.id){task.result=String::new();}
-        }
         self.disk = Some(revision); self.state = next; Ok(())
     }
 
@@ -1674,6 +1859,89 @@ mod blackchpok_tests {
         assert_eq!(q.blackchpok_tasks()[0].spec.id,"first");
     }
 
+    #[test]
+    fn blackchpok_segmented_catalog_survives_restart_and_preserves_effect_identity(){
+        let root=BlackChpokTemp::blackchpok_new();
+        let mut q=BlackChpokNativeQueue::blackchpok_open_segmented(&root.0).unwrap();
+        q.blackchpok_enqueue(blackchpok_spec("first",true,&[])).unwrap();
+        let first=q.blackchpok_reserve("chat","trusted-root").unwrap().unwrap();
+        let claim=q.blackchpok_begin_edit_operation(&first,[1;16],[2;16],[3;32]).unwrap();
+        q.blackchpok_finish_operation(claim,BlackChpokOperationOutcome::ConfirmedEffect([1;16])).unwrap();
+        let result="Unique cold result Україна ".repeat(220);
+        q.blackchpok_settle_verified(&first,BlackChpokVerifiedOutcome::Completed,result.clone()).unwrap();
+        let exact=q.blackchpok_tasks()[0].clone();
+        for i in 0..BLACKCHPOK_HOT_TAIL{
+            let id=format!("tail_{i}");
+            q.blackchpok_enqueue(blackchpok_spec(&id,true,&["first"])).unwrap();
+            let t=q.blackchpok_reserve("chat","trusted-root").unwrap().unwrap();
+            q.blackchpok_settle_verified(&t,BlackChpokVerifiedOutcome::Completed,"tail".into()).unwrap();
+        }
+        let snapshot=root.0.join(BLACKCHPOK_SNAPSHOT);
+        let before=fs::read(&snapshot).unwrap();
+        assert!(q.blackchpok_evict_cold("trusted-root").unwrap()>=result.len());
+        let after=fs::read(&snapshot).unwrap();
+        assert!(after.len()<before.len());
+        assert!(after.starts_with(BLACKCHPOK_MAGIC_V5));
+        let (state,cold)=blackchpok_decode_snapshot(&after).unwrap();
+        assert_eq!(cold.len(),1);
+        assert!(state.tasks[0].result.is_empty());
+        assert_eq!(q.blackchpok_read_display_result(&first).unwrap(),result);
+        assert_eq!(q.blackchpok_load_cold(&q.blackchpok_tasks()[0]).unwrap(),exact);
+        let checkpoint=q.blackchpok_checkpoint_path(first.attempt);
+        let archive=fs::read(&checkpoint).unwrap();
+        drop(q);
+        // Existing V5 is readable through either open path.
+        let mut q=BlackChpokNativeQueue::blackchpok_open(&root.0).unwrap();
+        assert!(q.blackchpok_is_cold(&q.blackchpok_tasks()[0]));
+        assert_eq!(q.blackchpok_read_display_result(&first).unwrap(),result);
+        assert_eq!(q.blackchpok_edit_receipt(&first,[1;16]).unwrap().evidence_sha256,Some([3;32]));
+        assert!(q.blackchpok_enqueue(blackchpok_spec("first",true,&[])).is_err());
+        q.blackchpok_enqueue(blackchpok_spec("dependent",true,&["first"])).unwrap();
+        let t=q.blackchpok_reserve("chat","trusted-root").unwrap().unwrap();
+        assert_eq!(t.id,"dependent");
+        q.blackchpok_settle_verified(&t,BlackChpokVerifiedOutcome::Completed,"done".into()).unwrap();
+        assert!(q.blackchpok_tasks()[0].result.is_empty());
+        assert_eq!(fs::read(&checkpoint).unwrap(),archive);
+        assert!(q.blackchpok_reserve("chat","trusted-root").unwrap().is_none());
+        // Review of an interrupted metadata write must retain the catalog.
+        let stage=root.0.join(BLACKCHPOK_STAGED);
+        fs::write(&stage,b"partial").unwrap();
+        drop(q);
+        let review=BlackChpokNativeQueue::blackchpok_inspect_staged(&root.0).unwrap();
+        let q=BlackChpokNativeQueue::blackchpok_recover_reviewed_stage(review).unwrap();
+        assert!(q.blackchpok_paused());
+        assert_eq!(q.blackchpok_read_display_result(&first).unwrap(),result);
+        drop(q);
+        fs::write(&checkpoint,b"damaged").unwrap();
+        assert!(BlackChpokNativeQueue::blackchpok_open(&root.0).is_err());
+        assert_eq!(fs::read(&checkpoint).unwrap(),b"damaged");
+        fs::write(&checkpoint,&archive).unwrap();
+        let q=BlackChpokNativeQueue::blackchpok_open(&root.0).unwrap();
+        assert_eq!(q.blackchpok_read_display_result(&first).unwrap(),result);
+        drop(q);
+        fs::remove_file(&snapshot).unwrap();
+        assert!(BlackChpokNativeQueue::blackchpok_open_segmented(&root.0).is_err());
+        assert!(!snapshot.exists());
+    }
+
+    #[test]
+    fn blackchpok_segmented_codec_bounds_and_old_profile_compatibility(){
+        let root=BlackChpokTemp::blackchpok_new();
+        let mut q=BlackChpokNativeQueue::blackchpok_open(&root.0).unwrap();
+        q.blackchpok_enqueue(blackchpok_spec("legacy",true,&[])).unwrap();
+        drop(q);
+        let mut q=BlackChpokNativeQueue::blackchpok_open_segmented(&root.0).unwrap();
+        q.blackchpok_enqueue(blackchpok_spec("next",true,&[])).unwrap();
+        assert!(fs::read(root.0.join(BLACKCHPOK_SNAPSHOT)).unwrap().starts_with(BLACKCHPOK_MAGIC_V4));
+        assert!(!q.segmented);
+        let state=BlackChpokQueueState::default();
+        let mut catalog=BlackChpokColdCatalog::new();
+        let raw=blackchpok_encode_segmented(&state,&catalog).unwrap();
+        assert_eq!(blackchpok_decode_snapshot(&raw).unwrap(),(state.clone(),catalog.clone()));
+        for n in 0..raw.len(){assert!(blackchpok_decode_snapshot(&raw[..n]).is_err());}
+        catalog.insert("orphan".into(),BlackChpokColdResult{digest:[1;32],len:4096,checkpoint_len:5000});
+        assert!(blackchpok_encode_segmented(&state,&catalog).is_err());
+    }
     #[test]
     fn blackchpok_checkpoint_rejects_unsettled_and_truncated_rows(){
         let root=BlackChpokTemp::blackchpok_new();

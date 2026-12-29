@@ -177,6 +177,7 @@ blackchpok_queue_pending=Очікує
 blackchpok_queue_active=Активне
 blackchpok_queue_done=Завершено
 blackchpok_queue_result=Прийнятий результат
+blackchpok_queue_load_result=Завантажити архівний результат
 blackchpok_queue_failed=Помилка
 blackchpok_queue_cancelled=Скасовано
 

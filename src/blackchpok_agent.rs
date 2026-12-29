@@ -117,7 +117,7 @@ impl BlackChpokAgent {
         if root.starts_with(tools.blackchpok_workspace())||tools.blackchpok_workspace().starts_with(&root){
             return Err(BlackChpokAgentError::Tool(BlackChpokToolCode::PermissionDenied));
         }
-        let queue=BlackChpokNativeQueue::blackchpok_open(&root).map_err(|_|BlackChpokAgentError::Storage)?;
+        let queue=BlackChpokNativeQueue::blackchpok_open_segmented(&root).map_err(|_|BlackChpokAgentError::Storage)?;
         Self::blackchpok_from_queue(queue,workspace,mode)
     }
     /// Move the existing IDE queue lease into the agent. No second writer.
@@ -363,7 +363,8 @@ impl BlackChpokAgent {
         if self.queue.blackchpok_storage_fault()||self.queue.blackchpok_tasks().iter().any(|t|t.status==BlackChpokTaskStatus::Active){
             return Err(BlackChpokAgentError::Storage);
         }
-        self.queue.blackchpok_restore_cold().map_err(|_|BlackChpokAgentError::Storage)?;
+        // Cold result allocations stay released. The IDE reads a selected
+        // result through the same pinned queue on its existing I/O worker.
         Ok(self.queue)
     }
 
@@ -663,7 +664,21 @@ fn blackchpok_prior_results(queue:&BlackChpokNativeQueue,
     let terms=current.spec.goal.split(|c:char|!c.is_alphanumeric()&&c!='_')
         .filter(|s|s.len()<=128&&s.chars().count()>=3).take(24).map(str::to_lowercase)
         .collect::<std::collections::BTreeSet<_>>();
+    // Limit disk admission independently of the total cold catalog size.
+    // Direct prerequisites first, then cheap goal relevance and recency.
+    let mut cold_candidates=eligible.iter().copied().filter(|t|queue.blackchpok_is_cold(t))
+        .map(|t|{
+            let score=t.spec.goal.split(|c:char|!c.is_alphanumeric()&&c!='_').take(4096)
+                .filter(|word|word.len()<=128&&terms.contains(&word.to_lowercase())).count();
+            (t,score)
+        }).collect::<Vec<_>>();
+    cold_candidates.sort_unstable_by(|(a,sa),(b,sb)|current.spec.dependencies.contains(&b.spec.id)
+        .cmp(&current.spec.dependencies.contains(&a.spec.id)).then_with(||sb.cmp(sa)).then_with(||b.attempt.cmp(&a.attempt)));
+    const BLACKCHPOK_COLD_RECALL_LIMIT:usize=32;
+    let admitted=cold_candidates.into_iter().take(BLACKCHPOK_COLD_RECALL_LIMIT)
+        .map(|(t,_)|t.spec.id.as_str()).collect::<std::collections::HashSet<_>>();
     let mut ranked=eligible.drain(..).filter_map(|task|{
+        if queue.blackchpok_is_cold(task)&&!admitted.contains(task.spec.id.as_str()){return None;}
         let restored;
         let result=if queue.blackchpok_is_cold(task){
             let ticket=BlackChpokTicket{id:task.spec.id.clone(),chat_id:task.spec.chat_id.clone(),
