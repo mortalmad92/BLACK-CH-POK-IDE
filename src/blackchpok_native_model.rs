@@ -183,17 +183,17 @@ pub(crate) mod blackchpok_tests{
         assert_eq!(model.blackchpok_prompt_tokens_cancellable(&prompt,100,&stop),Err(BlackChpokModelError::Cancelled));
         assert!(stop.load(Ordering::Acquire));
         stop.store(false,Ordering::Release);
-        assert_eq!(model.blackchpok_generate(&prompt,100,&stop),Err(BlackChpokModelError::ContextUnavailable));
+        assert!(matches!(model.blackchpok_generate(&prompt,100,&stop),Err(BlackChpokModelError::ContextUnavailable)));
         assert_eq!(model.blackchpok_prompt_tokens_cancellable(&prompt,100,&stop),Ok(3));
         stop.store(true,Ordering::Release);
         assert_eq!(model.blackchpok_prompt_tokens_cancellable(&prompt,100,&stop),Err(BlackChpokModelError::Cancelled));
         stop.store(false,Ordering::Release);
-        assert_eq!(model.blackchpok_generate(&prompt,100,&stop),Err(BlackChpokModelError::ContextUnavailable));
+        assert!(matches!(model.blackchpok_generate(&prompt,100,&stop),Err(BlackChpokModelError::ContextUnavailable)));
         let mut fixture=blackchpok_fixture();
         fixture.tokenize_drift=true;
         let mut model=BlackChpokNativeModel::blackchpok_new(fixture).unwrap();
         assert_eq!(model.blackchpok_prompt_tokens_cancellable(&prompt,100,&stop),Err(BlackChpokModelError::Unavailable));
-        assert_eq!(model.blackchpok_generate(&prompt,100,&stop),Err(BlackChpokModelError::ContextUnavailable));
+        assert!(matches!(model.blackchpok_generate(&prompt,100,&stop),Err(BlackChpokModelError::ContextUnavailable)));
     }
     /// Test-only native session which raises the same host stop flag during
     /// tokenization. No DLL, model weights or external service is involved.
@@ -258,6 +258,48 @@ pub(crate) mod blackchpok_tests{
         let tools=BlackChpokWorkspaceTools::blackchpok_new(workspace).unwrap();
         assert_eq!(tools.blackchpok_inspect_edit(&queue,&ticket,[1;16]),Ok(BlackChpokEditObservation::After));
         assert_eq!(queue.blackchpok_tasks()[0].status,BlackChpokTaskStatus::Done);
+        // Continue the same persisted profile into a second task. Recheck
+        // real compiler metadata while a host stop arrives just after the
+        // isolated compiler returns. No cancelled proof may authorize edit.
+        use crate::blackchpok_verification_compiler::{BlackChpokCompilerBackend,BlackChpokCompilerError};
+        struct BlackChpokStopAfterCompile<'a,B>{backend:&'a mut B}
+        impl<B:BlackChpokCompilerBackend> BlackChpokCompilerBackend for BlackChpokStopAfterCompile<'_,B>{
+            fn blackchpok_profile(&self)->&str{self.backend.blackchpok_profile()}
+            fn blackchpok_check_metadata(&mut self,source:&str,stop:&AtomicBool)->Result<Vec<u8>,BlackChpokCompilerError>{
+                let result=self.backend.blackchpok_check_metadata(source,stop);
+                // Preserve real backend failures, never fake a compile.
+                if result.is_ok(){stop.store(true,Ordering::Release);}
+                result
+            }
+        }
+        let mut agent=BlackChpokAgent::blackchpok_from_queue(queue,workspace,BlackChpokPermissionMode::Workspace).unwrap();
+        agent.blackchpok_require_compiler(profile).unwrap();
+        agent.blackchpok_enqueue("native-stop-proof".into(),"native-chat".into(),"cancel reviewed repair".into(),true,vec![]).unwrap();
+        assert!(agent.blackchpok_start_next("native-chat").unwrap());
+        let mut model=blackchpok_fixture_model(r#"{"action":"read","path":"agent_fixture.rs"}"#);
+        assert_eq!(agent.blackchpok_step(&mut model,128,&stop),Ok(BlackChpokAgentStep::BlackChpokObservation));
+        let mut model=blackchpok_fixture_model(r#"{"action":"edit_exact","path":"agent_fixture.rs","old":"{2}","new":"{3}","replace_all":false}"#);
+        assert_eq!(agent.blackchpok_step(&mut model,128,&stop),Ok(BlackChpokAgentStep::EditReview));
+        assert_eq!(agent.blackchpok_verify_edit(backend,&stop),Ok(BlackChpokCompilerState::Compiled));
+        assert!(agent.blackchpok_edit_review().unwrap().blackchpok_compiler_verified());
+        let mut cancelling=BlackChpokStopAfterCompile{backend};
+        assert_eq!(agent.blackchpok_verify_edit(&mut cancelling,&stop),Err(BlackChpokAgentError::Cancelled));
+        assert!(stop.load(Ordering::Acquire));
+        assert!(agent.blackchpok_edit_review().is_none());
+        assert!(agent.blackchpok_review_edit(true,[3;16],[4;16]).is_err());
+        assert_eq!(fs::read(&path).unwrap(),repaired);
+        drop(agent);
+        let queue=BlackChpokNativeQueue::blackchpok_open(queue_root).unwrap();
+        assert_eq!(queue.blackchpok_tasks()[0].status,BlackChpokTaskStatus::Done);
+        assert_eq!(queue.blackchpok_tasks()[0].result,"fixture repaired");
+        assert_eq!(queue.blackchpok_edit_receipt(&ticket,[1;16]).unwrap().evidence_sha256,Some(receipt.evidence_sha256));
+        let interrupted=&queue.blackchpok_tasks()[1];
+        assert_eq!(interrupted.status,BlackChpokTaskStatus::Paused);
+        assert!(interrupted.recovery_required);
+        assert!(interrupted.blackchpok_receipts().unwrap().is_empty());
+        assert!(interrupted.result.is_empty());
+        assert_eq!(tools.blackchpok_inspect_edit(&queue,&ticket,[1;16]),Ok(BlackChpokEditObservation::After));
+        println!("BLACKCHPOK_GUARDIAN_CANCELLED_RECHECK_DURABLE_OK");
     }
     #[test]
     fn blackchpok_strict_action_schema(){

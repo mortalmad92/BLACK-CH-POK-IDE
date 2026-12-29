@@ -210,3 +210,7 @@ Historical STABLE 40d155931fb66121775cc0b65c0cdcb255c8cdd8 light_node/blackchpok
 ## S80 — exact preparation stop and accepted queue history
 
 Historical STABLE local_model/embedded_runtime reviewed (exact blobs in architecture S80); reuse shared stop during template/tokenization, not old server. Current agent, native engine/model and Rust FFI preserve one-use prepared tokens and reject drift. Existing queue/IDE history now presents only locally accepted completed results in plain text and verifies stop during actual adapter preparation through durable queue reopen. No actual native model load, GUI acceptance, real data, new dependencies or protocol changes. See S80 exact CI evidence and limitations in agent architecture.
+
+## S81 — Guardian review cancellation
+
+Historical STABLE rust/blackchpok_verification_compiler.rs e7945eb40647d326ae89069f5de947ac57a721f0 reviewed. Reuse current exact metadata receipt, guarded edit and durable queue; do not port old process/repair runner. Preserve uncertain containment and changed profile ahead of stop, stop ahead of ordinary failures; extend actual isolated compiler/agent fixture to second-task cancelled recheck and durable reopen. Source-only successor CI pending. No change to C bridge, transport, Chain cap or admission.

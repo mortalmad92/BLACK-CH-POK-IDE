@@ -50,12 +50,19 @@ pub(crate) fn blackchpok_verify_candidate(backend:&mut impl BlackChpokCompilerBa
     if ["include!","include_str!","include_bytes!","env!","option_env!","externcrate"].iter().any(|s|flat.contains(s)){
         return Err(BlackChpokCompilerError::Policy);
     }
-    let raw=backend.blackchpok_check_metadata(source,stop)?;
+    let result=backend.blackchpok_check_metadata(source,stop);
+    // Never downgrade uncertain containment or identity drift to an
+    // ordinary cancellation/error. Even a failing backend may have drifted.
+    if matches!(&result,Err(BlackChpokCompilerError::Uncertain))||backend.blackchpok_profile()!=profile{
+        return Err(BlackChpokCompilerError::Uncertain);
+    }
     if stop.load(Ordering::Acquire){return Err(BlackChpokCompilerError::Cancelled);}
-    if backend.blackchpok_profile()!=profile{return Err(BlackChpokCompilerError::Uncertain);}
+    let raw=result?;
     if raw.len()>BLACKCHPOK_COMPILER_LIMIT{return Err(BlackChpokCompilerError::InvalidReceipt);}
     let doc=blackchpok_decode_json(&raw).map_err(|_|BlackChpokCompilerError::InvalidReceipt)?;
-    blackchpok_parse_receipt(&doc,source,profile)
+    let receipt=blackchpok_parse_receipt(&doc,source,profile);
+    if stop.load(Ordering::Acquire){return Err(BlackChpokCompilerError::Cancelled);}
+    receipt
 }
 impl BlackChpokCompilerReceipt{
     pub(crate) fn blackchpok_state(&self)->BlackChpokCompilerState{self.state}
@@ -235,6 +242,29 @@ mod blackchpok_tests{
         assert!(blackchpok_native_receipt(&profile,source,Some(1),raw,false).is_err());
         let raw=br#"{"$message_type":"diagnostic","level":"warning","spans":[]}"#;
         assert!(blackchpok_native_receipt(&profile,source,Some(0),raw,true).is_ok());
+    }
+    #[test]
+    fn blackchpok_backend_error_does_not_mask_stop_or_uncertainty(){
+        struct BlackChpokFailure{profile:String,signal:bool,drift:bool,error:BlackChpokCompilerError}
+        impl BlackChpokCompilerBackend for BlackChpokFailure{
+            fn blackchpok_profile(&self)->&str{&self.profile}
+            fn blackchpok_check_metadata(&mut self,_:&str,stop:&AtomicBool)->Result<Vec<u8>,BlackChpokCompilerError>{
+                if self.signal{stop.store(true,Ordering::Release);}
+                if self.drift{self.profile=format!("sha256:{}","b".repeat(64));}
+                Err(self.error)
+            }
+        }
+        let profile=format!("sha256:{}","a".repeat(64));
+        for (signal,drift,error,expected) in [
+            (true,false,BlackChpokCompilerError::Unavailable,BlackChpokCompilerError::Cancelled),
+            (true,false,BlackChpokCompilerError::Uncertain,BlackChpokCompilerError::Uncertain),
+            (true,true,BlackChpokCompilerError::Unavailable,BlackChpokCompilerError::Uncertain),
+            (false,true,BlackChpokCompilerError::Unavailable,BlackChpokCompilerError::Uncertain),
+            (false,false,BlackChpokCompilerError::Unavailable,BlackChpokCompilerError::Unavailable)]{
+            let stop=AtomicBool::new(false);
+            let mut backend=BlackChpokFailure{profile:profile.clone(),signal,drift,error};
+            assert_eq!(blackchpok_verify_candidate(&mut backend,&profile,"fn f() {}",&stop).err(),Some(expected));
+        }
     }
     #[test]
     fn blackchpok_receipt_exact_revision_and_profile(){

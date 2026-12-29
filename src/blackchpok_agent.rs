@@ -351,7 +351,9 @@ impl BlackChpokAgent {
     pub(crate) fn blackchpok_verify_edit(&mut self,backend:&mut impl crate::blackchpok_verification_compiler::BlackChpokCompilerBackend,
         stop:&AtomicBool)->Result<crate::blackchpok_verification_compiler::BlackChpokCompilerState,BlackChpokAgentError>{
         use crate::blackchpok_verification_compiler::{blackchpok_verify_candidate,BlackChpokCompilerError,BlackChpokCompilerState};
-        if self.phase!=BlackChpokAgentPhase::AwaitingEditReview||self.compiler_attempts>=8{return Err(BlackChpokAgentError::InvalidState);}
+        if self.phase!=BlackChpokAgentPhase::AwaitingEditReview{return Err(BlackChpokAgentError::InvalidState);}
+        if stop.load(Ordering::Acquire){self.blackchpok_stop()?;return Err(BlackChpokAgentError::Cancelled);}
+        if self.compiler_attempts>=8{return Err(BlackChpokAgentError::InvalidState);}
         self.blackchpok_ensure_live()?;
         let profile=self.compiler_profile.clone().ok_or(BlackChpokAgentError::InvalidState)?;
         let review=self.review.as_ref().ok_or(BlackChpokAgentError::InvalidState)?;
@@ -365,12 +367,14 @@ impl BlackChpokAgent {
         self.compiler_attempts+=1;
         let result=blackchpok_verify_candidate(backend,&profile,&candidate,stop);
         let receipt=match result{
-            Ok(r)=>r,
             Err(BlackChpokCompilerError::Uncertain)=>{self.blackchpok_stop()?;return Err(BlackChpokAgentError::Storage);}
+            _ if stop.load(Ordering::Acquire)=>{self.blackchpok_stop()?;return Err(BlackChpokAgentError::Cancelled);}
+            Ok(r)=>r,
             Err(BlackChpokCompilerError::Cancelled)=>{self.blackchpok_stop()?;return Err(BlackChpokAgentError::Cancelled);}
             Err(_)=>return Err(BlackChpokAgentError::Tool(BlackChpokToolCode::Unavailable)),
         };
         self.blackchpok_ensure_live()?;
+        if stop.load(Ordering::Acquire){self.blackchpok_stop()?;return Err(BlackChpokAgentError::Cancelled);}
         let state=receipt.blackchpok_state();
         if state==BlackChpokCompilerState::Compiled{
             self.review.as_mut().ok_or(BlackChpokAgentError::InvalidState)?
