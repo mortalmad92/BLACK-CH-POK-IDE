@@ -52,8 +52,10 @@ $generatorArgs = @('-G',$generator,'-A','x64','-T','host=x64',"-DCMAKE_GENERATOR
 @("Generator: $generator","Instance: $($instance.installationPath)","Version: $($instance.installationVersion)") | Tee-Object -FilePath (Join-Path $evidence 'blackchpok_visual_studio.txt')
 # Validate structured CTest output instead of version-specific summary text.
 function blackchpok_check_gate_report([xml]$report) {
-    $suite = $report.DocumentElement
-    if ($null -eq $suite -or $suite.Name -cne 'testsuite') { throw 'Missing CTest suite' }
+    # XPath avoids PowerShell's XML adapter shadowing XmlElement.Name
+    # with the real CTest testsuite's "name" attribute.
+    $suite = $report.SelectSingleNode('/testsuite')
+    if ($null -eq $suite) { throw 'Missing CTest suite' }
     foreach ($key in @('tests','failures','disabled','skipped')) {
         $expectedCount = if ($key -eq 'tests') { '1' } else { '0' }
         if ($suite.GetAttribute($key) -cne $expectedCount) { throw "Unexpected CTest count: $key" }
@@ -67,7 +69,7 @@ function blackchpok_check_gate_report([xml]$report) {
     if ($out.Count -ne 1 -or [regex]::Matches($out[0].InnerText,'(?m)^BLACKCHPOK_V5_STATIC_BACKEND_NEGATIVE_GATE_OK\r?$').Count -ne 1) { throw 'Missing or duplicate native gate marker' }
 }
 # Exercise the report validator before upstream compilation.
-$goodReport = '<testsuite tests="1" failures="0" disabled="0" skipped="0"><testcase name="blackchpok_native_bridge_static_gate" status="run"><system-out>BLACKCHPOK_V5_STATIC_BACKEND_NEGATIVE_GATE_OK</system-out></testcase></testsuite>'
+$goodReport = '<testsuite name="blackchpok-review" tests="1" failures="0" disabled="0" skipped="0"><testcase name="blackchpok_native_bridge_static_gate" status="run"><system-out>BLACKCHPOK_V5_STATIC_BACKEND_NEGATIVE_GATE_OK</system-out></testcase></testsuite>'
 blackchpok_check_gate_report ([xml]$goodReport)
 foreach ($bad in @(
     $goodReport.Replace('tests="1"','tests="0"'),
