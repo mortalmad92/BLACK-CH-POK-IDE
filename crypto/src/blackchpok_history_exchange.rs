@@ -267,6 +267,23 @@ fn blackchpok_history_retryable(kind:io::ErrorKind)->bool{
         |K::NotConnected|K::ConnectionRefused|K::TimedOut|K::WriteZero)
 }
 
+// Service-only retry pacing. The existing per-request coordinator
+// allows three authenticated fetch attempts; a service can survive a
+// bounded number of exhausted read-only rounds, never uncertain effects.
+const BLACKCHPOK_SERVICE_READ_FAILURE_LIMIT:usize=4;
+fn blackchpok_service_wait(stop:&std::sync::atomic::AtomicBool,delay:std::time::Duration)->bool{
+    use std::{sync::atomic::Ordering,time::{Duration,Instant}};
+    let deadline=Instant::now()+delay;
+    loop{
+        if stop.load(Ordering::Acquire){return false;}
+        let Some(remaining)=deadline.checked_duration_since(Instant::now())else{return true;};
+        std::thread::park_timeout(remaining.min(Duration::from_millis(250)));
+    }
+}
+fn blackchpok_service_backoff(poll:std::time::Duration,failures:usize)->std::time::Duration{
+    poll.saturating_mul(1u32<<failures.min(6)).min(std::time::Duration::from_secs(60))
+}
+
 /// One host-owned synchronization cursor; the host supplies independent
 /// target receipts, pinned authenticated reconnects and durable retention.
 /// None means that local application or external retention is uncertain.
@@ -359,6 +376,9 @@ impl BlackChpokHistorySync{
         if retention.blackchpok_receipt(self.config).map_err(|_|io::ErrorKind::PermissionDenied)?.floor!=floor{
             return Err(io::ErrorKind::PermissionDenied.into());
         }
+        // Bound the admitted work before allocating or applying. The
+        // host can supply a larger verified plan, but one cycle is capped.
+        if max_steps>64{return Err(io::ErrorKind::InvalidInput.into());}
         let mut steps=0;
         while let Some(range)=plan.blackchpok_next(floor).map_err(|_|io::ErrorKind::PermissionDenied)?{
             if steps>=max_steps||stop(){break;}
@@ -977,6 +997,7 @@ impl<'a> BlackChpokRetainedRole<'a>{
         let outcome=(||->io::Result<()>{
             self.blackchpok_verify_live_tail(retention)?;
             let mut next_check=Instant::now()+Duration::from_secs(30);
+            let mut read_failures=0usize;
             if !stop.load(Ordering::Acquire){
                 // Republish the retained view once after restart, even if
                 // the previous process stopped after commit but before view
@@ -995,18 +1016,55 @@ impl<'a> BlackChpokRetainedRole<'a>{
                     next_check=Instant::now()+Duration::from_secs(30);
                 }
                 if let Some(plan)=select(receipt,identity)?{
-                    // Existing bounded plan validates the entire identity
-                    // range before any mutation. No new protocol or store.
-                    self.blackchpok_run(sync,retention,&plan,max_steps,||stop.load(Ordering::Acquire),
-                        &mut exchange,&mut publish)?;
+                    // Track the origin of failures, not just the io error
+                    // kind. A failed publish, CAS or native application
+                    // must never become a transport retry.
+                    let fetch_error=std::cell::Cell::new(None);
+                    let result=self.blackchpok_run(sync,retention,&plan,max_steps,||stop.load(Ordering::Acquire),
+                        |request,attempt|{
+                            fetch_error.set(None);
+                            if stop.load(Ordering::Acquire)||(attempt>0&&!blackchpok_service_wait(stop,
+                                Duration::from_millis(250u64<<attempt.saturating_sub(1).min(2)))){
+                                fetch_error.set(Some(io::ErrorKind::Interrupted));
+                                return Err(io::ErrorKind::Interrupted.into());
+                            }
+                            match exchange(request,attempt){
+                                Ok(bytes)=>{
+                                    // A stop during a fetch must not begin
+                                    // a new durable intent after delivery.
+                                    if stop.load(Ordering::Acquire){
+                                        fetch_error.set(Some(io::ErrorKind::Interrupted));
+                                        return Err(io::ErrorKind::Interrupted.into());
+                                    }
+                                    Ok(bytes)
+                                }
+                                Err(error)=>{fetch_error.set(Some(error.kind()));Err(error)}
+                            }
+                        },&mut publish);
+                    match result{
+                        Ok(_)=>read_failures=0,
+                        Err(error)=>{
+                            if fetch_error.get()!=Some(error.kind()){
+                                return Err(error);
+                            }
+                            // All three independent authorities must
+                            // still agree before even a read-only retry.
+                            self.blackchpok_verify_live_tail(retention)?;
+                            let (stable,_)=self.blackchpok_match(retention)?;
+                            if sync.blackchpok_retained()!=Some(stable.floor){return Err(error);}
+                            if stop.load(Ordering::Acquire){break;}
+                            if !blackchpok_history_retryable(error.kind()){return Err(error);}
+                            read_failures+=1;
+                            if read_failures>=BLACKCHPOK_SERVICE_READ_FAILURE_LIMIT{return Err(error);}
+                            // Next poll must obtain an independently
+                            // selected plan again. Never reuse peer hints
+                            // or a pending local command as authority.
+                        }
+                    }
                 }
-                // Always throttle polling, including an already completed
-                // plan. An unrelated unpark cannot create a busy loop.
-                let deadline=Instant::now()+poll;
-                while !stop.load(Ordering::Acquire){
-                    let Some(remaining)=deadline.checked_duration_since(Instant::now())else{break;};
-                    std::thread::park_timeout(remaining.min(Duration::from_millis(250)));
-                }
+                // No busy loop after an idle/completed plan or a failed
+                // read-only round. Stop remains cooperative and monotone.
+                if !blackchpok_service_wait(stop,blackchpok_service_backoff(poll,read_failures)){break;}
             }
             self.blackchpok_verify_live_tail(retention)?;
             Ok(())
@@ -1142,6 +1200,17 @@ mod blackchpok_tests {
         assert!(request.blackchpok_relay(&mut server,|_|Ok(extra)).is_err());
         assert!(server.output.is_empty());
     }
+    #[test]
+    fn blackchpok_service_backoff_is_bounded_and_stop_is_sticky(){
+        use std::{sync::atomic::AtomicBool,time::Duration};
+        let poll=Duration::from_millis(250);
+        assert_eq!(blackchpok_service_backoff(poll,0),poll);
+        assert_eq!(blackchpok_service_backoff(poll,1),Duration::from_millis(500));
+        assert_eq!(blackchpok_service_backoff(poll,3),Duration::from_secs(2));
+        assert_eq!(blackchpok_service_backoff(Duration::from_secs(30),usize::MAX),Duration::from_secs(60));
+        assert!(!blackchpok_service_wait(&AtomicBool::new(true),Duration::from_secs(60)));
+    }
+
     #[test]
     fn blackchpok_history_sync_retries_only_before_mutation_and_fences_uncertainty(){
         use std::cell::Cell;

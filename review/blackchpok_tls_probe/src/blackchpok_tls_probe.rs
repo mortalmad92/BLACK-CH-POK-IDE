@@ -4724,19 +4724,43 @@ mod blackchpok_tests {
             gates[0].blackchpok_configure_optional(true).unwrap();
             let confirmed=schedulers[0].blackchpok_floor().unwrap();
             let segment=schedulers[0].blackchpok_segment_head().unwrap().unwrap();
+            let service_read_faults=std::cell::Cell::new(0usize);
             let mut exchange=|request:&BlackChpokHistoryRequest,attempt:usize|->std::io::Result<Vec<u8>>{
-                assert_eq!(attempt,0);
+                if attempt!=0||history_source.channel.channel.is_none()||history_sink.channel.channel.is_none(){
+                    // Same independent pins, new mutual handshake, no
+                    // trust learned from the failed connection.
+                    let (client,server,peer)=blackchpok_channel_pair_with_keys(
+                        history_client_key.clone(),history_client_pin.clone(),history_server_key.clone(),history_server_pin.clone());
+                    assert_eq!(peer,history_peer);
+                    history_source.channel=server;history_sink.channel=client;
+                }
                 let deadline=std::time::Instant::now()+std::time::Duration::from_secs(30);
                 history_source.deadline=deadline;history_sink.deadline=deadline;
-                std::thread::scope(|threads|{
+                let interrupted=service_read_faults.get()>0;
+                if interrupted{service_read_faults.set(service_read_faults.get()-1);}
+                let result=std::thread::scope(|threads|{
                     let sink=&mut history_sink;
                     let fetch=threads.spawn(move||request.blackchpok_fetch_envelope(sink));
-                    let result=request.blackchpok_serve_retained(&mut history_source,&schedulers[0],&gates[0],confirmed,segment);
-                    if result.is_err(){history_source.channel.channel.take();}
+                    let serve=(||->std::io::Result<()>{
+                        if interrupted{
+                            request.blackchpok_read_query(&mut history_source)?;
+                            history_source.write_all(&request.blackchpok_query_frame()?)?;
+                            history_source.flush()?;
+                            history_source.channel.channel.take();
+                            return Ok(());
+                        }
+                        request.blackchpok_serve_retained(&mut history_source,&schedulers[0],&gates[0],confirmed,segment)
+                    })();
+                    if serve.is_err(){history_source.channel.channel.take();}
                     let envelope=fetch.join().unwrap();
-                    result?;
+                    serve?;
                     envelope
-                })
+                });
+                if result.is_err(){
+                    history_source.channel.channel.take();
+                    history_sink.channel.channel.take();
+                }
+                result
             };
             let mut wrong=initial_reply.clone();wrong[0]^=1;
             assert!(BlackChpokHistorySync::blackchpok_resume_native(&durable_supervisor.0,&durable_retention.0,
@@ -4857,6 +4881,10 @@ mod blackchpok_tests {
             let polls=std::cell::Cell::new(0);
             let views=std::cell::Cell::new(0);
             let service_fetches=std::cell::Cell::new(0);
+            // Exhaust one complete three-attempt fetch round using real
+            // interrupted loopback TLS reads, then recover on a later
+            // independently selected plan. No local effect is retried.
+            service_read_faults.set(3);
             let ready_count=std::cell::Cell::new(0);
             let mut ready=||{
                 assert_eq!(views.get(),1);
@@ -4872,10 +4900,24 @@ mod blackchpok_tests {
                     assert_eq!(identity,first);
                     assert_eq!(ready_count.get(),1);
                     polls.set(polls.get()+1);
-                    if polls.get()==1{Ok(None)}else{Ok(Some(history_identities.clone()))}
+                    assert_eq!(views.get(),1,"failed reads cannot publish a new view");
+                    if polls.get()==1{
+                        // Priority work revokes optional history capacity.
+                        // Only the trusted host may enable it again.
+                        let priority=gates[0].blackchpok_reserve(BlackChpokResourceLane::Priority,1).unwrap();
+                        assert!(!gates[0].blackchpok_snapshot().unwrap().optional_enabled);
+                        drop(priority);
+                        Ok(None)
+                    }else{
+                        gates[0].blackchpok_configure_optional(true).unwrap();
+                        if polls.get()==3{assert_eq!(service_fetches.get(),3);}
+                        Ok(Some(history_identities.clone()))
+                    }
                 },
                 |request,attempt|{
                     service_fetches.set(service_fetches.get()+1);
+                    assert_eq!(views.get(),1);
+                    assert!(gates[0].blackchpok_snapshot().unwrap().optional_enabled);
                     exchange(request,attempt)
                 },
                 |receipt,identity,snapshot|{
@@ -4889,7 +4931,9 @@ mod blackchpok_tests {
                     }
                     Ok(())
                 }).unwrap();
-            assert_eq!((polls.get(),views.get(),service_fetches.get(),ready_count.get()),(2,2,1,1));
+            assert_eq!((polls.get(),views.get(),service_fetches.get(),ready_count.get()),(3,2,4,1));
+            assert_eq!(service_read_faults.get(),0);
+            assert_eq!(gates[0].blackchpok_snapshot().unwrap().optional.slots,0);
             assert_eq!(service_sync.blackchpok_retained(),Some(final_floor));
             let service_receipt=service_retained.blackchpok_receipt(history_hash).unwrap();
             assert_eq!(service_receipt,BlackChpokHistoryReceipt{revision:4,floor:final_floor});
