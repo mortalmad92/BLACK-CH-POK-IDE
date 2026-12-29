@@ -61,6 +61,9 @@ type BlackChpokFetch=Box<dyn FnMut(&BlackChpokResearchSource,&AtomicBool)->io::R
 pub(crate) struct BlackChpokPublicResearch{
     sources:Vec<BlackChpokResearchSource>,catalog:Option<BlackChpokResearchSource>,
     fetch:BlackChpokFetch,cache:Option<Vec<BlackChpokResearchDocument>>,
+    // A failed or interrupted collection cannot retry under the same
+    // admission. Discard partial results and require a new host session.
+    failure:Option<io::ErrorKind>,
 }
 impl BlackChpokPublicResearch{
     fn blackchpok_new(sources:Vec<BlackChpokResearchSource>,fetch:BlackChpokFetch)->io::Result<Self>{
@@ -68,7 +71,7 @@ impl BlackChpokPublicResearch{
             ||sources.iter().enumerate().any(|(i,s)|sources[..i].iter().any(|old|old.blackchpok_url()==s.blackchpok_url())){
             return Err(blackchpok_invalid());
         }
-        Ok(Self{sources,catalog:None,fetch,cache:None})
+        Ok(Self{sources,catalog:None,fetch,cache:None,failure:None})
     }
     fn blackchpok_new_catalog(catalog:BlackChpokResearchSource,sources:Vec<BlackChpokResearchSource>,
         fetch:BlackChpokFetch)->io::Result<Self>{
@@ -77,7 +80,7 @@ impl BlackChpokPublicResearch{
                 ||sources[..i].iter().any(|old|old.blackchpok_url()==s.blackchpok_url())){
             return Err(blackchpok_invalid());
         }
-        Ok(Self{sources,catalog:Some(catalog),fetch,cache:None})
+        Ok(Self{sources,catalog:Some(catalog),fetch,cache:None,failure:None})
     }
     /// Trusted-host integration point, not a model or UI grant. An
     /// independently reviewed existing OS curl executable, its exact
@@ -101,7 +104,12 @@ impl BlackChpokPublicResearch{
     /// local file, model response, environment or arbitrary header.
     pub(crate) fn blackchpok_collect(&mut self,stop:&AtomicBool)->io::Result<&[BlackChpokResearchDocument]>{
         blackchpok_check_stop(stop)?;
+        if let Some(kind)=self.failure{return Err(kind.into());}
         if self.cache.is_none(){
+            // Install the fence before the first potential network effect.
+            // Publish only a complete collection, never partial documents.
+            self.failure=Some(io::ErrorKind::Other);
+            let attempt=(||->io::Result<Vec<BlackChpokResearchDocument>>{
             let selected=if let Some(catalog)=&self.catalog{
                 let manifest=(self.fetch)(catalog,stop)?;
                 blackchpok_check_stop(stop)?;
@@ -116,7 +124,13 @@ impl BlackChpokPublicResearch{
                 documents.push(BlackChpokResearchDocument{url:source.blackchpok_url(),
                     sha256:crate::blackchpok_os_sha256::blackchpok_sha256_bytes(text.as_bytes())?,text});
             }
-            self.cache=Some(documents);
+            blackchpok_check_stop(stop)?;
+            Ok(documents)
+            })();
+            match attempt{
+                Ok(documents)=>{self.cache=Some(documents);self.failure=None;}
+                Err(error)=>{self.failure=Some(error.kind());return Err(error);}
+            }
         }
         blackchpok_check_stop(stop)?;
         Ok(self.cache.as_deref().unwrap_or(&[]))
@@ -360,6 +374,35 @@ mod blackchpok_tests{
         })).unwrap();
         assert!(denied.blackchpok_search("private",&stop).is_err());
         assert_eq!(calls.load(Ordering::Relaxed),1);
+        assert!(denied.blackchpok_search("another private goal",&stop).is_err());
+        assert_eq!(calls.load(Ordering::Relaxed),1);
+    }
+
+    #[test]
+    fn blackchpok_partial_collection_failure_cannot_refetch_or_publish(){
+        use std::sync::{Arc,atomic::AtomicUsize};
+        let ip=Ipv4Addr::new(1,1,1,1);
+        for cancel in [false,true]{
+            let calls=Arc::new(AtomicUsize::new(0));
+            let observed=calls.clone();
+            let mut research=BlackChpokPublicResearch::blackchpok_new(vec![
+                BlackChpokResearchSource::blackchpok_new("docs.rust-lang.org","/first",ip).unwrap(),
+                BlackChpokResearchSource::blackchpok_new("docs.rust-lang.org","/second",ip).unwrap(),
+            ],Box::new(move|_,stop|{
+                let n=observed.fetch_add(1,Ordering::Relaxed);
+                if n==0{return Ok("valid first public document".into());}
+                if cancel{stop.store(true,Ordering::Release);return Ok("second document".into());}
+                Err(io::ErrorKind::TimedOut.into())
+            })).unwrap();
+            let stop=AtomicBool::new(false);
+            let kind=if cancel{io::ErrorKind::Interrupted}else{io::ErrorKind::TimedOut};
+            assert_eq!(research.blackchpok_collect(&stop).unwrap_err().kind(),kind);
+            assert!(research.cache.is_none());
+            stop.store(false,Ordering::Release);
+            assert_eq!(research.blackchpok_search("second private goal",&stop).unwrap_err().kind(),kind);
+            assert!(research.cache.is_none());
+            assert_eq!(calls.load(Ordering::Relaxed),2);
+        }
     }
 
     #[test]
