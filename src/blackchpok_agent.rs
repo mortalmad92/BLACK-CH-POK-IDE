@@ -225,27 +225,81 @@ impl BlackChpokAgent {
     /// waiting for approval, or automatic final acceptance. A context/model
     /// failure leaves the task active for host intervention or explicit stop.
     /// Bounded host-controlled execution of one already reserved task.
-    /// Never reserves another task, approves an edit, verifies a compiler
-    /// receipt or accepts a result. Return at the first host review boundary.
-    /// A terminal model error or exhausted step budget durably fences work.
+    /// Manual mode returns at the first review; never grants authority.
     pub(crate) fn blackchpok_run_to_review(&mut self,model:&mut impl BlackChpokLocalModel,
         requested_tokens:u32,max_steps:u32,stop:&AtomicBool)->Result<BlackChpokAgentStep,BlackChpokAgentError>{
-        if requested_tokens==0||!(1..=128).contains(&max_steps){return Err(BlackChpokAgentError::InvalidState);}
-        if self.phase==BlackChpokAgentPhase::Fenced{return Err(BlackChpokAgentError::InvalidState);}
+        self.blackchpok_drive_to_review(model,requested_tokens,max_steps,stop,|_,_|Ok(false))
+    }
+
+    /// Autonomous preparation under an existing independently admitted
+    /// compiler policy. Failed Rust candidates feed typed diagnostics back
+    /// into the same task, without writing them. Only a verified candidate
+    /// reaches edit review. Other file types retain explicit manual review.
+    /// Never approves an edit/result or retries uncertain external effects.
+    pub(crate) fn blackchpok_run_guardian_to_review(&mut self,model:&mut impl BlackChpokLocalModel,
+        backend:&mut impl crate::blackchpok_verification_compiler::BlackChpokCompilerBackend,
+        requested_tokens:u32,max_steps:u32,stop:&AtomicBool)->Result<BlackChpokAgentStep,BlackChpokAgentError>{
+        use crate::blackchpok_verification_compiler::BlackChpokCompilerState;
+        if requested_tokens==0||!(1..=128).contains(&max_steps)||self.phase==BlackChpokAgentPhase::Fenced{
+            return Err(BlackChpokAgentError::InvalidState);
+        }
+        if self.compiler_profile.as_deref()!=Some(backend.blackchpok_profile()){
+            return self.blackchpok_fence_run_error(BlackChpokAgentError::Tool(BlackChpokToolCode::PermissionDenied));
+        }
+        self.blackchpok_drive_to_review(model,requested_tokens,max_steps,stop,|agent,stop|{
+            // Never substitute a different compiler profile or silently
+            // downgrade to manual approval after a backend failure.
+            if agent.compiler_profile.as_deref()!=Some(backend.blackchpok_profile()){
+                return Err(BlackChpokAgentError::Storage);
+            }
+            let review=agent.review.as_ref().ok_or(BlackChpokAgentError::InvalidState)?;
+            if !blackchpok_rust_source(review.blackchpok_path()){return Ok(false);}
+            if review.blackchpok_compiler_verified(){return Ok(false);}
+            match agent.blackchpok_verify_edit(backend,stop)?{
+                BlackChpokCompilerState::Compiled=>Ok(false),
+                BlackChpokCompilerState::Failed=>Ok(true),
+                BlackChpokCompilerState::Blocked=>Err(BlackChpokAgentError::Tool(BlackChpokToolCode::PermissionDenied)),
+            }
+        })
+    }
+
+    fn blackchpok_fence_run_error<T>(&mut self,error:BlackChpokAgentError)->Result<T,BlackChpokAgentError>{
+        // A failed durable stop takes precedence over the original error.
+        if self.active.is_some(){self.blackchpok_stop()?;}
+        Err(error)
+    }
+
+    // One shared step budget across generation, rejected candidates and
+    // repair. The gate may only request more generation after diagnostics.
+    fn blackchpok_drive_to_review(&mut self,model:&mut impl BlackChpokLocalModel,
+        requested_tokens:u32,max_steps:u32,stop:&AtomicBool,
+        mut edit_gate:impl FnMut(&mut Self,&AtomicBool)->Result<bool,BlackChpokAgentError>)
+        ->Result<BlackChpokAgentStep,BlackChpokAgentError>{
+        if requested_tokens==0||!(1..=128).contains(&max_steps)||self.phase==BlackChpokAgentPhase::Fenced{
+            return Err(BlackChpokAgentError::InvalidState);
+        }
         for _ in 0..max_steps{
-            match self.blackchpok_step(model,requested_tokens,stop){
-                Ok(BlackChpokAgentStep::BlackChpokObservation)=>(),
-                Ok(boundary)=>return Ok(boundary),
-                Err(error)=>{
-                    // A failed durable stop takes precedence over the
-                    // original model/limit error; never hide storage failure.
-                    if self.active.is_some(){self.blackchpok_stop()?;}
-                    return Err(error);
+            let boundary=match self.blackchpok_step(model,requested_tokens,stop){
+                Ok(boundary)=>boundary,
+                Err(error)=>return self.blackchpok_fence_run_error(error),
+            };
+            if matches!(boundary,BlackChpokAgentStep::Idle|BlackChpokAgentStep::Stopped){return Ok(boundary);}
+            if stop.load(Ordering::Acquire){self.blackchpok_stop()?;return Ok(BlackChpokAgentStep::Stopped);}
+            match boundary{
+                BlackChpokAgentStep::BlackChpokObservation=>(),
+                BlackChpokAgentStep::EditReview=>{
+                    let again=match edit_gate(self,stop){
+                        Ok(again)=>again,
+                        Err(error)=>return self.blackchpok_fence_run_error(error),
+                    };
+                    if stop.load(Ordering::Acquire){self.blackchpok_stop()?;return Ok(BlackChpokAgentStep::Stopped);}
+                    if !again{return Ok(boundary);}
                 }
+                _=>return Ok(boundary),
             }
         }
-        self.blackchpok_stop()?;
-        Err(BlackChpokAgentError::ContextFull)
+        if stop.load(Ordering::Acquire){self.blackchpok_stop()?;return Ok(BlackChpokAgentStep::Stopped);}
+        self.blackchpok_fence_run_error(BlackChpokAgentError::ContextFull)
     }
 
     /// Explicit host approval must not publish an outstanding result if
@@ -744,6 +798,50 @@ mod blackchpok_tests {
         let mut model=BlackChpokScript::blackchpok_new(vec![]);
         assert_eq!(agent.blackchpok_step(&mut model,100,&AtomicBool::new(false)),Err(BlackChpokAgentError::ContextFull));
         assert_eq!(model.calls,0);
+    }
+    #[test]
+    fn blackchpok_guardian_driver_fences_budget_and_unadmitted_compiler(){
+        use crate::blackchpok_verification_compiler::BlackChpokTestCompiler;
+        for scenario in 0..4{
+            let p=BlackChpokTemp::blackchpok_new();let w=BlackChpokTemp::blackchpok_new();
+            fs::write(w.0.join("a.rs"),b"fn f() {}").unwrap();
+            let profile=format!("sha256:{}","a".repeat(64));
+            let mut agent=BlackChpokAgent::blackchpok_open(&p.0,&w.0,BlackChpokPermissionMode::Workspace).unwrap();
+            if scenario!=3{agent.blackchpok_require_compiler(&profile).unwrap();}
+            agent.blackchpok_enqueue("job".into(),"chat".into(),"edit".into(),true,vec![]).unwrap();
+            assert!(agent.blackchpok_start_next("chat").unwrap());
+            let edit=||BlackChpokAgentAction::EditExact{path:"a.rs".into(),old:"f()".into(),new:"g()".into(),replace_all:false};
+            let mut model=BlackChpokScript::blackchpok_new(vec![blackchpok_read(),edit(),edit()]);
+            let mut backend=BlackChpokTestCompiler{
+                profile:if scenario==2{format!("sha256:{}","b".repeat(64))}else{profile},
+                failed:scenario==0,calls:0,uncertain:scenario==1,
+            };
+            let stop=AtomicBool::new(false);
+            let result=agent.blackchpok_run_guardian_to_review(&mut model,&mut backend,100,2,&stop);
+            match scenario{
+                0=>{
+                    assert_eq!(result,Err(BlackChpokAgentError::ContextFull));
+                    assert_eq!(backend.calls,1);
+                    assert_eq!(model.calls,2);
+                    assert!(matches!(agent.blackchpok_events().last(),Some(BlackChpokAgentEvent::CompilerDiagnostic{..})));
+                }
+                1=>{
+                    assert_eq!(result,Err(BlackChpokAgentError::Storage));
+                    assert_eq!(backend.calls,1);
+                }
+                _=>{
+                    assert_eq!(result,Err(BlackChpokAgentError::Tool(BlackChpokToolCode::PermissionDenied)));
+                    assert_eq!(backend.calls,0);
+                    assert_eq!(model.calls,0);
+                }
+            }
+            assert!(agent.blackchpok_edit_review().is_none());
+            let queue=agent.blackchpok_release_queue().unwrap();
+            assert_eq!(queue.blackchpok_tasks()[0].status,BlackChpokTaskStatus::Paused);
+            assert!(queue.blackchpok_tasks()[0].recovery_required);
+            assert!(queue.blackchpok_tasks()[0].blackchpok_receipts().unwrap().is_empty());
+            assert_eq!(fs::read(w.0.join("a.rs")).unwrap(),b"fn f() {}");
+        }
     }
     #[test]
     fn blackchpok_compiler_policy_fences_publish_and_returns_repair(){

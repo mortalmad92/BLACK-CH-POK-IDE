@@ -107,7 +107,7 @@ pub(crate) mod blackchpok_tests{
     use super::*;
     use crate::blackchpok_verification::BlackChpokPermissionMode;
     use std::collections::VecDeque;
-    struct BlackChpokFixture{position:usize,scope:[u8;48],output:VecDeque<Option<u32>>,piece:Vec<u8>,cleanup_stop:Option<std::sync::Arc<AtomicBool>>,cleanup_drift:bool,tokenize_stop:bool,tokenize_drift:bool}
+    struct BlackChpokFixture{position:usize,scope:[u8;48],output:VecDeque<Option<u32>>,piece:Vec<u8>,cleanup_stop:Option<std::sync::Arc<AtomicBool>>,cleanup_drift:bool,tokenize_stop:bool,tokenize_drift:bool,script:Option<VecDeque<Vec<u8>>>}
     impl BlackChpokNativeSession for BlackChpokFixture{
         fn blackchpok_window(&self)->u32{2048}
         fn blackchpok_cache_scope(&self)->[u8;48]{self.scope}
@@ -122,7 +122,13 @@ pub(crate) mod blackchpok_tests{
         fn blackchpok_decode(&mut self,ids:&[u32],pos:usize,_:bool,_:&AtomicBool)->BlackChpokResult<()>{
             assert_eq!(self.position,pos);self.position+=ids.len();Ok(())
         }
-        fn blackchpok_begin_sampling(&mut self)->BlackChpokResult<()>{Ok(())}
+        fn blackchpok_begin_sampling(&mut self)->BlackChpokResult<()>{
+            if let Some(script)=&mut self.script{
+                self.piece=script.pop_front().ok_or(BlackChpokModelError::Unavailable)?;
+                self.output=vec![Some(9),None].into();
+            }
+            Ok(())
+        }
         fn blackchpok_sample(&mut self)->BlackChpokResult<Option<u32>>{self.output.pop_front().ok_or(BlackChpokModelError::Unavailable)}
         fn blackchpok_piece(&mut self,_:u32)->BlackChpokResult<Vec<u8>>{Ok(self.piece.clone())}
         fn blackchpok_end_sampling(&mut self){
@@ -171,7 +177,7 @@ pub(crate) mod blackchpok_tests{
         assert_eq!(engine.blackchpok_generate(&[1,2,3],10,&stop).unwrap().cached_tokens,0);
     }
     fn blackchpok_fixture()->BlackChpokFixture{
-        BlackChpokFixture{position:0,scope:[1;48],output:vec![Some(9),None,Some(9),None].into(),piece:br#"{"action":"final","text":"ok"}"#.to_vec(),cleanup_stop:None,cleanup_drift:false,tokenize_stop:false,tokenize_drift:false}
+        BlackChpokFixture{position:0,scope:[1;48],output:vec![Some(9),None,Some(9),None].into(),piece:br#"{"action":"final","text":"ok"}"#.to_vec(),cleanup_stop:None,cleanup_drift:false,tokenize_stop:false,tokenize_drift:false,script:None}
     }
     #[test]
     fn blackchpok_preparation_stop_and_scope_drift_discard_tokens(){
@@ -232,19 +238,27 @@ pub(crate) mod blackchpok_tests{
         let mut model=blackchpok_fixture_model(r#"{"action":"edit_exact","path":"agent_fixture.rs","old":"{1}","new":"{false}","replace_all":false}"#);
         assert_eq!(agent.blackchpok_run_to_review(&mut model,128,8,&stop),Ok(BlackChpokAgentStep::EditReview));
         assert_eq!(agent.blackchpok_review_edit(true,[1;16],[2;16]),Err(BlackChpokAgentError::Tool(BlackChpokToolCode::PermissionDenied)));
-        assert_eq!(agent.blackchpok_verify_edit(backend,&stop),Ok(BlackChpokCompilerState::Failed));
-        assert!(matches!(agent.blackchpok_events().last(),Some(BlackChpokAgentEvent::CompilerDiagnostic{codes,..}) if codes.iter().any(|c|c=="E0308")));
-        assert_eq!(fs::read(&path).unwrap(),original);
+        // Automatically compile the rejected candidate, feed the genuine
+        // diagnostic to the model, and compile the replacement in one
+        // bounded host invocation. No intermediate user action or write.
+        let mut fixture=blackchpok_fixture();
+        fixture.script=Some([
+            r#"{"action":"edit_exact","path":"agent_fixture.rs","old":"{1}","new":"{2}","replace_all":false}"#,
+            r#"{"action":"final","text":"fixture repaired"}"#,
+        ].into_iter().map(|s|s.as_bytes().to_vec()).collect());
+        let mut model=BlackChpokNativeModel::blackchpok_new(fixture).unwrap();
+        assert_eq!(agent.blackchpok_run_guardian_to_review(&mut model,backend,128,8,&stop),Ok(BlackChpokAgentStep::EditReview));
+        assert!(agent.blackchpok_events().iter().any(|event|matches!(event,BlackChpokAgentEvent::CompilerDiagnostic{codes,..} if codes.iter().any(|c|c=="E0308"))));
+        assert!(agent.blackchpok_edit_review().unwrap().blackchpok_compiler_verified());
+        // Reopening an outstanding verified review must not generate or
+        // compile again, consume the next response, or write anything.
+        assert_eq!(agent.blackchpok_run_guardian_to_review(&mut model,backend,128,8,&stop),Ok(BlackChpokAgentStep::EditReview));
         assert!(agent.blackchpok_tasks()[0].blackchpok_receipts().unwrap().is_empty());
-        let mut model=blackchpok_fixture_model(r#"{"action":"edit_exact","path":"agent_fixture.rs","old":"{1}","new":"{2}","replace_all":false}"#);
-        assert_eq!(agent.blackchpok_run_to_review(&mut model,128,8,&stop),Ok(BlackChpokAgentStep::EditReview));
-        assert_eq!(agent.blackchpok_verify_edit(backend,&stop),Ok(BlackChpokCompilerState::Compiled));
         assert_eq!(fs::read(&path).unwrap(),original);
         let receipt=agent.blackchpok_review_edit(true,[1;16],[2;16]).unwrap().unwrap();
         assert_ne!(receipt.evidence_sha256,[0;32]);
         assert_eq!(fs::read(&path).unwrap(),repaired);
-        let mut model=blackchpok_fixture_model(r#"{"action":"final","text":"fixture repaired"}"#);
-        assert_eq!(agent.blackchpok_run_to_review(&mut model,128,8,&stop),Ok(BlackChpokAgentStep::ResultReview));
+        assert_eq!(agent.blackchpok_run_guardian_to_review(&mut model,backend,128,8,&stop),Ok(BlackChpokAgentStep::ResultReview));
         assert_eq!(agent.blackchpok_tasks()[0].status,BlackChpokTaskStatus::Active);
         agent.blackchpok_review_result_cancellable(true,&stop).unwrap();
         let task=&agent.blackchpok_tasks()[0];
@@ -314,6 +328,7 @@ pub(crate) mod blackchpok_tests{
         assert!(queue.blackchpok_tasks()[1].recovery_required);
         assert_eq!(fs::read(&path).unwrap(),repaired);
         println!("BLACKCHPOK_GUARDIAN_CANCELLED_RECHECK_DURABLE_OK");
+        println!("BLACKCHPOK_GUARDIAN_AUTONOMOUS_REPAIR_REVIEW_OK");
     }
     #[test]
     fn blackchpok_strict_action_schema(){
