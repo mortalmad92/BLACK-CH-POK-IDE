@@ -75,7 +75,7 @@ fn blackchpok_enqueue_goal(queue:&mut BlackChpokNativeQueue,root:&Path,chat:Stri
     let mut number=queue.blackchpok_task_count().checked_add(1).ok_or(io::ErrorKind::InvalidInput)?;
     let id=loop{
         let id=format!("blackchpok_task_{number}");
-        if !queue.blackchpok_task_exists(&id){break id;}
+        if !queue.blackchpok_task_exists(&id)?{break id;}
         number=number.checked_add(1).ok_or(io::ErrorKind::InvalidInput)?;
     };
     queue.blackchpok_enqueue(BlackChpokNewTask{id,chat_id:chat,workspace,goal,from_user:true,dependencies:vec![]})

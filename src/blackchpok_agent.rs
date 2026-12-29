@@ -173,7 +173,7 @@ impl BlackChpokAgent {
         let mut number=self.queue.blackchpok_task_count().checked_add(1).ok_or(BlackChpokAgentError::Storage)?;
         let id=loop{
             let id=format!("blackchpok_task_{number}");
-            if !self.queue.blackchpok_task_exists(&id){break id;}
+            if !self.queue.blackchpok_task_exists(&id).map_err(|_|BlackChpokAgentError::Storage)?{break id;}
             number=number.checked_add(1).ok_or(BlackChpokAgentError::Storage)?;
         };
         self.blackchpok_enqueue(id,chat.to_owned(),goal,true,vec![])
