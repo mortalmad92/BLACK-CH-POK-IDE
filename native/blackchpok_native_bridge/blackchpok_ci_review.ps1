@@ -1,0 +1,119 @@
+# First-party material under BCCL-1.0; see LICENSE. Third-party rights preserved.
+# BLACKCHPOK_AI: MODULE=BLACKCHPOK-NATIVE-BRIDGE; STATE=REVIEW_CANDIDATE
+# PURPOSE: isolated public CI build, static checks and synthetic regression only.
+# HANDOFF: docs/blackchpok_handoff.md
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ARCH -ne 'X64') { throw 'Requires isolated Windows x64 CI' }
+$root = Join-Path $env:RUNNER_TEMP 'blackchpok_v5_review'
+$evidence = Join-Path $env:RUNNER_TEMP 'blackchpok_v5_evidence'
+if ((Test-Path $root) -or (Test-Path $evidence)) { throw 'Review paths already exist' }
+New-Item -ItemType Directory -Path $root,$evidence | Out-Null
+$source = Join-Path $root 'llama'
+$build = Join-Path $root 'llama-build'
+$bridgeBuild = Join-Path $root 'bridge-build'
+$upstream = '3259ab6e5dd86fad1931962d784702cb53c7877b'
+$bridge = Join-Path $env:GITHUB_WORKSPACE 'native/blackchpok_native_bridge'
+if ((git -C $env:GITHUB_WORKSPACE rev-parse HEAD) -ne $env:GITHUB_SHA) { throw 'Wrong BlackChpok revision' }
+git init $source
+git -C $source config core.autocrlf false
+git -C $source remote add origin 'https://github.com/ggml-org/llama.cpp.git'
+git -C $source fetch --no-tags --depth=1 origin $upstream
+git -C $source checkout --detach FETCH_HEAD
+if ((git -C $source rev-parse HEAD) -ne $upstream) { throw 'Wrong upstream revision' }
+if (git -C $source status --porcelain) { throw 'Dirty upstream checkout' }
+$headers = [ordered]@{
+    'include/llama.h' = '3877b69e2d1e8559e4614ba61a7dcc0e4dc2343e'
+    'ggml/include/ggml.h' = '3ed4181408fbc6d409a470e1a8ee9b4db379daea'
+    'ggml/include/ggml-backend.h' = 'afb86338aac80da7c663b23bb5faf585f61a46b8'
+    'ggml/include/ggml-cpu.h' = 'dc6453c6eaa16667f720f987659ad42d03a403a2'
+}
+foreach ($item in $headers.GetEnumerator()) {
+    if ((git hash-object --no-filters -- (Join-Path $source $item.Key)) -ne $item.Value) { throw "Header mismatch: $($item.Key)" }
+}
+@("Status: REVIEW ONLY - NOT ADMITTED","BlackChpok: $env:GITHUB_SHA","llama.cpp: $upstream","Runner: $env:RUNNER_OS $env:RUNNER_ARCH") | Set-Content -Encoding utf8 (Join-Path $evidence 'blackchpok_provenance.txt')
+cmake --version | Tee-Object -FilePath (Join-Path $evidence 'blackchpok_cmake_version.txt')
+$flags = @(
+    '-DBUILD_SHARED_LIBS=OFF','-DGGML_BACKEND_DL=OFF','-DGGML_CPU=ON',
+    '-DGGML_NATIVE=OFF','-DGGML_CPU_ALL_VARIANTS=OFF','-DGGML_STATIC=OFF',
+    '-DGGML_AVX=ON','-DGGML_AVX2=ON','-DGGML_BMI2=ON','-DGGML_SSE42=ON',
+    '-DGGML_AVX512=OFF','-DGGML_AVX512_BF16=OFF','-DGGML_AVX512_VBMI=OFF',
+    '-DGGML_AVX512_VNNI=OFF','-DGGML_AVX_VNNI=OFF','-DGGML_LTO=OFF',
+    '-DGGML_LLAMAFILE=ON','-DGGML_CPU_REPACK=ON',
+    '-DGGML_CUDA=OFF','-DGGML_VULKAN=OFF','-DGGML_RPC=OFF','-DGGML_HIP=OFF',
+    '-DGGML_METAL=OFF','-DGGML_OPENCL=OFF','-DGGML_OPENVINO=OFF','-DGGML_SYCL=OFF',
+    '-DGGML_MUSA=OFF','-DGGML_WEBGPU=OFF','-DGGML_VIRTGPU=OFF','-DGGML_HEXAGON=OFF',
+    '-DGGML_BLAS=OFF','-DGGML_OPENMP=OFF','-DGGML_OPENMP_FETCH=OFF','-DGGML_CCACHE=OFF',
+    '-DGGML_BUILD_TESTS=OFF','-DGGML_BUILD_EXAMPLES=OFF',
+    '-DLLAMA_USE_SYSTEM_GGML=OFF','-DLLAMA_BUILD_COMMON=OFF','-DLLAMA_BUILD_TESTS=OFF',
+    '-DLLAMA_BUILD_TOOLS=OFF','-DLLAMA_BUILD_EXAMPLES=OFF','-DLLAMA_BUILD_SERVER=OFF',
+    '-DLLAMA_BUILD_APP=OFF','-DLLAMA_BUILD_UI=OFF','-DLLAMA_USE_PREBUILT_UI=OFF',
+    '-DLLAMA_CONNECT=OFF','-DLLAMA_OPENSSL=OFF','-DLLAMA_LLGUIDANCE=OFF','-DLLAMA_BUILD_MTMD=OFF',
+    '-DFETCHCONTENT_FULLY_DISCONNECTED=ON'
+)
+cmake -S $source -B $build -G 'Visual Studio 17 2022' -A x64 @flags
+Copy-Item (Join-Path $build 'CMakeCache.txt') (Join-Path $evidence 'blackchpok_upstream_cache.txt')
+$cache = Get-Content -LiteralPath (Join-Path $build 'CMakeCache.txt')
+foreach ($required in @('BUILD_SHARED_LIBS:BOOL=OFF','GGML_BACKEND_DL:BOOL=OFF','GGML_CPU:BOOL=ON','GGML_AVX2:BOOL=ON','GGML_AVX512:BOOL=OFF','GGML_AVAILABLE_BACKENDS:INTERNAL=ggml-cpu')) {
+    if ($cache -cnotcontains $required) { throw "Missing required setting: $required" }
+}
+cmake --build $build --config Release --target llama --parallel 2
+$archives = @('src/Release/llama.lib','ggml/src/Release/ggml.lib','ggml/src/Release/ggml-cpu.lib','ggml/src/Release/ggml-base.lib') | ForEach-Object { Join-Path $build $_ }
+foreach ($file in $archives) { if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing static archive: $file" } }
+$archiveArg = ($archives -join ';').Replace('\','/')
+cmake -S $bridge -B $bridgeBuild -G 'Visual Studio 17 2022' -A x64 "-DBLACKCHPOK_LLAMA_INCLUDE=$source/include" "-DBLACKCHPOK_GGML_INCLUDE=$source/ggml/include" "-DBLACKCHPOK_STATIC_ARCHIVES=$archiveArg" -DBLACKCHPOK_ENABLE_CPU_MOE=OFF -DBLACKCHPOK_BUILD_GATE_TESTS=ON -DCMAKE_SHARED_LINKER_FLAGS_INIT=/MAP
+Copy-Item (Join-Path $bridgeBuild 'CMakeCache.txt') (Join-Path $evidence 'blackchpok_bridge_cache.txt')
+cmake --build $bridgeBuild --config Release --target blackchpok_native_bridge blackchpok_native_bridge_gate_test --parallel 2
+$dll = Join-Path $bridgeBuild 'Release/blackchpok_native_bridge.dll'
+$exe = Join-Path $bridgeBuild 'Release/blackchpok_native_bridge_gate_test.exe'
+$map = Join-Path $bridgeBuild 'Release/blackchpok_native_bridge.map'
+Copy-Item -LiteralPath $map -Destination $evidence
+foreach ($file in ($archives + @($dll,$exe,$map))) {
+    $item = Get-Item -LiteralPath $file
+    "$($item.Name) $($item.Length) $((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash)" | Add-Content -Encoding utf8 (Join-Path $evidence 'blackchpok_observed_sha256.txt')
+}
+# Resolve dumpbin from the exact compiler selected by CMake, not PATH.
+$compilerFiles = @(Get-ChildItem -LiteralPath (Join-Path $bridgeBuild 'CMakeFiles') -Recurse -File -Filter CMakeCCompiler.cmake)
+if ($compilerFiles.Count -ne 1) { throw 'Ambiguous C compiler record' }
+$line = @(Get-Content -LiteralPath $compilerFiles[0].FullName | Where-Object { $_ -match '^set\(CMAKE_C_COMPILER "([^"]+)"\)$' })
+if ($line.Count -ne 1 -or $line[0] -notmatch '^set\(CMAKE_C_COMPILER "([^"]+)"\)$') { throw 'Missing exact C compiler' }
+$dumpbin = Join-Path (Split-Path $Matches[1] -Parent) 'dumpbin.exe'
+if (-not (Test-Path -LiteralPath $dumpbin -PathType Leaf)) { throw 'Missing exact dumpbin' }
+$expected = @('bc_capabilities','bc_clear','bc_close','bc_context','bc_decode','bc_embed','bc_engine_abi','bc_eog','bc_gpu_free','bc_open','bc_piece','bc_pos_max','bc_sample','bc_sampler','bc_sampler_free','bc_template','bc_tokenize','bc_trim')
+foreach ($file in @($dll,$exe)) {
+    $name = [IO.Path]::GetFileName($file)
+    $pe = @(& $dumpbin /headers $file)
+    $pe | Set-Content -Encoding utf8 (Join-Path $evidence "$name.headers.txt")
+    if (-not ($pe -match '8664 machine \(x64\)') -or -not ($pe -match 'Dynamic base') -or -not ($pe -match 'NX compatible')) { throw "Unexpected PE configuration: $name" }
+    $deps = @(& $dumpbin /dependents $file)
+    $deps | Set-Content -Encoding utf8 (Join-Path $evidence "$name.dependents.txt")
+    $imports = @($deps | ForEach-Object { if ($_ -match '^\s+([a-zA-Z0-9_.-]+\.dll)\s*$') { $Matches[1].ToLowerInvariant() } })
+    $allow = @('kernel32.dll','advapi32.dll','msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll')
+    if ($imports.Count -eq 0 -or @($imports | Where-Object { $_ -notin $allow -and $_ -notmatch '^api-ms-win-crt-(heap|runtime|stdio|convert|string|math|environment|utility|locale)-l1-1-0\.dll$' }).Count) { throw "Unexpected direct dependency: $name" }
+    & $dumpbin /imports $file | Set-Content -Encoding utf8 (Join-Path $evidence "$name.imports.txt")
+    & $dumpbin /loadconfig $file | Set-Content -Encoding utf8 (Join-Path $evidence "$name.loadconfig.txt")
+    $exports = @(& $dumpbin /exports $file)
+    $exports | Set-Content -Encoding utf8 (Join-Path $evidence "$name.exports.txt")
+    $names = @($exports | ForEach-Object { if ($_ -match '^\s+\d+\s+[0-9A-Fa-f]+\s+[0-9A-Fa-f]+\s+(bc_[a-z_]+)\s*$') { $Matches[1] } })
+    if ($names.Count -ne $expected.Count -or (Compare-Object ($expected | Sort-Object) ($names | Sort-Object))) { throw "Unexpected bridge exports: $name" }
+}
+$mapLines = Get-Content -LiteralPath $map
+foreach ($pattern in @('ggml_backend_reg_count.*ggml:ggml-backend-reg.obj','ggml_backend_cpu_reg.*ggml-cpu:ggml-cpu.cpp.obj','bc_open.*blackchpok_native_bridge.obj')) {
+    if (-not ($mapLines -match $pattern)) { throw "Missing static linkage evidence: $pattern" }
+}
+# Keep records, not executable review binaries or local/user data.
+foreach ($dir in @($build,$bridgeBuild)) {
+    Get-ChildItem -LiteralPath $dir -Recurse -File -Filter '*.tlog' | Where-Object { $_.Name -match '^(CL|link|Lib)\.command\.\d+\.tlog$' } | ForEach-Object {
+        $relative = [IO.Path]::GetRelativePath($root,$_.FullName)
+        $target = Join-Path $evidence $relative
+        New-Item -ItemType Directory -Force -Path (Split-Path $target -Parent) | Out-Null
+        Copy-Item -LiteralPath $_.FullName -Destination $target
+    }
+}
+# The official public hosted runner is disposable and contains no user model,
+# keys, project secrets or deployment authority. This only exercises synthetic
+# rejected calls, not the product DLL or the admitted physical rehearsal.
+$testLog = Join-Path $evidence 'blackchpok_gate_test.txt'
+ctest --test-dir $bridgeBuild -C Release -R '^blackchpok_native_bridge_static_gate$' --no-tests=error --timeout 30 --verbose | Tee-Object -FilePath $testLog
+if (-not (Select-String -LiteralPath $testLog -SimpleMatch 'BLACKCHPOK_V5_STATIC_BACKEND_NEGATIVE_GATE_OK' -Quiet) -or -not (Select-String -LiteralPath $testLog -Pattern '100% tests passed, 0 tests failed out of 1' -Quiet)) { throw 'Native negative fixture did not pass exactly once' }
+Write-Output 'BLACKCHPOK_V5_CI_REVIEW_ONLY_OK'

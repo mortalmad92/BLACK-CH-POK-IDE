@@ -1,0 +1,41 @@
+name: BlackChpok native bridge review
+on:
+  push:
+    branches: [RUST]
+    paths:
+      - 'native/blackchpok_native_bridge/**'
+      - '.github/workflows/blackchpok_native_bridge_review.yml'
+      - 'docs/blackchpok_acceptance_candidate.md'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: blackchpok-native-bridge-${{ github.sha }}
+  cancel-in-progress: false
+jobs:
+  blackchpok_v5_cpu_review:
+    if: github.ref == 'refs/heads/RUST' && github.event.repository.private == false
+    runs-on: windows-2025
+    timeout-minutes: 55
+    steps:
+      - name: Fetch exact public source without credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ARCH" = X64
+          git init .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Build pinned CPU review candidate and collect evidence
+        shell: pwsh
+        run: ./native/blackchpok_native_bridge/blackchpok_ci_review.ps1
+      - name: Preserve review evidence only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # GitHub v4.6.2, existing TLS evidence action
+        with:
+          name: blackchpok-v5-cpu-review-${{ github.sha }}
+          path: ${{ runner.temp }}/blackchpok_v5_evidence
+          if-no-files-found: error
+          retention-days: 14
