@@ -92,13 +92,16 @@ impl BlackChpokCompilerBackend for BlackChpokWorkerCompiler{
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 enum BlackChpokWorkerReviewKind{Result,Edit}
 struct BlackChpokWorkerReview{sequence:u64,kind:BlackChpokWorkerReviewKind,text:String}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+enum BlackChpokWorkerDecision{Accept,Reject}
+struct BlackChpokSequencedDecision{sequence:u64,decision:BlackChpokWorkerDecision}
 
 // One bounded task across review boundaries; compiler errors use the
 // already implemented typed repair loop. Never write before exact approval.
 fn blackchpok_execute_guardian_review(agent:&mut BlackChpokAgent,model:&mut impl BlackChpokLocalModel,
     compiler:&mut BlackChpokWorkerCompiler,requested:u32,stop:&AtomicBool,
     mut measured:impl FnMut(Option<BlackChpokModelMetrics>),
-    mut review:impl FnMut(&mut BlackChpokAgent,BlackChpokWorkerReviewKind,&str)->Result<bool,E>)
+    mut review:impl FnMut(&mut BlackChpokAgent,BlackChpokWorkerReviewKind,&str)->Result<Option<BlackChpokWorkerDecision>,E>)
     ->Result<BlackChpokWorkerStatus,E>{
     let mut edits=0;
     loop{
@@ -116,19 +119,28 @@ fn blackchpok_execute_guardian_review(agent:&mut BlackChpokAgent,model:&mut impl
                 // conceal a change. Never present a truncated approval.
                 let text=format!("Path: {:?}\nCompiler receipt: {}\nBefore: {before:?}\nAfter: {after:?}",
                     edit.blackchpok_path(),if edit.blackchpok_compiler_verified(){"verified"}else{"not applicable"});
-                if !review(agent,BlackChpokWorkerReviewKind::Edit,&text)?||stop.load(Ordering::Acquire){
+                let decision=review(agent,BlackChpokWorkerReviewKind::Edit,&text)?;
+                if stop.load(Ordering::Acquire)||decision.is_none(){
                     agent.blackchpok_stop()?;return Ok(BlackChpokWorkerStatus::Stopped);
                 }
-                match agent.blackchpok_approve_worker_edit(stop){
-                    Ok(())=>edits+=1,
-                    Err(E::Cancelled)=>return Ok(BlackChpokWorkerStatus::Stopped),
-                    Err(e)=>return Err(e),
+                edits+=1;
+                match decision{
+                    Some(BlackChpokWorkerDecision::Accept)=>match agent.blackchpok_approve_worker_edit(stop){
+                        Ok(())=>(),
+                        Err(E::Cancelled)=>return Ok(BlackChpokWorkerStatus::Stopped),
+                        Err(e)=>return Err(e),
+                    },
+                    // Rejection returns exact typed feedback to the model.
+                    // IDs are ignored on the non-effect branch. A fresh
+                    // guarded read is required before another proposal.
+                    Some(BlackChpokWorkerDecision::Reject)=>{agent.blackchpok_review_edit(false,[0;16],[0;16])?;}
+                    None=>unreachable!(),
                 }
             }
             BlackChpokAgentStep::ResultReview=>{
                 if stop.load(Ordering::Acquire){agent.blackchpok_stop()?;return Ok(BlackChpokWorkerStatus::Stopped);}
                 let text=agent.blackchpok_result_review().ok_or(E::InvalidState)?.to_owned();
-                if !review(agent,BlackChpokWorkerReviewKind::Result,&text)?||stop.load(Ordering::Acquire){
+                if review(agent,BlackChpokWorkerReviewKind::Result,&text)?!=Some(BlackChpokWorkerDecision::Accept)||stop.load(Ordering::Acquire){
                     agent.blackchpok_stop()?;return Ok(BlackChpokWorkerStatus::Stopped);
                 }
                 return match agent.blackchpok_review_result_cancellable(true,stop){
@@ -145,7 +157,7 @@ fn blackchpok_execute_guardian_review(agent:&mut BlackChpokAgent,model:&mut impl
 pub(crate) struct BlackChpokAgentWorker{
     stop:Arc<AtomicBool>,
     reviews:Receiver<BlackChpokWorkerReview>,
-    decision:SyncSender<u64>,
+    decision:SyncSender<BlackChpokSequencedDecision>,
     thread:Option<JoinHandle<BlackChpokWorkerExit>>,
     review:Option<BlackChpokWorkerReview>,
     decided:bool,
@@ -192,7 +204,7 @@ impl BlackChpokAgentWorker{
         let (goals,goal_rx)=mpsc::sync_channel::<String>(1);
         let (goal_ack_tx,goal_acks)=mpsc::sync_channel(1);
         let (review_tx,reviews)=mpsc::sync_channel(1);
-        let (decision,decision_rx)=mpsc::sync_channel(1);
+        let (decision,decision_rx)=mpsc::sync_channel::<BlackChpokSequencedDecision>(1);
         let thread=thread::Builder::new().name("blackchpok_agent_worker".into()).spawn(move||{
             // No reservation or model load on a pre-cancelled launch.
             if flag.load(Ordering::Acquire){return BlackChpokWorkerExit{queue:Some(queue),result:Ok(BlackChpokWorkerStatus::Stopped)};}
@@ -251,22 +263,23 @@ impl BlackChpokAgentWorker{
                     }
                     let model=model.as_mut().ok_or(E::InvalidState)?;
                     let requested=blackchpok_worker_reply_budget(model.blackchpok_context_window());
-                    let mut ask=|agent:&mut BlackChpokAgent,kind:BlackChpokWorkerReviewKind,text:&str|->Result<bool,E>{
+                    let mut ask=|agent:&mut BlackChpokAgent,kind:BlackChpokWorkerReviewKind,text:&str|->Result<Option<BlackChpokWorkerDecision>,E>{
                         sequence=sequence.checked_add(1).ok_or(E::Storage)?;
                         let expected=sequence;
-                        if review_tx.try_send(BlackChpokWorkerReview{sequence:expected,kind,text:text.to_owned()}).is_err(){return Ok(false);}
+                        if review_tx.try_send(BlackChpokWorkerReview{sequence:expected,kind,text:text.to_owned()}).is_err(){return Ok(None);}
                         if let Ok(mut stats)=measured.lock(){stats.review_count=stats.review_count.saturating_add(1);}
                         let deadline=Instant::now()+BLACKCHPOK_REVIEW_TIMEOUT;
                         loop{
-                            if flag.load(Ordering::Acquire)||Instant::now()>=deadline{return Ok(false);}
+                            if flag.load(Ordering::Acquire)||Instant::now()>=deadline{return Ok(None);}
                             if continuous{
                                 if let Ok(goal)=goal_rx.try_recv(){persist(agent,goal)?;}
                             }
                             match decision_rx.recv_timeout(BLACKCHPOK_REVIEW_POLL){
-                                Ok(id) if id==expected=>return Ok(!flag.load(Ordering::Acquire)&&Instant::now()<deadline),
-                                Ok(_)=>return Ok(false),
+                                Ok(message) if message.sequence==expected=>return Ok(
+                                    (!flag.load(Ordering::Acquire)&&Instant::now()<deadline).then_some(message.decision)),
+                                Ok(_)=>return Ok(None),
                                 Err(mpsc::RecvTimeoutError::Timeout)=>(),
-                                Err(mpsc::RecvTimeoutError::Disconnected)=>return Ok(false),
+                                Err(mpsc::RecvTimeoutError::Disconnected)=>return Ok(None),
                             }
                         }
                     };
@@ -275,7 +288,7 @@ impl BlackChpokAgentWorker{
                         blackchpok_execute_guardian_review(&mut agent,model,compiler,requested,&flag,metric,&mut ask)
                     }else{
                         blackchpok_execute_review_inner(&mut agent,model,requested,32,&flag,metric,
-                            |agent,text|ask(agent,BlackChpokWorkerReviewKind::Result,text))
+                            |agent,text|ask(agent,BlackChpokWorkerReviewKind::Result,text).map(|d|d==Some(BlackChpokWorkerDecision::Accept)))
                     };
                     if let Ok(mut stats)=measured.lock(){
                         stats.model=model.blackchpok_metrics();
@@ -349,9 +362,16 @@ impl BlackChpokAgentWorker{
 
     /// A premature/duplicate approval cannot enter the command channel.
     pub(crate) fn blackchpok_accept(&mut self)->bool{
+        self.blackchpok_decide(BlackChpokWorkerDecision::Accept)
+    }
+    pub(crate) fn blackchpok_reject_edit(&mut self)->bool{
+        if !self.blackchpok_review_is_edit(){return false;}
+        self.blackchpok_decide(BlackChpokWorkerDecision::Reject)
+    }
+    fn blackchpok_decide(&mut self,decision:BlackChpokWorkerDecision)->bool{
         if self.blackchpok_review().is_none(){return false;}
         let sequence=self.review.as_ref().unwrap().sequence;
-        if self.decision.try_send(sequence).is_err(){return false;}
+        if self.decision.try_send(BlackChpokSequencedDecision{sequence,decision}).is_err(){return false;}
         self.decided=true;self.review=None;true
     }
 

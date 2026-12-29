@@ -243,6 +243,7 @@ blackchpok_queue_agent_review=Перевірте запропонований р
 blackchpok_queue_agent_accept=Прийняти результат
 blackchpok_queue_agent_edit_review=Перевірте точну зміну файлу
 blackchpok_queue_agent_apply_edit=Застосувати перевірену зміну
+blackchpok_queue_agent_reject_edit=Відхилити й виправити
 blackchpok_queue_agent_stop=Зупинити
 blackchpok_queue_agent_accepted=Результат прийнято та збережено.
 blackchpok_queue_agent_stopped=Зупинено; перервані задачі потребують перевірки відновлення.

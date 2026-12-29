@@ -543,6 +543,13 @@ mod blackchpok_tests{
         assert!(blackchpok_absent(&root.join(BLACKCHPOK_INPUT)));
         assert!(fs::read_dir(&scratch).unwrap().next().is_none());
         println!("BLACKCHPOK_WINDOWS_LPAC_COMPILER_AGENT_EVIDENCE_OK");
+        // Transfer the same independently admitted compiler into the
+        // actual continuous worker. No new native admission or sandbox.
+        crate::blackchpok_native_model::blackchpok_tests::blackchpok_guardian_worker_rehearsal(
+            compiler,&profile,&queue,&workspace);
+        assert!(blackchpok_absent(&root.join(BLACKCHPOK_FENCE)));
+        assert!(blackchpok_absent(&root.join(BLACKCHPOK_INPUT)));
+        assert!(fs::read_dir(&scratch).unwrap().next().is_none());
     }
     #[test]
     fn blackchpok_windows_loopback_exemption_is_fail_closed(){

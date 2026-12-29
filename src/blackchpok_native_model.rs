@@ -429,6 +429,120 @@ pub(crate) mod blackchpok_tests{
         println!("BLACKCHPOK_GUARDIAN_CANCELLED_RECHECK_DURABLE_OK");
         println!("BLACKCHPOK_GUARDIAN_AUTONOMOUS_REPAIR_REVIEW_OK");
     }
+    /// Real host-isolated compiler, synthetic scripted native session.
+    /// Called only by the existing platform-specific admission rehearsal,
+    /// never from a product UI or model-controlled code.
+    pub(crate) fn blackchpok_guardian_worker_rehearsal(
+        backend:impl crate::blackchpok_verification_compiler::BlackChpokCompilerBackend+Send+'static,
+        profile:&str,queue_parent:&std::path::Path,workspace:&std::path::Path){
+        use crate::{blackchpok_agent_worker::{BlackChpokAgentWorker,BlackChpokWorkerCompiler,BlackChpokWorkerStatus},
+            blackchpok_queue::{BlackChpokNativeQueue,BlackChpokNewTask,BlackChpokTicket,BlackChpokOperationState},
+            blackchpok_autonomous_policy::BlackChpokTaskStatus,
+            blackchpok_queue_panel::blackchpok_inspect_task_edit,
+            blackchpok_verification::BlackChpokEditObservation};
+        use std::{fs,time::{Duration,Instant}};
+        let root=queue_parent.join("blackchpok_worker_fixture");
+        let mut builder=fs::DirBuilder::new();
+        #[cfg(unix)]{
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(&root).unwrap();
+        let path=workspace.join("blackchpok_worker_fixture.rs");
+        let original=b"pub fn f()->u32{1}";
+        let updated=b"pub fn f()->u32{3}";
+        fs::OpenOptions::new().write(true).create_new(true).open(&path).unwrap();
+        fs::write(&path,original).unwrap();
+        let workspace=workspace.canonicalize().unwrap();
+        let mut queue=BlackChpokNativeQueue::blackchpok_open_paged(&root).unwrap();
+        queue.blackchpok_enqueue(BlackChpokNewTask{id:"worker-root".into(),chat_id:"worker-chat".into(),
+            workspace:workspace.to_str().unwrap().into(),goal:"plan the isolated fixture".into(),
+            from_user:true,dependencies:vec![]}).unwrap();
+        let compiler=BlackChpokWorkerCompiler::blackchpok_new(profile.into(),backend).unwrap();
+        let mut worker=BlackChpokAgentWorker::blackchpok_start_guardian(queue,workspace,"worker-chat".into(),|_|{
+            Ok(blackchpok_fixture_sequence(&[
+                r#"{"action":"plan","text":"fixture plan","goals":["repair fixture","cancel fixture"]}"#,
+                r#"{"action":"read","path":"blackchpok_worker_fixture.rs"}"#,
+                r#"{"action":"edit_exact","path":"blackchpok_worker_fixture.rs","old":"{1}","new":"{false}","replace_all":false}"#,
+                r#"{"action":"edit_exact","path":"blackchpok_worker_fixture.rs","old":"{1}","new":"{2}","replace_all":false}"#,
+                r#"{"action":"read","path":"blackchpok_worker_fixture.rs"}"#,
+                r#"{"action":"edit_exact","path":"blackchpok_worker_fixture.rs","old":"{1}","new":"{3}","replace_all":false}"#,
+                r#"{"action":"final","text":"repaired fixture"}"#,
+                r#"{"action":"read","path":"blackchpok_worker_fixture.rs"}"#,
+                r#"{"action":"edit_exact","path":"blackchpok_worker_fixture.rs","old":"{3}","new":"{4}","replace_all":false}"#,
+            ]))
+        },compiler).unwrap();
+        fn blackchpok_wait_review(worker:&mut BlackChpokAgentWorker){
+            let deadline=Instant::now()+Duration::from_secs(60);
+            loop{
+                if let Some(exit)=worker.blackchpok_poll(){panic!("Guardian worker exited: {:?}",exit.result);}
+                if worker.blackchpok_review().is_some(){return;}
+                assert!(Instant::now()<deadline,"isolated worker review timeout");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        assert!(!worker.blackchpok_accept());
+        blackchpok_wait_review(&mut worker);
+        assert!(!worker.blackchpok_review_is_edit());
+        assert!(worker.blackchpok_review().unwrap().contains("fixture plan"));
+        assert!(worker.blackchpok_accept());
+        // The invalid {false} candidate must never reach edit review.
+        blackchpok_wait_review(&mut worker);
+        assert!(worker.blackchpok_review_is_edit());
+        let text=worker.blackchpok_review().unwrap();
+        assert!(text.contains("Compiler receipt: verified")&&text.contains("{2}")&&!text.contains("{false}"));
+        assert_eq!(fs::read(&path).unwrap(),original);
+        assert!(worker.blackchpok_reject_edit());
+        assert!(!worker.blackchpok_accept());
+        blackchpok_wait_review(&mut worker);
+        assert!(worker.blackchpok_review_is_edit());
+        assert!(worker.blackchpok_review().unwrap().contains("{3}"));
+        assert_eq!(fs::read(&path).unwrap(),original);
+        assert!(worker.blackchpok_accept());
+        blackchpok_wait_review(&mut worker);
+        assert!(!worker.blackchpok_review_is_edit());
+        assert_eq!(worker.blackchpok_review(),Some("repaired fixture"));
+        assert_eq!(fs::read(&path).unwrap(),updated);
+        assert!(worker.blackchpok_accept());
+        blackchpok_wait_review(&mut worker);
+        assert!(worker.blackchpok_review_is_edit());
+        assert!(worker.blackchpok_review().unwrap().contains("{4}"));
+        assert_eq!(fs::read(&path).unwrap(),updated);
+        worker.blackchpok_stop();
+        assert!(!worker.blackchpok_accept());
+        let deadline=Instant::now()+Duration::from_secs(60);
+        let exit=loop{
+            if let Some(exit)=worker.blackchpok_poll(){break exit;}
+            assert!(Instant::now()<deadline,"isolated worker stop timeout");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(exit.result,Ok(BlackChpokWorkerStatus::Stopped));
+        let stats=worker.blackchpok_metrics().unwrap();
+        assert_eq!(stats.model_loads,1);
+        assert_eq!(stats.accepted_tasks,2);
+        assert_eq!(stats.review_count,5);
+        drop(exit.queue.unwrap());
+        let queue=BlackChpokNativeQueue::blackchpok_open(&root).unwrap();
+        let rows=queue.blackchpok_tasks();
+        assert_eq!(rows.len(),3);
+        assert_eq!(rows[0].status,BlackChpokTaskStatus::Done);
+        assert_eq!(rows[1].status,BlackChpokTaskStatus::Done);
+        assert_eq!(rows[1].spec.dependencies,vec!["worker-root".to_owned()]);
+        assert_eq!(rows[1].result,"repaired fixture");
+        let receipts=rows[1].blackchpok_receipts().unwrap();
+        assert_eq!(receipts.len(),1);
+        assert_eq!(receipts[0].state,BlackChpokOperationState::ConfirmedEffect);
+        assert!(receipts[0].evidence_sha256.is_some());
+        let ticket=BlackChpokTicket{id:rows[1].spec.id.clone(),chat_id:rows[1].spec.chat_id.clone(),
+            workspace:rows[1].spec.workspace.clone(),attempt:rows[1].attempt};
+        assert_eq!(blackchpok_inspect_task_edit(&queue,&ticket,receipts[0].id),Ok(BlackChpokEditObservation::After));
+        assert_eq!(rows[2].status,BlackChpokTaskStatus::Paused);
+        assert!(rows[2].recovery_required);
+        assert!(rows[2].blackchpok_receipts().unwrap().is_empty());
+        assert!(rows[2].spec.dependencies.contains(&rows[1].spec.id));
+        assert_eq!(fs::read(&path).unwrap(),updated);
+        println!("BLACKCHPOK_NATIVE_GUARDIAN_WORKER_PLAN_REPAIR_REJECT_APPROVE_STOP_OK");
+    }
     #[test]
     fn blackchpok_adaptive_context_keeps_distinct_source_and_all_diagnostics(){
         let read=|text:&str|BlackChpokAgentEvent::Read{path:"a.rs".into(),text:text.into()};

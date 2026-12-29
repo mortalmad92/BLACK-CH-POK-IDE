@@ -413,5 +413,11 @@ mod blackchpok_tests{
         assert!(blackchpok_absent(&profile_root.join(BLACKCHPOK_WORK)));
         println!("BLACKCHPOK_NATIVE_COMPILER_CI_METADATA_READ_DENIAL_AND_SCOPED_REFER_OK");
         println!("BLACKCHPOK_NATIVE_COMPILER_AGENT_DURABLE_EVIDENCE_OK");
+        // Transfer the same independently admitted compiler into the
+        // actual continuous worker. No new native admission or sandbox.
+        crate::blackchpok_native_model::blackchpok_tests::blackchpok_guardian_worker_rehearsal(
+            compiler,&profile,&queue_root,&workspace);
+        assert!(blackchpok_absent(&profile_root.join(BLACKCHPOK_FENCE)));
+        assert!(blackchpok_absent(&profile_root.join(BLACKCHPOK_WORK)));
     }
 }

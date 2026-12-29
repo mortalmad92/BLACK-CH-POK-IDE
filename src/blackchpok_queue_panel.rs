@@ -234,9 +234,14 @@ impl BlackChpokQueuePanel{
                 egui::ScrollArea::vertical().id_salt("blackchpok_worker_review").max_height(320.0).show(ui,|ui|{
                     ui.add(egui::Label::new(review).selectable(true));
                 });
-                if ui.button(tr(if edit{"blackchpok_queue_agent_apply_edit"}else{"blackchpok_queue_agent_accept"})).clicked(){
-                    worker.blackchpok_accept();
-                }
+                ui.horizontal_wrapped(|ui|{
+                    if ui.button(tr(if edit{"blackchpok_queue_agent_apply_edit"}else{"blackchpok_queue_agent_accept"})).clicked(){
+                        worker.blackchpok_accept();
+                    }
+                    if edit&&ui.button(tr("blackchpok_queue_agent_reject_edit")).clicked(){
+                        worker.blackchpok_reject_edit();
+                    }
+                });
             }
             if ui.add_enabled(!worker.blackchpok_stopping(),egui::Button::new(tr("blackchpok_queue_agent_stop"))).clicked(){
                 worker.blackchpok_stop();
@@ -569,6 +574,8 @@ mod blackchpok_tests{
         panel.blackchpok_start_guardian_agent(workspace.clone(),"chat".into(),move |_|{
             Ok(blackchpok_fixture_sequence(&[
                 r#"{"action":"read","path":"sample.rs"}"#,
+                r#"{"action":"edit_exact","path":"sample.rs","old":"{1}","new":"{9}","replace_all":false}"#,
+                r#"{"action":"read","path":"sample.rs"}"#,
                 r#"{"action":"edit_exact","path":"sample.rs","old":"{1}","new":"{2}","replace_all":false}"#,
                 r#"{"action":"final","text":"finished"}"#,
             ]))
@@ -586,6 +593,14 @@ mod blackchpok_tests{
         blackchpok_wait(&mut panel,review);
         let worker=panel.agent_worker.as_mut().unwrap();
         assert!(worker.blackchpok_review_is_edit());
+        assert!(worker.blackchpok_review().unwrap().contains("{9}"));
+        assert_eq!(fs::read(&path).unwrap(),b"pub fn f()->u32{1}");
+        assert!(worker.blackchpok_reject_edit());
+        assert!(!worker.blackchpok_accept());
+        assert!(!worker.blackchpok_reject_edit());
+        blackchpok_wait(&mut panel,review);
+        let worker=panel.agent_worker.as_mut().unwrap();
+        assert!(worker.blackchpok_review_is_edit());
         let text=worker.blackchpok_review().unwrap();
         assert!(text.contains("Compiler receipt: verified")&&text.contains("{1}")&&text.contains("{2}"));
         assert_eq!(fs::read(&path).unwrap(),b"pub fn f()->u32{1}");
@@ -595,6 +610,7 @@ mod blackchpok_tests{
         let worker=panel.agent_worker.as_mut().unwrap();
         assert!(!worker.blackchpok_review_is_edit());
         assert_eq!(worker.blackchpok_review(),Some("finished"));
+        assert!(!worker.blackchpok_reject_edit());
         assert_eq!(fs::read(&path).unwrap(),b"pub fn f()->u32{2}");
         assert!(worker.blackchpok_accept());
         blackchpok_wait(&mut panel,|p|p.agent_worker.as_ref().is_some_and(|w|w.blackchpok_idle()));
