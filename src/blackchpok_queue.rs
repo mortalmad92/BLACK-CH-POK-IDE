@@ -3274,9 +3274,15 @@ mod blackchpok_tests {
         q.archived[0]=saved_locator;
         let page=q.blackchpok_display_page(0).unwrap();
         assert_eq!(page.len(),32);
-        let older=q.blackchpok_display_page(4).unwrap();
+        let last_page=q.blackchpok_task_count().div_ceil(32)-1;
+        let older=q.blackchpok_display_page(last_page).unwrap();
+        assert_eq!(older.len(),q.blackchpok_task_count()-last_page*32);
         assert!(older.iter().all(|r|r.cold));
         assert_eq!(older.last().unwrap().task.spec.id,"done_0");
+        let saved=q.state.tasks[0].spec.id.clone();
+        q.state.tasks[0].spec.id.clear();
+        assert_eq!(q.blackchpok_display_page(last_page).unwrap().last().unwrap().task.spec.id,"done_0");
+        q.state.tasks[0].spec.id=saved;
         let mut foreign=first;foreign.chat_id="other".into();
         q.blackchpok_visit_history(&[foreign],|_,r|assert!(r.is_err())).unwrap();
         assert!(q.blackchpok_visit_history(&vec![second;65],|_,_|panic!("oversized batch")).is_err());
