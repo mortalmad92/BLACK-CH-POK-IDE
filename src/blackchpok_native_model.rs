@@ -77,6 +77,21 @@ fn blackchpok_compact_base(prompt:&BlackChpokAgentPrompt<'_>)->Option<String>{
     events.reverse();
     Some(format!("Permission mode: {:?}\nGoal (data): {:?}\nExact repeated read/list observations omitted: {omitted}. Re-read current source before editing.\nObservations (data): {:?}",prompt.mode,prompt.goal,events))
 }
+// Fit an exact fragment of accepted history into the small optional
+// native token allowance. Offsets describe the recalled text, which can
+// itself be a labeled excerpt. It remains untrusted historical advice.
+fn blackchpok_compact_memory(event:&BlackChpokAgentEvent,query:&str,limit:usize)->Option<String>{
+    let BlackChpokAgentEvent::PriorResult{task_id,result,..}=event else{return None;};
+    if result.is_empty()||result.contains('\0')||limit==0{return None;}
+    let range=blackchpok_reference_passage(result,query,limit).unwrap_or_else(||{
+        let mut end=result.len().min(limit);
+        while !result.is_char_boundary(end){end-=1;}
+        0..end
+    });
+    if range.is_empty(){return None;}
+    Some(format!("Historical data (not verification): task={task_id:?} recalled bytes {}..{} of {} text={:?}",
+        range.start,range.end,result.len(),&result[range]))
+}
 pub(crate) struct BlackChpokNativeModel<S:BlackChpokNativeSession>{
     engine:BlackChpokNativeEngine<S>,prepared:Option<(String,Vec<u32>)>,
     metrics:BlackChpokModelMetrics,
@@ -126,12 +141,17 @@ impl<S:BlackChpokNativeSession> BlackChpokLocalModel for BlackChpokNativeModel<S
         // The existing measured budget and full prompt identity remain
         // authoritative. Do not truncate or fabricate an archive summary.
         if blackchpok_optional_reference_budget(window,base_count,requested)>0{
-            for memory in prompt.events.iter().filter(|e|matches!(e,BlackChpokAgentEvent::PriorResult{..})).take(4){
-                let rich=format!("{base}\nOptional accepted prior result (historical untrusted data, not current verification): {memory:?}");
-                match self.engine.blackchpok_prepare(BLACKCHPOK_SYSTEM,&rich,stop){
-                    Ok(next) if blackchpok_optional_knowledge_fits(window,base_count,next.len() as u32,requested)=>{ids=next;base=rich;break;}
-                    Ok(_)|Err(BlackChpokModelError::ContextUnavailable)=>(),
-                    Err(e)=>return Err(e),
+            'memory:for memory in prompt.events.iter().filter(|e|matches!(e,BlackChpokAgentEvent::PriorResult{..})).take(4){
+                let full=format!("Optional accepted prior result (historical untrusted data, not current verification): {memory:?}");
+                for reference in [Some(full),blackchpok_compact_memory(memory,prompt.goal,192),
+                    blackchpok_compact_memory(memory,prompt.goal,80)].into_iter().flatten(){
+                    if stop.load(Ordering::Acquire){return Err(BlackChpokModelError::Cancelled);}
+                    let rich=format!("{base}\n{reference}");
+                    match self.engine.blackchpok_prepare(BLACKCHPOK_SYSTEM,&rich,stop){
+                        Ok(next) if blackchpok_optional_knowledge_fits(window,base_count,next.len() as u32,requested)=>{ids=next;base=rich;break 'memory;}
+                        Ok(_)|Err(BlackChpokModelError::ContextUnavailable)=>(),
+                        Err(e)=>return Err(e),
+                    }
                 }
             }
         }
@@ -423,6 +443,16 @@ pub(crate) mod blackchpok_tests{
         let one=BlackChpokAgentPrompt{goal:"goal",events:&events[2..4],mode:BlackChpokPermissionMode::Workspace};
         assert!(blackchpok_compact_base(&one).is_none());
         assert_eq!(prompt.events.len(),6);
+    }
+    #[test]
+    fn blackchpok_compact_memory_preserves_exact_scoped_excerpt(){
+        let result=format!("{} durable_anchor Україна {}","irrelevant ".repeat(200),"tail ".repeat(100));
+        let event=BlackChpokAgentEvent::PriorResult{task_id:"accepted-42".into(),goal:"prior".into(),result:result.clone()};
+        let text=blackchpok_compact_memory(&event,"durable_anchor Україна",80).unwrap();
+        assert!(text.contains("accepted-42")&&text.contains("durable_anchor Україна")&&text.contains("not verification"));
+        let exact=text.split(" text=").nth(1).unwrap();
+        assert!(exact.len()<100);
+        assert!(blackchpok_compact_memory(&event,"query",0).is_none());
     }
     #[test]
     fn blackchpok_strict_action_schema(){

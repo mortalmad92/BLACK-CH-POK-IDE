@@ -1524,7 +1524,12 @@ impl BlackChpokNativeQueue {
         if self.fault||!blackchpok_history_eligible(stub){return Err(blackchpok_denied("Unaccepted history"));}
         let restored;
         let task=if self.blackchpok_is_cold(stub){restored=self.blackchpok_load_cold(stub)?;&restored}else{stub};
-        let path=self.blackchpok_history_path(ticket.attempt);
+        self.blackchpok_read_history_record(task)
+    }
+
+    fn blackchpok_read_history_record(&self,task:&BlackChpokTask)->io::Result<(String,String)>{
+        if !blackchpok_history_eligible(task){return Err(blackchpok_denied("Unaccepted history"));}
+        let path=self.blackchpok_history_path(task.attempt);
         if blackchpok_plain_file(&path.with_extension("v1.staged"))?{
             return Err(blackchpok_denied("History stage requires review"));
         }
@@ -1545,6 +1550,50 @@ impl BlackChpokNativeQueue {
         let result=r.blackchpok_text()?;
         if !r.0.is_empty(){return Err(blackchpok_invalid("Trailing history data"));}
         Ok((goal,result))
+    }
+    // Optional recall only. Validate each distinct frozen page once per
+    // bounded visit, never cache authority across calls or mutate the queue.
+    // Deliver one record at a time; the caller can retain bounded excerpts.
+    pub(crate) fn blackchpok_visit_history(&self,tickets:&[BlackChpokTicket],
+        mut visit:impl FnMut(usize,io::Result<(String,String)>))->io::Result<()>{
+        if tickets.len()>64||self.fault||!self.blackchpok_matches_disk()?{
+            return Err(blackchpok_denied("History visit fenced"));
+        }
+        let mut pages=std::collections::BTreeMap::<usize,Vec<(usize,usize,BlackChpokArchivedRow)>>::new();
+        for (ordinal,ticket) in tickets.iter().enumerate(){
+            match self.blackchpok_ticket_index(ticket){
+                Ok(i) if self.archived.get(i).is_some()=>{
+                    let locator=self.archived[i];
+                    pages.entry(locator.page).or_default().push((ordinal,i,locator));
+                }
+                Ok(_)=>visit(ordinal,self.blackchpok_read_history(ticket)),
+                Err(e)=>visit(ordinal,Err(e)),
+            }
+        }
+        for (number,rows) in pages{
+            match self.blackchpok_read_frozen_page(number){
+                Ok((page,pins))=>{
+                    for (ordinal,i,locator) in rows{
+                        let stub=&self.state.tasks[i];
+                        let result=(||{
+                            let full=self.blackchpok_verify_frozen_row(stub,locator,&page,&pins)?;
+                            if let Some(pin)=pins.get(&full.spec.id){
+                                let restored=blackchpok_load_checkpoint(&self.root,full,pin)?;
+                                self.blackchpok_read_history_record(&restored)
+                            }else{self.blackchpok_read_history_record(full)}
+                        })();
+                        visit(ordinal,result);
+                    }
+                }
+                Err(e)=>{
+                    for (ordinal,_,_) in rows{
+                        visit(ordinal,Err(io::Error::new(e.kind(),"Archived page unavailable")));
+                    }
+                }
+            }
+        }
+        if !self.blackchpok_matches_disk()?{return Err(blackchpok_denied("History revision changed"));}
+        Ok(())
     }
     #[cfg(test)]
     pub(crate) fn blackchpok_check_history(&self,ticket:&BlackChpokTicket)->io::Result<()>{
@@ -2571,6 +2620,13 @@ mod blackchpok_tests {
         assert!(q.blackchpok_task_exists("pending_a"));
         let first=q.blackchpok_tasks()[0].blackchpok_ticket();
         assert_eq!(q.blackchpok_read_display_result(&first).unwrap(),"accepted");
+        let second=q.blackchpok_tasks()[1].blackchpok_ticket();
+        let mut recalled=Vec::new();
+        q.blackchpok_visit_history(&[first.clone(),second.clone()],|i,r|recalled.push((i,r.unwrap().1))).unwrap();
+        assert_eq!(recalled,vec![(0,"accepted".to_owned()),(1,"accepted".to_owned())]);
+        let mut foreign=first;foreign.chat_id="other".into();
+        q.blackchpok_visit_history(&[foreign],|_,r|assert!(r.is_err())).unwrap();
+        assert!(q.blackchpok_visit_history(&vec![second;65],|_,_|panic!("oversized batch")).is_err());
         assert!(q.blackchpok_enqueue(blackchpok_spec("done_0",true,&[])).is_err());
         drop(q);
         let mut q=BlackChpokNativeQueue::blackchpok_open(&root.0).unwrap();

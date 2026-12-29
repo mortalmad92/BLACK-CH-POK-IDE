@@ -708,58 +708,50 @@ fn blackchpok_prior_results(queue:&BlackChpokNativeQueue,
     let terms=current.spec.goal.split(|c:char|!c.is_alphanumeric()&&c!='_')
         .filter(|s|s.len()<=128&&s.chars().count()>=3).take(24).map(str::to_lowercase)
         .collect::<std::collections::BTreeSet<_>>();
-    // Limit disk admission independently of the total cold catalog size.
-    // Direct prerequisites first, then cheap goal relevance and recency.
-    let mut cold_candidates=eligible.iter().copied().filter(|t|queue.blackchpok_is_cold(t))
-        .map(|t|{
-            let score=t.spec.goal.split(|c:char|!c.is_alphanumeric()&&c!='_').take(4096)
-                .filter(|word|word.len()<=128&&terms.contains(&word.to_lowercase())).count();
-            (t,score)
-        }).collect::<Vec<_>>();
-    cold_candidates.sort_unstable_by(|(a,sa),(b,sb)|current.spec.dependencies.contains(&b.spec.id)
-        .cmp(&current.spec.dependencies.contains(&a.spec.id)).then_with(||sb.cmp(sa)).then_with(||b.attempt.cmp(&a.attempt)));
-    const BLACKCHPOK_COLD_RECALL_LIMIT:usize=32;
-    let admitted=cold_candidates.into_iter().take(BLACKCHPOK_COLD_RECALL_LIMIT)
-        .map(|(t,_)|t.spec.id.as_str()).collect::<std::collections::HashSet<_>>();
-    let mut ranked=eligible.drain(..).filter_map(|task|{
-        if queue.blackchpok_is_cold(task)&&!admitted.contains(task.spec.id.as_str()){return None;}
-        let restored;
-        let result=if queue.blackchpok_is_cold(task){
-            let ticket=BlackChpokTicket{id:task.spec.id.clone(),chat_id:task.spec.chat_id.clone(),
-                workspace:task.spec.workspace.clone(),attempt:task.attempt};
-            restored=queue.blackchpok_read_history(&ticket).ok()?.1;
-            restored.as_str()
-        }else{task.result.as_str()};
-        if result.contains('\0'){return None;}
-        let score=task.spec.goal.split(|c:char|!c.is_alphanumeric()&&c!='_')
+    // Rank the inexpensive metadata/hot result first. Keep a bounded
+    // candidate set; each admitted record is read and validated only once.
+    let score=|goal:&str,result:&str|{
+        goal.split(|c:char|!c.is_alphanumeric()&&c!='_')
             .chain(result.split(|c:char|!c.is_alphanumeric()&&c!='_'))
             .take(4096).filter_map(|word|{
                 if word.len()>128{return None;}
                 let lower=word.to_lowercase();
                 terms.contains(&lower).then_some(lower)
-            }).collect::<std::collections::BTreeSet<_>>().len();
-        Some((task,score))
-    }).collect::<Vec<_>>();
-    ranked.sort_unstable_by(|(a,ascore),(b,bscore)|current.spec.dependencies.contains(&b.spec.id)
-        .cmp(&current.spec.dependencies.contains(&a.spec.id)).then_with(||bscore.cmp(ascore))
+            }).collect::<std::collections::BTreeSet<_>>().len()
+    };
+    let mut candidates=eligible.drain(..).map(|t|(t,score(&t.spec.goal,&t.result))).collect::<Vec<_>>();
+    candidates.sort_unstable_by(|(a,sa),(b,sb)|current.spec.dependencies.contains(&b.spec.id)
+        .cmp(&current.spec.dependencies.contains(&a.spec.id)).then_with(||sb.cmp(sa))
+        .then_with(||b.attempt.cmp(&a.attempt)));
+    let mut cold=0usize;
+    let candidates=candidates.into_iter().filter(|(t,_)|{
+        if !queue.blackchpok_is_cold(t){return true;}
+        if cold==32{return false;}
+        cold+=1;true
+    }).take(64).map(|(t,_)|t).collect::<Vec<_>>();
+    let tickets=candidates.iter().map(|task|BlackChpokTicket{id:task.spec.id.clone(),
+        chat_id:task.spec.chat_id.clone(),workspace:task.spec.workspace.clone(),attempt:task.attempt}).collect::<Vec<_>>();
+    let mut verified=Vec::new();
+    if queue.blackchpok_visit_history(&tickets,|i,record|{
+        let Ok((goal,result))=record else{return;};
+        let task=candidates[i];
+        let overhead=task.spec.id.len().saturating_add(goal.len());
+        let Some(budget)=8192usize.checked_sub(overhead)else{return;};
+        let relevance=score(&goal,&result);
+        // Retain only bounded exact excerpts, not all candidate payloads.
+        let Some(excerpt)=blackchpok_memory_excerpt(&result,&current.spec.goal,budget.min(2048))else{return;};
+        verified.push((task,relevance,goal,excerpt));
+    }).is_err(){return Vec::new();}
+    verified.sort_unstable_by(|(a,sa,..),(b,sb,..)|current.spec.dependencies.contains(&b.spec.id)
+        .cmp(&current.spec.dependencies.contains(&a.spec.id)).then_with(||sb.cmp(sa))
         .then_with(||b.attempt.cmp(&a.attempt)));
     let mut remaining=8192usize;
     let mut out=Vec::new();
-    let mut checked=0usize;
-    const BLACKCHPOK_RECALL_CHECKS:usize=64;
-    for (task,_) in ranked{
-        if out.len()==4||checked==BLACKCHPOK_RECALL_CHECKS{break;}
-        let overhead=task.spec.id.len().saturating_add(task.spec.goal.len());
-        let Some(budget)=remaining.checked_sub(overhead)else{continue;};
-        if budget==0{continue;}
-        checked+=1;
-        let ticket=BlackChpokTicket{id:task.spec.id.clone(),chat_id:task.spec.chat_id.clone(),
-            workspace:task.spec.workspace.clone(),attempt:task.attempt};
-        // Admission precedes budget consumption. A damaged high-ranked
-        // segment cannot crowd out a valid lower-ranked candidate.
-        let Ok((goal,result))=queue.blackchpok_read_history(&ticket)else{continue;};
-        let Some(result)=blackchpok_memory_excerpt(&result,&current.spec.goal,budget)else{continue;};
-        remaining-=overhead+result.len();
+    for (task,_,goal,result) in verified{
+        if out.len()==4{break;}
+        let size=task.spec.id.len().saturating_add(goal.len()).saturating_add(result.len());
+        if size>remaining{continue;}
+        remaining-=size;
         out.push(BlackChpokAgentEvent::PriorResult{task_id:task.spec.id.clone(),goal,result});
     }
     out

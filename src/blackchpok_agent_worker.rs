@@ -21,6 +21,11 @@ pub(crate) struct BlackChpokWorkerMetrics{
     pub(crate) review_count:u64,
     pub(crate) model:Option<BlackChpokModelMetrics>,
 }
+// Reserve a useful structured answer budget from the actual admitted
+// model window; the exact tokenizer guard still controls generation.
+fn blackchpok_worker_reply_budget(window:u32)->u32{
+    (window/8).clamp(128,1024)
+}
 fn blackchpok_idle_backoff(current:Duration)->Duration{
     current.saturating_mul(2).min(Duration::from_millis(500))
 }
@@ -158,7 +163,8 @@ impl BlackChpokAgentWorker{
                         }
                     }
                     let model=model.as_mut().ok_or(E::InvalidState)?;
-                    let status=blackchpok_execute_review_inner(&mut agent,model,128,32,&flag,|metrics|{
+                    let requested=blackchpok_worker_reply_budget(model.blackchpok_context_window());
+                    let status=blackchpok_execute_review_inner(&mut agent,model,requested,32,&flag,|metrics|{
                         if let Ok(mut stats)=measured.lock(){stats.model=metrics;}
                     },|agent,text|{
                         if review_tx.try_send(text.to_owned()).is_err(){return Ok(false);}
@@ -260,5 +266,17 @@ impl Drop for BlackChpokAgentWorker{
         // Dropped review channels also wake the worker. Abrupt process
         // death is handled by the existing durable queue recovery fence.
         self.blackchpok_stop();
+    }
+}
+
+#[cfg(test)]
+mod blackchpok_worker_budget_tests{
+    use super::*;
+    #[test]
+    fn blackchpok_reply_budget_is_bounded(){
+        assert_eq!(blackchpok_worker_reply_budget(0),128);
+        assert_eq!(blackchpok_worker_reply_budget(2048),256);
+        assert_eq!(blackchpok_worker_reply_budget(4096),512);
+        assert_eq!(blackchpok_worker_reply_budget(u32::MAX),1024);
     }
 }
