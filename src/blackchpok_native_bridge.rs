@@ -182,15 +182,20 @@ impl BlackChpokNativeSession for BlackChpokBridgeSession{
         let size=system.len().saturating_add(user.len());
         let mut prompt=vec![0u8;size.saturating_add(1024).min(4*1024*1024)];
         let mut n=unsafe{(self.api.template)(self.handle,roles.as_ptr(),contents.as_ptr(),2,prompt.as_mut_ptr().cast(),prompt.len() as i32)};
+        blackchpok_check(stop)?;
         if n<=0||n as usize>=4*1024*1024{return Err(BlackChpokModelError::InvalidResponse);}
         if n as usize>=prompt.len(){
             prompt.resize(n as usize+1,0);
+            blackchpok_check(stop)?;
             n=unsafe{(self.api.template)(self.handle,roles.as_ptr(),contents.as_ptr(),2,prompt.as_mut_ptr().cast(),prompt.len() as i32)};
         }
+        blackchpok_check(stop)?;
         if n<=0||n as usize>=prompt.len(){return Err(BlackChpokModelError::InvalidResponse);}
         prompt.truncate(n as usize);
         let mut ids=vec![0i32;self.window as usize];
+        blackchpok_check(stop)?;
         let n=unsafe{(self.api.tokenize)(self.handle,prompt.as_ptr().cast(),prompt.len() as i32,ids.as_mut_ptr(),ids.len() as i32)};
+        blackchpok_check(stop)?;
         if n<=0||n as usize>ids.len(){return Err(BlackChpokModelError::ContextUnavailable);}
         ids.truncate(n as usize);blackchpok_check(stop)?;
         ids.into_iter().map(|v|u32::try_from(v).map_err(|_|BlackChpokModelError::InvalidResponse)).collect()

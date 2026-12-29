@@ -56,6 +56,15 @@ pub trait BlackChpokLocalModel {
     fn blackchpok_prompt_tokens_for(&mut self,prompt:&BlackChpokAgentPrompt<'_>,_requested:u32)->Result<u32,BlackChpokModelError>{
         self.blackchpok_prompt_tokens(prompt)
     }
+    /// Cooperative preparation. Older adapters keep their exact counting
+    /// contract; adapters with a stop-aware tokenizer override this method.
+    fn blackchpok_prompt_tokens_cancellable(&mut self,prompt:&BlackChpokAgentPrompt<'_>,requested:u32,
+        stop:&AtomicBool)->Result<u32,BlackChpokModelError>{
+        if stop.load(Ordering::Acquire){return Err(BlackChpokModelError::Cancelled);}
+        let result=self.blackchpok_prompt_tokens_for(prompt,requested);
+        if stop.load(Ordering::Acquire){return Err(BlackChpokModelError::Cancelled);}
+        result
+    }
     fn blackchpok_generate(&mut self, prompt: &BlackChpokAgentPrompt<'_>, max_tokens: u32,
                 stop: &AtomicBool) -> Result<BlackChpokAgentAction, BlackChpokModelError>;
 }
@@ -241,7 +250,7 @@ impl BlackChpokAgent {
         }
         let prompt = BlackChpokAgentPrompt { goal: &a.goal, events: &a.events, mode: self.tools.blackchpok_mode() };
         let window = model.blackchpok_context_window();
-        let measured = model.blackchpok_prompt_tokens_for(&prompt,requested_tokens);
+        let measured = model.blackchpok_prompt_tokens_cancellable(&prompt,requested_tokens,stop);
         // Measurement may fail while a stop arrives. Fence before errors,
         // budget checks or any tool action, using existing durable recovery.
         if stop.load(Ordering::Acquire) || matches!(&measured, Err(BlackChpokModelError::Cancelled)) {

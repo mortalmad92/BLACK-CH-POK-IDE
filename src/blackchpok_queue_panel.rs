@@ -148,6 +148,15 @@ impl BlackChpokQueuePanel{
             ui.label(format!("{} · {} · {}",task.spec.id,status,task.spec.chat_id));
             let goal:String=task.spec.goal.chars().take(256).collect();
             ui.label(goal);
+            if task.status==BlackChpokTaskStatus::Done&&!task.recovery_required&&!fault&&!task.result.is_empty(){
+                // The only displayed completion is the locally persisted
+                // host-accepted result. Model text stays inert/plain text.
+                ui.push_id(&task.spec.id,|ui|{
+                    ui.collapsing(tr("blackchpok_queue_result"),|ui|{
+                        ui.add(egui::Label::new(task.result.as_str()).selectable(true));
+                    });
+                });
+            }
             if task.recovery_required{ui.label(tr("blackchpok_queue_fenced"));}
             ui.separator();
         }
@@ -200,6 +209,27 @@ mod blackchpok_tests{
         let queue=blackchpok_open_profile(&parent).unwrap();
         assert_eq!(queue.blackchpok_tasks()[0].status,BlackChpokTaskStatus::Done);
         assert_eq!(queue.blackchpok_tasks()[0].attempt,attempt);
+        assert_eq!(queue.blackchpok_tasks()[0].result,"inspection complete");
+        assert_eq!(fs::read(workspace.join("sample.rs")).unwrap(),b"pub fn sample() {}");
+        // Same persisted profile, next task, real model adapter cancellation
+        // during tokenization. Must retain the accepted earlier result, fence
+        // the interrupted task and require explicit recovery after reopening.
+        let mut queue=queue;
+        blackchpok_enqueue_goal(&mut queue,&workspace,"chat".into(),"interrupt during preparation".into()).unwrap();
+        let mut agent=BlackChpokAgent::blackchpok_from_queue(queue,&workspace,BlackChpokPermissionMode::ReadOnly).unwrap();
+        assert!(agent.blackchpok_start_next("chat").unwrap());
+        let mut model=crate::blackchpok_native_model::blackchpok_tests::blackchpok_fixture_cancel_preparation();
+        assert_eq!(agent.blackchpok_step(&mut model,100,&stop),Ok(BlackChpokAgentStep::Stopped));
+        assert!(stop.load(std::sync::atomic::Ordering::Acquire));
+        assert!(agent.blackchpok_events().is_empty());
+        assert!(agent.blackchpok_result_review().is_none());
+        assert_eq!(agent.blackchpok_tasks()[1].status,BlackChpokTaskStatus::Paused);
+        assert!(agent.blackchpok_tasks()[1].recovery_required);
+        drop(agent);
+        let queue=blackchpok_open_profile(&parent).unwrap();
+        assert_eq!(queue.blackchpok_tasks()[0].result,"inspection complete");
+        assert!(queue.blackchpok_tasks()[1].recovery_required);
+        assert!(queue.blackchpok_tasks()[1].result.is_empty());
         assert_eq!(fs::read(workspace.join("sample.rs")).unwrap(),b"pub fn sample() {}");
     }
 }

@@ -47,8 +47,12 @@ impl<S:BlackChpokNativeSession> BlackChpokNativeEngine<S>{
             return Err(BlackChpokModelError::ContextUnavailable);
         }
         if self.session.blackchpok_window()!=self.window||self.session.blackchpok_cache_scope()!=self.scope{return Err(BlackChpokModelError::Unavailable);}
-        let ids=self.session.blackchpok_tokenize(system,user,stop)?;
+        let result=self.session.blackchpok_tokenize(system,user,stop);
+        if self.session.blackchpok_window()!=self.window||self.session.blackchpok_cache_scope()!=self.scope{
+            self.cached.clear();blackchpok_check(stop)?;return Err(BlackChpokModelError::Unavailable);
+        }
         blackchpok_check(stop)?;
+        let ids=result?;
         if ids.is_empty()||ids.len()>self.window as usize{return Err(BlackChpokModelError::ContextUnavailable);}
         Ok(ids)
     }

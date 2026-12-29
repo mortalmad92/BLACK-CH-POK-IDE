@@ -176,6 +176,7 @@ blackchpok_queue_add=Add user task
 blackchpok_queue_pending=Pending
 blackchpok_queue_active=Active
 blackchpok_queue_done=Done
+blackchpok_queue_result=Accepted result
 blackchpok_queue_failed=Failed
 blackchpok_queue_cancelled=Cancelled
 
