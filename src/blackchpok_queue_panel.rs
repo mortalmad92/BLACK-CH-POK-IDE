@@ -501,14 +501,12 @@ mod blackchpok_tests{
         let mut panel=BlackChpokQueuePanel::default();
         let mut queue=blackchpok_open_profile(&parent).unwrap();
         blackchpok_enqueue_goal(&mut queue,&workspace,"chat".into(),"initial".into()).unwrap();
-        queue.blackchpok_enqueue(BlackChpokNewTask{id:"blackchpok_planned".into(),chat_id:"chat".into(),
-            workspace:workspace.to_str().unwrap().into(),goal:"planned".into(),from_user:false,dependencies:vec![]}).unwrap();
         panel.queue=Some(queue);
         let count=Arc::new(AtomicUsize::new(0));let calls=count.clone();
         panel.blackchpok_start_continuous_agent(workspace.clone(),"chat".into(),move |_|{
             calls.fetch_add(1,Ordering::SeqCst);
             Ok(blackchpok_fixture_sequence(&[
-                r#"{"action":"final","text":"initial result"}"#,
+                r#"{"action":"plan","text":"initial result","goals":["planned"]}"#,
                 r#"{"action":"final","text":"priority result"}"#,
                 r#"{"action":"final","text":"planned result"}"#,
                 r#"{"action":"final","text":"idle wake result"}"#,
@@ -525,7 +523,8 @@ mod blackchpok_tests{
         }
         let review=|panel:&BlackChpokQueuePanel|panel.agent_worker.as_ref().is_some_and(|w|w.blackchpok_review().is_some());
         blackchpok_wait(&mut panel,review);
-        assert_eq!(panel.agent_worker.as_ref().unwrap().blackchpok_review(),Some("initial result"));
+        let plan=panel.agent_worker.as_ref().unwrap().blackchpok_review().unwrap().to_owned();
+        assert!(plan.contains("initial result")&&plan.contains("1. \"planned\""));
         panel.agent_goal="urgent user goal".into();
         let worker=panel.agent_worker.as_mut().unwrap();
         assert!(worker.blackchpok_submit_goal(&panel.agent_goal));
@@ -554,15 +553,16 @@ mod blackchpok_tests{
         assert_eq!(panel.agent_status,Some(BlackChpokWorkerStatus::Stopped));
         let queue=panel.queue.as_ref().unwrap();
         assert_eq!(queue.blackchpok_tasks().len(),4);
-        assert_eq!(queue.blackchpok_tasks()[0].result,"initial result");
-        assert_eq!(queue.blackchpok_tasks()[1].result,"planned result");
-        assert_eq!(queue.blackchpok_tasks()[2].result,"priority result");
+        assert_eq!(queue.blackchpok_tasks()[0].result,plan);
+        assert_eq!(queue.blackchpok_tasks()[1].result,"priority result");
+        assert_eq!(queue.blackchpok_tasks()[2].result,"planned result");
         assert_eq!(queue.blackchpok_tasks()[3].result,"idle wake result");
         assert!(queue.blackchpok_tasks().iter().all(|t|t.status==BlackChpokTaskStatus::Done&&!t.recovery_required));
         assert!(blackchpok_open_profile(&parent).is_err());
         drop(panel);
         let queue=blackchpok_open_profile(&parent).unwrap();
-        assert_eq!(queue.blackchpok_tasks()[2].result,"priority result");
+        assert_eq!(queue.blackchpok_tasks()[1].result,"priority result");
+        assert_eq!(queue.blackchpok_tasks()[2].result,"planned result");
         assert!(fs::read_dir(&workspace).unwrap().next().is_none());
     }
     #[test]

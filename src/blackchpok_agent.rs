@@ -35,6 +35,7 @@ pub enum BlackChpokAgentAction {
     EditExact { path: String, old: String, new: String, replace_all: bool },
     EditLines { path: String, start: usize, end: usize, replacement: String },
     Final { text: String },
+    Plan { text: String, goals: Vec<String> },
 }
 
 pub struct BlackChpokAgentPrompt<'a> {
@@ -94,6 +95,7 @@ pub struct BlackChpokAgent {
     active: Option<BlackChpokAgentActive>,
     review: Option<BlackChpokReviewedEdit>,
     final_text: Option<String>,
+    final_plan: Option<Vec<String>>,
     compiler_profile:Option<String>,
     compiler_attempts:u8,
 }
@@ -120,7 +122,7 @@ impl BlackChpokAgent {
         let phase = if queue.blackchpok_paused() || queue.blackchpok_tasks().iter().any(|t| t.recovery_required) {
             BlackChpokAgentPhase::Fenced
         } else { BlackChpokAgentPhase::Idle };
-        Ok(Self { queue, tools, phase, active: None, review: None, final_text: None,compiler_profile:None,compiler_attempts:0 })
+        Ok(Self { queue, tools, phase, active: None, review: None, final_text: None,final_plan:None,compiler_profile:None,compiler_attempts:0 })
     }
     pub fn blackchpok_phase(&self) -> BlackChpokAgentPhase { self.phase }
     pub fn blackchpok_tasks(&self) -> &[crate::blackchpok_queue::BlackChpokTask] { self.queue.blackchpok_tasks() }
@@ -187,6 +189,7 @@ impl BlackChpokAgent {
             self.phase = BlackChpokAgentPhase::Fenced;
             self.review = None;
             self.final_text = None;
+        self.final_plan = None;
             return Err(BlackChpokAgentError::Storage);
         }
         Ok(ticket)
@@ -390,7 +393,7 @@ impl BlackChpokAgent {
         self.blackchpok_ensure_live()?;
         if match &action{
             BlackChpokAgentAction::Read{path}|BlackChpokAgentAction::List{path}|BlackChpokAgentAction::EditExact{path,..}|BlackChpokAgentAction::EditLines{path,..}=>path.len()>4096,
-            BlackChpokAgentAction::Final{..}=>false,
+            BlackChpokAgentAction::Final{..}|BlackChpokAgentAction::Plan{..}=>false,
         }{
             self.blackchpok_event(BlackChpokAgentEvent::ToolRejected(BlackChpokToolCode::LimitExceeded));
             return Ok(BlackChpokAgentStep::BlackChpokObservation);
@@ -425,12 +428,31 @@ impl BlackChpokAgent {
             BlackChpokAgentAction::EditLines { path, start, end, replacement } => {
                 return self.blackchpok_propose(&ticket, &path, BlackChpokEdit::Lines { start, end, replacement: &replacement });
             }
+            BlackChpokAgentAction::Plan { text, goals } => {
+                // Only a read-only, user-originated planning task can
+                // propose a bounded, non-recursive follow-up batch.
+                if self.tools.blackchpok_mode()!=BlackChpokPermissionMode::ReadOnly
+                    ||text.trim().is_empty()||text.len()>8192||text.contains('\0')
+                    ||self.queue.blackchpok_plan_specs(&ticket,&goals).is_err(){
+                    self.blackchpok_event(BlackChpokAgentEvent::ToolRejected(BlackChpokToolCode::InvalidArguments));
+                }else{
+                    // Render the exact child goals in the same explicit
+                    // review as the plan. No hidden tasks or IDs from model.
+                    let mut preview=format!("{}\n\n[BlackChpok plan: {} sequential tasks]",text,goals.len());
+                    for (i,goal) in goals.iter().enumerate(){preview.push_str(&format!("\n{}. {:?}",i+1,goal));}
+                    self.final_text=Some(preview);
+                    self.final_plan=Some(goals);
+                    self.phase=BlackChpokAgentPhase::AwaitingResultReview;
+                    return Ok(BlackChpokAgentStep::ResultReview);
+                }
+            }
             BlackChpokAgentAction::Final { text } => {
                 // Queue's result storage is bounded. Never silently truncate
                 // a model reply or let it directly mark the task done.
                 if text.trim().is_empty() || text.len() > 1024 * 1024 {
                     self.blackchpok_event(BlackChpokAgentEvent::ToolRejected(BlackChpokToolCode::InvalidArguments));
                 } else {
+                    self.final_plan=None;
                     self.final_text = Some(text);
                     self.phase = BlackChpokAgentPhase::AwaitingResultReview;
                     return Ok(BlackChpokAgentStep::ResultReview);
@@ -555,16 +577,21 @@ impl BlackChpokAgent {
         let ticket = self.blackchpok_ensure_live()?;
         if !accept {
             self.final_text = None;
+        self.final_plan = None;
             self.blackchpok_event(BlackChpokAgentEvent::ToolRejected(BlackChpokToolCode::InvalidArguments));
             self.phase = BlackChpokAgentPhase::Running;
             return Ok(());
         }
         let text = self.final_text.as_ref().ok_or(BlackChpokAgentError::InvalidState)?.clone();
-        if self.queue.blackchpok_settle_verified(&ticket, BlackChpokVerifiedOutcome::Completed, text).is_err() {
+        let settled=if let Some(goals)=self.final_plan.as_ref(){
+            self.queue.blackchpok_settle_plan(&ticket,text,goals)
+        }else{self.queue.blackchpok_settle_verified(&ticket, BlackChpokVerifiedOutcome::Completed, text)};
+        if settled.is_err() {
             self.phase = BlackChpokAgentPhase::Fenced;
             return Err(BlackChpokAgentError::Storage);
         }
         self.final_text = None;
+        self.final_plan = None;
         self.active = None;
         self.phase = BlackChpokAgentPhase::Idle;
         Ok(())
@@ -576,6 +603,7 @@ impl BlackChpokAgent {
         let ticket = self.blackchpok_ticket()?;
         self.review = None;
         self.final_text = None;
+        self.final_plan = None;
         self.phase = BlackChpokAgentPhase::Fenced;
         if self.queue.blackchpok_tasks().iter().any(|t| t.spec.id == ticket.id && t.status == BlackChpokTaskStatus::Active) {
             self.queue.blackchpok_interrupt(&ticket).map_err(|_| BlackChpokAgentError::Storage)?;
@@ -639,6 +667,52 @@ mod blackchpok_tests {
     }
     fn blackchpok_read()->BlackChpokAgentAction {BlackChpokAgentAction::Read{path:"a.rs".into()}}
     fn blackchpok_edit()->BlackChpokAgentAction {BlackChpokAgentAction::EditLines{path:"a.rs".into(),start:2,end:2,replacement:"three".into()}}
+    #[test]
+    fn blackchpok_plan_approval_is_atomic_and_revalidated(){
+        for scenario in 0..4{
+            let (p,w,mut agent)=blackchpok_setup(BlackChpokPermissionMode::ReadOnly);
+            let stop=AtomicBool::new(false);
+            let goals=if scenario==3{vec!["same".into(),"same".into()]}
+                else{vec!["inspect architecture".into(),"verify behavior".into()]};
+            let mut model=BlackChpokScript::blackchpok_new(vec![BlackChpokAgentAction::Plan{text:"Proposed plan".into(),goals}]);
+            let step=agent.blackchpok_step(&mut model,128,&stop).unwrap();
+            if scenario==3{
+                assert_eq!(step,BlackChpokAgentStep::BlackChpokObservation);
+                assert!(agent.blackchpok_result_review().is_none());
+            }else{
+                assert_eq!(step,BlackChpokAgentStep::ResultReview);
+                assert!(agent.blackchpok_result_review().unwrap().contains("verify behavior"));
+                assert_eq!(agent.blackchpok_tasks().len(),1);
+                match scenario{
+                    0=>{agent.blackchpok_review_result_cancellable(true,&stop).unwrap();
+                        assert_eq!(agent.blackchpok_tasks().len(),3);
+                        assert_eq!(agent.blackchpok_tasks()[0].status,BlackChpokTaskStatus::Done);
+                        assert_eq!(agent.blackchpok_tasks()[1].spec.dependencies,vec!["job".to_owned()]);
+                        assert_eq!(agent.blackchpok_tasks()[2].spec.dependencies,
+                            vec!["job".to_owned(),agent.blackchpok_tasks()[1].spec.id.clone()]);
+                        assert!(agent.blackchpok_start_next("chat").unwrap());
+                        assert_eq!(agent.blackchpok_tasks()[1].status,BlackChpokTaskStatus::Active);
+                        let mut nested=BlackChpokScript::blackchpok_new(vec![BlackChpokAgentAction::Plan{
+                            text:"nested".into(),goals:vec!["unbounded recursion".into()]}]);
+                        assert_eq!(agent.blackchpok_step(&mut nested,128,&stop),Ok(BlackChpokAgentStep::BlackChpokObservation));
+                        assert!(agent.blackchpok_result_review().is_none());
+                    }
+                    1=>{stop.store(true,Ordering::Release);
+                        assert_eq!(agent.blackchpok_review_result_cancellable(true,&stop),Err(BlackChpokAgentError::Cancelled));}
+                    _=>{agent.blackchpok_enqueue_hot_goal("chat","verify behavior".into()).unwrap();
+                        assert_eq!(agent.blackchpok_review_result_cancellable(true,&stop),Err(BlackChpokAgentError::Storage));}
+                }
+            }
+            let queue=agent.blackchpok_release_queue().unwrap();
+            drop(queue);
+            let queue=BlackChpokNativeQueue::blackchpok_open(&p.0).unwrap();
+            assert_eq!(queue.blackchpok_tasks().len(),match scenario{0=>3,2=>2,_=>1});
+            assert_eq!(queue.blackchpok_tasks()[0].status,if scenario==0{BlackChpokTaskStatus::Done}else{BlackChpokTaskStatus::Paused});
+            if scenario!=0{assert!(queue.blackchpok_tasks()[0].recovery_required);}
+            assert_eq!(fs::read(w.0.join("a.rs")).unwrap(),b"one\r\ntwo\r\n");
+        }
+    }
+
     #[test]
     fn blackchpok_bounded_host_cycle_stops_at_each_review_and_hands_back_lease(){
         let (p,w,mut agent)=blackchpok_setup(BlackChpokPermissionMode::Workspace);

@@ -776,6 +776,53 @@ impl BlackChpokNativeQueue {
     /// Trusted caller must verify the exact operation journal AND outcome.
     /// A model reply, timeout, or process exit alone is not such evidence.
     /// NoEffects is the only outcome permitting retry after uncertain work.
+    /// Plan proposals never grant authority. Construct an ordered DAG
+    /// from the exact active user task, without changing queue state.
+    pub(crate) fn blackchpok_plan_specs(&self,ticket:&BlackChpokTicket,goals:&[String])->io::Result<Vec<BlackChpokNewTask>>{
+        let index=self.blackchpok_ticket_index(ticket)?;
+        let parent=&self.state.tasks[index];
+        if self.fault||self.state.paused||self.state.tasks.iter().any(|t|t.recovery_required)
+            ||parent.status!=BlackChpokTaskStatus::Active||!parent.spec.from_user
+            ||parent.blackchpok_receipts().is_none_or(|rows|!rows.is_empty())
+            ||!(1..=8).contains(&goals.len())||self.state.tasks.len().saturating_add(goals.len())>BLACKCHPOK_MAX_TASKS{
+            return Err(blackchpok_denied("Plan scope or capacity"));
+        }
+        let mut specs=Vec::with_capacity(goals.len());
+        let mut seen=HashSet::new();
+        for (i,goal) in goals.iter().enumerate(){
+            if goal.trim()!=goal||goal.is_empty()||goal.len()>2048||goal.chars().any(char::is_control)
+                ||!seen.insert(goal.as_str())||self.state.tasks.iter().any(|t|t.spec.chat_id==ticket.chat_id
+                    &&t.spec.workspace==ticket.workspace&&t.spec.goal.trim()==goal.as_str()){
+                return Err(blackchpok_invalid("Duplicate or invalid plan goal"));
+            }
+            let id=format!("blackchpok_plan_{}_{}",ticket.attempt,i+1);
+            if self.state.tasks.iter().any(|t|t.spec.id==id){return Err(blackchpok_invalid("Plan identity collision"));}
+            let dependencies=if let Some(previous)=specs.last(){
+                let previous:&BlackChpokNewTask=previous;
+                vec![ticket.id.clone(),previous.id.clone()]
+            }else{vec![ticket.id.clone()]};
+            specs.push(BlackChpokNewTask{id,chat_id:ticket.chat_id.clone(),workspace:ticket.workspace.clone(),
+                goal:goal.clone(),from_user:false,dependencies});
+        }
+        Ok(specs)
+    }
+
+    /// Publish the accepted plan and all its child tasks together, or
+    /// publish none. Revalidate at approval, including intervening hot
+    /// goals. A separate enqueue/settle sequence could leave partial plans.
+    pub(crate) fn blackchpok_settle_plan(&mut self,ticket:&BlackChpokTicket,result:String,goals:&[String])->io::Result<()>{
+        let specs=self.blackchpok_plan_specs(ticket,goals)?;
+        let index=self.blackchpok_ticket_index(ticket)?;
+        let mut next=self.state.clone();
+        next.tasks[index].status=BlackChpokTaskStatus::Done;
+        next.tasks[index].result=result;
+        for spec in specs{
+            next.tasks.push(BlackChpokTask{spec,status:BlackChpokTaskStatus::Pending,recovery_required:false,
+                attempt:0,result:String::new(),journal:None});
+        }
+        self.blackchpok_commit(next)
+    }
+
     pub fn blackchpok_settle_verified(&mut self, ticket: &BlackChpokTicket, outcome: BlackChpokVerifiedOutcome, result: String) -> io::Result<()> {
         let i = self.blackchpok_ticket_index(ticket)?;
         let current = &self.state.tasks[i];
