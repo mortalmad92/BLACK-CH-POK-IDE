@@ -13,6 +13,7 @@ mod blackchpok_host_lease;
 #[path = "blackchpok_unix_host_lease.rs"]
 mod blackchpok_host_lease;
 mod blackchpok_readonly_client;
+mod blackchpok_retained_cache;
 mod blackchpok_review_cabinet;
 mod blackchpok_device_cabinet;
 mod blackchpok_native_media;
@@ -330,6 +331,8 @@ fn main() -> eframe::Result<()> {
     let device_view = args.first().is_some_and(|arg| arg == "--device-view");
     let query = args.first().is_some_and(|arg| arg == "--review-query");
     let view = args.first().is_some_and(|arg| arg == "--review-view");
+    let cache_query = args.first().is_some_and(|arg|arg=="--review-cache-query");
+    let cache_view = args.first().is_some_and(|arg|arg=="--review-cache-view");
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     let _host_lease = match blackchpok_host_lease::BlackChpokHostLease::blackchpok_claim(
         blackchpok_host_lease::BlackChpokHostRole::Ide,
@@ -337,7 +340,7 @@ fn main() -> eframe::Result<()> {
         Ok(lease) => lease,
         Err(error) if matches!(error.kind(), std::io::ErrorKind::AlreadyExists | std::io::ErrorKind::WouldBlock) => {
             eprintln!("BlackChpok IDE is already running.");
-            if query || view || device_view || device_setup { std::process::exit(6); }
+            if query || view || cache_query || cache_view || device_view || device_setup { std::process::exit(6); }
             return Ok(());
         }
         Err(error) => {
@@ -350,9 +353,11 @@ fn main() -> eframe::Result<()> {
         eprintln!("BlackChpok IDE host lease unavailable");
         std::process::exit(1);
     }
-    if query {
+    if query || cache_query {
         use std::io::Write;
-        match blackchpok_readonly_client::blackchpok_query(&args[1..]) {
+        let result=if cache_query{blackchpok_retained_cache::blackchpok_cache_query(&args[1..],None)}
+            else{blackchpok_readonly_client::blackchpok_query(&args[1..])};
+        match result {
             Ok(bytes) => {
                 let mut stdout = std::io::stdout().lock();
                 if stdout.write_all(&bytes).and_then(|_| stdout.flush()).is_err() {
@@ -374,13 +379,16 @@ fn main() -> eframe::Result<()> {
             std::process::exit(2);
         }
     };
+    if cache_view && !cabinet.blackchpok_configure_cache(args[1..].to_vec()){
+        eprintln!("BLACKCHPOK_IDE_REVIEW_QUERY_ERROR_V1 Arguments");std::process::exit(2);
+    }
     if device_view && !cabinet.blackchpok_configure_device(args[1..].to_vec()) {
         eprintln!("BLACKCHPOK_IDE_DEVICE_PROFILE_ERROR_V1");std::process::exit(2);
     }
     if device_setup && !cabinet.blackchpok_configure_device_setup(args[1..].to_vec()) {
         eprintln!("BLACKCHPOK_IDE_DEVICE_PROFILE_ERROR_V1");std::process::exit(2);
     }
-    blackchpok_run(cabinet, view || device_view || device_setup)
+    blackchpok_run(cabinet, view || cache_view || device_view || device_setup)
 }
 
 fn blackchpok_run(review_cabinet: BlackChpokReviewCabinet, review_open: bool) -> eframe::Result<()> {

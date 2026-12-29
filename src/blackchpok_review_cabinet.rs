@@ -78,11 +78,18 @@ fn blackchpok_session_worker(args: &[OsString], cancel: &AtomicBool,
     }
 }
 
+struct BlackChpokCacheJob{
+    cancel:Arc<AtomicBool>,
+    worker:JoinHandle<Result<Vec<u8>,E>>,
+}
 #[derive(Default)]
 pub(crate) struct BlackChpokReviewCabinet {
     args: Option<Vec<OsString>>,
     result: Option<Result<BlackChpokSnapshot, E>>,
     job: Option<BlackChpokJob>,
+    cache_args:Option<Vec<OsString>>,
+    cache_job:Option<BlackChpokCacheJob>,
+    cache_result:Option<Result<Vec<u8>,E>>,
     media_scan: Option<mpsc::Receiver<std::io::Result<Vec<crate::blackchpok_native_media::BlackChpokNativeVolume>>>>,
     media_result: Option<std::io::Result<Vec<crate::blackchpok_native_media::BlackChpokNativeVolume>>>,
     media_watch: Option<crate::blackchpok_media_events::BlackChpokMediaEvents>,
@@ -118,6 +125,24 @@ impl BlackChpokReviewCabinet {
         }
         ctx.request_repaint();
     }
+    pub(crate) fn blackchpok_configure_cache(&mut self,args:Vec<OsString>)->bool{
+        if self.args.is_some()||self.job.is_some()||self.cache_job.is_some()
+            ||crate::blackchpok_retained_cache::blackchpok_validate_cache_query(&args).is_err(){return false;}
+        self.cache_args=Some(args);self.cache_result=None;true
+    }
+    fn blackchpok_start_cache(&mut self,ctx:&egui::Context){
+        if self.cache_job.is_some(){return;}
+        let Some(args)=self.cache_args.clone()else{return;};
+        self.cache_result=None;
+        let cancel=Arc::new(AtomicBool::new(false));let flag=cancel.clone();let ctx=ctx.clone();
+        match std::thread::Builder::new().name("blackchpok_cache_review".into()).spawn(move||{
+            let result=crate::blackchpok_retained_cache::blackchpok_cache_query(&args,Some(&flag));
+            ctx.request_repaint();result
+        }){
+            Ok(worker)=>self.cache_job=Some(BlackChpokCacheJob{cancel,worker}),
+            Err(_)=>self.cache_result=Some(Err(E::Launch)),
+        }
+    }
     pub(crate) fn blackchpok_configure_device(&mut self,args:Vec<OsString>)->bool{self.device.blackchpok_configure(args)}
     pub(crate) fn blackchpok_configure_device_setup(&mut self,args:Vec<OsString>)->bool{self.device.blackchpok_configure_setup(args)}
     pub(crate) fn blackchpok_cancel_device(&mut self){self.device.blackchpok_cancel();}
@@ -125,6 +150,7 @@ impl BlackChpokReviewCabinet {
     // Idle sessions stop via the acknowledged protocol; active requests
     // are cancelled. An already closing worker is never restarted.
     pub(crate) fn blackchpok_close_review(&mut self) {
+        if let Some(job)=&self.cache_job{job.cancel.store(true,Ordering::Release);}
         if let Some(job) = &mut self.job {
             if job.closing { return; }
             job.closing = true;
@@ -136,6 +162,11 @@ impl BlackChpokReviewCabinet {
     }
     pub(crate) fn blackchpok_poll(&mut self, ctx: &egui::Context) {
         self.device.blackchpok_poll(ctx);
+        if self.cache_job.as_ref().is_some_and(|job|job.worker.is_finished()){
+            let job=self.cache_job.take().unwrap();
+            let outcome=job.worker.join().unwrap_or(Err(E::Output));
+            self.cache_result=Some(if job.cancel.load(Ordering::Acquire){Err(E::Cancelled)}else{outcome});
+        }else if self.cache_job.is_some(){ctx.request_repaint_after(std::time::Duration::from_millis(100));}
         if let Some(job) = &mut self.job {
             while let Ok((snapshot, closing)) = job.replies.try_recv() {
                 self.result = Some(Ok(snapshot));
@@ -220,6 +251,27 @@ impl BlackChpokReviewCabinet {
         });
         self.device.blackchpok_show(ui,language);
         ui.separator();
+        if self.cache_args.is_some(){
+            ui.label(tr("blackchpok_review_cache_notice"));
+            if ui.add_enabled(self.cache_job.is_none(),egui::Button::new(tr("blackchpok_review_refresh"))).clicked(){
+                self.blackchpok_start_cache(ui.ctx());
+            }
+            if let Some(job)=&self.cache_job{
+                ui.spinner();
+                if ui.button(tr("blackchpok_review_cancel")).clicked(){job.cancel.store(true,Ordering::Release);}
+            }
+            match &self.cache_result{
+                Some(Ok(bytes))=>{
+                    ui.label(egui::RichText::new(tr("blackchpok_review_cache_match")).strong());
+                    // Exact retained JSON is inert selectable text, never HTML.
+                    if let Ok(text)=std::str::from_utf8(bytes){ui.add(egui::Label::new(text).selectable(true));}
+                }
+                Some(Err(E::Cancelled))=>{ui.label(tr("blackchpok_review_cancelled"));}
+                Some(Err(_))=>{ui.label(tr("blackchpok_review_refused"));}
+                None=>{}
+            }
+            return;
+        }
         if self.args.is_none() { ui.label(tr("blackchpok_review_unconfigured")); return; }
         ui.horizontal_wrapped(|ui| {
             if ui.add_enabled(self.job.as_ref().is_none_or(|job| !job.busy), egui::Button::new(tr("blackchpok_review_refresh"))).clicked() {
@@ -278,6 +330,7 @@ impl BlackChpokReviewCabinet {
 }
 impl Drop for BlackChpokReviewCabinet {
     fn drop(&mut self) {
+        if let Some(job)=self.cache_job.take(){job.cancel.store(true,Ordering::Release);let _=job.worker.join();}
         if let Some(job) = self.job.take() {
             job.cancel.store(true, Ordering::Release);
             let _ = job.worker.join();

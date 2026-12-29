@@ -113,6 +113,7 @@ jobs:
             grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$log"
             if [[ -n "${BLACKCHPOK_TEST_IDE_QUERY_BIN:-}" ]]; then
               test "$(grep -Fxc 'BLACKCHPOK_CHAIN_LIGHT_IDE_QUERY_VERTICAL_OK' "$log")" = 1
+              test "$(grep -Fxc 'BLACKCHPOK_RETAINED_SERVICE_IDE_CACHE_VERTICAL_OK' "$log")" = 1
             fi
           done
   blackchpok_ide:

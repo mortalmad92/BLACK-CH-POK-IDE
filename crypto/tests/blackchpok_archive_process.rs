@@ -1608,6 +1608,8 @@ fn blackchpok_native_roles_export_and_independently_verify_two_blocks() {
     blackchpok_native_roles_scenario(true);
     if std::env::var_os("BLACKCHPOK_TEST_IDE_QUERY_BIN").is_some() {
         println!("BLACKCHPOK_CHAIN_LIGHT_IDE_QUERY_VERTICAL_OK");
+        #[cfg(any(target_os="linux",target_os="macos"))]
+        println!("BLACKCHPOK_RETAINED_SERVICE_IDE_CACHE_VERTICAL_OK");
     }
 }
 
@@ -1691,6 +1693,23 @@ fn blackchpok_native_roles_scenario(protected: bool) {
         BlackChpokHistoryRetention::blackchpok_initialize(root,&light_archive.0,&light_anchor.0,
             scope,profile,initial_floor,true).unwrap();
     }
+    // The independent archive reviewer can read a pinned public cache
+    // while the native Light Node is running; never start another node.
+    #[cfg(any(target_os="linux",target_os="macos"))]
+    let cache_query=|height:u64,expected:&[u8]|{
+        let Some(ide)=std::env::var_os("BLACKCHPOK_TEST_IDE_QUERY_BIN")else{return;};
+        let ide=PathBuf::from(ide);
+        let reviewer=Path::new(env!("CARGO_BIN_EXE_blackchpok_archive_review"));
+        let pin=blackchpok_hex(digest(&SHA384,expected).as_ref());
+        let height=height.to_string();
+        let query=|pin:&str|blackchpok_child_with_prefix(&ide,&["--review-cache-query"],
+            reviewer.to_str().unwrap(),&retained_cache.0,&config_hash,Path::new(&height),Path::new(pin),None,&[],None);
+        blackchpok_success(query(&pin),std::str::from_utf8(expected).unwrap());
+        let denied=query(&"ff".repeat(48));
+        assert_eq!(denied.status.code(),Some(2));
+        assert!(denied.stdout.is_empty());
+        assert_eq!(denied.stderr,b"BLACKCHPOK_IDE_REVIEW_QUERY_ERROR_V1 Role(4)\n");
+    };
     let service=|exe:&Path|{
         let mut command=std::process::Command::new(exe);
         command.args(["service","retained-offline"]).arg(&config).arg(&config_hash)
@@ -1709,6 +1728,8 @@ fn blackchpok_native_roles_scenario(protected: bool) {
     }
     #[cfg(any(target_os="linux",target_os="macos"))]
     {
+        let expected_snapshot=call_light("explorer-snapshot",Some(initial_floor),&[],None);
+        assert!(expected_snapshot.status.success());
         let mut child=service(light).stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
         let snapshot=retained_cache.0.join("blackchpok_review_0000000000000002.bin");
@@ -1720,6 +1741,16 @@ fn blackchpok_native_roles_scenario(protected: bool) {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         let contender=call_light("head",Some(initial_floor),&[],None);
+        // Wait only for the cache publication lease, not for the native
+        // service to stop. The digest comes from the prior verified query.
+        while blackchpok_crypto::blackchpok_storage_lease::BlackChpokStorageLease::blackchpok_claim(&retained_cache.0).is_err(){
+            if child.try_wait().unwrap().is_some()||std::time::Instant::now()>=deadline{
+                let _=child.kill();let _=child.wait();panic!("retained cache not readable");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        cache_query(0,&expected_snapshot.stdout);
+        assert!(child.try_wait().unwrap().is_none());
         let signalled=std::process::Command::new("/bin/kill").arg("-TERM").arg(child.id().to_string()).status();
         let deadline=std::time::Instant::now()+std::time::Duration::from_secs(10);
         let status=loop{
@@ -1828,6 +1859,8 @@ fn blackchpok_native_roles_scenario(protected: bool) {
         #[cfg(any(target_os="linux",target_os="macos"))]
         if prior.height==0{
             use blackchpok_crypto::blackchpok_storage_lease::blackchpok_recovery_anchor_store::BlackChpokHistoryReceipt;
+            let expected_snapshot=call_light("explorer-snapshot",Some(next),&[],None);
+            assert!(expected_snapshot.status.success());
             let mut command=service(light);
             command.args(["recover-target",&next.height.to_string(),&blackchpok_hex(&next.record_digest)]);
             let mut child=command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null())
@@ -1840,6 +1873,14 @@ fn blackchpok_native_roles_scenario(protected: bool) {
                 }
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
+            while blackchpok_crypto::blackchpok_storage_lease::BlackChpokStorageLease::blackchpok_claim(&retained_cache.0).is_err(){
+                if child.try_wait().unwrap().is_some()||std::time::Instant::now()>=deadline{
+                    let _=child.kill();let _=child.wait();panic!("recovered cache not readable");
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            cache_query(next.height,&expected_snapshot.stdout);
+            assert!(child.try_wait().unwrap().is_none());
             let signal=std::process::Command::new("/bin/kill").arg("-TERM").arg(child.id().to_string()).status();
             let deadline=std::time::Instant::now()+std::time::Duration::from_secs(10);
             let status=loop{

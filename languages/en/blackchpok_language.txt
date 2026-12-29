@@ -216,3 +216,5 @@ blackchpok_queue_edit_before=Observed: matches original bytes.
 blackchpok_queue_edit_after=Observed: matches reviewed edit.
 blackchpok_queue_edit_diverged=Observed: file differs from both revisions.
 blackchpok_queue_edit_unavailable=Observation unavailable or evidence rejected.
+blackchpok_review_cache_notice=Retained public snapshot only. The separately trusted archive reviewer checks the independently retained digest. No live freshness or signing authority.
+blackchpok_review_cache_match=Exact retained snapshot matched

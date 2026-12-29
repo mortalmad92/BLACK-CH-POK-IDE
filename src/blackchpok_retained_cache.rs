@@ -1,0 +1,82 @@
+//! First-party material under BCCL-1.0; see LICENSE. Third-party rights preserved.
+//! BLACKCHPOK_AI: MODULE=BLACKCHPOK-RETAINED-CACHE; STATE=IMPLEMENTED_UNVERIFIED
+//! PURPOSE: IDE read-only consumer of an independently pinned public Explorer snapshot.
+//! BOUNDARY: explicitly trusted offline archive reviewer; no native Light Node role,
+//! live freshness, signing, network, cache publication or independently minted pin.
+//! HANDOFF: docs/blackchpok_handoff.md
+#![forbid(unsafe_code)]
+use std::{ffi::{OsStr,OsString},path::Path,process::Command,sync::atomic::AtomicBool};
+use crate::{blackchpok_readonly_client::{BlackChpokQueryError as E,blackchpok_run_review_command},
+    blackchpok_model_json::{BlackChpokJson as J,blackchpok_decode_json}};
+const BLACKCHPOK_CACHE_MAX:usize=1024;
+fn blackchpok_digest(value:&str)->bool{
+    value.len()==96&&value.bytes().all(|b|b.is_ascii_digit()||matches!(b,b'a'..=b'f'))&&value.bytes().any(|b|b!=b'0')
+}
+fn blackchpok_height(value:&str)->bool{
+    !value.is_empty()&&value.bytes().all(|b|b.is_ascii_digit())&&(value=="0"||!value.starts_with('0'))
+        &&value.parse::<u64>().is_ok_and(|v|v<=4096)
+}
+struct BlackChpokCacheQuery<'a>{exe:&'a Path,cache:&'a Path,genesis:&'a str,height:&'a str,pin:&'a str}
+impl<'a> BlackChpokCacheQuery<'a>{
+    fn blackchpok_parse(args:&'a[OsString])->Result<Self,E>{
+        if args.len()!=5{return Err(E::Arguments);}
+        let exe=Path::new(&args[0]);let cache=Path::new(&args[1]);
+        let name=if cfg!(windows){"blackchpok_archive_review.exe"}else{"blackchpok_archive_review"};
+        let genesis=args[2].to_str().ok_or(E::Arguments)?;
+        let height=args[3].to_str().ok_or(E::Arguments)?;
+        let pin=args[4].to_str().ok_or(E::Arguments)?;
+        if !exe.is_absolute()||exe.file_name()!=Some(OsStr::new(name))||!cache.is_absolute()
+            ||!blackchpok_digest(genesis)||!blackchpok_height(height)||!blackchpok_digest(pin){return Err(E::Arguments);}
+        Ok(Self{exe,cache,genesis,height,pin})
+    }
+    fn blackchpok_validate(&self,bytes:&[u8])->Result<(),E>{
+        if bytes.is_empty()||bytes.len()>BLACKCHPOK_CACHE_MAX||!bytes.ends_with(b"\n"){return Err(E::Output);}
+        let J::Object(fields)=blackchpok_decode_json(bytes).map_err(|_|E::Output)?else{return Err(E::Output);};
+        let text=|key:&str|fields.get(key).and_then(J::blackchpok_text);
+        if text("schema")!=Some("blackchpok-explorer-review-v1")||text("freshness")!=Some("retained-only")
+            ||fields.get("live")!=Some(&J::Bool(false))||text("genesis_sha384")!=Some(self.genesis)
+            ||!matches!(fields.get("height"),Some(J::Number(n)) if n==self.height){return Err(E::Scope);}
+        if !["block_sha384","state_sha384","record_sha384"].into_iter().all(|key|text(key).is_some_and(blackchpok_digest)){
+            return Err(E::Output);
+        }
+        Ok(())
+    }
+}
+pub(crate) fn blackchpok_validate_cache_query(args:&[OsString])->Result<(),E>{
+    BlackChpokCacheQuery::blackchpok_parse(args).map(|_|())
+}
+/// Full digest validation is performed by the existing native archive
+/// reviewer with its established crypto provider. The IDE trusts the
+/// explicitly provisioned reviewer, never a filename or response alone
+/// as a new source of authority. Only an exact retained snapshot is shown.
+pub(crate) fn blackchpok_cache_query(args:&[OsString],cancel:Option<&AtomicBool>)->Result<Vec<u8>,E>{
+    let query=BlackChpokCacheQuery::blackchpok_parse(args)?;
+    let exe=query.exe.canonicalize().map_err(|_|E::Launch)?;
+    if !exe.is_file()||exe.file_name()!=query.exe.file_name(){return Err(E::Launch);}
+    let mut command=Command::new(exe);
+    command.arg("explorer-cache-read").arg(query.cache).arg(query.genesis).arg(query.height).arg(query.pin);
+    let bytes=blackchpok_run_review_command(command,cancel)?;
+    query.blackchpok_validate(&bytes)?;
+    Ok(bytes)
+}
+#[cfg(test)]
+mod blackchpok_tests{
+    use super::*;
+    #[test]
+    fn blackchpok_cache_scope_and_strict_input(){
+        let root=std::env::temp_dir().canonicalize().unwrap();
+        let exe=root.join(if cfg!(windows){"blackchpok_archive_review.exe"}else{"blackchpok_archive_review"});
+        let genesis="11".repeat(48);let pin="22".repeat(48);
+        let mut args=vec![exe.into_os_string(),root.into_os_string(),genesis.clone().into(),"0".into(),pin.into()];
+        let query=BlackChpokCacheQuery::blackchpok_parse(&args).unwrap();
+        let good=format!(r#"{{"schema":"blackchpok-explorer-review-v1","freshness":"retained-only","live":false,"genesis_sha384":"{genesis}","height":0,"block_sha384":"{}","state_sha384":"{}","record_sha384":"{}"}}"#,"33".repeat(48),"44".repeat(48),"55".repeat(48))+"\n";
+        assert!(query.blackchpok_validate(good.as_bytes()).is_ok());
+        for bad in [good.replace("\"live\":false","\"live\":true"),good.replace("\"height\":0","\"height\":1"),
+            good.replace(&genesis,&"66".repeat(48)),good.replace("\"height\":0","\"height\":0,\"height\":0"),
+            good.trim_end().to_owned(),good.replace("retained-only","live")]{
+            assert!(query.blackchpok_validate(bad.as_bytes()).is_err());
+        }
+        args[3]="01".into();assert!(blackchpok_validate_cache_query(&args).is_err());
+        args[3]="0".into();args[4]="00".repeat(48).into();assert!(blackchpok_validate_cache_query(&args).is_err());
+    }
+}

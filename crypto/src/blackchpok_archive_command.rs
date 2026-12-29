@@ -175,7 +175,10 @@ fn blackchpok_run(args: &[OsString], role: BlackChpokArchiveRole) -> Result<Vec<
         if role!=BlackChpokArchiveRole::Chain{return Err(E::Arguments);}
         return blackchpok_adaptive_command(args,mode);
     }
-    if mode == "explorer-cache-read" && role == BlackChpokArchiveRole::LightNode {
+    // The independent offline review executable is not a second native
+    // Light Node. It may read this exact immutable public cache under its
+    // own storage lease, never publish or select a newer retained floor.
+    if mode == "explorer-cache-read" && matches!(role,BlackChpokArchiveRole::LightNode|BlackChpokArchiveRole::Review) {
         if args.len() != 5 { return Err(E::Arguments); }
         let genesis = blackchpok_hex(blackchpok_text(&args[2])?)?;
         let height = blackchpok_number(blackchpok_text(&args[3])?)?;

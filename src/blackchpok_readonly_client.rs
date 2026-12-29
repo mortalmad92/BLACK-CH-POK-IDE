@@ -136,49 +136,58 @@ impl<'a> BlackChpokQuery<'a> {
             .arg(self.config).arg(self.hash).arg(self.archive).arg(self.anchor)
             .arg(self.height).arg(self.record);
         if let Some((asset, account)) = self.balance { command.arg(asset).arg(account); }
-        let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())
-            .spawn().map_err(|_| E::Launch)?;
-        let stdout = child.stdout.take().expect("owned child stdout");
-        let stderr = child.stderr.take().expect("owned child stderr");
-        // Both pipes are drained concurrently and capped. No raw diagnostics
-        // are displayed. This trusted one-command child never spawns descendants.
-        let output = std::thread::spawn(move || blackchpok_read_bounded(stdout));
-        let errors = std::thread::spawn(move || blackchpok_read_bounded(stderr));
-        let deadline = Instant::now() + BLACKCHPOK_QUERY_TIMEOUT;
-        let status = loop {
-            if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
-                let _ = child.kill();
-                let _ = child.wait();
-                break Err(E::Cancelled);
-            }
-            match child.try_wait() {
-                Ok(Some(status)) => break Ok(status),
-                Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(5)),
-                result => {
-                    let error = if result.is_err() { E::Launch } else { E::Timeout };
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break Err(error);
-                }
-            }
-        };
-        let bytes = output.join().map_err(|_| E::Output);
-        let diagnostics = errors.join().map_err(|_| E::Output);
-        let status = status?;
-        let bytes = bytes??;
-        let diagnostics = diagnostics??;
-        if !status.success() {
-            let code = status.code().ok_or(E::Output)?;
-            if !bytes.is_empty() || !(2..=7).contains(&code)
-                || diagnostics != format!("BLACKCHPOK_REVIEW_ERROR_V1 {code}\n").as_bytes() {
-                return Err(E::Output);
-            }
-            return Err(E::Role(code));
-        }
-        if !diagnostics.is_empty() { return Err(E::Output); }
+        let bytes=blackchpok_run_review_command(command,cancel)?;
         self.blackchpok_validate(&bytes)?;
         Ok(bytes)
     }
+}
+
+/// Shared bounded one-shot supervisor for explicitly trusted review tools.
+pub(crate) fn blackchpok_run_review_command(mut command:Command,cancel:Option<&AtomicBool>)->Result<Vec<u8>,BlackChpokQueryError>{
+    use BlackChpokQueryError as E;
+    if cancel.is_some_and(|flag|flag.load(Ordering::Acquire)){return Err(E::Cancelled);}
+    let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())
+        .spawn().map_err(|_| E::Launch)?;
+    let stdout = child.stdout.take().expect("owned child stdout");
+    let stderr = child.stderr.take().expect("owned child stderr");
+    // Both pipes are drained concurrently and capped. No raw diagnostics
+    // are displayed. This trusted one-command child never spawns descendants.
+    let output = std::thread::spawn(move || blackchpok_read_bounded(stdout));
+    let errors = std::thread::spawn(move || blackchpok_read_bounded(stderr));
+    let deadline = Instant::now() + BLACKCHPOK_QUERY_TIMEOUT;
+    let status = loop {
+        if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+            let _ = child.kill();
+            let _ = child.wait();
+            break Err(E::Cancelled);
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break Ok(status),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(5)),
+            result => {
+                let error = if result.is_err() { E::Launch } else { E::Timeout };
+                let _ = child.kill();
+                let _ = child.wait();
+                break Err(error);
+            }
+        }
+    };
+    let bytes = output.join().map_err(|_| E::Output);
+    let diagnostics = errors.join().map_err(|_| E::Output);
+    let status = status?;
+    let bytes = bytes??;
+    let diagnostics = diagnostics??;
+    if !status.success() {
+        let code = status.code().ok_or(E::Output)?;
+        if !bytes.is_empty() || !(2..=7).contains(&code)
+            || diagnostics != format!("BLACKCHPOK_REVIEW_ERROR_V1 {code}\n").as_bytes() {
+            return Err(E::Output);
+        }
+        return Err(E::Role(code));
+    }
+    if !diagnostics.is_empty() { return Err(E::Output); }
+    if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) { return Err(E::Cancelled); }
+    Ok(bytes)
 }
 
 fn blackchpok_read_bounded(input: impl Read) -> Result<Vec<u8>, BlackChpokQueryError> {
