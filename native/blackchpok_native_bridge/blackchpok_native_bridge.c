@@ -59,6 +59,13 @@ BC void *bc_open(const char *folder, const char *model, uint32_t ctx, int32_t la
 #ifndef BC_ENABLE_CPU_MOE
     if (cpu_moe) return NULL;
 #endif
+    /* Upstream llama_backend_init() scans for dynamic backends when its
+       registry is empty. Static registration is lazy, so query the registry
+       first and refuse an empty build rather than allowing plugin discovery.
+       The CPU-only lane also requires a registered CPU device. The trusted
+       host owns the exclusive process/session and exact static build. */
+    if (ggml_backend_reg_count() == 0 ||
+        (layers == 0 && !ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU))) return NULL;
     struct bc_engine *e = calloc(1, sizeof(*e));
     if (!e) return NULL;
     llama_backend_init();
