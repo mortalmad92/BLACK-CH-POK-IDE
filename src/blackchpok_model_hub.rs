@@ -137,7 +137,7 @@ impl BlackChpokModelHub{
         ui.heading(tr("blackchpok_model_pair_title"));
         ui.label(tr("blackchpok_model_pair_notice"));
         let pair_busy=self.worker.is_some()||self.bundle_worker.is_some()||self.pair_worker.is_some();
-        if ui.add_enabled(!pair_busy&&blackchpok_model_path(&path)&&Path::new(&self.bundle_path).is_absolute()
+        if ui.add_enabled(!pair_busy&&blackchpok_model_path(Path::new(&self.path))&&Path::new(&self.bundle_path).is_absolute()
             &&crate::blackchpok_os_sha256::blackchpok_parse_sha256(&self.model_pin).is_some()
             &&crate::blackchpok_os_sha256::blackchpok_parse_sha256(&self.bundle_pin).is_some(),
             egui::Button::new(tr("blackchpok_model_pair_check"))).clicked(){
