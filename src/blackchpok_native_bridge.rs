@@ -437,7 +437,7 @@ mod blackchpok_acceptance_tests{
         use crate::{blackchpok_agent_worker::{BlackChpokAgentWorker,BlackChpokWorkerCompiler,BlackChpokWorkerStatus},
             blackchpok_queue::{BlackChpokNativeQueue,BlackChpokNewTask,BlackChpokOperationState},
             blackchpok_windows_compiler::BlackChpokWindowsCompiler,
-            blackchpok_public_research::{BlackChpokPublicResearch,BlackChpokResearchSource},
+            blackchpok_public_research::blackchpok_physical_https_fixture,
             blackchpok_autonomous_policy::BlackChpokTaskStatus,
             blackchpok_os_sha256::blackchpok_parse_sha256};
         use std::{fs,io::Write,path::PathBuf,time::{Duration,Instant}};
@@ -469,11 +469,7 @@ mod blackchpok_acceptance_tests{
         // exact compiler pin and dedicated synthetic directories.
         let compiler=unsafe{BlackChpokWindowsCompiler::blackchpok_open(&root,&workspace,&sysroot,&scratch,pin,&profile)}.unwrap();
         let compiler=BlackChpokWorkerCompiler::blackchpok_new(profile,compiler).unwrap();
-        let source=BlackChpokResearchSource::blackchpok_new(&env("BLACKCHPOK_TEST_HTTPS_HOST"),
-            &env("BLACKCHPOK_TEST_HTTPS_PATH"),env("BLACKCHPOK_TEST_HTTPS_IPV4").parse().unwrap()).unwrap();
-        let research=BlackChpokPublicResearch::blackchpok_open_admitted(
-            &PathBuf::from(env("BLACKCHPOK_TEST_HTTPS_CURL")),
-            blackchpok_parse_sha256(&env("BLACKCHPOK_TEST_HTTPS_CURL_SHA256")).unwrap(),vec![source]).unwrap();
+        let (research,body_pin)=blackchpok_physical_https_fixture().unwrap();
         let file=workspace.join("sample.rs");
         fs::OpenOptions::new().write(true).create_new(true).open(&file).unwrap()
             .write_all(b"pub fn f()->u32{1}").unwrap();
@@ -500,8 +496,9 @@ mod blackchpok_acceptance_tests{
         wait(&mut worker,|w|w.blackchpok_review().is_some());
         assert!(worker.blackchpok_review_is_edit());
         let review=worker.blackchpok_review().unwrap();
-        assert!(review.contains("sample.rs")&&review.contains("Compiler receipt: verified")
-            &&review.contains("pub fn f()->u32{1}")&&review.contains("pub fn f()->u32{2}"));
+        // The synthetic host approves only the entire known review,
+        // not substrings that a proposed extra effect could also contain.
+        assert_eq!(review,"Path: \"sample.rs\"\nCompiler receipt: verified\nBefore: \"pub fn f()->u32{1}\"\nAfter: \"pub fn f()->u32{2}\"");
         assert_eq!(fs::read(&file).unwrap(),b"pub fn f()->u32{1}");
         assert_eq!(worker.blackchpok_metrics().unwrap().research_documents,1);
         assert!(worker.blackchpok_accept());
@@ -532,7 +529,8 @@ mod blackchpok_acceptance_tests{
         assert_eq!(receipts[0].state,BlackChpokOperationState::ConfirmedEffect);
         assert!(receipts[0].evidence_sha256.is_some());
         assert!(!BLACKCHPOK_SESSION_ACTIVE.load(Ordering::Acquire));
-        println!("BLACKCHPOK_V5_GUARDIAN_PUBLIC_HTTPS_PHYSICAL_OK");
+        println!("BLACKCHPOK_V5_GUARDIAN_PUBLIC_HTTPS_PHYSICAL_OK body_sha256={} model_loads={} accepted_tasks={}",
+            blackchpok_hex_sha256(body_pin),stats.model_loads,stats.accepted_tasks);
     }
 
     // Separate acceptance gate for the actual continuous worker. Ordinary

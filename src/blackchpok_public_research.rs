@@ -33,7 +33,7 @@ fn blackchpok_public_ip(ip:Ipv4Addr)->bool{
         ||a==203&&b==0&&c==113)
 }
 #[derive(Clone,Debug,PartialEq,Eq)]
-pub(crate) struct BlackChpokResearchSource{host:String,path:String,ip:Ipv4Addr}
+pub(crate) struct BlackChpokResearchSource{host:String,path:String,ip:Ipv4Addr,body_pin:Option<[u8;32]>}
 impl BlackChpokResearchSource{
     /// Host-reviewed public document path. No query, fragment, credentials,
     /// port, redirects, encoded separators, model text or workspace path.
@@ -49,7 +49,21 @@ impl BlackChpokResearchSource{
             ||!blackchpok_public_ip(ip){
             return Err(blackchpok_denied());
         }
-        Ok(Self{host:host.to_owned(),path:path.to_owned(),ip})
+        Ok(Self{host:host.to_owned(),path:path.to_owned(),ip,body_pin:None})
+    }
+    // Optional independent content pin for immutable public artifacts
+    // and physical acceptance fixtures. A matching body is evidence of
+    // identity, not permission to execute its text.
+    pub(crate) fn blackchpok_with_body_pin(mut self,pin:[u8;32])->io::Result<Self>{
+        if pin==[0;32]{return Err(blackchpok_denied());}
+        self.body_pin=Some(pin);
+        Ok(self)
+    }
+    fn blackchpok_verify_body(&self,text:&str)->io::Result<[u8;32]>{
+        blackchpok_validate_text(text)?;
+        let digest=crate::blackchpok_os_sha256::blackchpok_sha256_bytes(text.as_bytes())?;
+        if self.body_pin.is_some_and(|expected|expected!=digest){return Err(blackchpok_denied());}
+        Ok(digest)
     }
     fn blackchpok_url(&self)->String{format!("https://{}{}",self.host,self.path)}
 }
@@ -113,6 +127,7 @@ impl BlackChpokPublicResearch{
             let selected=if let Some(catalog)=&self.catalog{
                 let manifest=(self.fetch)(catalog,stop)?;
                 blackchpok_check_stop(stop)?;
+                catalog.blackchpok_verify_body(&manifest)?;
                 blackchpok_select_catalog(&manifest,&self.sources)?
             }else{self.sources.clone()};
             let mut documents=Vec::with_capacity(selected.len());
@@ -120,9 +135,8 @@ impl BlackChpokPublicResearch{
                 blackchpok_check_stop(stop)?;
                 let text=(self.fetch)(source,stop)?;
                 blackchpok_check_stop(stop)?;
-                blackchpok_validate_text(&text)?;
-                documents.push(BlackChpokResearchDocument{url:source.blackchpok_url(),
-                    sha256:crate::blackchpok_os_sha256::blackchpok_sha256_bytes(text.as_bytes())?,text});
+                let sha256=source.blackchpok_verify_body(&text)?;
+                documents.push(BlackChpokResearchDocument{url:source.blackchpok_url(),sha256,text});
             }
             blackchpok_check_stop(stop)?;
             Ok(documents)
@@ -281,6 +295,24 @@ fn blackchpok_curl(executable:&Path,pin:[u8;32],source:&BlackChpokResearchSource
     blackchpok_curl_pin(executable,pin)?;
     blackchpok_parse_response(data,source.ip)
 }
+// Physical fixture preparation does not execute curl. All pins and
+// the independently reviewed source must already be supplied by the
+// operator. Normal CI never calls this function.
+#[cfg(test)]
+pub(crate) fn blackchpok_physical_https_fixture()->io::Result<(BlackChpokPublicResearch,[u8;32])>{
+    let env=|name:&str|std::env::var(name).map_err(|_|blackchpok_denied());
+    if env("BLACKCHPOK_TEST_HTTPS_ADMITTED")?!="explicit-host-review"{return Err(blackchpok_denied());}
+    let pin=|name:&str|->io::Result<[u8;32]>{
+        crate::blackchpok_os_sha256::blackchpok_parse_sha256(&env(name)?).filter(|p|*p!=[0;32]).ok_or_else(blackchpok_denied)
+    };
+    let expected=pin("BLACKCHPOK_TEST_HTTPS_BODY_SHA256")?;
+    let source=BlackChpokResearchSource::blackchpok_new(&env("BLACKCHPOK_TEST_HTTPS_HOST")?,
+        &env("BLACKCHPOK_TEST_HTTPS_PATH")?,env("BLACKCHPOK_TEST_HTTPS_IPV4")?.parse().map_err(|_|blackchpok_denied())?)?
+        .blackchpok_with_body_pin(expected)?;
+    let research=BlackChpokPublicResearch::blackchpok_open_admitted(
+        Path::new(&env("BLACKCHPOK_TEST_HTTPS_CURL")?),pin("BLACKCHPOK_TEST_HTTPS_CURL_SHA256")?,vec![source])?;
+    Ok((research,expected))
+}
 #[cfg(test)]
 mod blackchpok_tests{
     use super::*;
@@ -403,6 +435,51 @@ mod blackchpok_tests{
             assert!(research.cache.is_none());
             assert_eq!(calls.load(Ordering::Relaxed),2);
         }
+    }
+
+    #[test]
+    fn blackchpok_body_pin_mismatch_fences_session_and_catalog(){
+        use std::sync::{Arc,atomic::AtomicUsize};
+        let calls=Arc::new(AtomicUsize::new(0));
+        let expected=crate::blackchpok_os_sha256::blackchpok_sha256_bytes(b"reviewed document").unwrap();
+        let ip=Ipv4Addr::new(1,1,1,1);
+        let source=BlackChpokResearchSource::blackchpok_new("docs.rust-lang.org","/document",ip).unwrap()
+            .blackchpok_with_body_pin(expected).unwrap();
+        let stop=AtomicBool::new(false);
+        assert_eq!(source.blackchpok_verify_body("reviewed document").unwrap(),expected);
+        assert!(source.blackchpok_verify_body("changed document").is_err());
+        let observed=calls.clone();
+        let mut research=BlackChpokPublicResearch::blackchpok_new(vec![source.clone()],Box::new(move|_,_|{
+            observed.fetch_add(1,Ordering::Relaxed);
+            Ok("changed document".into())
+        })).unwrap();
+        assert_eq!(research.blackchpok_collect(&stop).unwrap_err().kind(),io::ErrorKind::PermissionDenied);
+        assert!(research.blackchpok_collect(&stop).is_err());
+        assert_eq!(calls.load(Ordering::Relaxed),1);
+        let catalog=BlackChpokResearchSource::blackchpok_new("docs.rust-lang.org","/catalog",ip).unwrap()
+            .blackchpok_with_body_pin(expected).unwrap();
+        let observed=calls.clone();
+        let mut research=BlackChpokPublicResearch::blackchpok_new_catalog(catalog,vec![source],Box::new(move|_,_|{
+            observed.fetch_add(1,Ordering::Relaxed);
+            Ok(format!("{BLACKCHPOK_CATALOG_HEADER}\nhttps://docs.rust-lang.org/document"))
+        })).unwrap();
+        assert!(research.blackchpok_collect(&stop).is_err());
+        assert_eq!(calls.load(Ordering::Relaxed),2);
+    }
+
+    #[test]
+    #[ignore="requires independently reviewed exact curl, public HTTPS peer and immutable body pin"]
+    fn blackchpok_public_https_physical_rehearsal(){
+        let (mut research,expected)=blackchpok_physical_https_fixture().unwrap();
+        let stop=AtomicBool::new(false);
+        let started=Instant::now();
+        let first=research.blackchpok_collect(&stop).unwrap().to_vec();
+        let elapsed_ms=started.elapsed().as_millis();
+        assert_eq!(first.len(),1);
+        assert_eq!(first[0].sha256,expected);
+        assert_eq!(research.blackchpok_search("local fixture only",&stop).unwrap(),first);
+        println!("BLACKCHPOK_PUBLIC_HTTPS_PHYSICAL_OK body_bytes={} body_sha256={} elapsed_ms={elapsed_ms}",
+            first[0].text.len(),crate::blackchpok_os_sha256::blackchpok_hex_sha256(expected));
     }
 
     #[test]
