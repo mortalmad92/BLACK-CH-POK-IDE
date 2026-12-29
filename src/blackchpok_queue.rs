@@ -1225,6 +1225,24 @@ impl BlackChpokNativeQueue {
                 if full.status!=BlackChpokTaskStatus::Done||full.recovery_required{
                     return Err(blackchpok_denied("Archived dependency not completed"));
                 }
+                // The page pins external payloads but does not contain them.
+                // Verify the referenced checkpoint before relying on it.
+                if let Some(pin)=pins.get(&full.spec.id){
+                    blackchpok_load_checkpoint(&self.root,full,pin)?;
+                }
+            }
+        }
+        // V5/V6 cold results in the mutable suffix also have authoritative
+        // external payloads. Never grant a ticket from a damaged reference.
+        if self.segmented{
+            for dep in &task.spec.dependencies{
+                let i=self.blackchpok_task_index(dep).ok_or_else(||blackchpok_denied("Dependency missing"))?;
+                if self.archived.get(i).is_none(){
+                    let row=&self.state.tasks[i];
+                    if let Some(pin)=self.cold.get(dep){
+                        blackchpok_load_checkpoint(&self.root,row,pin)?;
+                    }
+                }
             }
         }
         Ok(())
@@ -1719,6 +1737,7 @@ impl BlackChpokNativeQueue {
         {
             return Err(blackchpok_denied("Read dispatch fenced"));
         }
+        self.blackchpok_verify_archived_dependencies(&self.state.tasks[i])?;
         Ok(())
     }
 
@@ -1747,6 +1766,10 @@ impl BlackChpokNativeQueue {
         if journal.len() >= BLACKCHPOK_MAX_OPERATIONS || journal.iter().any(|r| r.id == id)
             || !task.blackchpok_journal_summary().unwrap().blackchpok_resolved() {
             return Err(blackchpok_denied("Duplicate, unresolved or full operation journal"));
+        }
+        if let Err(e)=self.blackchpok_verify_archived_dependencies(task){
+            self.fault=true;
+            return Err(e);
         }
         let mut next = self.state.clone();
         next.tasks[i].journal.as_mut().unwrap().push(BlackChpokOperationReceipt {
@@ -2449,6 +2472,36 @@ mod blackchpok_tests {
         assert_eq!(t.id,"dependent");
     }
 
+    #[test]
+    fn blackchpok_cold_dependency_damage_after_reservation_blocks_new_effects(){
+        let root=BlackChpokTemp::blackchpok_new();
+        let mut q=BlackChpokNativeQueue::blackchpok_open_segmented(&root.0).unwrap();
+        q.blackchpok_enqueue(blackchpok_spec("first",true,&[])).unwrap();
+        let first=q.blackchpok_reserve("chat","trusted-root").unwrap().unwrap();
+        q.blackchpok_settle_verified(&first,BlackChpokVerifiedOutcome::Completed,"x".repeat(5000)).unwrap();
+        for i in 0..BLACKCHPOK_HOT_TAIL{
+            q.blackchpok_enqueue(blackchpok_spec(&format!("tail_{i}"),true,&[])).unwrap();
+            let t=q.blackchpok_reserve("chat","trusted-root").unwrap().unwrap();
+            q.blackchpok_settle_verified(&t,BlackChpokVerifiedOutcome::Completed,"ok".into()).unwrap();
+        }
+        assert!(q.blackchpok_evict_cold("trusted-root").unwrap()>0);
+        q.blackchpok_enqueue(blackchpok_spec("dependent",true,&["first"])).unwrap();
+        let t=q.blackchpok_reserve("chat","trusted-root").unwrap().unwrap();
+        assert_eq!(t.id,"dependent");
+        q.blackchpok_authorize_read_scope(&t,"trusted-root").unwrap();
+        let path=q.blackchpok_checkpoint_path(first.attempt);
+        let raw=fs::read(&path).unwrap();
+        fs::write(&path,b"damaged checkpoint").unwrap();
+        assert!(q.blackchpok_authorize_read_scope(&t,"trusted-root").is_err());
+        assert!(q.blackchpok_begin_edit_operation(&t,[1;16],[2;16],[3;32]).is_err());
+        assert!(q.blackchpok_storage_fault());
+        assert!(q.blackchpok_tasks().last().unwrap().blackchpok_receipts().unwrap().is_empty());
+        assert_eq!(fs::read(&path).unwrap(),b"damaged checkpoint");
+        drop(q);
+        fs::write(&path,raw).unwrap();
+        let q=BlackChpokNativeQueue::blackchpok_open(&root.0).unwrap();
+        assert!(q.blackchpok_tasks().last().unwrap().recovery_required);
+    }
     #[test]
     fn blackchpok_checkpoint_rejects_unsettled_and_truncated_rows(){
         let root=BlackChpokTemp::blackchpok_new();
