@@ -574,6 +574,26 @@ impl BlackChpokAgent {
         }
         Ok(state)
     }
+    /// Worker-only approval after the host has displayed the exact edit.
+    /// IDs are scoped by durable attempt and the next journal ordinal;
+    /// they are identifiers, not secrets or authentication tokens. The
+    /// existing exact evidence, scope and revision checks grant authority.
+    pub(crate) fn blackchpok_approve_worker_edit(&mut self,stop:&AtomicBool)->Result<(),BlackChpokAgentError>{
+        if stop.load(Ordering::Acquire){self.blackchpok_stop()?;return Err(BlackChpokAgentError::Cancelled);}
+        let ticket=self.blackchpok_ensure_live()?;
+        let task=self.queue.blackchpok_tasks().iter().find(|t|t.spec.id==ticket.id).ok_or(BlackChpokAgentError::Storage)?;
+        let ordinal=task.blackchpok_receipts().ok_or(BlackChpokAgentError::Storage)?.len().checked_add(1)
+            .and_then(|n|u32::try_from(n).ok()).ok_or(BlackChpokAgentError::Storage)?;
+        let mut id=[0u8;16];
+        id[..8].copy_from_slice(&ticket.attempt.to_le_bytes());
+        id[8..12].copy_from_slice(&ordinal.to_le_bytes());
+        id[15]=1;
+        let mut binding=id;binding[15]=2;
+        if stop.load(Ordering::Acquire){self.blackchpok_stop()?;return Err(BlackChpokAgentError::Cancelled);}
+        self.blackchpok_review_edit(true,id,binding)?.ok_or(BlackChpokAgentError::Storage)?;
+        Ok(())
+    }
+
     /// Trusted UI/host decision. IDs must be allocated by the host, not
     /// supplied by model output. A rejected review never claims an effect.
     pub fn blackchpok_review_edit(&mut self, approve: bool, id: BlackChpokOperationId, binding: BlackChpokOperationId)

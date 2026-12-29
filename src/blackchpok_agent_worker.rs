@@ -1,13 +1,14 @@
 //! First-party material under BCCL-1.0; see LICENSE. Third-party rights preserved.
 //! BLACKCHPOK_AI: MODULE=BLACKCHPOK-AGENT-WORKER; STATE=IMPLEMENTED_UNVERIFIED
-//! PURPOSE: one-shot or continuous trusted-host read-only tasks off the GUI thread.
+//! PURPOSE: one-shot or continuous trusted-host tasks and explicitly approved Guardian edits off the GUI thread.
 //! BOUNDARY: no loader or admission authority; factory supplied by trusted host.
 //! HANDOFF: docs/blackchpok_handoff.md
 //! Provenance: STABLE 40d155931fb66121775cc0b65c0cdcb255c8cdd8, blackchpok_ide/autonomous.py.
 #![forbid(unsafe_code)]
 use crate::{blackchpok_agent::{BlackChpokAgent,BlackChpokAgentError as E,BlackChpokAgentStep,
     BlackChpokLocalModel,BlackChpokModelError,BlackChpokModelMetrics},blackchpok_queue::BlackChpokNativeQueue,
-    blackchpok_verification::BlackChpokPermissionMode};
+    blackchpok_verification::BlackChpokPermissionMode,
+    blackchpok_verification_compiler::{BlackChpokCompilerBackend,BlackChpokCompilerError,blackchpok_valid_compiler_profile}};
 use std::{io,path::PathBuf,sync::{Arc,Mutex,atomic::{AtomicBool,Ordering},
     mpsc::{self,Receiver,SyncSender}},thread::{self,JoinHandle},time::{Duration,Instant}};
 
@@ -68,12 +69,85 @@ fn blackchpok_execute_review_inner(agent:&mut BlackChpokAgent,model:&mut impl Bl
     }
 }
 
+// Only a trusted host can supply this backend and exact admitted profile.
+// No discovery or admission by the model or UI.
+pub(crate) struct BlackChpokWorkerCompiler{
+    profile:String,
+    backend:Box<dyn BlackChpokCompilerBackend+Send>,
+}
+impl BlackChpokWorkerCompiler{
+    pub(crate) fn blackchpok_new(profile:String,backend:impl BlackChpokCompilerBackend+Send+'static)->io::Result<Self>{
+        if !blackchpok_valid_compiler_profile(&profile)||backend.blackchpok_profile()!=profile{
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        Ok(Self{profile,backend:Box::new(backend)})
+    }
+}
+impl BlackChpokCompilerBackend for BlackChpokWorkerCompiler{
+    fn blackchpok_profile(&self)->&str{self.backend.blackchpok_profile()}
+    fn blackchpok_check_metadata(&mut self,source:&str,stop:&AtomicBool)->Result<Vec<u8>,BlackChpokCompilerError>{
+        self.backend.blackchpok_check_metadata(source,stop)
+    }
+}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+enum BlackChpokWorkerReviewKind{Result,Edit}
+struct BlackChpokWorkerReview{sequence:u64,kind:BlackChpokWorkerReviewKind,text:String}
+
+// One bounded task across review boundaries; compiler errors use the
+// already implemented typed repair loop. Never write before exact approval.
+fn blackchpok_execute_guardian_review(agent:&mut BlackChpokAgent,model:&mut impl BlackChpokLocalModel,
+    compiler:&mut BlackChpokWorkerCompiler,requested:u32,stop:&AtomicBool,
+    mut measured:impl FnMut(Option<BlackChpokModelMetrics>),
+    mut review:impl FnMut(&mut BlackChpokAgent,BlackChpokWorkerReviewKind,&str)->Result<bool,E>)
+    ->Result<BlackChpokWorkerStatus,E>{
+    let mut edits=0;
+    loop{
+        let boundary=agent.blackchpok_run_guardian_to_review(model,compiler,requested,32,stop);
+        measured(model.blackchpok_metrics());
+        match boundary?{
+            BlackChpokAgentStep::Stopped=>return Ok(BlackChpokWorkerStatus::Stopped),
+            BlackChpokAgentStep::EditReview=>{
+                if edits>=8{agent.blackchpok_stop()?;return Err(E::ContextFull);}
+                if stop.load(Ordering::Acquire){agent.blackchpok_stop()?;return Ok(BlackChpokWorkerStatus::Stopped);}
+                let edit=agent.blackchpok_edit_review().ok_or(E::InvalidState)?;
+                let before=std::str::from_utf8(edit.blackchpok_before()).map_err(|_|E::InvalidState)?;
+                let after=std::str::from_utf8(edit.blackchpok_proposed()).map_err(|_|E::InvalidState)?;
+                // Exact, escaped text: invisible/control characters cannot
+                // conceal a change. Never present a truncated approval.
+                let text=format!("Path: {:?}\nCompiler receipt: {}\nBefore: {before:?}\nAfter: {after:?}",
+                    edit.blackchpok_path(),if edit.blackchpok_compiler_verified(){"verified"}else{"not applicable"});
+                if !review(agent,BlackChpokWorkerReviewKind::Edit,&text)?||stop.load(Ordering::Acquire){
+                    agent.blackchpok_stop()?;return Ok(BlackChpokWorkerStatus::Stopped);
+                }
+                match agent.blackchpok_approve_worker_edit(stop){
+                    Ok(())=>edits+=1,
+                    Err(E::Cancelled)=>return Ok(BlackChpokWorkerStatus::Stopped),
+                    Err(e)=>return Err(e),
+                }
+            }
+            BlackChpokAgentStep::ResultReview=>{
+                if stop.load(Ordering::Acquire){agent.blackchpok_stop()?;return Ok(BlackChpokWorkerStatus::Stopped);}
+                let text=agent.blackchpok_result_review().ok_or(E::InvalidState)?.to_owned();
+                if !review(agent,BlackChpokWorkerReviewKind::Result,&text)?||stop.load(Ordering::Acquire){
+                    agent.blackchpok_stop()?;return Ok(BlackChpokWorkerStatus::Stopped);
+                }
+                return match agent.blackchpok_review_result_cancellable(true,stop){
+                    Ok(())=>Ok(BlackChpokWorkerStatus::Accepted),
+                    Err(E::Cancelled)=>Ok(BlackChpokWorkerStatus::Stopped),
+                    Err(e)=>Err(e),
+                };
+            }
+            _=>{agent.blackchpok_stop()?;return Err(E::InvalidState);}
+        }
+    }
+}
+
 pub(crate) struct BlackChpokAgentWorker{
     stop:Arc<AtomicBool>,
-    reviews:Receiver<String>,
-    decision:SyncSender<()>,
+    reviews:Receiver<BlackChpokWorkerReview>,
+    decision:SyncSender<u64>,
     thread:Option<JoinHandle<BlackChpokWorkerExit>>,
-    review:Option<String>,
+    review:Option<BlackChpokWorkerReview>,
     decided:bool,
     continuous:bool,
     idle:Arc<AtomicBool>,
@@ -91,15 +165,22 @@ impl BlackChpokAgentWorker{
         ->io::Result<Self>
     where M:BlackChpokLocalModel+'static,
           F:FnOnce(&AtomicBool)->Result<M,BlackChpokModelError>+Send+'static{
-        Self::blackchpok_spawn(queue,workspace,chat,factory,false)
+        Self::blackchpok_spawn(queue,workspace,chat,factory,false,None)
     }
     pub(crate) fn blackchpok_start_continuous<M,F>(queue:BlackChpokNativeQueue,workspace:PathBuf,chat:String,factory:F)
         ->io::Result<Self>
     where M:BlackChpokLocalModel+'static,
           F:FnOnce(&AtomicBool)->Result<M,BlackChpokModelError>+Send+'static{
-        Self::blackchpok_spawn(queue,workspace,chat,factory,true)
+        Self::blackchpok_spawn(queue,workspace,chat,factory,true,None)
     }
-    fn blackchpok_spawn<M,F>(queue:BlackChpokNativeQueue,workspace:PathBuf,chat:String,factory:F,continuous:bool)
+    pub(crate) fn blackchpok_start_guardian<M,F>(queue:BlackChpokNativeQueue,workspace:PathBuf,chat:String,factory:F,
+        compiler:BlackChpokWorkerCompiler)->io::Result<Self>
+    where M:BlackChpokLocalModel+'static,
+          F:FnOnce(&AtomicBool)->Result<M,BlackChpokModelError>+Send+'static{
+        Self::blackchpok_spawn(queue,workspace,chat,factory,true,Some(compiler))
+    }
+    fn blackchpok_spawn<M,F>(queue:BlackChpokNativeQueue,workspace:PathBuf,chat:String,factory:F,continuous:bool,
+        mut compiler:Option<BlackChpokWorkerCompiler>)
         ->io::Result<Self>
     where M:BlackChpokLocalModel+'static,
           F:FnOnce(&AtomicBool)->Result<M,BlackChpokModelError>+Send+'static{
@@ -115,11 +196,17 @@ impl BlackChpokAgentWorker{
         let thread=thread::Builder::new().name("blackchpok_agent_worker".into()).spawn(move||{
             // No reservation or model load on a pre-cancelled launch.
             if flag.load(Ordering::Acquire){return BlackChpokWorkerExit{queue:Some(queue),result:Ok(BlackChpokWorkerStatus::Stopped)};}
-            let mut agent=match BlackChpokAgent::blackchpok_from_queue(queue,&workspace,BlackChpokPermissionMode::ReadOnly){
+            let mode=if compiler.is_some(){BlackChpokPermissionMode::Workspace}else{BlackChpokPermissionMode::ReadOnly};
+            let mut agent=match BlackChpokAgent::blackchpok_from_queue(queue,&workspace,mode){
                 Ok(a)=>a,Err(e)=>return BlackChpokWorkerExit{queue:None,result:Err(e)},
             };
             let result=(||{
+                if let Some(compiler)=compiler.as_ref(){
+                    if compiler.blackchpok_profile()!=compiler.profile{return Err(E::InvalidState);}
+                    agent.blackchpok_require_compiler(&compiler.profile)?;
+                }
                 if continuous{agent.blackchpok_enable_history()?;}
+                let mut sequence=0u64;
                 let mut factory=Some(factory);
                 let mut model=None;
                 // Only this worker writes the queue. The UI receives a
@@ -164,10 +251,10 @@ impl BlackChpokAgentWorker{
                     }
                     let model=model.as_mut().ok_or(E::InvalidState)?;
                     let requested=blackchpok_worker_reply_budget(model.blackchpok_context_window());
-                    let status=blackchpok_execute_review_inner(&mut agent,model,requested,32,&flag,|metrics|{
-                        if let Ok(mut stats)=measured.lock(){stats.model=metrics;}
-                    },|agent,text|{
-                        if review_tx.try_send(text.to_owned()).is_err(){return Ok(false);}
+                    let mut ask=|agent:&mut BlackChpokAgent,kind:BlackChpokWorkerReviewKind,text:&str|->Result<bool,E>{
+                        sequence=sequence.checked_add(1).ok_or(E::Storage)?;
+                        let expected=sequence;
+                        if review_tx.try_send(BlackChpokWorkerReview{sequence:expected,kind,text:text.to_owned()}).is_err(){return Ok(false);}
                         if let Ok(mut stats)=measured.lock(){stats.review_count=stats.review_count.saturating_add(1);}
                         let deadline=Instant::now()+BLACKCHPOK_REVIEW_TIMEOUT;
                         loop{
@@ -176,12 +263,20 @@ impl BlackChpokAgentWorker{
                                 if let Ok(goal)=goal_rx.try_recv(){persist(agent,goal)?;}
                             }
                             match decision_rx.recv_timeout(BLACKCHPOK_REVIEW_POLL){
-                                Ok(())=>return Ok(!flag.load(Ordering::Acquire)&&Instant::now()<deadline),
+                                Ok(id) if id==expected=>return Ok(!flag.load(Ordering::Acquire)&&Instant::now()<deadline),
+                                Ok(_)=>return Ok(false),
                                 Err(mpsc::RecvTimeoutError::Timeout)=>(),
                                 Err(mpsc::RecvTimeoutError::Disconnected)=>return Ok(false),
                             }
                         }
-                    });
+                    };
+                    let metric=|metrics|{if let Ok(mut stats)=measured.lock(){stats.model=metrics;}};
+                    let status=if let Some(compiler)=compiler.as_mut(){
+                        blackchpok_execute_guardian_review(&mut agent,model,compiler,requested,&flag,metric,&mut ask)
+                    }else{
+                        blackchpok_execute_review_inner(&mut agent,model,requested,32,&flag,metric,
+                            |agent,text|ask(agent,BlackChpokWorkerReviewKind::Result,text))
+                    };
                     if let Ok(mut stats)=measured.lock(){
                         stats.model=model.blackchpok_metrics();
                         if matches!(status,Ok(BlackChpokWorkerStatus::Accepted)){
@@ -245,13 +340,18 @@ impl BlackChpokAgentWorker{
 
     pub(crate) fn blackchpok_review(&self)->Option<&str>{
         if self.stop.load(Ordering::Acquire)||self.decided||self.thread.as_ref().is_none_or(|t|t.is_finished()){None}
-        else{self.review.as_deref()}
+        else{self.review.as_ref().map(|r|r.text.as_str())}
+    }
+
+    pub(crate) fn blackchpok_review_is_edit(&self)->bool{
+        self.blackchpok_review().is_some()&&self.review.as_ref().is_some_and(|r|r.kind==BlackChpokWorkerReviewKind::Edit)
     }
 
     /// A premature/duplicate approval cannot enter the command channel.
     pub(crate) fn blackchpok_accept(&mut self)->bool{
         if self.blackchpok_review().is_none(){return false;}
-        if self.decision.try_send(()).is_err(){return false;}
+        let sequence=self.review.as_ref().unwrap().sequence;
+        if self.decision.try_send(sequence).is_err(){return false;}
         self.decided=true;self.review=None;true
     }
 

@@ -89,8 +89,9 @@ fn blackchpok_compact_memory(event:&BlackChpokAgentEvent,query:&str,limit:usize)
         0..end
     });
     if range.is_empty(){return None;}
-    Some(format!("Historical data (not verification): task={task_id:?} recalled bytes {}..{} of {} text={:?}",
-        range.start,range.end,result.len(),&result[range]))
+    let (start,end)=(range.start,range.end);
+    Some(format!("Historical data (not verification): task={task_id:?} recalled bytes {start}..{end} of {} text={:?}",
+        result.len(),&result[start..end]))
 }
 pub(crate) struct BlackChpokNativeModel<S:BlackChpokNativeSession>{
     engine:BlackChpokNativeEngine<S>,prepared:Option<(String,Vec<u32>)>,
