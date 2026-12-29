@@ -184,14 +184,7 @@ impl BlackChpokAgent {
         let current=tasks.iter().find(|t| t.spec.id==ticket.id).ok_or(BlackChpokAgentError::Storage)?;
         let goal=current.spec.goal.clone();
         let events=if self.history_enabled{
-            blackchpok_prior_results(tasks,current).into_iter().filter(|event|{
-                let BlackChpokAgentEvent::PriorResult{task_id,..}=event else{return false;};
-                let Some(task)=tasks.iter().find(|t|&t.spec.id==task_id)else{return false;};
-                // Corrupt historical copies are not injected. The queue
-                // still retains their accepted originals for explicit review.
-                self.queue.blackchpok_check_history(&BlackChpokTicket{id:task.spec.id.clone(),
-                    chat_id:task.spec.chat_id.clone(),workspace:task.spec.workspace.clone(),attempt:task.attempt}).is_ok()
-            }).collect()
+            blackchpok_prior_results(&self.queue,current)
         }else{Vec::new()};
         self.active = Some(BlackChpokAgentActive { ticket, goal, events, last_read: None });
         self.compiler_attempts=0;
@@ -654,9 +647,9 @@ fn blackchpok_rust_source(path:&str)->bool{
 /// Reuse accepted task history as bounded optional chat memory. Exact
 /// scope, resolved journals and direct dependencies first, then most
 /// recently reserved accepted tasks. Never mutate or summarize the ledger.
-fn blackchpok_prior_results(tasks:&[crate::blackchpok_queue::BlackChpokTask],
+fn blackchpok_prior_results(queue:&BlackChpokNativeQueue,
     current:&crate::blackchpok_queue::BlackChpokTask)->Vec<BlackChpokAgentEvent>{
-    let mut eligible=tasks.iter().filter(|t|t.spec.id!=current.spec.id
+    let mut eligible=queue.blackchpok_tasks().iter().filter(|t|t.spec.id!=current.spec.id
         &&t.spec.chat_id==current.spec.chat_id&&t.spec.workspace==current.spec.workspace
         &&t.status==BlackChpokTaskStatus::Done&&!t.recovery_required
         &&t.blackchpok_journal_summary().is_some_and(|s|s.pending==0&&s.uncertain==0)
@@ -664,7 +657,7 @@ fn blackchpok_prior_results(tasks:&[crate::blackchpok_queue::BlackChpokTask],
     // Bounded local lexical relevance, not an embedding/semantic claim.
     // Direct dependencies outrank matches, matches outrank recent fallback.
     let terms=current.spec.goal.split(|c:char|!c.is_alphanumeric()&&c!='_')
-        .filter(|s|s.chars().count()>=3).take(24).map(str::to_lowercase)
+        .filter(|s|s.len()<=128&&s.chars().count()>=3).take(24).map(str::to_lowercase)
         .collect::<std::collections::BTreeSet<_>>();
     let mut ranked=eligible.drain(..).map(|task|{
         let score=task.spec.goal.split(|c:char|!c.is_alphanumeric()&&c!='_')
@@ -681,13 +674,20 @@ fn blackchpok_prior_results(tasks:&[crate::blackchpok_queue::BlackChpokTask],
         .then_with(||b.attempt.cmp(&a.attempt)));
     let mut remaining=8192usize;
     let mut out=Vec::new();
+    let mut checked=0usize;
+    const BLACKCHPOK_RECALL_CHECKS:usize=64;
     for (task,_) in ranked{
-        if out.len()==4{break;}
+        if out.len()==4||checked==BLACKCHPOK_RECALL_CHECKS{break;}
         let size=task.spec.id.len().saturating_add(task.spec.goal.len()).saturating_add(task.result.len());
         if size>remaining{continue;}
+        checked+=1;
+        let ticket=BlackChpokTicket{id:task.spec.id.clone(),chat_id:task.spec.chat_id.clone(),
+            workspace:task.spec.workspace.clone(),attempt:task.attempt};
+        // Admission precedes budget consumption. A damaged high-ranked
+        // segment cannot crowd out a valid lower-ranked candidate.
+        let Ok((goal,result))=queue.blackchpok_read_history(&ticket)else{continue;};
         remaining-=size;
-        out.push(BlackChpokAgentEvent::PriorResult{task_id:task.spec.id.clone(),
-            goal:task.spec.goal.clone(),result:task.result.clone()});
+        out.push(BlackChpokAgentEvent::PriorResult{task_id:task.spec.id.clone(),goal,result});
     }
     out
 }
@@ -810,6 +810,30 @@ mod blackchpok_tests {
         assert!(agent.blackchpok_edit_review().is_none());
         assert_eq!(fs::read(w.0.join("a.rs")).unwrap(),b"one\r\ntwo\r\n");
         assert!(agent.blackchpok_release_queue().unwrap().blackchpok_tasks()[1].recovery_required);
+    }
+    #[test]
+    fn blackchpok_segmented_recall_refills_after_corrupt_top_candidates(){
+        let p=BlackChpokTemp::blackchpok_new();
+        let w=BlackChpokTemp::blackchpok_new();
+        let workspace=w.0.to_str().unwrap().to_owned();
+        let mut queue=BlackChpokNativeQueue::blackchpok_open(&p.0).unwrap();
+        for i in 0..5{
+            queue.blackchpok_enqueue(BlackChpokNewTask{id:format!("history_{i}"),chat_id:"chat".into(),
+                workspace:workspace.clone(),goal:"memory token".into(),from_user:true,dependencies:vec![]}).unwrap();
+            let t=queue.blackchpok_reserve("chat",&workspace).unwrap().unwrap();
+            queue.blackchpok_settle_verified(&t,BlackChpokVerifiedOutcome::Completed,format!("memory result {i}")).unwrap();
+            queue.blackchpok_archive_accepted(&t).unwrap();
+            if i!=0{
+                fs::write(p.0.join(format!("blackchpok_history_{:016x}.v1",t.attempt)),b"corrupt").unwrap();
+            }
+        }
+        queue.blackchpok_enqueue(BlackChpokNewTask{id:"next".into(),chat_id:"chat".into(),workspace,
+            goal:"memory token".into(),from_user:true,dependencies:vec!["history_4".into()]}).unwrap();
+        let current=queue.blackchpok_tasks().last().unwrap();
+        let events=blackchpok_prior_results(&queue,current);
+        assert!(matches!(events.as_slice(),[BlackChpokAgentEvent::PriorResult{task_id,goal,result}]
+            if task_id=="history_0"&&goal=="memory token"&&result=="memory result 0"));
+        assert!(queue.blackchpok_tasks()[..5].iter().all(|t|t.status==BlackChpokTaskStatus::Done));
     }
     #[test]
     fn blackchpok_plan_approval_is_atomic_and_revalidated(){

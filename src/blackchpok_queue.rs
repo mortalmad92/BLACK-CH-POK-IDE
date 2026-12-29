@@ -19,6 +19,9 @@ use std::{collections::HashSet, fs::{self, File, OpenOptions}, io::{self, Read, 
 const BLACKCHPOK_MAGIC_V1: &[u8] = b"BCPQNEW01";
 const BLACKCHPOK_MAGIC_V2: &[u8] = b"BCPQNEW02";
 const BLACKCHPOK_MAGIC: &[u8] = b"BCPQNEW03";
+// New profiles only. Exact backward text references; no external archive authority.
+const BLACKCHPOK_MAGIC_V4: &[u8] = b"BCPQNEW04";
+const BLACKCHPOK_TEXT_REFERENCE: u64 = 1u64 << 63;
 const BLACKCHPOK_MAX_OPERATIONS: usize = 4096;
 const BLACKCHPOK_MAX_BYTES: usize = 64 * 1024 * 1024;
 const BLACKCHPOK_MAX_TASKS: usize = 16384;
@@ -212,14 +215,31 @@ fn blackchpok_status_code(s: BlackChpokTaskStatus) -> u64 {
         BlackChpokTaskStatus::Failed => 3, BlackChpokTaskStatus::Paused => 4, BlackChpokTaskStatus::Cancelled => 5 }
 }
 fn blackchpok_encode(state: &BlackChpokQueueState) -> io::Result<Vec<u8>> {
+    blackchpok_encode_mode(state,true)
+}
+// Existing V1/V2/V3 profiles retain their existing V3 write path. No
+// automatic upgrade of a previously committed profile to V4.
+fn blackchpok_encode_mode(state:&BlackChpokQueueState,compact:bool)->io::Result<Vec<u8>>{
     blackchpok_validate(state)?;
-    let mut out = BLACKCHPOK_MAGIC.to_vec();
+    let mut out = if compact{BLACKCHPOK_MAGIC_V4}else{BLACKCHPOK_MAGIC}.to_vec();
+    let mut seen=std::collections::HashMap::<(usize,&str),usize>::new();
+    let mut expanded_extra=0usize;
     blackchpok_put_num(&mut out, state.generation)?;
     blackchpok_put_num(&mut out, u64::from(state.paused))?;
     blackchpok_put_num(&mut out, state.tasks.len() as u64)?;
-    for t in &state.tasks {
-        for s in [&t.spec.id, &t.spec.chat_id, &t.spec.workspace, &t.spec.goal, &t.result] {
-            blackchpok_put_text(&mut out, s)?;
+    for (index,t) in state.tasks.iter().enumerate(){
+        blackchpok_put_text(&mut out,&t.spec.id)?;
+        for (field,value) in [&t.spec.chat_id,&t.spec.workspace,&t.spec.goal,&t.result].into_iter().enumerate(){
+            if compact&&!value.is_empty(){
+                if let Some(&previous)=seen.get(&(field,value.as_str())){
+                    expanded_extra=expanded_extra.checked_add(value.len()).ok_or_else(||blackchpok_invalid("Expanded queue bytes"))?;
+                    if expanded_extra>BLACKCHPOK_MAX_BYTES{return Err(blackchpok_invalid("Expanded queue bytes"));}
+                    blackchpok_put_num(&mut out,BLACKCHPOK_TEXT_REFERENCE|previous as u64)?;
+                    continue;
+                }
+                seen.insert((field,value.as_str()),index);
+            }
+            blackchpok_put_text(&mut out,value)?;
         }
         blackchpok_put_num(&mut out, u64::from(t.spec.from_user))?;
         blackchpok_put_num(&mut out, blackchpok_status_code(t.status))?;
@@ -246,6 +266,11 @@ fn blackchpok_encode(state: &BlackChpokQueueState) -> io::Result<Vec<u8>> {
             }
         }
     }
+    // The expanded V3-equivalent size remains bounded, including checksum.
+    // Back references cannot amplify a small untrusted snapshot into unbounded RAM.
+    if out.len().checked_add(8).and_then(|n|n.checked_add(expanded_extra)).is_none_or(|n|n>BLACKCHPOK_MAX_BYTES){
+        return Err(blackchpok_invalid("Expanded queue bytes"));
+    }
     let sum = blackchpok_checksum(&out);
     blackchpok_put_num(&mut out, sum)?;
     Ok(out)
@@ -271,11 +296,30 @@ impl<'a> BlackChpokQueueReader<'a> {
         match self.blackchpok_num()? { 0 => Ok(false), 1 => Ok(true), _ => Err(blackchpok_invalid("Queue bool")) }
     }
 }
+fn blackchpok_compact_text(r:&mut BlackChpokQueueReader<'_>,tasks:&[BlackChpokTask],field:usize,expanded:&mut usize)->io::Result<String>{
+    let word=r.blackchpok_num()?;
+    if word&BLACKCHPOK_TEXT_REFERENCE==0{
+        if word>BLACKCHPOK_MAX_FIELD as u64{return Err(blackchpok_invalid("Queue field"));}
+        return String::from_utf8(r.blackchpok_take(word as usize)?.to_vec()).map_err(|_|blackchpok_invalid("Queue UTF-8"));
+    }
+    let index=usize::try_from(word&!BLACKCHPOK_TEXT_REFERENCE).map_err(|_|blackchpok_invalid("Queue text reference"))?;
+    // Only prior fully decoded tasks, and only the same field. No cycles,
+    // forward references, external pointers or cross-field reinterpretation.
+    let task=tasks.get(index).ok_or_else(||blackchpok_invalid("Queue text reference"))?;
+    let value=match field{
+        0=>&task.spec.chat_id,1=>&task.spec.workspace,2=>&task.spec.goal,3=>&task.result,
+        _=>return Err(blackchpok_invalid("Queue text field")),
+    };
+    *expanded=(*expanded).checked_add(value.len()).filter(|&n|n<=BLACKCHPOK_MAX_BYTES)
+        .ok_or_else(||blackchpok_invalid("Expanded queue bytes"))?;
+    Ok(value.clone())
+}
 fn blackchpok_decode(bytes: &[u8]) -> io::Result<BlackChpokQueueState> {
     let legacy = bytes.starts_with(BLACKCHPOK_MAGIC_V1);
     let v2=bytes.starts_with(BLACKCHPOK_MAGIC_V2);
+    let compact=bytes.starts_with(BLACKCHPOK_MAGIC_V4);
     if bytes.len() > BLACKCHPOK_MAX_BYTES || bytes.len() < BLACKCHPOK_MAGIC.len()+32
-        || (!legacy && !v2 && !bytes.starts_with(BLACKCHPOK_MAGIC)) {
+        || (!legacy && !v2 && !compact && !bytes.starts_with(BLACKCHPOK_MAGIC)) {
         return Err(blackchpok_invalid("Queue format"));
     }
     let (body, sum) = bytes.split_at(bytes.len()-8);
@@ -285,9 +329,17 @@ fn blackchpok_decode(bytes: &[u8]) -> io::Result<BlackChpokQueueState> {
     let paused = r.blackchpok_boolean()?;
     let count = r.blackchpok_count(BLACKCHPOK_MAX_TASKS)?;
     let mut tasks = Vec::with_capacity(count);
+    let mut expanded=bytes.len();
     for _ in 0..count {
-        let id = r.blackchpok_text()?; let chat_id = r.blackchpok_text()?; let workspace = r.blackchpok_text()?;
-        let goal = r.blackchpok_text()?; let result = r.blackchpok_text()?;
+        let id=r.blackchpok_text()?;
+        let (chat_id,workspace,goal,result)=if compact{
+            (blackchpok_compact_text(&mut r,&tasks,0,&mut expanded)?,
+             blackchpok_compact_text(&mut r,&tasks,1,&mut expanded)?,
+             blackchpok_compact_text(&mut r,&tasks,2,&mut expanded)?,
+             blackchpok_compact_text(&mut r,&tasks,3,&mut expanded)?)
+        }else{
+            (r.blackchpok_text()?,r.blackchpok_text()?,r.blackchpok_text()?,r.blackchpok_text()?)
+        };
         let from_user = r.blackchpok_boolean()?;
         let status = match r.blackchpok_num()? {
             0 => BlackChpokTaskStatus::Pending, 1 => BlackChpokTaskStatus::Active, 2 => BlackChpokTaskStatus::Done,
@@ -569,7 +621,7 @@ impl BlackChpokNativeQueue {
                 task.recovery_required = true;
             }
         }
-        let bytes = blackchpok_encode(&state)?;
+        let bytes=blackchpok_encode_mode(&state,review.committed.starts_with(BLACKCHPOK_MAGIC_V4))?;
         blackchpok_archive(&root, "committed", &review.committed)?;
         blackchpok_archive(&root, "staged", &review.staged)?;
         if let Some(old) = &review.recovery {
@@ -662,17 +714,37 @@ impl BlackChpokNativeQueue {
         Ok(())
     }
 
-    /// Old tasks may predate the archive. Missing segments do not imply
-    /// missing history: committed queue bytes remain the canonical copy.
-    /// A present segment must match exactly; a pending stage is not history.
-    pub(crate) fn blackchpok_check_history(&self,ticket:&BlackChpokTicket)->io::Result<()>{
+    /// Read one scoped committed segment directly. The queue remains the
+    /// authority; old unstaged tasks may fall back to its exact original.
+    /// Any stage, conflicting segment or storage fault excludes optional recall.
+    pub(crate) fn blackchpok_read_history(&self,ticket:&BlackChpokTicket)->io::Result<(String,String)>{
         let task=&self.state.tasks[self.blackchpok_ticket_index(ticket)?];
-        let bytes=blackchpok_history_bytes(task)?;
+        if self.fault||!blackchpok_history_eligible(task){return Err(blackchpok_denied("Unaccepted history"));}
         let path=self.blackchpok_history_path(ticket.attempt);
-        if let Some(old)=blackchpok_history_read(&path)?{
-            if old!=bytes{return Err(blackchpok_denied("History segment differs from committed turn"));}
+        if blackchpok_plain_file(&path.with_extension("v1.staged"))?{
+            return Err(blackchpok_denied("History stage requires review"));
         }
-        Ok(())
+        let Some(bytes)=blackchpok_history_read(&path)? else{
+            return Ok((task.spec.goal.clone(),task.result.clone()));
+        };
+        if bytes!=blackchpok_history_bytes(task)?{
+            return Err(blackchpok_denied("History segment differs from committed turn"));
+        }
+        // Exact equality above binds format, generation, scope and payload.
+        // Parse only the verified segment, never arbitrary directory entries.
+        let mut r=BlackChpokQueueReader(&bytes[BLACKCHPOK_HISTORY_MAGIC.len()..bytes.len()-8]);
+        let _attempt=r.blackchpok_num()?;
+        let _id=r.blackchpok_text()?;
+        let _chat=r.blackchpok_text()?;
+        let _workspace=r.blackchpok_text()?;
+        let goal=r.blackchpok_text()?;
+        let result=r.blackchpok_text()?;
+        if !r.0.is_empty(){return Err(blackchpok_invalid("Trailing history data"));}
+        Ok((goal,result))
+    }
+    #[cfg(test)]
+    pub(crate) fn blackchpok_check_history(&self,ticket:&BlackChpokTicket)->io::Result<()>{
+        self.blackchpok_read_history(ticket).map(|_|())
     }
     pub fn blackchpok_storage_fault(&self) -> bool { self.fault }
     pub fn blackchpok_paused(&self) -> bool { self.fault || self.state.paused }
@@ -680,7 +752,9 @@ impl BlackChpokNativeQueue {
     fn blackchpok_commit(&mut self, mut next: BlackChpokQueueState) -> io::Result<()> {
         if self.fault { return Err(blackchpok_denied("Queue storage fenced")); }
         next.generation = self.state.generation.checked_add(1).ok_or_else(|| blackchpok_invalid("Queue generation"))?;
-        let bytes = blackchpok_encode(&next)?;
+        let bytes=if self.disk.as_ref().is_none_or(|b|b.starts_with(BLACKCHPOK_MAGIC_V4)){
+            blackchpok_encode(&next)?
+        }else{blackchpok_encode_mode(&next,false)?};
         let path = self.root.join(BLACKCHPOK_SNAPSHOT);
         let stage = self.root.join(BLACKCHPOK_STAGED);
         let result = (|| -> io::Result<()> {
@@ -997,6 +1071,11 @@ mod blackchpok_tests {
         drop(queue);
         let queue=BlackChpokNativeQueue::blackchpok_open(&tmp.0).unwrap();
         queue.blackchpok_check_history(&ticket).unwrap();
+        assert_eq!(queue.blackchpok_read_history(&ticket).unwrap(),("Перевірити код".into(),"Прийнятий результат".into()));
+        fs::write(&stage,b"unfinished stage").unwrap();
+        assert!(queue.blackchpok_read_history(&ticket).is_err());
+        assert_eq!(fs::read(&stage).unwrap(),b"unfinished stage");
+        fs::remove_file(&stage).unwrap();
         let mut foreign=ticket.clone();foreign.chat_id="foreign".into();
         assert!(queue.blackchpok_check_history(&foreign).is_err());
         fs::write(&path,b"corrupted segment").unwrap();
@@ -1139,6 +1218,53 @@ mod blackchpok_tests {
         assert_eq!(fs::read(tmp.0.join(BLACKCHPOK_SNAPSHOT)).unwrap(),b"foreign revision");
     }
 
+    #[test]
+    fn blackchpok_compact_codec_preserves_dependencies_receipts_and_bounds(){
+        let mut spec=blackchpok_spec("first",true,&[]);
+        spec.goal="Repeated goal Україна ".repeat(100);
+        let result="Repeated accepted result Україна ".repeat(300);
+        let first=BlackChpokTask{spec,status:BlackChpokTaskStatus::Done,recovery_required:false,attempt:1,
+            result,journal:Some(vec![BlackChpokOperationReceipt{id:[1;16],binding:[2;16],
+                state:BlackChpokOperationState::ConfirmedEffect,evidence:Some([3;16]),evidence_sha256:Some([4;32])}])};
+        let mut second=first.clone();
+        second.spec.id="second".into();second.spec.dependencies=vec!["first".into()];second.attempt=2;
+        let state=BlackChpokQueueState{generation:2,paused:false,tasks:vec![first,second]};
+        let raw=blackchpok_encode(&state).unwrap();
+        let legacy=blackchpok_encode_mode(&state,false).unwrap();
+        assert!(raw.starts_with(BLACKCHPOK_MAGIC_V4));
+        assert!(legacy.starts_with(BLACKCHPOK_MAGIC));
+        assert!(raw.len()<legacy.len());
+        assert_eq!(blackchpok_decode(&raw).unwrap(),state);
+        assert_eq!(blackchpok_decode(&legacy).unwrap(),state);
+        let marker=BLACKCHPOK_TEXT_REFERENCE.to_le_bytes();
+        let mut reader=BlackChpokQueueReader(&marker);
+        let mut expanded=BLACKCHPOK_MAX_BYTES-1;
+        assert!(blackchpok_compact_text(&mut reader,&state.tasks[..1],3,&mut expanded).is_err());
+        let mut bad=BLACKCHPOK_MAGIC_V4.to_vec();
+        for n in [1,0,1]{blackchpok_put_num(&mut bad,n).unwrap();}
+        blackchpok_put_text(&mut bad,"first").unwrap();
+        blackchpok_put_num(&mut bad,BLACKCHPOK_TEXT_REFERENCE).unwrap();
+        let sum=blackchpok_checksum(&bad);blackchpok_put_num(&mut bad,sum).unwrap();
+        assert!(blackchpok_decode(&bad).is_err());
+    }
+    #[test]
+    fn blackchpok_compact_new_profiles_do_not_upgrade_existing_profiles(){
+        let old=BlackChpokTemp::blackchpok_new();
+        let new=BlackChpokTemp::blackchpok_new();
+        let state=BlackChpokQueueState::default();
+        fs::write(old.0.join(BLACKCHPOK_SNAPSHOT),blackchpok_encode_mode(&state,false).unwrap()).unwrap();
+        for (root,magic) in [(&old.0,BLACKCHPOK_MAGIC),(&new.0,BLACKCHPOK_MAGIC_V4)]{
+            let mut q=BlackChpokNativeQueue::blackchpok_open(root).unwrap();
+            q.blackchpok_enqueue(blackchpok_spec("first",true,&[])).unwrap();
+            let t=q.blackchpok_reserve("chat","trusted-root").unwrap().unwrap();
+            q.blackchpok_settle_verified(&t,BlackChpokVerifiedOutcome::Completed,"result".into()).unwrap();
+            q.blackchpok_enqueue(blackchpok_spec("second",true,&["first"])).unwrap();
+            assert!(fs::read(root.join(BLACKCHPOK_SNAPSHOT)).unwrap().starts_with(magic));
+            drop(q);
+            let mut q=BlackChpokNativeQueue::blackchpok_open(root).unwrap();
+            assert_eq!(q.blackchpok_reserve("chat","trusted-root").unwrap().unwrap().id,"second");
+        }
+    }
     #[test]
     fn blackchpok_codec_preserves_unicode_and_rejects_every_truncation() {
         let state=BlackChpokQueueState { generation:1, paused:true, tasks:vec![BlackChpokTask {
