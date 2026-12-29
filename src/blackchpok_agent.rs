@@ -181,7 +181,16 @@ impl BlackChpokAgent {
         let tasks=self.queue.blackchpok_tasks();
         let current=tasks.iter().find(|t| t.spec.id==ticket.id).ok_or(BlackChpokAgentError::Storage)?;
         let goal=current.spec.goal.clone();
-        let events=if self.history_enabled{blackchpok_prior_results(tasks,current)}else{Vec::new()};
+        let events=if self.history_enabled{
+            blackchpok_prior_results(tasks,current).into_iter().filter(|event|{
+                let BlackChpokAgentEvent::PriorResult{task_id,..}=event else{return false;};
+                let Some(task)=tasks.iter().find(|t|&t.spec.id==task_id)else{return false;};
+                // Corrupt historical copies are not injected. The queue
+                // still retains their accepted originals for explicit review.
+                self.queue.blackchpok_check_history(&BlackChpokTicket{id:task.spec.id.clone(),
+                    chat_id:task.spec.chat_id.clone(),workspace:task.spec.workspace.clone(),attempt:task.attempt}).is_ok()
+            }).collect()
+        }else{Vec::new()};
         self.active = Some(BlackChpokAgentActive { ticket, goal, events, last_read: None });
         self.compiler_attempts=0;
         self.phase = BlackChpokAgentPhase::Running;
@@ -613,6 +622,12 @@ impl BlackChpokAgent {
         self.final_plan = None;
         self.active = None;
         self.phase = BlackChpokAgentPhase::Idle;
+        // A failed archive must not repeat or roll back an accepted task.
+        // The result was already durably settled; stop this session and
+        // return the queue with the committed result intact.
+        if self.history_enabled{
+            self.queue.blackchpok_archive_accepted(&ticket).map_err(|_|BlackChpokAgentError::Storage)?;
+        }
         Ok(())
     }
 
@@ -644,11 +659,27 @@ fn blackchpok_prior_results(tasks:&[crate::blackchpok_queue::BlackChpokTask],
         &&t.status==BlackChpokTaskStatus::Done&&!t.recovery_required
         &&t.blackchpok_journal_summary().is_some_and(|s|s.pending==0&&s.uncertain==0)
         &&!t.result.is_empty()&&!t.result.contains('\0')&&!t.spec.goal.contains('\0')).collect::<Vec<_>>();
-    eligible.sort_unstable_by(|a,b|current.spec.dependencies.contains(&b.spec.id)
-        .cmp(&current.spec.dependencies.contains(&a.spec.id)).then_with(||b.attempt.cmp(&a.attempt)));
+    // Bounded local lexical relevance, not an embedding/semantic claim.
+    // Direct dependencies outrank matches, matches outrank recent fallback.
+    let terms=current.spec.goal.split(|c:char|!c.is_alphanumeric()&&c!='_')
+        .filter(|s|s.chars().count()>=3).take(24).map(str::to_lowercase)
+        .collect::<std::collections::BTreeSet<_>>();
+    let mut ranked=eligible.drain(..).map(|task|{
+        let score=task.spec.goal.split(|c:char|!c.is_alphanumeric()&&c!='_')
+            .chain(task.result.split(|c:char|!c.is_alphanumeric()&&c!='_'))
+            .take(4096).filter_map(|word|{
+                if word.len()>128{return None;}
+                let lower=word.to_lowercase();
+                terms.contains(&lower).then_some(lower)
+            }).collect::<std::collections::BTreeSet<_>>().len();
+        (task,score)
+    }).collect::<Vec<_>>();
+    ranked.sort_unstable_by(|(a,ascore),(b,bscore)|current.spec.dependencies.contains(&b.spec.id)
+        .cmp(&current.spec.dependencies.contains(&a.spec.id)).then_with(||bscore.cmp(ascore))
+        .then_with(||b.attempt.cmp(&a.attempt)));
     let mut remaining=8192usize;
     let mut out=Vec::new();
-    for task in eligible{
+    for (task,_) in ranked{
         if out.len()==4{break;}
         let size=task.spec.id.len().saturating_add(task.spec.goal.len()).saturating_add(task.result.len());
         if size>remaining{continue;}

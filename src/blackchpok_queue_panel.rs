@@ -109,6 +109,7 @@ pub(crate) struct BlackChpokQueuePanel{
     staged:Option<BlackChpokStagedReview>,
     stage_confirmed:bool,
     inspection_pages:BTreeMap<String,usize>,
+    task_page:usize,
     error:bool,
 }
 impl BlackChpokQueuePanel{
@@ -291,7 +292,7 @@ impl BlackChpokQueuePanel{
             pause=ui.add_enabled(!fault&&!recovery,egui::Button::new(tr(if paused{"blackchpok_queue_resume"}else{"blackchpok_queue_pause"}))).clicked();
             close=ui.button(tr("blackchpok_queue_close")).clicked();
         });
-        if close{self.queue=None;self.agent_status=None;self.agent_goal.clear();self.agent_goal_notice=None;self.inspection=None;self.inspection_pages.clear();self.goal.clear();self.workspace.clear();self.chat.clear();return;}
+        if close{self.queue=None;self.agent_status=None;self.agent_goal.clear();self.agent_goal_notice=None;self.inspection=None;self.inspection_pages.clear();self.task_page=0;self.goal.clear();self.workspace.clear();self.chat.clear();return;}
         if pause{
             let mut queue=self.queue.take().unwrap();
             self.blackchpok_launch(ui.ctx(),move||{let result=queue.blackchpok_set_paused(!paused);(Some(queue),result,None,None)});
@@ -311,7 +312,17 @@ impl BlackChpokQueuePanel{
         let inspection=&self.inspection;
         let pages=&mut self.inspection_pages;
         let mut request=None;
-        for task in queue.blackchpok_tasks().iter().rev().take(100){
+        // Bounded rendering of the entire retained task history, not
+        // just the most recent 100. No extra disk write on navigation.
+        const BLACKCHPOK_TASKS_PER_PAGE:usize=32;
+        let page_count=queue.blackchpok_tasks().len().div_ceil(BLACKCHPOK_TASKS_PER_PAGE).max(1);
+        self.task_page=self.task_page.min(page_count-1);
+        ui.horizontal_wrapped(|ui|{
+            if ui.add_enabled(self.task_page>0,egui::Button::new(tr("blackchpok_queue_previous"))).clicked(){self.task_page-=1;}
+            ui.label(format!("{}: {} / {}",tr("blackchpok_queue_history_page"),self.task_page+1,page_count));
+            if ui.add_enabled(self.task_page+1<page_count,egui::Button::new(tr("blackchpok_queue_next"))).clicked(){self.task_page+=1;}
+        });
+        for task in queue.blackchpok_tasks().iter().rev().skip(self.task_page*BLACKCHPOK_TASKS_PER_PAGE).take(BLACKCHPOK_TASKS_PER_PAGE){
             let status=tr(match task.status{
                 BlackChpokTaskStatus::Pending=>"blackchpok_queue_pending",BlackChpokTaskStatus::Active=>"blackchpok_queue_active",
                 BlackChpokTaskStatus::Done=>"blackchpok_queue_done",BlackChpokTaskStatus::Failed=>"blackchpok_queue_failed",
@@ -580,6 +591,12 @@ mod blackchpok_tests{
         let queue=blackchpok_open_profile(&parent).unwrap();
         assert_eq!(queue.blackchpok_tasks()[1].result,"priority result");
         assert_eq!(queue.blackchpok_tasks()[2].result,"planned result");
+        for task in queue.blackchpok_tasks(){
+            let ticket=BlackChpokTicket{id:task.spec.id.clone(),chat_id:task.spec.chat_id.clone(),
+                workspace:task.spec.workspace.clone(),attempt:task.attempt};
+            queue.blackchpok_check_history(&ticket).unwrap();
+            assert!(queue.blackchpok_evidence_root().join(format!("blackchpok_history_{:016x}.v1",task.attempt)).is_file());
+        }
         assert!(fs::read_dir(&workspace).unwrap().next().is_none());
     }
     #[test]

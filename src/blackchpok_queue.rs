@@ -454,6 +454,39 @@ fn blackchpok_archive(root: &Path, label: &str, bytes: &[u8]) -> io::Result<()> 
     blackchpok_sync_directory(root)
 }
 
+// Derived immutable turn segments. The committed queue remains the sole
+// authority for acceptance, task scope and effect evidence. No segment
+// can create or settle a task or restore a queue.
+const BLACKCHPOK_HISTORY_MAGIC:&[u8]=b"BCPHISTORY01";
+const BLACKCHPOK_HISTORY_MAX:usize=3*BLACKCHPOK_MAX_FIELD+4096;
+fn blackchpok_history_eligible(t:&BlackChpokTask)->bool{
+    t.status==BlackChpokTaskStatus::Done&&!t.recovery_required&&t.attempt!=0
+        &&t.blackchpok_journal_summary().is_some_and(|s|s.pending==0&&s.uncertain==0)
+}
+fn blackchpok_history_bytes(t:&BlackChpokTask)->io::Result<Vec<u8>>{
+    if !blackchpok_history_eligible(t){return Err(blackchpok_denied("Unaccepted history"));}
+    let mut out=BLACKCHPOK_HISTORY_MAGIC.to_vec();
+    blackchpok_put_num(&mut out,t.attempt)?;
+    for value in [&t.spec.id,&t.spec.chat_id,&t.spec.workspace,&t.spec.goal,&t.result]{
+        blackchpok_put_text(&mut out,value)?;
+    }
+    let checksum=blackchpok_checksum(&out);
+    blackchpok_put_num(&mut out,checksum)?;
+    if out.len()>BLACKCHPOK_HISTORY_MAX{return Err(blackchpok_invalid("History segment bounds"));}
+    Ok(out)
+}
+fn blackchpok_history_read(path:&Path)->io::Result<Option<Vec<u8>>>{
+    if !blackchpok_plain_file(path)?{return Ok(None);}
+    let mut file=crate::blackchpok_verification::blackchpok_open_read(path)?;
+    if !file.metadata()?.is_file()||!crate::blackchpok_verification::blackchpok_single_link(&file)?{
+        return Err(blackchpok_denied("Linked history segment"));
+    }
+    let mut bytes=Vec::new();
+    (&mut file).take((BLACKCHPOK_HISTORY_MAX+1) as u64).read_to_end(&mut bytes)?;
+    if bytes.len()>BLACKCHPOK_HISTORY_MAX{return Err(blackchpok_invalid("History segment bounds"));}
+    Ok(Some(bytes))
+}
+
 pub struct BlackChpokNativeQueue {
     root: PathBuf,
     _lease: BlackChpokWriterLease,
@@ -566,6 +599,59 @@ impl BlackChpokNativeQueue {
     }
 
     pub fn blackchpok_tasks(&self) -> &[BlackChpokTask] { &self.state.tasks }
+
+    fn blackchpok_history_path(&self,attempt:u64)->PathBuf{
+        self.root.join(format!("blackchpok_history_{attempt:016x}.v1"))
+    }
+
+    /// Only a committed, resolved Done ticket can publish a segment.
+    /// Existing matching segments are idempotent. Never overwrite a
+    /// corrupt/foreign segment or silently discard a partial stage.
+    pub(crate) fn blackchpok_archive_accepted(&self,ticket:&BlackChpokTicket)->io::Result<()>{
+        if self.fault||blackchpok_read_snapshot(&self.root.join(BLACKCHPOK_SNAPSHOT))?!=self.disk{
+            return Err(blackchpok_denied("Queue revision changed"));
+        }
+        let task=&self.state.tasks[self.blackchpok_ticket_index(ticket)?];
+        let bytes=blackchpok_history_bytes(task)?;
+        let path=self.blackchpok_history_path(ticket.attempt);
+        let stage=path.with_extension("v1.staged");
+        let existing=blackchpok_history_read(&path)?;
+        let staged=blackchpok_history_read(&stage)?;
+        if let Some(old)=existing{
+            if old!=bytes||staged.is_some(){return Err(blackchpok_denied("History publication requires review"));}
+            return Ok(());
+        }
+        match staged{
+            Some(old) if old!=bytes=>return Err(blackchpok_denied("History stage differs from committed turn")),
+            Some(_)=>{OpenOptions::new().write(true).open(&stage)?.sync_all()?;}
+            None=>{let mut file=blackchpok_exclusive(&stage)?;file.write_all(&bytes)?;file.sync_all()?;}
+        }
+        if blackchpok_history_read(&stage)?.as_deref()!=Some(bytes.as_slice())
+            ||blackchpok_history_read(&path)?.is_some(){
+            return Err(blackchpok_denied("History publication changed"));
+        }
+        // Same cooperative private profile and writer lease as the queue.
+        // The destination was checked absent; no independent writer is allowed.
+        blackchpok_publish_replace(&stage,&path)?;
+        if blackchpok_history_read(&path)?.as_deref()!=Some(bytes.as_slice()){
+            return Err(blackchpok_invalid("History publication mismatch"));
+        }
+        OpenOptions::new().write(true).open(&path)?.sync_all()?;
+        blackchpok_sync_directory(&self.root)
+    }
+
+    /// Old tasks may predate the archive. Missing segments do not imply
+    /// missing history: committed queue bytes remain the canonical copy.
+    /// A present segment must match exactly; a pending stage is not history.
+    pub(crate) fn blackchpok_check_history(&self,ticket:&BlackChpokTicket)->io::Result<()>{
+        let task=&self.state.tasks[self.blackchpok_ticket_index(ticket)?];
+        let bytes=blackchpok_history_bytes(task)?;
+        let path=self.blackchpok_history_path(ticket.attempt);
+        if let Some(old)=blackchpok_history_read(&path)?{
+            if old!=bytes{return Err(blackchpok_denied("History segment differs from committed turn"));}
+        }
+        Ok(())
+    }
     pub fn blackchpok_storage_fault(&self) -> bool { self.fault }
     pub fn blackchpok_paused(&self) -> bool { self.fault || self.state.paused }
 
@@ -864,6 +950,39 @@ mod blackchpok_tests {
         BlackChpokNewTask { id: id.into(), chat_id: "chat".into(), workspace: "trusted-root".into(),
             goal: "Перевірити код".into(), from_user: user,
             dependencies: deps.iter().map(|s| (*s).to_string()).collect() }
+    }
+
+    #[test]
+    fn blackchpok_history_segments_preserve_exact_accepted_turns(){
+        let tmp=BlackChpokTemp::blackchpok_new();
+        let mut queue=BlackChpokNativeQueue::blackchpok_open(&tmp.0).unwrap();
+        queue.blackchpok_enqueue(blackchpok_spec("first",true,&[])).unwrap();
+        let ticket=queue.blackchpok_reserve("chat","trusted-root").unwrap().unwrap();
+        assert!(queue.blackchpok_archive_accepted(&ticket).is_err());
+        queue.blackchpok_settle_verified(&ticket,BlackChpokVerifiedOutcome::Completed,"Прийнятий результат".into()).unwrap();
+        let path=queue.blackchpok_history_path(ticket.attempt);
+        let stage=path.with_extension("v1.staged");
+        let before=fs::read(tmp.0.join(BLACKCHPOK_SNAPSHOT)).unwrap();
+        let bytes=blackchpok_history_bytes(&queue.blackchpok_tasks()[0]).unwrap();
+        // An interrupted complete segment can be published only when
+        // identical to the committed turn. No queue rewrite on archive.
+        fs::write(&stage,&bytes).unwrap();
+        queue.blackchpok_archive_accepted(&ticket).unwrap();
+        assert!(!stage.exists());
+        assert_eq!(fs::read(&path).unwrap(),bytes);
+        assert_eq!(fs::read(tmp.0.join(BLACKCHPOK_SNAPSHOT)).unwrap(),before);
+        queue.blackchpok_archive_accepted(&ticket).unwrap();
+        drop(queue);
+        let queue=BlackChpokNativeQueue::blackchpok_open(&tmp.0).unwrap();
+        queue.blackchpok_check_history(&ticket).unwrap();
+        let mut foreign=ticket.clone();foreign.chat_id="foreign".into();
+        assert!(queue.blackchpok_check_history(&foreign).is_err());
+        fs::write(&path,b"corrupted segment").unwrap();
+        assert!(queue.blackchpok_check_history(&ticket).is_err());
+        assert!(queue.blackchpok_archive_accepted(&ticket).is_err());
+        assert_eq!(fs::read(&path).unwrap(),b"corrupted segment");
+        assert_eq!(queue.blackchpok_tasks()[0].result,"Прийнятий результат");
+        assert_eq!(fs::read(tmp.0.join(BLACKCHPOK_SNAPSHOT)).unwrap(),before);
     }
 
     #[test]

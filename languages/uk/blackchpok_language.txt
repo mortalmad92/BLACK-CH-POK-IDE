@@ -256,3 +256,4 @@ blackchpok_queue_agent_completed=Прийняті задачі
 blackchpok_queue_agent_prompt_tokens=Токени промптів завершених викликів
 blackchpok_queue_agent_generated_tokens=Згенеровані токени завершених викликів
 blackchpok_queue_agent_cached_tokens=Повторно використані токени промптів
+blackchpok_queue_history_page=Сторінка історії задач
