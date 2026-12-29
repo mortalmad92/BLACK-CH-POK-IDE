@@ -18,6 +18,7 @@ const BLACKCHPOK_HOT_GOAL_BYTES:usize=8192;
 pub(crate) struct BlackChpokWorkerMetrics{
     pub(crate) model_loads:u64,
     pub(crate) accepted_tasks:u64,
+    pub(crate) review_count:u64,
     pub(crate) model:Option<BlackChpokModelMetrics>,
 }
 fn blackchpok_idle_backoff(current:Duration)->Duration{
@@ -36,12 +37,15 @@ pub(crate) struct BlackChpokWorkerExit{
 pub(crate) fn blackchpok_execute_host_review(agent:&mut BlackChpokAgent,model:&mut impl BlackChpokLocalModel,
     requested_tokens:u32,max_steps:u32,stop:&AtomicBool,
     review:impl FnOnce(&BlackChpokAgent,&str)->bool)->Result<BlackChpokWorkerStatus,E>{
-    blackchpok_execute_review_inner(agent,model,requested_tokens,max_steps,stop,|agent,text|Ok(review(agent,text)))
+    blackchpok_execute_review_inner(agent,model,requested_tokens,max_steps,stop,|_|{},|agent,text|Ok(review(agent,text)))
 }
 fn blackchpok_execute_review_inner(agent:&mut BlackChpokAgent,model:&mut impl BlackChpokLocalModel,
     requested_tokens:u32,max_steps:u32,stop:&AtomicBool,
+    measured:impl FnOnce(Option<BlackChpokModelMetrics>),
     review:impl FnOnce(&mut BlackChpokAgent,&str)->Result<bool,E>)->Result<BlackChpokWorkerStatus,E>{
-    match agent.blackchpok_run_to_review(model,requested_tokens,max_steps,stop)?{
+    let boundary=agent.blackchpok_run_to_review(model,requested_tokens,max_steps,stop);
+    measured(model.blackchpok_metrics());
+    match boundary?{
         BlackChpokAgentStep::Stopped=>Ok(BlackChpokWorkerStatus::Stopped),
         BlackChpokAgentStep::ResultReview=>{
             if stop.load(Ordering::Acquire){agent.blackchpok_stop()?;return Ok(BlackChpokWorkerStatus::Stopped);}
@@ -154,8 +158,11 @@ impl BlackChpokAgentWorker{
                         }
                     }
                     let model=model.as_mut().ok_or(E::InvalidState)?;
-                    let status=blackchpok_execute_review_inner(&mut agent,model,128,32,&flag,|agent,text|{
+                    let status=blackchpok_execute_review_inner(&mut agent,model,128,32,&flag,|metrics|{
+                        if let Ok(mut stats)=measured.lock(){stats.model=metrics;}
+                    },|agent,text|{
                         if review_tx.try_send(text.to_owned()).is_err(){return Ok(false);}
+                        if let Ok(mut stats)=measured.lock(){stats.review_count=stats.review_count.saturating_add(1);}
                         let deadline=Instant::now()+BLACKCHPOK_REVIEW_TIMEOUT;
                         loop{
                             if flag.load(Ordering::Acquire)||Instant::now()>=deadline{return Ok(false);}

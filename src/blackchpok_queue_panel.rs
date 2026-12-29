@@ -198,6 +198,7 @@ impl BlackChpokQueuePanel{
                 ui.collapsing(tr("blackchpok_queue_agent_metrics"),|ui|{
                     ui.label(format!("{}: {}",tr("blackchpok_queue_agent_loads"),stats.model_loads));
                     ui.label(format!("{}: {}",tr("blackchpok_queue_agent_completed"),stats.accepted_tasks));
+                    ui.label(format!("{}: {}",tr("blackchpok_queue_agent_reviews"),stats.review_count));
                     if let Some(model)=stats.model{
                         ui.label(format!("{}: {}",tr("blackchpok_queue_agent_prompt_tokens"),model.prompt_tokens));
                         ui.label(format!("{}: {}",tr("blackchpok_queue_agent_generated_tokens"),model.generated_tokens));

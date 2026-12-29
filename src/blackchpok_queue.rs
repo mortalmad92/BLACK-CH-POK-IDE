@@ -904,6 +904,33 @@ fn blackchpok_page_eligible(task:&BlackChpokTask)->bool{
         &&!task.recovery_required&&task.attempt!=0
         &&task.blackchpok_journal_summary().is_some_and(|s|s.blackchpok_resolved())
 }
+// Select a settled dependency-closed subsequence, leaving the relative
+// ordering of all remaining rows intact. Frozen rows are never reordered.
+fn blackchpok_archive_selection(state:&BlackChpokQueueState,prefix:usize)->Vec<usize>{
+    let end=state.tasks.len().saturating_sub(BLACKCHPOK_HOT_TAIL);
+    let mut available:HashSet<&str>=state.tasks[..prefix].iter().map(|t|t.spec.id.as_str()).collect();
+    let mut selected=Vec::new();
+    for i in prefix..end{
+        let task=&state.tasks[i];
+        if blackchpok_page_eligible(task)&&task.spec.dependencies.iter().all(|d|available.contains(d.as_str())){
+            available.insert(task.spec.id.as_str());
+            selected.push(i);
+            if selected.len()==BLACKCHPOK_METADATA_PAGE_ROWS{break;}
+        }
+    }
+    selected
+}
+fn blackchpok_move_archive_rows(state:&mut BlackChpokQueueState,prefix:usize,selected:&[usize]){
+    let chosen:HashSet<usize>=selected.iter().copied().collect();
+    let old=std::mem::take(&mut state.tasks);
+    let mut head=Vec::with_capacity(prefix+selected.len());
+    let mut tail=Vec::with_capacity(old.len().saturating_sub(prefix+selected.len()));
+    for (i,task) in old.into_iter().enumerate(){
+        if i<prefix||chosen.contains(&i){head.push(task);}else{tail.push(task);}
+    }
+    head.extend(tail);
+    state.tasks=head;
+}
 fn blackchpok_partition(state:&BlackChpokQueueState,cold:&BlackChpokColdCatalog,start:usize,end:usize)
     ->io::Result<(BlackChpokQueueState,BlackChpokColdCatalog)>{
     let rows=state.tasks.get(start..end).ok_or_else(||blackchpok_invalid("Metadata partition"))?;
@@ -1563,22 +1590,26 @@ impl BlackChpokNativeQueue {
             blackchpok_validate_mode(&next,false,BLACKCHPOK_METADATA_MAX_ROWS)?;
             blackchpok_validate_catalog(&next,&cold)?;
             blackchpok_metadata_cost(&next.tasks)?;
-            // Archive a contiguous settled prefix, never an unfinished row.
-            // Batch publication avoids an extra page write for each turn.
-            let eligible=next.tasks[prefix..].iter().take_while(|t|blackchpok_page_eligible(t)).count();
-            let eligible=eligible.min(next.tasks.len().saturating_sub(prefix).saturating_sub(BLACKCHPOK_HOT_TAIL));
-            if eligible>=BLACKCHPOK_METADATA_PAGE_ROWS&&pages.len()<BLACKCHPOK_METADATA_MAX_PAGES{
+            let selected=blackchpok_archive_selection(&next,prefix);
+            let mut reordered=false;
+            if selected.len()==BLACKCHPOK_METADATA_PAGE_ROWS&&pages.len()<BLACKCHPOK_METADATA_MAX_PAGES{
                 if !self.blackchpok_matches_disk()?{self.fault=true;return Err(blackchpok_denied("Queue revision changed"));}
                 // Each page has the same bounded V5 codec. If a page of
                 // large rows cannot fit, halve the row count before I/O.
                 let mut count=BLACKCHPOK_METADATA_PAGE_ROWS;
                 loop{
-                    let (mut page,pins)=blackchpok_partition(&next,&cold,prefix,prefix+count)?;
-                    page.paused=false;
-                    page.generation=page.tasks.iter().map(|t|t.attempt).max().unwrap();
+                    let rows=selected[..count].iter().map(|&i|next.tasks[i].clone()).collect::<Vec<_>>();
+                    let pins=rows.iter().filter_map(|t|cold.get(&t.spec.id).map(|p|(t.spec.id.clone(),p.clone()))).collect();
+                    let page=BlackChpokQueueState{generation:rows.iter().map(|t|t.attempt).max().unwrap(),paused:false,tasks:rows};
                     if blackchpok_encode_segmented_external(&page,&pins,true).is_ok(){break;}
                     if count==1{return Err(blackchpok_invalid("Metadata row too large"));}
                     count/=2;
+                }
+                reordered=selected[..count].iter().enumerate().any(|(offset,&i)|i!=prefix+offset);
+                if reordered{
+                    blackchpok_move_archive_rows(&mut next,prefix,&selected[..count]);
+                    blackchpok_validate_mode(&next,false,BLACKCHPOK_METADATA_MAX_ROWS)?;
+                    blackchpok_validate_catalog(&next,&cold)?;
                 }
                 let pin=blackchpok_publish_metadata_page(&self.root,&next,&cold,prefix,prefix+count)?;
                 // Read back the exact authoritative page before releasing
@@ -1592,7 +1623,7 @@ impl BlackChpokNativeQueue {
                 pages.push(pin);
             }
             let bytes=blackchpok_encode_paged(&next,&cold,&pages)?;
-            self.blackchpok_publish_state(next,bytes)?;
+            self.blackchpok_publish_state_ordered(next,bytes,reordered)?;
             self.pages=Some(pages);
             self.archived=archived;
         }else{
@@ -1604,16 +1635,30 @@ impl BlackChpokNativeQueue {
     }
 
     fn blackchpok_publish_state(&mut self,next:BlackChpokQueueState,bytes:Vec<u8>)->io::Result<()>{
-        // All existing task IDs are immutable under the queue contract.
-        // Append index entries only after durable publication.
+        self.blackchpok_publish_state_ordered(next,bytes,false)
+    }
+    fn blackchpok_publish_state_ordered(&mut self,next:BlackChpokQueueState,bytes:Vec<u8>,reordered:bool)->io::Result<()>{
+        // Only the validated paged archive path may reorder settled rows.
+        let replacement=if reordered{
+            if self.pages.is_none(){return Err(blackchpok_denied("Unexpected queue reorder"));}
+            let index=blackchpok_identity_index(&next)?;
+            for old in &self.state.tasks{
+                if !index.get(&old.spec.id).is_some_and(|&i|next.tasks[i].spec==old.spec){
+                    return Err(blackchpok_denied("Committed task identity mutation"));
+                }
+            }
+            Some(index)
+        }else{None};
         let count=self.state.tasks.len();
-        if next.tasks.len()<count||self.state.tasks.iter().zip(&next.tasks).any(|(a,b)|a.spec.id!=b.spec.id){
+        if !reordered&&(next.tasks.len()<count||self.state.tasks.iter().zip(&next.tasks).any(|(a,b)|a.spec.id!=b.spec.id)){
             return Err(blackchpok_denied("Committed task identity mutation"));
         }
         let mut added=BlackChpokIdentityIndex::new();
-        for (i,task) in next.tasks.iter().enumerate().skip(count){
-            if self.identities.contains_key(&task.spec.id)||added.insert(task.spec.id.clone(),i).is_some(){
-                return Err(blackchpok_invalid("Duplicate task identity"));
+        if !reordered{
+            for (i,task) in next.tasks.iter().enumerate().skip(count){
+                if self.identities.contains_key(&task.spec.id)||added.insert(task.spec.id.clone(),i).is_some(){
+                    return Err(blackchpok_invalid("Duplicate task identity"));
+                }
             }
         }
         let revision=BlackChpokDiskRevision::blackchpok_from_bytes(&bytes)?;
@@ -1635,7 +1680,9 @@ impl BlackChpokNativeQueue {
             Ok(())
         })();
         if let Err(e) = result { self.fault = true; return Err(e); }
-        self.disk = Some(revision); self.state = next; self.identities.extend(added); Ok(())
+        self.disk = Some(revision); self.state = next;
+        if let Some(index)=replacement{self.identities=index;}else{self.identities.extend(added);}
+        Ok(())
     }
 
     pub fn blackchpok_enqueue(&mut self, spec: BlackChpokNewTask) -> io::Result<()> {
@@ -2502,6 +2549,39 @@ mod blackchpok_tests {
         let q=BlackChpokNativeQueue::blackchpok_open(&root.0).unwrap();
         assert!(q.blackchpok_tasks().last().unwrap().recovery_required);
     }
+    #[test]
+    fn blackchpok_archive_skips_unfinished_rows_without_reordering_pending_work(){
+        let root=BlackChpokTemp::blackchpok_new();
+        let mut q=BlackChpokNativeQueue::blackchpok_open_paged(&root.0).unwrap();
+        let n=BLACKCHPOK_METADATA_PAGE_ROWS+BLACKCHPOK_HOT_TAIL;
+        let mut state=BlackChpokQueueState{generation:n as u64,paused:false,tasks:Vec::new()};
+        for id in ["pending_a","pending_b"]{
+            state.tasks.push(BlackChpokTask{spec:blackchpok_spec(id,true,&[]),status:BlackChpokTaskStatus::Pending,
+                recovery_required:false,attempt:0,result:String::new(),journal:None});
+        }
+        for i in 0..n{
+            state.tasks.push(BlackChpokTask{spec:blackchpok_spec(&format!("done_{i}"),true,&[]),status:BlackChpokTaskStatus::Done,
+                recovery_required:false,attempt:i as u64+1,result:"accepted".into(),journal:Some(Vec::new())});
+        }
+        let bytes=blackchpok_encode_paged(&state,&BlackChpokColdCatalog::new(),&[]).unwrap();
+        q.blackchpok_publish_state(state,bytes).unwrap();
+        q.blackchpok_enqueue(blackchpok_spec("after",true,&["done_0"])).unwrap();
+        assert_eq!(q.archived.len(),BLACKCHPOK_METADATA_PAGE_ROWS);
+        assert_eq!(q.blackchpok_tasks()[0].spec.id,"done_0");
+        assert!(q.blackchpok_task_exists("pending_a"));
+        let first=q.blackchpok_tasks()[0].blackchpok_ticket();
+        assert_eq!(q.blackchpok_read_display_result(&first).unwrap(),"accepted");
+        assert!(q.blackchpok_enqueue(blackchpok_spec("done_0",true,&[])).is_err());
+        drop(q);
+        let mut q=BlackChpokNativeQueue::blackchpok_open(&root.0).unwrap();
+        for id in ["pending_a","pending_b","after"]{
+            let t=q.blackchpok_reserve("chat","trusted-root").unwrap().unwrap();
+            assert_eq!(t.id,id);
+            q.blackchpok_settle_verified(&t,BlackChpokVerifiedOutcome::Completed,"done".into()).unwrap();
+        }
+        assert!(q.blackchpok_reserve("chat","trusted-root").unwrap().is_none());
+    }
+
     #[test]
     fn blackchpok_checkpoint_rejects_unsettled_and_truncated_rows(){
         let root=BlackChpokTemp::blackchpok_new();

@@ -8,7 +8,7 @@
 //! generation. Model actions are proposals, never host grants or receipts.
 #![forbid(unsafe_code)]
 
-use crate::{blackchpok_context::blackchpok_bounded_output_tokens,
+use crate::{blackchpok_context::{blackchpok_bounded_output_tokens,blackchpok_reference_passage},
     blackchpok_verification::{BlackChpokWorkspaceTools,BlackChpokPermissionMode,BlackChpokRequest,BlackChpokObservation,BlackChpokEdit,BlackChpokReviewedEdit,
         BlackChpokToolCode,BlackChpokEntry,BlackChpokEditReceipt},
     blackchpok_queue::{BlackChpokNativeQueue,BlackChpokTicket,BlackChpokNewTask,BlackChpokVerifiedOutcome,BlackChpokOperationId},
@@ -166,6 +166,10 @@ impl BlackChpokAgent {
         if self.queue.blackchpok_tasks().iter().any(|t|t.spec.chat_id==chat&&t.spec.workspace!=workspace){
             return Err(BlackChpokAgentError::Tool(BlackChpokToolCode::PermissionDenied));
         }
+        // Explicitly repeated completed goals remain permitted.
+        if self.queue.blackchpok_tasks().iter().any(|t|t.spec.chat_id==chat&&t.spec.workspace==workspace
+            &&t.spec.from_user&&matches!(t.status,BlackChpokTaskStatus::Pending|BlackChpokTaskStatus::Active)
+            &&t.spec.goal.trim()==goal.trim()){return Ok(());}
         let mut number=self.queue.blackchpok_tasks().len().checked_add(1).ok_or(BlackChpokAgentError::Storage)?;
         let id=loop{
             let id=format!("blackchpok_task_{number}");
@@ -392,9 +396,23 @@ impl BlackChpokAgent {
         if a.events.len()>=128||a.events.iter().map(blackchpok_event_bytes).fold(0usize,usize::saturating_add)>8*1024*1024{
             return Err(BlackChpokAgentError::ContextFull);
         }
-        let prompt = BlackChpokAgentPrompt { goal: &a.goal, events: &a.events, mode: self.tools.blackchpok_mode() };
+        let mut prompt = BlackChpokAgentPrompt { goal: &a.goal, events: &a.events, mode: self.tools.blackchpok_mode() };
         let window = model.blackchpok_context_window();
-        let measured = model.blackchpok_prompt_tokens_cancellable(&prompt,requested_tokens,stop);
+        let mut measured = model.blackchpok_prompt_tokens_cancellable(&prompt,requested_tokens,stop);
+        let reduced;
+        // Only optional advice may be removed. Guarded reads, tool events
+        // and Guardian diagnostics remain exact and ordered.
+        let optional=|e:&BlackChpokAgentEvent|matches!(e,BlackChpokAgentEvent::PriorResult{..}|BlackChpokAgentEvent::Retrieved{..});
+        let needs_room=match &measured{
+            Ok(n)=>blackchpok_bounded_output_tokens(window,*n,requested_tokens,None)!=Ok(requested_tokens),
+            Err(BlackChpokModelError::ContextUnavailable)=>true,
+            _=>false,
+        };
+        if needs_room&&!stop.load(Ordering::Acquire)&&a.events.iter().any(optional){
+            reduced=a.events.iter().filter(|e|!optional(e)).cloned().collect::<Vec<_>>();
+            prompt=BlackChpokAgentPrompt{goal:&a.goal,events:&reduced,mode:self.tools.blackchpok_mode()};
+            measured=model.blackchpok_prompt_tokens_cancellable(&prompt,requested_tokens,stop);
+        }
         // Measurement may fail while a stop arrives. Fence before errors,
         // budget checks or any tool action, using existing durable recovery.
         if stop.load(Ordering::Acquire) || matches!(&measured, Err(BlackChpokModelError::Cancelled)) {
@@ -651,6 +669,32 @@ fn blackchpok_rust_source(path:&str)->bool{
 /// Reuse accepted task history as bounded optional chat memory. Exact
 /// scope, resolved journals and direct dependencies first, then most
 /// recently reserved accepted tasks. Never mutate or summarize the ledger.
+// Exact bounded excerpts, never summaries or changes to accepted records.
+fn blackchpok_memory_excerpt(result:&str,query:&str,budget:usize)->Option<String>{
+    if result.contains('\0')||budget==0{return None;}
+    if result.len()<=budget{return Some(result.to_owned());}
+    let limit=budget.checked_sub(96)?.min(2048);
+    if limit<64{return None;}
+    let mut start=0;
+    while start<result.len(){
+        let mut end=start.saturating_add(32768).min(result.len());
+        while !result.is_char_boundary(end){end-=1;}
+        let part=&result[start..end];
+        if let Some(span)=blackchpok_reference_passage(part,query,limit){
+            let from=start+span.start;let to=start+span.end;
+            let text=format!("[BlackChpok archived excerpt bytes {from}..{to} of {}]\n{}",result.len(),&result[from..to]);
+            return (text.len()<=budget).then_some(text);
+        }
+        if end==result.len(){break;}
+        let mut next=end.saturating_sub(256);
+        while !result.is_char_boundary(next){next+=1;}
+        if next<=start{break;}
+        start=next;
+    }
+    let mut end=limit.min(result.len());while !result.is_char_boundary(end){end-=1;}
+    let text=format!("[BlackChpok archived excerpt bytes 0..{end} of {}]\n{}",result.len(),&result[..end]);
+    (text.len()<=budget).then_some(text)
+}
 fn blackchpok_prior_results(queue:&BlackChpokNativeQueue,
     current:&crate::blackchpok_queue::BlackChpokTask)->Vec<BlackChpokAgentEvent>{
     let mut eligible=queue.blackchpok_tasks().iter().filter(|t|t.spec.id!=current.spec.id
@@ -658,7 +702,7 @@ fn blackchpok_prior_results(queue:&BlackChpokNativeQueue,
         &&t.status==BlackChpokTaskStatus::Done&&!t.recovery_required
         &&t.blackchpok_journal_summary().is_some_and(|s|s.pending==0&&s.uncertain==0)
         &&queue.blackchpok_result_len(t)!=0&&!t.spec.goal.contains('\0')
-        &&t.spec.id.len().saturating_add(t.spec.goal.len()).saturating_add(queue.blackchpok_result_len(t))<=8192).collect::<Vec<_>>();
+        &&t.spec.id.len().saturating_add(t.spec.goal.len())<8192).collect::<Vec<_>>();
     // Bounded local lexical relevance, not an embedding/semantic claim.
     // Direct dependencies outrank matches, matches outrank recent fallback.
     let terms=current.spec.goal.split(|c:char|!c.is_alphanumeric()&&c!='_')
@@ -705,15 +749,17 @@ fn blackchpok_prior_results(queue:&BlackChpokNativeQueue,
     const BLACKCHPOK_RECALL_CHECKS:usize=64;
     for (task,_) in ranked{
         if out.len()==4||checked==BLACKCHPOK_RECALL_CHECKS{break;}
-        let size=task.spec.id.len().saturating_add(task.spec.goal.len()).saturating_add(queue.blackchpok_result_len(task));
-        if size>remaining{continue;}
+        let overhead=task.spec.id.len().saturating_add(task.spec.goal.len());
+        let Some(budget)=remaining.checked_sub(overhead)else{continue;};
+        if budget==0{continue;}
         checked+=1;
         let ticket=BlackChpokTicket{id:task.spec.id.clone(),chat_id:task.spec.chat_id.clone(),
             workspace:task.spec.workspace.clone(),attempt:task.attempt};
         // Admission precedes budget consumption. A damaged high-ranked
         // segment cannot crowd out a valid lower-ranked candidate.
         let Ok((goal,result))=queue.blackchpok_read_history(&ticket)else{continue;};
-        remaining-=size;
+        let Some(result)=blackchpok_memory_excerpt(&result,&current.spec.goal,budget)else{continue;};
+        remaining-=overhead+result.len();
         out.push(BlackChpokAgentEvent::PriorResult{task_id:task.spec.id.clone(),goal,result});
     }
     out
@@ -1012,6 +1058,44 @@ mod blackchpok_tests {
         a.blackchpok_step(&mut m,100,&stop).unwrap();
         assert_eq!(a.blackchpok_step(&mut m,100,&stop),Ok(BlackChpokAgentStep::BlackChpokObservation));
         assert_eq!(a.blackchpok_events().last(),Some(&BlackChpokAgentEvent::ToolRejected(BlackChpokToolCode::PermissionDenied)));
+    }
+    #[test]
+    fn blackchpok_optional_memory_yields_to_exact_guarded_context(){
+        struct BlackChpokAdaptive{measures:usize,calls:usize}
+        impl BlackChpokLocalModel for BlackChpokAdaptive{
+            fn blackchpok_context_window(&self)->u32{2048}
+            fn blackchpok_prompt_tokens(&mut self,p:&BlackChpokAgentPrompt<'_>)->Result<u32,BlackChpokModelError>{
+                self.measures+=1;
+                assert!(p.events.iter().any(|e|matches!(e,BlackChpokAgentEvent::Read{path,..} if path=="a.rs")));
+                Ok(if p.events.iter().any(|e|matches!(e,BlackChpokAgentEvent::PriorResult{..})){2048}else{500})
+            }
+            fn blackchpok_generate(&mut self,p:&BlackChpokAgentPrompt<'_>,max:u32,_:&AtomicBool)->Result<BlackChpokAgentAction,BlackChpokModelError>{
+                self.calls+=1;assert_eq!(max,100);
+                assert!(p.events.iter().any(|e|matches!(e,BlackChpokAgentEvent::Read{..})));
+                assert!(!p.events.iter().any(|e|matches!(e,BlackChpokAgentEvent::PriorResult{..})));
+                Ok(BlackChpokAgentAction::Final{text:"verified".into()})
+            }
+        }
+        let (_p,_w,mut a)=blackchpok_setup(BlackChpokPermissionMode::ReadOnly);
+        let stop=AtomicBool::new(false);
+        let mut first=BlackChpokScript::blackchpok_new(vec![blackchpok_read()]);
+        a.blackchpok_step(&mut first,100,&stop).unwrap();
+        a.blackchpok_event(BlackChpokAgentEvent::PriorResult{task_id:"prior".into(),goal:"old".into(),result:"history".into()});
+        let mut model=BlackChpokAdaptive{measures:0,calls:0};
+        assert_eq!(a.blackchpok_step(&mut model,100,&stop),Ok(BlackChpokAgentStep::ResultReview));
+        assert_eq!((model.measures,model.calls),(2,1));
+        assert!(a.blackchpok_events().iter().any(|e|matches!(e,BlackChpokAgentEvent::PriorResult{..})));
+    }
+    #[test]
+    fn blackchpok_long_memory_excerpt_is_exact_and_bounded(){
+        let result=format!("{} durable_anchor Україна {}","unrelated ".repeat(5000),"tail ".repeat(1000));
+        let excerpt=blackchpok_memory_excerpt(&result,"durable_anchor Україна",512).unwrap();
+        assert!(excerpt.len()<=512&&excerpt.contains("durable_anchor Україна"));
+        let (header,body)=excerpt.split_once('\n').unwrap();
+        assert!(header.starts_with("[BlackChpok archived excerpt bytes "));
+        assert!(result.contains(body));
+        assert_eq!(blackchpok_memory_excerpt("short","query",512).as_deref(),Some("short"));
+        assert!(blackchpok_memory_excerpt("a\0b","query",512).is_none());
     }
     #[test]
     fn blackchpok_prompt_measurement_stop_precedes_model_and_context_errors() {

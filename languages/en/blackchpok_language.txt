@@ -254,6 +254,7 @@ blackchpok_queue_agent_goal_failed=Task was not acknowledged. Draft retained; in
 blackchpok_queue_agent_metrics=Measured session metrics
 blackchpok_queue_agent_loads=Model initializations
 blackchpok_queue_agent_completed=Accepted tasks
+blackchpok_queue_agent_reviews=Prepared reviews
 blackchpok_queue_agent_prompt_tokens=Completed-call prompt tokens
 blackchpok_queue_agent_generated_tokens=Completed-call generated tokens
 blackchpok_queue_agent_cached_tokens=Reused prompt tokens

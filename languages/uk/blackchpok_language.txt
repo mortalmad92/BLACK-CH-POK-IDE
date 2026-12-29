@@ -254,6 +254,7 @@ blackchpok_queue_agent_goal_failed=Запис задачі не підтверд
 blackchpok_queue_agent_metrics=Виміряні показники сеансу
 blackchpok_queue_agent_loads=Ініціалізації моделі
 blackchpok_queue_agent_completed=Прийняті задачі
+blackchpok_queue_agent_reviews=Підготовлено результатів до перевірки
 blackchpok_queue_agent_prompt_tokens=Токени промптів завершених викликів
 blackchpok_queue_agent_generated_tokens=Згенеровані токени завершених викликів
 blackchpok_queue_agent_cached_tokens=Повторно використані токени промптів
