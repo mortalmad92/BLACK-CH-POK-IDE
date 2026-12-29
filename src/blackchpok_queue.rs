@@ -2016,16 +2016,19 @@ impl BlackChpokNativeQueue {
         if let Some(task)=self.blackchpok_active_tasks().iter().find(|t|t.spec.chat_id==chat){
             return task.spec.workspace!=workspace;
         }
-        let mut conflict=false;
-        let result=self.blackchpok_visit_pages(|summary,_,_,_,_|blackchpok_route_contains(&summary.chats,chat),
-            |_,_,pin,route|{
-                if !conflict{
-                    let (page,_)=blackchpok_read_routed_page(&self.root,pin,route,self.state.generation)?;
-                    if let Some(task)=page.tasks.iter().find(|t|t.spec.chat_id==chat){conflict=task.spec.workspace!=workspace;}
+        // Startup proved a single exact workspace per chat. Stop
+        // searching after its first exact match, including same-scope
+        // matches. A long single-chat archive must not read every page.
+        let matched=std::cell::Cell::new(None);
+        let result=self.blackchpok_visit_pages(|summary,_,_,_,_|matched.get().is_none()
+            &&blackchpok_route_contains(&summary.chats,chat),|_,_,pin,route|{
+                let (page,_)=blackchpok_read_routed_page(&self.root,pin,route,self.state.generation)?;
+                if let Some(task)=page.tasks.iter().find(|t|t.spec.chat_id==chat){
+                    matched.set(Some(task.spec.workspace!=workspace));
                 }
                 Ok(())
             });
-        result.is_err()||conflict
+        result.is_err()||matched.get().unwrap_or(false)
     }
 
     // Exact global duplicate goal admission. A negative filter is built
@@ -2036,16 +2039,14 @@ impl BlackChpokNativeQueue {
             return Ok(true);
         }
         if !self.blackchpok_matches_disk()?{return Err(blackchpok_denied("Goal lookup revision changed"));}
-        let mut found=false;
-        self.blackchpok_visit_pages(|summary,_,_,_,_|blackchpok_route_contains(&summary.chats,chat)
+        let found=std::cell::Cell::new(false);
+        self.blackchpok_visit_pages(|summary,_,_,_,_|!found.get()&&blackchpok_route_contains(&summary.chats,chat)
             &&blackchpok_route_contains(&summary.goals,goal),|_,_,pin,route|{
-                if !found{
-                    let (page,_)=blackchpok_read_routed_page(&self.root,pin,route,self.state.generation)?;
-                    found=page.tasks.iter().any(|t|t.spec.chat_id==chat&&t.spec.workspace==workspace&&t.spec.goal.trim()==goal);
-                }
+                let (page,_)=blackchpok_read_routed_page(&self.root,pin,route,self.state.generation)?;
+                found.set(page.tasks.iter().any(|t|t.spec.chat_id==chat&&t.spec.workspace==workspace&&t.spec.goal.trim()==goal));
                 Ok(())
             })?;
-        Ok(found)
+        Ok(found.get())
     }
 
     // Read recall metadata directly from immutable disk pages, not the
@@ -3607,6 +3608,75 @@ mod blackchpok_tests {
         let q=BlackChpokNativeQueue::blackchpok_open(&root.0).unwrap();
         assert_eq!(q.blackchpok_task_count(),6);
         assert_eq!(q.blackchpok_read_display_result(&next).unwrap(),"new result");
+    }
+
+    #[test]
+    fn blackchpok_tree_commit_archives_only_once_and_keeps_exact_dependencies(){
+        let root=BlackChpokTemp::blackchpok_new();
+        let mut q=BlackChpokNativeQueue::blackchpok_open_tree(&root.0).unwrap();
+        let n=BLACKCHPOK_METADATA_PAGE_ROWS+BLACKCHPOK_HOT_TAIL;
+        let mut state=BlackChpokQueueState{generation:n as u64,paused:false,tasks:Vec::new()};
+        for i in 0..n{
+            let mut spec=blackchpok_spec(&format!("done_{i}"),true,&[]);
+            if i!=0{spec.dependencies.push(format!("done_{}",i-1));}
+            state.tasks.push(BlackChpokTask{spec,status:BlackChpokTaskStatus::Done,recovery_required:false,
+                attempt:i as u64+1,result:"accepted".into(),journal:Some(Vec::new()),archived_journal:None});
+        }
+        let cold=BlackChpokColdCatalog::new();
+        let bytes=blackchpok_encode_tree_tail(&state,&cold,&[]).unwrap();
+        q.blackchpok_publish_state(state,bytes).unwrap();
+        q.blackchpok_enqueue(blackchpok_spec("next",true,&["done_0","done_127"])).unwrap();
+        assert_eq!(q.archived_count,BLACKCHPOK_METADATA_PAGE_ROWS);
+        assert_eq!(q.state.tasks.len(),BLACKCHPOK_HOT_TAIL+1);
+        assert!(q.pages.is_none()&&q.archive_routes.is_empty());
+        let forest=q.tree.clone().unwrap();
+        assert_eq!(blackchpok_tree_totals(&forest).unwrap(),(1,BLACKCHPOK_METADATA_PAGE_ROWS));
+        let path=blackchpok_tree_path(&root.0,&forest[0]);
+        let original=fs::read(&path).unwrap();
+        let ticket=q.blackchpok_reserve("chat","trusted-root").unwrap().unwrap();
+        assert_eq!(ticket.id,"next");
+        q.blackchpok_settle_verified(&ticket,BlackChpokVerifiedOutcome::Completed,"verified".into()).unwrap();
+        assert_eq!(q.tree.as_ref().unwrap(),&forest);
+        assert_eq!(fs::read(&path).unwrap(),original);
+        assert_eq!(fs::read_dir(&root.0).unwrap().filter_map(Result::ok).filter(|e|
+            e.file_name().to_string_lossy().starts_with("blackchpok_metadata_tree_")).count(),1);
+        drop(q);
+        let q=BlackChpokNativeQueue::blackchpok_open(&root.0).unwrap();
+        assert_eq!(q.blackchpok_task_count(),n+1);
+        assert_eq!(q.blackchpok_read_display_result(&ticket).unwrap(),"verified");
+        assert_eq!(q.tree.as_ref().unwrap(),&forest);
+    }
+
+    #[test]
+    fn blackchpok_tree_directory_has_no_flat_page_cap_and_rejects_false_summary(){
+        let root=BlackChpokTemp::blackchpok_new();
+        let tail=BlackChpokQueueState::default();
+        let cold=BlackChpokColdCatalog::new();
+        // Structural capacity only, not a populated million-row benchmark.
+        let large=BlackChpokTreePin{height:13,rows:8192*128,digest:[1;32]};
+        assert_eq!(blackchpok_tree_totals(&[large.clone()]).unwrap(),(8192,1048576));
+        assert!(blackchpok_encode_tree_tail(&tail,&cold,&[large]).unwrap().len()<1024);
+        let mut forest=Vec::new();
+        for i in 0..2u64{
+            let state=BlackChpokQueueState{generation:i+1,paused:false,tasks:vec![
+                BlackChpokTask{spec:blackchpok_spec(&format!("row_{i}"),true,&[]),
+                    status:BlackChpokTaskStatus::Done,recovery_required:false,attempt:i+1,result:"accepted".into(),
+                    journal:Some(Vec::new()),archived_journal:None}]};
+            let page=blackchpok_publish_metadata_page(&root.0,&state,&cold,0,1).unwrap();
+            let route=blackchpok_archive_route(&root.0,&page,&state).unwrap();
+            blackchpok_tree_append(&root.0,&mut forest,&page,&route).unwrap();
+        }
+        let BlackChpokTreeNode::Branch(left,right,_)=blackchpok_tree_read(&root.0,&forest[0]).unwrap()
+            else{panic!("expected branch")};
+        let mut bytes=BLACKCHPOK_TREE_MAGIC.to_vec();
+        blackchpok_put_num(&mut bytes,1).unwrap();
+        blackchpok_tree_put_pin(&mut bytes,&left).unwrap();
+        blackchpok_tree_put_pin(&mut bytes,&right).unwrap();
+        BlackChpokTreeSummary{ids:[0;128],chats:[0;128],goals:[0;128]}.blackchpok_write(&mut bytes);
+        let forged=blackchpok_tree_publish(&root.0,1,2,&bytes).unwrap();
+        let tail=BlackChpokQueueState{generation:2,paused:false,tasks:Vec::new()};
+        let raw=blackchpok_encode_tree_tail(&tail,&cold,&[forged]).unwrap();
+        assert!(blackchpok_decode_root(&root.0,&raw).is_err());
     }
 
     #[test]
