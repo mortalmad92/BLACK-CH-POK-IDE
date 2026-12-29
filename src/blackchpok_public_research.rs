@@ -105,6 +105,27 @@ impl BlackChpokPublicResearch{
         blackchpok_check_stop(stop)?;
         Ok(self.cache.as_deref().unwrap_or(&[]))
     }
+    /// Local source discovery within the independently admitted public
+    /// corpus. Fetch the same fixed set irrespective of the private goal;
+    /// rank already retrieved documents locally. No query leaves the host.
+    pub(crate) fn blackchpok_search(&mut self,goal:&str,stop:&AtomicBool)->io::Result<Vec<BlackChpokResearchDocument>>{
+        let documents=self.blackchpok_collect(stop)?;
+        let mut terms=std::collections::BTreeSet::new();
+        for term in goal.split(|c:char|!c.is_alphanumeric()).filter(|s|s.chars().count()>=3).take(64){
+            if term.len()<=128{terms.insert(term.to_lowercase());}
+            if terms.len()>=32{break;}
+        }
+        let mut ranked=documents.iter().map(|doc|{
+            let text=doc.text.to_lowercase();
+            let url=doc.url.to_ascii_lowercase();
+            let score=terms.iter().map(|term|usize::from(text.contains(term.as_str()))+
+                2*usize::from(url.contains(term.as_str()))).sum::<usize>();
+            (score,doc)
+        }).collect::<Vec<_>>();
+        ranked.sort_by(|a,b|b.0.cmp(&a.0).then_with(||a.1.url.cmp(&b.1.url)));
+        blackchpok_check_stop(stop)?;
+        Ok(ranked.into_iter().map(|(_,doc)|doc.clone()).collect())
+    }
     #[cfg(test)]
     pub(crate) fn blackchpok_fixture(counter:std::sync::Arc<std::sync::atomic::AtomicUsize>)->Self{
         let source=BlackChpokResearchSource::blackchpok_new("docs.rust-lang.org","/reference",Ipv4Addr::new(1,1,1,1)).unwrap();
@@ -138,23 +159,29 @@ fn blackchpok_curl_args(source:&BlackChpokResearchSource)->Vec<String>{
     // --disable must be first: no curlrc. No redirect, proxy, credentials,
     // local URL, client certificate, upload, shell, cookies or query.
     ["--disable","--silent","--fail","--globoff","--proto","=https","--proto-redir","=https",
-        "--tlsv1.2","--http1.1","--max-redirs","0","--connect-timeout","5","--max-time","12",
+        "--tlsv1.2","--http1.1","--ipv4","--retry","0","--max-redirs","0","--connect-timeout","5","--max-time","12",
         "--max-filesize","16384","--noproxy","*","--proxy","","--header","Accept: text/plain, text/markdown, application/json",
         "--resolve"].into_iter().map(str::to_owned).chain([
             format!("{}:443:{}",source.host,source.ip),"--write-out".into(),
-            format!("{BLACKCHPOK_RESEARCH_TRAILER}%{{http_code}}:%{{content_type}}\n"),
+            format!("{BLACKCHPOK_RESEARCH_TRAILER}%{{http_code}}:%{{remote_ip}}:%{{remote_port}}:%{{ssl_verify_result}}:%{{content_type}}\n"),
             "--url".into(),source.blackchpok_url()
         ]).collect()
 }
-fn blackchpok_parse_response(bytes:Vec<u8>)->io::Result<String>{
+fn blackchpok_parse_response(bytes:Vec<u8>,expected_ip:Ipv4Addr)->io::Result<String>{
     if bytes.len()>BLACKCHPOK_RESEARCH_LIMIT+512{return Err(blackchpok_invalid());}
     let text=String::from_utf8(bytes).map_err(|_|blackchpok_invalid())?;
     let (body,trailer)=text.rsplit_once(BLACKCHPOK_RESEARCH_TRAILER).ok_or_else(blackchpok_invalid)?;
     let trailer=trailer.strip_suffix('\n').ok_or_else(blackchpok_invalid)?;
     if trailer.contains('\n')||trailer.contains('\r'){return Err(blackchpok_invalid());}
-    let (code,content_type)=trailer.split_once(':').ok_or_else(blackchpok_invalid)?;
+    let mut fields=trailer.splitn(5,':');
+    let code=fields.next().ok_or_else(blackchpok_invalid)?;
+    let peer=fields.next().ok_or_else(blackchpok_invalid)?;
+    let port=fields.next().ok_or_else(blackchpok_invalid)?;
+    let verify=fields.next().ok_or_else(blackchpok_invalid)?;
+    let content_type=fields.next().ok_or_else(blackchpok_invalid)?;
     let kind=content_type.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
-    if code!="200"||!matches!(kind.as_str(),"text/plain"|"text/markdown"|"application/json"){
+    if code!="200"||peer.parse::<Ipv4Addr>().ok()!=Some(expected_ip)||port!="443"||verify!="0"
+        ||!matches!(kind.as_str(),"text/plain"|"text/markdown"|"application/json"){
         return Err(blackchpok_invalid());
     }
     blackchpok_validate_text(body)?;
@@ -166,7 +193,8 @@ fn blackchpok_curl(executable:&Path,pin:[u8;32],source:&BlackChpokResearchSource
     blackchpok_check_stop(stop)?;
     // A trusted host controls the executable and parents (same boundary as
     // native tool admission). Retain verified handle across the call.
-    let mut child=Command::new(executable).args(blackchpok_curl_args(source)).env_clear()
+    let parent=executable.parent().ok_or_else(blackchpok_denied)?;
+    let mut child=Command::new(executable).args(blackchpok_curl_args(source)).env_clear().current_dir(parent)
         .stdin(Stdio::null()).stderr(Stdio::null()).stdout(Stdio::piped()).spawn()?;
     let Some(stdout)=child.stdout.take()else{let _=child.kill();let _=child.wait();return Err(blackchpok_invalid());};
     let reader=match thread::Builder::new().name("blackchpok_research_read".into()).spawn(move||{
@@ -194,7 +222,7 @@ fn blackchpok_curl(executable:&Path,pin:[u8;32],source:&BlackChpokResearchSource
     blackchpok_check_stop(stop)?;
     // Reject replacement even where OS handle sharing is not exclusive.
     blackchpok_curl_pin(executable,pin)?;
-    blackchpok_parse_response(data)
+    blackchpok_parse_response(data,source.ip)
 }
 #[cfg(test)]
 mod blackchpok_tests{
@@ -220,13 +248,39 @@ mod blackchpok_tests{
     }
     #[test]
     fn blackchpok_response_requires_exact_success_and_bounded_text(){
-        let raw=|body:&str,code:&str,mime:&str|format!("{body}{BLACKCHPOK_RESEARCH_TRAILER}{code}:{mime}\n").into_bytes();
-        assert_eq!(blackchpok_parse_response(raw("document","200","text/plain; charset=utf-8")).unwrap(),"document");
-        for code in ["301","404","000"]{assert!(blackchpok_parse_response(raw("body",code,"text/plain")).is_err());}
-        assert!(blackchpok_parse_response(raw("body","200","application/octet-stream")).is_err());
-        assert!(blackchpok_parse_response(raw("body","200","text/html")).is_err());
-        assert!(blackchpok_parse_response(raw(&"a".repeat(BLACKCHPOK_RESEARCH_LIMIT+1),"200","text/plain")).is_err());
-        assert!(blackchpok_parse_response(raw("body\0","200","text/plain")).is_err());
+        let ip=Ipv4Addr::new(1,1,1,1);
+        let raw=|body:&str,code:&str,mime:&str|format!("{body}{BLACKCHPOK_RESEARCH_TRAILER}{code}:1.1.1.1:443:0:{mime}\n").into_bytes();
+        assert_eq!(blackchpok_parse_response(raw("document","200","text/plain; charset=utf-8"),ip).unwrap(),"document");
+        for code in ["301","404","000"]{assert!(blackchpok_parse_response(raw("body",code,"text/plain"),ip).is_err());}
+        for mime in ["application/octet-stream","text/html"]{
+            assert!(blackchpok_parse_response(raw("body","200",mime),ip).is_err());
+        }
+        assert!(blackchpok_parse_response(raw(&"a".repeat(BLACKCHPOK_RESEARCH_LIMIT+1),"200","text/plain"),ip).is_err());
+        assert!(blackchpok_parse_response(raw("body\0","200","text/plain"),ip).is_err());
+        for trailer in ["200:127.0.0.1:443:0:text/plain","200:1.1.1.1:80:0:text/plain",
+            "200:1.1.1.1:443:1:text/plain","200:1.1.1.1:443:0:text/plain\nforged"]{
+            assert!(blackchpok_parse_response(format!("body{BLACKCHPOK_RESEARCH_TRAILER}{trailer}\n").into_bytes(),ip).is_err());
+        }
+    }
+    #[test]
+    fn blackchpok_discovery_ranks_local_corpus_without_query_egress(){
+        use std::sync::{Arc,Mutex};
+        let ip=Ipv4Addr::new(1,1,1,1);
+        let observed=Arc::new(Mutex::new(Vec::new()));
+        let calls=observed.clone();
+        let mut research=BlackChpokPublicResearch::blackchpok_new(vec![
+            BlackChpokResearchSource::blackchpok_new("docs.rust-lang.org","/ownership",ip).unwrap(),
+            BlackChpokResearchSource::blackchpok_new("docs.rust-lang.org","/network",ip).unwrap(),
+        ],Box::new(move|source,_|{
+            calls.lock().unwrap().push(source.blackchpok_url());
+            Ok(if source.path=="/network"{"TLS certificate network".into()}else{"Rust ownership borrowing".into()})
+        })).unwrap();
+        let stop=AtomicBool::new(false);
+        assert!(research.blackchpok_search("TLS private sentinel A",&stop).unwrap()[0].url.ends_with("/network"));
+        assert!(research.blackchpok_search("ownership private sentinel B",&stop).unwrap()[0].url.ends_with("/ownership"));
+        assert_eq!(*observed.lock().unwrap(),vec!["https://docs.rust-lang.org/ownership","https://docs.rust-lang.org/network"]);
+        stop.store(true,Ordering::Release);
+        assert!(research.blackchpok_search("network",&stop).is_err());
     }
     #[test]
     fn blackchpok_research_cache_does_not_refetch_or_ignore_stop(){

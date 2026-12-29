@@ -4101,6 +4101,70 @@ mod blackchpok_tests {
     }
 
     #[test]
+    fn blackchpok_v8_populated_archive_reopens_without_derived_writes(){
+        use std::time::Instant;
+        let root=BlackChpokTemp::blackchpok_new();
+        let cold=BlackChpokColdCatalog::new();
+        let mut forest=Vec::new();
+        let mut index=None;
+        let pages=64usize;
+        let total=pages*BLACKCHPOK_METADATA_PAGE_ROWS;
+        let started=Instant::now();
+        for number in 0..pages{
+            let offset=number*BLACKCHPOK_METADATA_PAGE_ROWS;
+            let tasks=(offset..offset+BLACKCHPOK_METADATA_PAGE_ROWS).map(|ordinal|{
+                let mut spec=blackchpok_spec(&format!("scale_{ordinal:08}"),true,&[]);
+                if ordinal>0{spec.dependencies.push(format!("scale_{:08}",ordinal-1));}
+                BlackChpokTask{spec,status:BlackChpokTaskStatus::Done,recovery_required:false,
+                    attempt:ordinal as u64+1,result:format!("accepted {ordinal}"),journal:Some(Vec::new()),archived_journal:None}
+            }).collect::<Vec<_>>();
+            let state=BlackChpokQueueState{generation:(offset+tasks.len()) as u64,paused:false,tasks};
+            let page=blackchpok_publish_metadata_page(&root.0,&state,&cold,0,state.tasks.len()).unwrap();
+            let route=blackchpok_archive_route(&root.0,&page,&state).unwrap();
+            index=Some(blackchpok_key_append(&root.0,index.as_ref(),number,offset,&state.tasks).unwrap());
+            blackchpok_tree_append(&root.0,&mut forest,&page,&route).unwrap();
+        }
+        let tail=BlackChpokQueueState{generation:total as u64,paused:false,tasks:Vec::new()};
+        let raw=blackchpok_encode_indexed_tail(&tail,&cold,&forest,Some(&index)).unwrap();
+        fs::write(root.0.join(BLACKCHPOK_SNAPSHOT),raw).unwrap();
+        let build_ms=started.elapsed().as_millis();
+        // First open establishes the writer lease marker. Subsequent
+        // clean opens must not change file inventory, bytes or mtimes.
+        let q=BlackChpokNativeQueue::blackchpok_open(&root.0).unwrap();
+        assert_eq!(q.blackchpok_task_count(),total);
+        assert!(q.state.tasks.is_empty()&&q.archive_routes.is_empty()&&q.pages.is_none());
+        assert_eq!(q.indexed.as_ref().unwrap().as_ref().unwrap().count,total*3);
+        drop(q);
+        let files=||fs::read_dir(&root.0).unwrap().map(|e|{
+            let e=e.unwrap();
+            let meta=e.metadata().unwrap();
+            (e.file_name(),meta.len(),meta.modified().unwrap())
+        }).collect::<std::collections::BTreeSet<_>>();
+        let before=files();
+        let mut open_ms=Vec::new();
+        for _ in 0..3{
+            let start=Instant::now();
+            let q=BlackChpokNativeQueue::blackchpok_open(&root.0).unwrap();
+            open_ms.push(start.elapsed().as_millis());
+            for ordinal in [0,127,128,total/2,total-1]{
+                let id=format!("scale_{ordinal:08}");
+                let hit=q.blackchpok_disk_archive_identity(&id).unwrap().unwrap();
+                assert_eq!((hit.page,hit.row),(ordinal/BLACKCHPOK_METADATA_PAGE_ROWS,ordinal%BLACKCHPOK_METADATA_PAGE_ROWS));
+                let page=(total-1-ordinal)/32;
+                let row=(total-1-ordinal)%32;
+                let ticket=q.blackchpok_display_page(page).unwrap()[row].task.blackchpok_ticket();
+                assert_eq!(ticket.id,id);
+                assert_eq!(q.blackchpok_read_display_result(&ticket).unwrap(),format!("accepted {ordinal}"));
+            }
+            assert!(q.blackchpok_disk_archive_identity("missing_scale").unwrap().is_none());
+            drop(q);
+            assert_eq!(before,files());
+        }
+        let bytes=before.iter().map(|(_,n,_)|*n).sum::<u64>();
+        println!("BLACKCHPOK_V8_SCALE rows={total} pages={pages} keys={} files={} stored_bytes={bytes} build_ms={build_ms} reopen_ms={open_ms:?} unchanged_inventory=true",total*3,before.len());
+    }
+
+    #[test]
     fn blackchpok_exact_key_batch_preserves_prior_nodes_and_rejects_duplicates(){
         let root=BlackChpokTemp::blackchpok_new();
         let make=|id:&str,attempt:u64|BlackChpokTask{spec:blackchpok_spec(id,true,&[]),

@@ -251,10 +251,11 @@ impl BlackChpokAgent {
     /// Optional host-admitted public document data. The transport never
     /// receives the task, workspace, prompt, model or edit authority.
     pub(crate) fn blackchpok_collect_public_research(&mut self,research:&mut crate::blackchpok_public_research::BlackChpokPublicResearch,
-        stop:&AtomicBool)->Result<(),BlackChpokAgentError>{
+        stop:&AtomicBool)->Result<usize,BlackChpokAgentError>{
         if self.phase!=BlackChpokAgentPhase::Running{return Err(BlackChpokAgentError::InvalidState);}
         self.blackchpok_ensure_live()?;
-        let documents=research.blackchpok_collect(stop).map_err(|e|if e.kind()==std::io::ErrorKind::Interrupted{
+        let goal=&self.active.as_ref().ok_or(BlackChpokAgentError::InvalidState)?.goal;
+        let documents=research.blackchpok_search(goal,stop).map_err(|e|if e.kind()==std::io::ErrorKind::Interrupted{
             BlackChpokAgentError::Cancelled
         }else{BlackChpokAgentError::Tool(BlackChpokToolCode::Unavailable)})?;
         self.blackchpok_ensure_live()?;
@@ -265,8 +266,9 @@ impl BlackChpokAgent {
         }).collect::<Vec<_>>();
         let bytes=active.events.iter().chain(&events).map(blackchpok_event_bytes).fold(0usize,usize::saturating_add);
         if active.events.len()+events.len()>=128||bytes>8*1024*1024{return Err(BlackChpokAgentError::ContextFull);}
+        let count=events.len();
         active.events.extend(events);
-        Ok(())
+        Ok(count)
     }
 
     // Recheck exact retrieved excerpt ranges before model input, once per

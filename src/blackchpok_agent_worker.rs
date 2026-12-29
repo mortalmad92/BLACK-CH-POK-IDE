@@ -20,6 +20,7 @@ pub(crate) struct BlackChpokWorkerMetrics{
     pub(crate) model_loads:u64,
     pub(crate) accepted_tasks:u64,
     pub(crate) review_count:u64,
+    pub(crate) research_documents:usize,
     pub(crate) model:Option<BlackChpokModelMetrics>,
 }
 // Reserve a useful structured answer budget from the actual admitted
@@ -269,7 +270,8 @@ impl BlackChpokAgentWorker{
                     }
                     let model=model.as_mut().ok_or(E::InvalidState)?;
                     if let Some(research)=research.as_mut(){
-                        agent.blackchpok_collect_public_research(research,&flag)?;
+                        let count=agent.blackchpok_collect_public_research(research,&flag)?;
+                        if let Ok(mut stats)=measured.lock(){stats.research_documents=count;}
                     }
                     let requested=blackchpok_worker_reply_budget(model.blackchpok_context_window());
                     let mut ask=|agent:&mut BlackChpokAgent,kind:BlackChpokWorkerReviewKind,text:&str|->Result<Option<BlackChpokWorkerDecision>,E>{

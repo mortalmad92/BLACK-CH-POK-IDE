@@ -427,6 +427,114 @@ mod blackchpok_acceptance_tests{
         println!("BLACKCHPOK_V5_PHYSICAL_AGENT_QUEUE_OK");
     }
 
+    // Deliberately ignored: this joins three independent physical
+    // admissions on a dedicated fixture host. Never provisions an LPAC,
+    // installs software, edits real data or accepts arbitrary model effects.
+    #[cfg(target_arch="x86_64")]
+    #[test]
+    #[ignore="requires independently admitted V5, LPAC and public HTTPS fixture"]
+    fn blackchpok_v5_guardian_public_https_physical_rehearsal(){
+        use crate::{blackchpok_agent_worker::{BlackChpokAgentWorker,BlackChpokWorkerCompiler,BlackChpokWorkerStatus},
+            blackchpok_queue::{BlackChpokNativeQueue,BlackChpokNewTask,BlackChpokOperationState},
+            blackchpok_windows_compiler::BlackChpokWindowsCompiler,
+            blackchpok_public_research::{BlackChpokPublicResearch,BlackChpokResearchSource},
+            blackchpok_autonomous_policy::BlackChpokTaskStatus,
+            blackchpok_os_sha256::blackchpok_parse_sha256};
+        use std::{fs,io::Write,path::PathBuf,time::{Duration,Instant}};
+        for name in ["BLACKCHPOK_TEST_V5_ADMITTED","BLACKCHPOK_TEST_LPAC_ADMITTED","BLACKCHPOK_TEST_HTTPS_ADMITTED"]{
+            assert_eq!(std::env::var(name).as_deref(),Ok("explicit-host-review"));
+        }
+        let env=|name:&str|std::env::var(name).expect("explicit independently reviewed fixture configuration required");
+        let dir=|name:&str|{
+            let path=PathBuf::from(env(name));
+            assert!(path.is_absolute()&&path.canonicalize().unwrap()==path&&path.is_dir()&&path.parent().is_some());
+            path
+        };
+        let root=dir("BLACKCHPOK_TEST_LPAC_ROOT");
+        let workspace=dir("BLACKCHPOK_TEST_LPAC_WORKSPACE");
+        let queue_root=dir("BLACKCHPOK_TEST_LPAC_QUEUE");
+        let scratch=dir("BLACKCHPOK_TEST_LPAC_SCRATCH");
+        let sysroot=dir("BLACKCHPOK_TEST_LPAC_SYSROOT");
+        let dirs=[&root,&workspace,&queue_root,&scratch,&sysroot];
+        for (i,a) in dirs.iter().enumerate(){for other in &dirs[i+1..]{
+            assert!(!a.starts_with(other)&&!other.starts_with(a));
+        }}
+        for path in [&root,&workspace,&queue_root,&scratch]{assert!(fs::read_dir(path).unwrap().next().is_none());}
+        let bundle=blackchpok_verify_bundle(&PathBuf::from(env("BLACKCHPOK_TEST_V5_BUNDLE")),&env("BLACKCHPOK_TEST_V5_BUNDLE_SHA256")).unwrap();
+        let model=blackchpok_verify_model(&PathBuf::from(env("BLACKCHPOK_TEST_V5_MODEL")),&env("BLACKCHPOK_TEST_V5_MODEL_SHA256")).unwrap();
+        let ram=env("BLACKCHPOK_TEST_V5_RAM_BYTES").parse::<u64>().unwrap();
+        let profile=env("BLACKCHPOK_TEST_LPAC_PROFILE");
+        let pin=blackchpok_parse_sha256(&env("BLACKCHPOK_TEST_LPAC_RUSTC_SHA256")).unwrap();
+        // SAFETY: independently reviewed pre-existing native sandbox,
+        // exact compiler pin and dedicated synthetic directories.
+        let compiler=unsafe{BlackChpokWindowsCompiler::blackchpok_open(&root,&workspace,&sysroot,&scratch,pin,&profile)}.unwrap();
+        let compiler=BlackChpokWorkerCompiler::blackchpok_new(profile,compiler).unwrap();
+        let source=BlackChpokResearchSource::blackchpok_new(&env("BLACKCHPOK_TEST_HTTPS_HOST"),
+            &env("BLACKCHPOK_TEST_HTTPS_PATH"),env("BLACKCHPOK_TEST_HTTPS_IPV4").parse().unwrap()).unwrap();
+        let research=BlackChpokPublicResearch::blackchpok_open_admitted(
+            &PathBuf::from(env("BLACKCHPOK_TEST_HTTPS_CURL")),
+            blackchpok_parse_sha256(&env("BLACKCHPOK_TEST_HTTPS_CURL_SHA256")).unwrap(),vec![source]).unwrap();
+        let file=workspace.join("sample.rs");
+        fs::OpenOptions::new().write(true).create_new(true).open(&file).unwrap()
+            .write_all(b"pub fn f()->u32{1}").unwrap();
+        let mut queue=BlackChpokNativeQueue::blackchpok_open_indexed(&queue_root).unwrap();
+        queue.blackchpok_enqueue(BlackChpokNewTask{id:"joint-fixture".into(),chat_id:"joint-fixture".into(),
+            workspace:workspace.to_str().unwrap().into(),from_user:true,dependencies:vec![],
+            goal:"Read sample.rs, then propose an exact edit replacing {1} with {2}. After the host approves, return final text BLACKCHPOK_JOINT_OK. No other changes.".into()}).unwrap();
+        // SAFETY: exact independently admitted native pair and measured
+        // budget, same dedicated host gate as the existing V5 rehearsal.
+        let factory=unsafe{blackchpok_admitted_model_factory(bundle,model,ram,
+            crate::blackchpok_native_profile::BLACKCHPOK_V5_REVIEW_CONTEXT,false)};
+        let mut worker=BlackChpokAgentWorker::blackchpok_start_guardian_research(queue,workspace.clone(),
+            "joint-fixture".into(),factory,compiler,research).unwrap();
+        let wait=|worker:&mut BlackChpokAgentWorker,condition:fn(&BlackChpokAgentWorker)->bool|{
+            let deadline=Instant::now()+Duration::from_secs(300);
+            loop{
+                if let Some(exit)=worker.blackchpok_poll(){panic!("Joint fixture exited: {:?}",exit.result);}
+                if condition(worker){return;}
+                assert!(Instant::now()<deadline,"Joint fixture deadline");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        assert!(!worker.blackchpok_accept());
+        wait(&mut worker,|w|w.blackchpok_review().is_some());
+        assert!(worker.blackchpok_review_is_edit());
+        let review=worker.blackchpok_review().unwrap();
+        assert!(review.contains("sample.rs")&&review.contains("Compiler receipt: verified")
+            &&review.contains("pub fn f()->u32{1}")&&review.contains("pub fn f()->u32{2}"));
+        assert_eq!(fs::read(&file).unwrap(),b"pub fn f()->u32{1}");
+        assert_eq!(worker.blackchpok_metrics().unwrap().research_documents,1);
+        assert!(worker.blackchpok_accept());
+        wait(&mut worker,|w|w.blackchpok_review().is_some());
+        assert!(!worker.blackchpok_review_is_edit());
+        assert_eq!(worker.blackchpok_review(),Some("BLACKCHPOK_JOINT_OK"));
+        assert_eq!(fs::read(&file).unwrap(),b"pub fn f()->u32{2}");
+        assert!(worker.blackchpok_accept());
+        wait(&mut worker,|w|w.blackchpok_idle());
+        let stats=worker.blackchpok_metrics().unwrap();
+        assert_eq!((stats.model_loads,stats.accepted_tasks,stats.research_documents),(1,1,1));
+        assert!(stats.model.is_some());
+        worker.blackchpok_stop();
+        let deadline=Instant::now()+Duration::from_secs(30);
+        let exit=loop{
+            if let Some(exit)=worker.blackchpok_poll(){break exit;}
+            assert!(Instant::now()<deadline,"Joint fixture stop deadline");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(exit.result,Ok(BlackChpokWorkerStatus::Stopped));
+        drop(exit.queue.unwrap());
+        let queue=BlackChpokNativeQueue::blackchpok_open(&queue_root).unwrap();
+        let task=&queue.blackchpok_tasks()[0];
+        assert_eq!(task.status,BlackChpokTaskStatus::Done);
+        assert_eq!(task.result,"BLACKCHPOK_JOINT_OK");
+        let receipts=task.blackchpok_receipts().unwrap();
+        assert_eq!(receipts.len(),1);
+        assert_eq!(receipts[0].state,BlackChpokOperationState::ConfirmedEffect);
+        assert!(receipts[0].evidence_sha256.is_some());
+        assert!(!BLACKCHPOK_SESSION_ACTIVE.load(Ordering::Acquire));
+        println!("BLACKCHPOK_V5_GUARDIAN_PUBLIC_HTTPS_PHYSICAL_OK");
+    }
+
     // Separate acceptance gate for the actual continuous worker. Ordinary
     // CI cannot load a user-selected DLL or model. Run only on an admitted
     // physical host; one native session is retained across both goals.
