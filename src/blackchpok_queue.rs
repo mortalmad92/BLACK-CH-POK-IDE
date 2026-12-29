@@ -23,6 +23,9 @@ const BLACKCHPOK_MAGIC: &[u8] = b"BCPQNEW03";
 const BLACKCHPOK_MAGIC_V4: &[u8] = b"BCPQNEW04";
 const BLACKCHPOK_MAGIC_V5: &[u8] = b"BCPQNEW05";
 const BLACKCHPOK_MAGIC_V6: &[u8] = b"BCPQNEW06";
+// Tree directory is selected only for new profiles. Existing V6 roots
+// keep the same wire format and bounded flat directory.
+const BLACKCHPOK_MAGIC_V7: &[u8] = b"BCPQNEW07";
 const BLACKCHPOK_METADATA_PAGE_ROWS:usize=128;
 const BLACKCHPOK_METADATA_MAX_PAGES:usize=4096;
 // The V6 directory retains its explicit page bound; no independent
@@ -987,6 +990,15 @@ fn blackchpok_lookup_archive_index(root:&Path,pages:&[BlackChpokMetadataPage],ro
     let mut found=None;
     for (number,(pin,route)) in pages.iter().zip(routes).enumerate(){
         if !route.blackchpok_may_contain(id){continue;}
+        let hit=blackchpok_lookup_archive_page(root,pin,route,generation,number,id)?;
+        if let Some(hit)=hit{
+            if found.replace(hit).is_some(){return Err(blackchpok_denied("Duplicate archive index identity"));}
+        }
+    }
+    Ok(found)
+}
+fn blackchpok_lookup_archive_page(root:&Path,pin:&BlackChpokMetadataPage,route:&BlackChpokArchiveRoute,
+    generation:u64,number:usize,id:&str)->io::Result<Option<BlackChpokIndexedArchiveRow>>{
         blackchpok_verify_route_file(root,pin,route)?;
         let path=blackchpok_page_path(root,pin).with_extension("v1.lookup");
         blackchpok_absent(&path.with_extension("lookup.staged"))?;
@@ -1030,11 +1042,7 @@ fn blackchpok_lookup_archive_index(root:&Path,pages:&[BlackChpokMetadataPage],ro
             page.tasks.into_iter().enumerate().find(|(_,t)|t.spec.id==id)
                 .map(|(row,t)|BlackChpokIndexedArchiveRow{page:number,row,attempt:t.attempt,dependencies:t.spec.dependencies})
         };
-        if let Some(hit)=hit{
-            if found.replace(hit).is_some(){return Err(blackchpok_denied("Duplicate archive index identity"));}
-        }
-    }
-    Ok(found)
+        Ok(hit)
 }
 
 fn blackchpok_read_metadata_page(root:&Path,pin:&BlackChpokMetadataPage,generation:u64)
@@ -1140,6 +1148,237 @@ fn blackchpok_encode_paged_tail(tail:&BlackChpokQueueState,cold:&BlackChpokColdC
     }
     blackchpok_put_num(&mut out,inner.len() as u64)?;
     if inner.len()>BLACKCHPOK_MAX_BYTES-out.len(){return Err(blackchpok_invalid("Paged root bytes"));}
+    out.extend_from_slice(&inner);
+    let sum=blackchpok_checksum(&out);
+    blackchpok_put_num(&mut out,sum)?;
+    Ok(out)
+}
+// Persistent append-only Merkle forest. Each perfect binary tree covers
+// a contiguous range of immutable pages. A root holds at most one pin
+// per integer bit, in descending height; appending carries only the
+// rightmost equal-height trees. No per-page resident directory for V7.
+// Filters prune candidate subtrees; exact page/index bytes decide hits.
+const BLACKCHPOK_TREE_MAGIC:&[u8]=b"BCPMTREE1";
+const BLACKCHPOK_TREE_NODE_BYTES:usize=8192;
+#[derive(Clone,Debug,PartialEq,Eq)]
+struct BlackChpokTreePin{height:usize,rows:usize,digest:[u8;32]}
+impl BlackChpokTreePin{
+    fn blackchpok_pages(&self)->io::Result<usize>{
+        if self.height>=usize::BITS as usize||self.digest==[0;32]{return Err(blackchpok_invalid("Directory tree pin"));}
+        let pages=1usize<<self.height;
+        if self.rows<pages||self.rows>pages.saturating_mul(BLACKCHPOK_METADATA_PAGE_ROWS){
+            return Err(blackchpok_invalid("Directory tree rows"));
+        }
+        Ok(pages)
+    }
+}
+#[derive(Clone,PartialEq,Eq)]
+struct BlackChpokTreeSummary{ids:[u64;128],chats:[u64;128],goals:[u64;128]}
+impl BlackChpokTreeSummary{
+    fn blackchpok_leaf(route:&BlackChpokArchiveRoute)->Box<Self>{
+        Box::new(Self{ids:route.filter,chats:route.chat_ids,goals:route.goal_exact})
+    }
+    fn blackchpok_union(&self,other:&Self)->Box<Self>{
+        let mut result=Box::new(self.clone());
+        for i in 0..128{
+            result.ids[i]|=other.ids[i];result.chats[i]|=other.chats[i];result.goals[i]|=other.goals[i];
+        }
+        result
+    }
+    fn blackchpok_write(&self,out:&mut Vec<u8>){
+        for filter in [&self.ids,&self.chats,&self.goals]{
+            for word in filter{out.extend_from_slice(&word.to_le_bytes());}
+        }
+    }
+    fn blackchpok_read(r:&mut BlackChpokQueueReader<'_>)->io::Result<Box<Self>>{
+        Ok(Box::new(Self{ids:blackchpok_tree_filter(r)?,chats:blackchpok_tree_filter(r)?,goals:blackchpok_tree_filter(r)?}))
+    }
+}
+fn blackchpok_tree_filter(r:&mut BlackChpokQueueReader<'_>)->io::Result<[u64;128]>{
+    let mut filter=[0u64;128];
+    for word in &mut filter{*word=r.blackchpok_num()?;}
+    Ok(filter)
+}
+fn blackchpok_tree_put_pin(out:&mut Vec<u8>,pin:&BlackChpokTreePin)->io::Result<()>{
+    pin.blackchpok_pages()?;
+    blackchpok_put_num(out,pin.height as u64)?;
+    blackchpok_put_num(out,pin.rows as u64)?;
+    out.extend_from_slice(&pin.digest);
+    Ok(())
+}
+fn blackchpok_tree_read_pin(r:&mut BlackChpokQueueReader<'_>)->io::Result<BlackChpokTreePin>{
+    let pin=BlackChpokTreePin{height:r.blackchpok_count(usize::BITS as usize-1)?,
+        rows:r.blackchpok_count(usize::MAX)?,digest:r.blackchpok_take(32)?.try_into().unwrap()};
+    pin.blackchpok_pages()?;
+    Ok(pin)
+}
+fn blackchpok_tree_totals(forest:&[BlackChpokTreePin])->io::Result<(usize,usize)>{
+    if forest.len()>usize::BITS as usize{return Err(blackchpok_invalid("Directory forest size"));}
+    let mut previous=usize::BITS as usize;
+    let (mut pages,mut rows)=(0usize,0usize);
+    for pin in forest{
+        if pin.height>=previous{return Err(blackchpok_invalid("Directory forest order"));}
+        previous=pin.height;
+        pages=pages.checked_add(pin.blackchpok_pages()?).ok_or_else(||blackchpok_invalid("Directory page overflow"))?;
+        rows=rows.checked_add(pin.rows).ok_or_else(||blackchpok_invalid("Directory row overflow"))?;
+    }
+    Ok((pages,rows))
+}
+fn blackchpok_tree_path(root:&Path,pin:&BlackChpokTreePin)->PathBuf{
+    root.join(format!("blackchpok_metadata_tree_{}.v1",crate::blackchpok_os_sha256::blackchpok_hex_sha256(pin.digest)))
+}
+enum BlackChpokTreeNode{
+    Leaf(BlackChpokMetadataPage,Box<BlackChpokArchiveRoute>),
+    Branch(BlackChpokTreePin,BlackChpokTreePin,Box<BlackChpokTreeSummary>),
+}
+impl BlackChpokTreeNode{
+    fn blackchpok_summary(&self)->Box<BlackChpokTreeSummary>{
+        match self{
+            Self::Leaf(_,route)=>BlackChpokTreeSummary::blackchpok_leaf(route),
+            Self::Branch(_,_,summary)=>summary.clone(),
+        }
+    }
+}
+fn blackchpok_tree_read_route(r:&mut BlackChpokQueueReader<'_>,pin:&BlackChpokMetadataPage)->io::Result<Box<BlackChpokArchiveRoute>>{
+    if r.blackchpok_take(BLACKCHPOK_ROUTE_MAGIC.len())?!=BLACKCHPOK_ROUTE_MAGIC
+        ||r.blackchpok_take(32)?!=pin.digest.as_slice()||r.blackchpok_count(BLACKCHPOK_METADATA_PAGE_ROWS)?!=pin.rows{
+        return Err(blackchpok_invalid("Tree leaf route identity"));
+    }
+    let filter=blackchpok_tree_filter(r)?;
+    let chat_ids=blackchpok_tree_filter(r)?;
+    let goal_terms=blackchpok_tree_filter(r)?;
+    let goal_exact=blackchpok_tree_filter(r)?;
+    let attempts=blackchpok_tree_filter(r)?;
+    // Every V7 leaf is published with both sidecars. No legacy fallback
+    // can hide disappearance of a known committed lookup or route.
+    if r.blackchpok_take(1)?!=[1]{return Err(blackchpok_invalid("Tree leaf lookup missing"));}
+    let len=r.blackchpok_count(BLACKCHPOK_MAX_BYTES)?;
+    let digest=r.blackchpok_take(32)?.try_into().unwrap();
+    if len==0||digest==[0;32]{return Err(blackchpok_invalid("Tree leaf lookup pin"));}
+    Ok(Box::new(BlackChpokArchiveRoute{filter,chat_ids,goal_terms,goal_exact,attempts,lookup:Some((len,digest)),persisted:true}))
+}
+fn blackchpok_tree_read(root:&Path,pin:&BlackChpokTreePin)->io::Result<BlackChpokTreeNode>{
+    pin.blackchpok_pages()?;
+    let path=blackchpok_tree_path(root,pin);
+    blackchpok_absent(&path.with_extension("v1.staged"))?;
+    let bytes=blackchpok_read_bounded(&path,BLACKCHPOK_TREE_NODE_BYTES)?
+        .ok_or_else(||blackchpok_denied("Archive directory node missing"))?;
+    if crate::blackchpok_os_sha256::blackchpok_sha256_bytes(&bytes)?!=pin.digest{
+        return Err(blackchpok_denied("Archive directory node changed"));
+    }
+    let mut r=BlackChpokQueueReader(&bytes);
+    if r.blackchpok_take(BLACKCHPOK_TREE_MAGIC.len())?!=BLACKCHPOK_TREE_MAGIC{
+        return Err(blackchpok_invalid("Archive directory node format"));
+    }
+    let node=match r.blackchpok_num()?{
+        0 if pin.height==0=>{
+            let page=BlackChpokMetadataPage{rows:r.blackchpok_count(BLACKCHPOK_METADATA_PAGE_ROWS)?,
+                len:r.blackchpok_count(BLACKCHPOK_MAX_BYTES)?,digest:r.blackchpok_take(32)?.try_into().unwrap()};
+            if page.rows!=pin.rows||page.len==0||page.digest==[0;32]{return Err(blackchpok_invalid("Tree leaf page pin"));}
+            let route=blackchpok_tree_read_route(&mut r,&page)?;
+            BlackChpokTreeNode::Leaf(page,route)
+        }
+        1 if pin.height>0=>{
+            let left=blackchpok_tree_read_pin(&mut r)?;
+            let right=blackchpok_tree_read_pin(&mut r)?;
+            if left.height!=pin.height-1||right.height!=pin.height-1
+                ||left.rows.checked_add(right.rows)!=Some(pin.rows){
+                return Err(blackchpok_invalid("Directory tree child bounds"));
+            }
+            let summary=BlackChpokTreeSummary::blackchpok_read(&mut r)?;
+            BlackChpokTreeNode::Branch(left,right,summary)
+        }
+        _=>return Err(blackchpok_invalid("Directory tree node height")),
+    };
+    if !r.0.is_empty(){return Err(blackchpok_invalid("Directory tree trailing bytes"));}
+    Ok(node)
+}
+fn blackchpok_tree_publish(root:&Path,height:usize,rows:usize,bytes:&[u8])->io::Result<BlackChpokTreePin>{
+    if bytes.len()>BLACKCHPOK_TREE_NODE_BYTES{return Err(blackchpok_invalid("Directory tree node bytes"));}
+    let pin=BlackChpokTreePin{height,rows,digest:crate::blackchpok_os_sha256::blackchpok_sha256_bytes(bytes)?};
+    pin.blackchpok_pages()?;
+    let path=blackchpok_tree_path(root,&pin);
+    blackchpok_publish_exact(root,&path,&path.with_extension("v1.staged"),bytes)?;
+    // Also sync an exact preexisting uncommitted node after an interrupted
+    // publication. Nodes already pinned by the old root are not rewritten.
+    OpenOptions::new().write(true).open(&path)?.sync_all()?;
+    blackchpok_sync_directory(root)?;
+    Ok(pin)
+}
+fn blackchpok_tree_append(root:&Path,forest:&mut Vec<BlackChpokTreePin>,page:&BlackChpokMetadataPage,
+    route:&BlackChpokArchiveRoute)->io::Result<()>{
+    let (_,old_rows)=blackchpok_tree_totals(forest)?;
+    old_rows.checked_add(page.rows).ok_or_else(||blackchpok_invalid("Directory append overflow"))?;
+    if !route.persisted||route.lookup.is_none(){return Err(blackchpok_denied("Tree requires committed sidecars"));}
+    blackchpok_verify_route_file(root,page,route)?;
+    let mut bytes=BLACKCHPOK_TREE_MAGIC.to_vec();
+    blackchpok_put_num(&mut bytes,0)?;
+    blackchpok_put_num(&mut bytes,page.rows as u64)?;
+    blackchpok_put_num(&mut bytes,page.len as u64)?;
+    bytes.extend_from_slice(&page.digest);
+    bytes.extend_from_slice(&blackchpok_route_bytes(page,route));
+    let mut carry=blackchpok_tree_publish(root,0,page.rows,&bytes)?;
+    let mut summary=BlackChpokTreeSummary::blackchpok_leaf(route);
+    while forest.last().is_some_and(|left|left.height==carry.height){
+        let left=forest.pop().unwrap();
+        let prior=blackchpok_tree_read(root,&left)?.blackchpok_summary();
+        summary=prior.blackchpok_union(&summary);
+        let rows=left.rows.checked_add(carry.rows).ok_or_else(||blackchpok_invalid("Directory append rows"))?;
+        let height=carry.height.checked_add(1).ok_or_else(||blackchpok_invalid("Directory append height"))?;
+        let mut bytes=BLACKCHPOK_TREE_MAGIC.to_vec();
+        blackchpok_put_num(&mut bytes,1)?;
+        blackchpok_tree_put_pin(&mut bytes,&left)?;
+        blackchpok_tree_put_pin(&mut bytes,&carry)?;
+        summary.blackchpok_write(&mut bytes);
+        carry=blackchpok_tree_publish(root,height,rows,&bytes)?;
+    }
+    forest.push(carry);
+    blackchpok_tree_totals(forest)?;
+    Ok(())
+}
+// The predicate is only a pruning hint. Startup walks every node and
+// rederives every union from verified leaves before admitting the root.
+fn blackchpok_tree_walk(root:&Path,pin:&BlackChpokTreePin,number:usize,offset:usize,validate:bool,
+    include:&mut impl FnMut(&BlackChpokTreeSummary,usize,usize,usize,usize)->bool,
+    visit:&mut impl FnMut(usize,usize,&BlackChpokMetadataPage,&BlackChpokArchiveRoute)->io::Result<()>)
+    ->io::Result<Box<BlackChpokTreeSummary>>{
+    let node=blackchpok_tree_read(root,pin)?;
+    let summary=node.blackchpok_summary();
+    if !validate&&!include(&summary,number,offset,pin.blackchpok_pages()?,pin.rows){return Ok(summary);}
+    match node{
+        BlackChpokTreeNode::Leaf(page,route)=>visit(number,offset,&page,&route)?,
+        BlackChpokTreeNode::Branch(left,right,_)=>{
+            let next_number=number.checked_add(left.blackchpok_pages()?).ok_or_else(||blackchpok_invalid("Tree page ordinal"))?;
+            let next_offset=offset.checked_add(left.rows).ok_or_else(||blackchpok_invalid("Tree row ordinal"))?;
+            let a=blackchpok_tree_walk(root,&left,number,offset,validate,include,visit)?;
+            let b=blackchpok_tree_walk(root,&right,next_number,next_offset,validate,include,visit)?;
+            if validate&&a.blackchpok_union(&b)!=summary{return Err(blackchpok_denied("Directory tree summary mismatch"));}
+        }
+    }
+    Ok(summary)
+}
+fn blackchpok_tree_visit(root:&Path,forest:&[BlackChpokTreePin],validate:bool,
+    mut include:impl FnMut(&BlackChpokTreeSummary,usize,usize,usize,usize)->bool,
+    mut visit:impl FnMut(usize,usize,&BlackChpokMetadataPage,&BlackChpokArchiveRoute)->io::Result<()>)->io::Result<()>{
+    let totals=blackchpok_tree_totals(forest)?;
+    let (mut number,mut offset)=(0usize,0usize);
+    for pin in forest{
+        blackchpok_tree_walk(root,pin,number,offset,validate,&mut include,&mut visit)?;
+        number=number.checked_add(pin.blackchpok_pages()?).ok_or_else(||blackchpok_invalid("Tree page ordinal"))?;
+        offset=offset.checked_add(pin.rows).ok_or_else(||blackchpok_invalid("Tree row ordinal"))?;
+    }
+    if (number,offset)!=totals{return Err(blackchpok_denied("Directory forest totals"));}
+    Ok(())
+}
+fn blackchpok_encode_tree_tail(tail:&BlackChpokQueueState,cold:&BlackChpokColdCatalog,forest:&[BlackChpokTreePin])->io::Result<Vec<u8>>{
+    let (_,rows)=blackchpok_tree_totals(forest)?;
+    rows.checked_add(tail.tasks.len()).ok_or_else(||blackchpok_invalid("Tree root row overflow"))?;
+    let inner=blackchpok_encode_segmented_external(tail,cold,true)?;
+    let mut out=BLACKCHPOK_MAGIC_V7.to_vec();
+    blackchpok_put_num(&mut out,forest.len() as u64)?;
+    for pin in forest{blackchpok_tree_put_pin(&mut out,pin)?;}
+    blackchpok_put_num(&mut out,inner.len() as u64)?;
+    if inner.len()>BLACKCHPOK_MAX_BYTES-out.len(){return Err(blackchpok_invalid("Tree root bytes"));}
     out.extend_from_slice(&inner);
     let sum=blackchpok_checksum(&out);
     blackchpok_put_num(&mut out,sum)?;
@@ -1411,15 +1650,41 @@ impl BlackChpokGraphSorter{
         run.blackchpok_verify()
     }
 }
-fn blackchpok_decode_root(root:&Path,bytes:&[u8])->io::Result<(BlackChpokQueueState,BlackChpokColdCatalog,Option<Vec<BlackChpokMetadataPage>>,usize,Vec<BlackChpokArchiveRoute>)>{
-    if !bytes.starts_with(BLACKCHPOK_MAGIC_V6){
+fn blackchpok_decode_root(root:&Path,bytes:&[u8])->io::Result<(BlackChpokQueueState,BlackChpokColdCatalog,Option<Vec<BlackChpokMetadataPage>>,usize,Vec<BlackChpokArchiveRoute>,Option<Vec<BlackChpokTreePin>>)>{
+    let tree=bytes.starts_with(BLACKCHPOK_MAGIC_V7);
+    if !tree&&!bytes.starts_with(BLACKCHPOK_MAGIC_V6){
         let (state,cold)=blackchpok_decode_snapshot(bytes)?;
-        return Ok((state,cold,None,0,Vec::new()));
+        return Ok((state,cold,None,0,Vec::new(),None));
     }
     if bytes.len()>BLACKCHPOK_MAX_BYTES||bytes.len()<BLACKCHPOK_MAGIC_V6.len()+24{return Err(blackchpok_invalid("Paged root bounds"));}
     let (body,sum)=bytes.split_at(bytes.len()-8);
     if blackchpok_checksum(body)!=u64::from_le_bytes(sum.try_into().unwrap()){return Err(blackchpok_invalid("Paged root checksum"));}
     let mut r=BlackChpokQueueReader(&body[BLACKCHPOK_MAGIC_V6.len()..]);
+    if tree{
+        let count=r.blackchpok_count(usize::BITS as usize)?;
+        let mut forest=Vec::with_capacity(count);
+        for _ in 0..count{forest.push(blackchpok_tree_read_pin(&mut r)?);}
+        let (_,prefix)=blackchpok_tree_totals(&forest)?;
+        let len=r.blackchpok_count(BLACKCHPOK_MAX_BYTES)?;
+        let (tail,cold)=blackchpok_decode_segmented_external(r.blackchpok_take(len)?,true)?;
+        prefix.checked_add(tail.tasks.len()).ok_or_else(||blackchpok_invalid("Tree root row overflow"))?;
+        if !r.0.is_empty(){return Err(blackchpok_invalid("Tree root trailing bytes"));}
+        blackchpok_metadata_cost(&tail.tasks)?;
+        let mut graph=BlackChpokGraphSorter::blackchpok_new(root);
+        blackchpok_tree_visit(root,&forest,true,|_,_,_,_,_|true,|_,_,pin,route|{
+            let (page,pins)=blackchpok_read_routed_page(root,pin,route,tail.generation)?;
+            let exact=blackchpok_archive_route(root,pin,&page)?;
+            if !exact.persisted||blackchpok_route_bytes(pin,&exact)!=blackchpok_route_bytes(pin,route){
+                return Err(blackchpok_denied("Tree leaf route mismatch"));
+            }
+            graph.blackchpok_tasks(&page.tasks)?;
+            blackchpok_verify_catalog_files(root,&page,&pins)
+        })?;
+        graph.blackchpok_tasks(&tail.tasks)?;
+        graph.blackchpok_finish()?;
+        blackchpok_validate_catalog(&tail,&cold)?;
+        return Ok((tail,cold,None,prefix,Vec::new(),Some(forest)));
+    }
     let count=r.blackchpok_count(BLACKCHPOK_METADATA_MAX_PAGES)?;
     let mut pages=Vec::with_capacity(count);
     for _ in 0..count{
@@ -1446,7 +1711,7 @@ fn blackchpok_decode_root(root:&Path,bytes:&[u8])->io::Result<(BlackChpokQueueSt
     graph.blackchpok_tasks(&tail.tasks)?;
     graph.blackchpok_finish()?;
     blackchpok_validate_catalog(&tail,&cold)?;
-    Ok((tail,cold,Some(pages),prefix,routes))
+    Ok((tail,cold,Some(pages),prefix,routes,None))
 }
 fn blackchpok_publish_metadata_page(root:&Path,state:&BlackChpokQueueState,cold:&BlackChpokColdCatalog,start:usize,end:usize)
     ->io::Result<BlackChpokMetadataPage>{
@@ -1509,6 +1774,7 @@ pub struct BlackChpokNativeQueue {
     pages:Option<Vec<BlackChpokMetadataPage>>,
     archived_count:usize,
     archive_routes:Vec<BlackChpokArchiveRoute>,
+    tree:Option<Vec<BlackChpokTreePin>>,
     identities:BlackChpokIdentityIndex,
 }
 
@@ -1519,39 +1785,44 @@ impl BlackChpokNativeQueue {
     pub fn blackchpok_open(root: &Path) -> io::Result<Self> {
         let root = blackchpok_profile(root)?;
         let lease = BlackChpokWriterLease::blackchpok_acquire(&root)?;
-        Self::blackchpok_open_locked(root, lease,false,false)
+        Self::blackchpok_open_locked(root, lease,false,false,false)
     }
 
     #[cfg(test)]
     pub(crate) fn blackchpok_open_segmented(root:&Path)->io::Result<Self>{
         let root=blackchpok_profile(root)?;
         let lease=BlackChpokWriterLease::blackchpok_acquire(&root)?;
-        Self::blackchpok_open_locked(root,lease,true,false)
+        Self::blackchpok_open_locked(root,lease,true,false,false)
     }
 
     pub(crate) fn blackchpok_open_paged(root:&Path)->io::Result<Self>{
         let root=blackchpok_profile(root)?;
         let lease=BlackChpokWriterLease::blackchpok_acquire(&root)?;
-        Self::blackchpok_open_locked(root,lease,true,true)
+        Self::blackchpok_open_locked(root,lease,true,true,false)
     }
 
-    fn blackchpok_open_locked(root: PathBuf, lease: BlackChpokWriterLease,new_segmented:bool,new_paged:bool) -> io::Result<Self> {
+    pub(crate) fn blackchpok_open_tree(root:&Path)->io::Result<Self>{
+        let root=blackchpok_profile(root)?;
+        let lease=BlackChpokWriterLease::blackchpok_acquire(&root)?;
+        Self::blackchpok_open_locked(root,lease,true,false,true)
+    }
+    fn blackchpok_open_locked(root: PathBuf, lease: BlackChpokWriterLease,new_segmented:bool,new_paged:bool,new_tree:bool) -> io::Result<Self> {
         blackchpok_absent(&root.join(BLACKCHPOK_STAGED))?;
         blackchpok_absent(&root.join(BLACKCHPOK_RECOVERY_STAGE))?;
-        let (state,disk,cold,segmented,pages,archived,archive_routes)=match blackchpok_read_snapshot(&root.join(BLACKCHPOK_SNAPSHOT))?{
+        let (state,disk,cold,segmented,pages,archived,archive_routes,tree)=match blackchpok_read_snapshot(&root.join(BLACKCHPOK_SNAPSHOT))?{
             Some(bytes)=>{
-                let (state,cold,pages,archived,routes)=blackchpok_decode_root(&root,&bytes)?;
+                let (state,cold,pages,archived,routes,tree)=blackchpok_decode_root(&root,&bytes)?;
                 blackchpok_verify_catalog_files(&root,&state,&cold)?;
                 (state,Some(BlackChpokDiskRevision::blackchpok_from_bytes(&bytes)?),cold,
-                    pages.is_some()||bytes.starts_with(BLACKCHPOK_MAGIC_V5),pages,archived,routes)
+                    pages.is_some()||tree.is_some()||bytes.starts_with(BLACKCHPOK_MAGIC_V5),pages,archived,routes,tree)
             }
             None=>{
                 blackchpok_refuse_missing_snapshot(&root)?;
-                (BlackChpokQueueState::default(),None,BlackChpokColdCatalog::new(),new_segmented,new_paged.then(Vec::new),0,Vec::new())
+                (BlackChpokQueueState::default(),None,BlackChpokColdCatalog::new(),new_segmented,new_paged.then(Vec::new),0,Vec::new(),new_tree.then(Vec::new))
             }
         };
         let identities=blackchpok_identity_index(&state)?;
-        let mut q = Self { root, _lease: lease, state, disk, fault: false,cold,segmented,pages,archived_count:archived,archive_routes,identities };
+        let mut q = Self { root, _lease: lease, state, disk, fault: false,cold,segmented,pages,archived_count:archived,archive_routes,tree,identities };
         if q.blackchpok_active_tasks().iter().any(|t| t.status == BlackChpokTaskStatus::Active) {
             let mut next = q.blackchpok_mutable_state();
             for t in &mut next.tasks {
@@ -1572,12 +1843,12 @@ impl BlackChpokNativeQueue {
         let _lease = BlackChpokWriterLease::blackchpok_acquire(&root)?;
         let committed = blackchpok_read_snapshot(&root.join(BLACKCHPOK_SNAPSHOT))?
             .ok_or_else(|| blackchpok_denied("Committed queue missing; offline review required"))?;
-        let (state,cold,_,_,_)=blackchpok_decode_root(&root,&committed)?;
+        let (state,cold,_,_,_,_)=blackchpok_decode_root(&root,&committed)?;
         blackchpok_verify_catalog_files(&root,&state,&cold)?;
         let staged = blackchpok_read_snapshot(&root.join(BLACKCHPOK_STAGED))?
             .ok_or_else(|| blackchpok_denied("No staged queue to review"))?;
         let recovery = blackchpok_read_snapshot(&root.join(BLACKCHPOK_RECOVERY_STAGE))?;
-        let staged_generation=blackchpok_decode_root(&root,&staged).ok().map(|(s,_,_,_,_)|s.generation);
+        let staged_generation=blackchpok_decode_root(&root,&staged).ok().map(|(s,_,_,_,_,_)|s.generation);
         Ok(BlackChpokStagedReview {
             root, committed, committed_generation: state.generation,
             staged_generation,
@@ -1603,7 +1874,7 @@ impl BlackChpokNativeQueue {
             || blackchpok_read_snapshot(&stage)?.as_deref() != Some(review.staged.as_slice())
             || blackchpok_read_snapshot(&recovery)? != review.recovery
         { return Err(blackchpok_denied("Reviewed queue revisions changed")); }
-        let (mut state,cold,pages,_,_)=blackchpok_decode_root(&root,&review.committed)?;
+        let (mut state,cold,pages,_,_,tree)=blackchpok_decode_root(&root,&review.committed)?;
         blackchpok_verify_catalog_files(&root,&state,&cold)?;
         state.generation = state.generation.checked_add(1).ok_or_else(|| blackchpok_invalid("Queue generation"))?;
         state.paused = true;
@@ -1613,7 +1884,9 @@ impl BlackChpokNativeQueue {
                 task.recovery_required = true;
             }
         }
-        let bytes=if let Some(pages)=&pages{
+        let bytes=if let Some(tree)=&tree{
+            blackchpok_encode_tree_tail(&state,&cold,tree)?
+        }else if let Some(pages)=&pages{
             blackchpok_encode_paged_tail(&state,&cold,pages)?
         }else if review.committed.starts_with(BLACKCHPOK_MAGIC_V5){
             blackchpok_encode_segmented(&state,&cold)?
@@ -1643,7 +1916,7 @@ impl BlackChpokNativeQueue {
         }
         fs::remove_file(&stage)?;
         blackchpok_sync_directory(&root)?;
-        Self::blackchpok_open_locked(root, lease,false,false)
+        Self::blackchpok_open_locked(root, lease,false,false,false)
     }
 
     /// Only mutable rows reside in the queue. Use bounded display and
@@ -1652,6 +1925,33 @@ impl BlackChpokNativeQueue {
 
     pub(crate) fn blackchpok_task_count(&self)->usize{
         self.archived_count+self.blackchpok_active_tasks().len()
+    }
+
+    fn blackchpok_is_paged(&self)->bool{self.pages.is_some()||self.tree.is_some()}
+    fn blackchpok_archive_page_count(&self)->io::Result<usize>{
+        if let Some(tree)=&self.tree{
+            let (pages,rows)=blackchpok_tree_totals(tree)?;
+            if rows!=self.archived_count{return Err(blackchpok_denied("Tree root totals"));}
+            return Ok(pages);
+        }
+        let pages=self.pages.as_deref().unwrap_or(&[]);
+        if pages.len()!=self.archive_routes.len(){return Err(blackchpok_denied("Archive directory mismatch"));}
+        Ok(pages.len())
+    }
+    fn blackchpok_visit_pages(&self,
+        mut include:impl FnMut(&BlackChpokTreeSummary,usize,usize,usize,usize)->bool,
+        mut visit:impl FnMut(usize,usize,&BlackChpokMetadataPage,&BlackChpokArchiveRoute)->io::Result<()>)->io::Result<()>{
+        self.blackchpok_archive_page_count()?;
+        if let Some(tree)=&self.tree{return blackchpok_tree_visit(&self.root,tree,false,include,visit);}
+        let mut offset=0usize;
+        for (number,(pin,route)) in self.pages.as_deref().unwrap_or(&[]).iter().zip(&self.archive_routes).enumerate(){
+            if include(&BlackChpokTreeSummary::blackchpok_leaf(route),number,offset,1,pin.rows){
+                visit(number,offset,pin,route)?;
+            }
+            offset=offset.checked_add(pin.rows).ok_or_else(||blackchpok_invalid("Archive ordinal"))?;
+        }
+        if offset!=self.archived_count{return Err(blackchpok_denied("Archive directory totals"));}
+        Ok(())
     }
 
     // Bounded presentation rows; immutable history is read from the pinned
@@ -1664,23 +1964,21 @@ impl BlackChpokNativeQueue {
         let start=end.saturating_sub(PAGE);
         let prefix=self.archived_count;
         let mut rows=Vec::with_capacity(end-start);
-        let mut offset=0usize;
-        for (number,pin) in self.pages.as_deref().unwrap_or(&[]).iter().enumerate(){
-            let next=offset.checked_add(pin.rows).ok_or_else(||blackchpok_invalid("Display ordinal"))?;
-            if offset<end&&next>start{
-                let (mut page,pins)=self.blackchpok_read_frozen_page(number)?;
-                let mut locators=Vec::new();
-                blackchpok_release_page_results(&mut page.tasks,&pins,number,&mut locators)?;
-                for (i,task) in page.tasks.into_iter().enumerate(){
-                    if (start..end).contains(&(offset+i)){
-                        let locator=locators[i];
-                        rows.push(BlackChpokDisplayRow{task,cold:true,result_len:locator.result_len,dependency_count:locator.dependency_count});
+        if start<end&&start<prefix{
+            self.blackchpok_visit_pages(|_,_,offset,_,count|offset<end&&offset.saturating_add(count)>start,
+                |number,offset,pin,route|{
+                    let (mut page,pins)=blackchpok_read_routed_page(&self.root,pin,route,self.state.generation)?;
+                    let mut locators=Vec::new();
+                    blackchpok_release_page_results(&mut page.tasks,&pins,number,&mut locators)?;
+                    for (i,task) in page.tasks.into_iter().enumerate(){
+                        if (start..end).contains(&(offset+i)){
+                            let locator=locators[i];
+                            rows.push(BlackChpokDisplayRow{task,cold:true,result_len:locator.result_len,dependency_count:locator.dependency_count});
+                        }
                     }
-                }
-            }
-            offset=next;
+                    Ok(())
+                })?;
         }
-        if offset!=prefix{return Err(blackchpok_denied("Display directory mismatch"));}
         for i in start.max(prefix)..end{
             let task=self.blackchpok_active_tasks().get(i-prefix).ok_or_else(||blackchpok_denied("Display active row missing"))?;
             let cold=self.cold.get(&task.spec.id);
@@ -1699,7 +1997,18 @@ impl BlackChpokNativeQueue {
     }
 
     fn blackchpok_disk_archive_identity(&self,id:&str)->io::Result<Option<BlackChpokIndexedArchiveRow>>{
-        blackchpok_lookup_archive_index(&self.root,self.pages.as_deref().unwrap_or(&[]),&self.archive_routes,self.state.generation,id)
+        if self.tree.is_none(){
+            return blackchpok_lookup_archive_index(&self.root,self.pages.as_deref().unwrap_or(&[]),&self.archive_routes,self.state.generation,id);
+        }
+        let mut found=None;
+        self.blackchpok_visit_pages(|summary,_,_,_,_|blackchpok_route_contains(&summary.ids,id),
+            |number,_,pin,route|{
+                if let Some(hit)=blackchpok_lookup_archive_page(&self.root,pin,route,self.state.generation,number,id)?{
+                    if found.replace(hit).is_some(){return Err(blackchpok_denied("Duplicate archive index identity"));}
+                }
+                Ok(())
+            })?;
+        Ok(found)
     }
     // Chat scope is immutable across history. Read only matching pinned
     // pages; never treat a filter hit as authority or an I/O error as absence.
@@ -1707,16 +2016,16 @@ impl BlackChpokNativeQueue {
         if let Some(task)=self.blackchpok_active_tasks().iter().find(|t|t.spec.chat_id==chat){
             return task.spec.workspace!=workspace;
         }
-        let pages=self.pages.as_deref().unwrap_or(&[]);
-        if pages.len()!=self.archive_routes.len(){return true;}
-        for (number,route) in self.archive_routes.iter().enumerate(){
-            if !blackchpok_route_contains(&route.chat_ids,chat){continue;}
-            let Ok((page,_))=self.blackchpok_read_frozen_page(number)else{return true;};
-            if let Some(task)=page.tasks.iter().find(|t|t.spec.chat_id==chat){
-                return task.spec.workspace!=workspace;
-            }
-        }
-        false
+        let mut conflict=false;
+        let result=self.blackchpok_visit_pages(|summary,_,_,_,_|blackchpok_route_contains(&summary.chats,chat),
+            |_,_,pin,route|{
+                if !conflict{
+                    let (page,_)=blackchpok_read_routed_page(&self.root,pin,route,self.state.generation)?;
+                    if let Some(task)=page.tasks.iter().find(|t|t.spec.chat_id==chat){conflict=task.spec.workspace!=workspace;}
+                }
+                Ok(())
+            });
+        result.is_err()||conflict
     }
 
     // Exact global duplicate goal admission. A negative filter is built
@@ -1727,14 +2036,16 @@ impl BlackChpokNativeQueue {
             return Ok(true);
         }
         if !self.blackchpok_matches_disk()?{return Err(blackchpok_denied("Goal lookup revision changed"));}
-        for (number,route) in self.archive_routes.iter().enumerate(){
-            if !blackchpok_route_contains(&route.chat_ids,chat)||!blackchpok_route_contains(&route.goal_exact,goal){continue;}
-            let (page,_)=self.blackchpok_read_frozen_page(number)?;
-            if page.tasks.iter().any(|t|t.spec.chat_id==chat&&t.spec.workspace==workspace&&t.spec.goal.trim()==goal){
-                return Ok(true);
-            }
-        }
-        Ok(false)
+        let mut found=false;
+        self.blackchpok_visit_pages(|summary,_,_,_,_|blackchpok_route_contains(&summary.chats,chat)
+            &&blackchpok_route_contains(&summary.goals,goal),|_,_,pin,route|{
+                if !found{
+                    let (page,_)=blackchpok_read_routed_page(&self.root,pin,route,self.state.generation)?;
+                    found=page.tasks.iter().any(|t|t.spec.chat_id==chat&&t.spec.workspace==workspace&&t.spec.goal.trim()==goal);
+                }
+                Ok(())
+            })?;
+        Ok(found)
     }
 
     // Read recall metadata directly from immutable disk pages, not the
@@ -1743,26 +2054,20 @@ impl BlackChpokNativeQueue {
     pub(crate) fn blackchpok_visit_recall_goals(&self,chat:&str,workspace:&str,terms:&std::collections::BTreeSet<String>,
         mut visit:impl FnMut(usize,&BlackChpokTask,&str,&str,(bool,usize,bool)))->io::Result<()>{
         if self.fault||!self.blackchpok_matches_disk()?{return Err(blackchpok_denied("Recall metadata fenced"));}
-        let pages=self.pages.as_deref().unwrap_or(&[]);
-        if pages.len()!=self.archive_routes.len(){return Err(blackchpok_denied("Recall directory mismatch"));}
-        let mut offset=0usize;
-        for (number,(pin,route)) in pages.iter().zip(&self.archive_routes).enumerate(){
-            let end=offset.checked_add(pin.rows).ok_or_else(||blackchpok_invalid("Recall ordinal"))?;
-            if !blackchpok_route_contains(&route.chat_ids,chat){offset=end;continue;}
-            let matching=terms.iter().any(|term|blackchpok_route_contains(&route.goal_terms,term));
-            let (page,pins)=self.blackchpok_read_frozen_page(number)?;
-            for (row,task) in page.tasks.iter().enumerate(){
-                if task.spec.chat_id!=chat||task.spec.workspace!=workspace||!blackchpok_history_eligible(task){continue;}
-                let goal_eligible=!task.spec.goal.contains('\0')&&task.spec.id.len().saturating_add(task.spec.goal.len())<8192;
-                let result_len=pins.get(&task.spec.id).map_or(task.result.len(),|p|p.len);
-                let goal=if matching{task.spec.goal.as_str()}else{""};
-                // As before, cold result text participates only in exact
-                // final reranking, not the cheap metadata preselection.
-                visit(offset+row,task,goal,"",(goal_eligible,result_len,true));
-            }
-            offset=end;
-        }
-        if offset!=self.archived_count{return Err(blackchpok_denied("Recall directory mismatch"));}
+        self.blackchpok_visit_pages(|summary,_,_,_,_|blackchpok_route_contains(&summary.chats,chat),
+            |_,offset,pin,route|{
+                let matching=terms.iter().any(|term|blackchpok_route_contains(&route.goal_terms,term));
+                let (page,pins)=blackchpok_read_routed_page(&self.root,pin,route,self.state.generation)?;
+                for (row,task) in page.tasks.iter().enumerate(){
+                    if task.spec.chat_id!=chat||task.spec.workspace!=workspace||!blackchpok_history_eligible(task){continue;}
+                    let goal_eligible=!task.spec.goal.contains('\0')&&task.spec.id.len().saturating_add(task.spec.goal.len())<8192;
+                    let result_len=pins.get(&task.spec.id).map_or(task.result.len(),|p|p.len);
+                    let goal=if matching{task.spec.goal.as_str()}else{""};
+                    visit(offset+row,task,goal,"",(goal_eligible,result_len,true));
+                }
+                Ok(())
+            })?;
+        let offset=self.archived_count;
         for (row,task) in self.blackchpok_active_tasks().iter().enumerate(){
             if task.spec.chat_id==chat&&task.spec.workspace==workspace&&blackchpok_history_eligible(task){
                 let cold=self.cold.get(&task.spec.id);
@@ -1859,9 +2164,18 @@ impl BlackChpokNativeQueue {
     }
 
     fn blackchpok_read_frozen_page(&self,number:usize)->io::Result<(BlackChpokQueueState,BlackChpokColdCatalog)>{
-        let pin=self.pages.as_ref().and_then(|p|p.get(number)).ok_or_else(||blackchpok_denied("Metadata locator missing"))?;
-        let route=self.archive_routes.get(number).ok_or_else(||blackchpok_denied("Archive route missing"))?;
-        blackchpok_read_routed_page(&self.root,pin,route,self.state.generation)
+        if self.tree.is_none(){
+            let pin=self.pages.as_ref().and_then(|p|p.get(number)).ok_or_else(||blackchpok_denied("Metadata locator missing"))?;
+            let route=self.archive_routes.get(number).ok_or_else(||blackchpok_denied("Archive route missing"))?;
+            return blackchpok_read_routed_page(&self.root,pin,route,self.state.generation);
+        }
+        let mut found=None;
+        self.blackchpok_visit_pages(|_,start,_,count,_|number>=start&&number-start<count,
+            |_,_,pin,route|{
+                found=Some(blackchpok_read_routed_page(&self.root,pin,route,self.state.generation)?);
+                Ok(())
+            })?;
+        found.ok_or_else(||blackchpok_denied("Tree page locator missing"))
     }
     // Resolve prerequisites from active identities or verified disk runs.
     // A failed settled prerequisite is not ready; damage is an error.
@@ -1986,7 +2300,7 @@ impl BlackChpokNativeQueue {
             ||self.blackchpok_active_tasks().iter().any(|t|t.recovery_required||t.status==BlackChpokTaskStatus::Active){
             return Err(blackchpok_denied("Cold history requires idle queue"));
         }
-        let prefix=self.pages.as_deref().map(blackchpok_page_prefix).transpose()?.unwrap_or(0);
+        let prefix=self.archived_count;
         let limit=if self.segmented{BLACKCHPOK_MAX_TASKS}else{BLACKCHPOK_COLD_LIMIT};
         if self.cold.len()>=limit{return Ok(0);}
         // Retain the exact newest per-workspace hot tail without sorting
@@ -1998,13 +2312,11 @@ impl BlackChpokNativeQueue {
             if recent.len()<BLACKCHPOK_HOT_TAIL{recent.push(rank);}
             else if recent.peek().is_some_and(|old|rank.0>old.0){recent.pop();recent.push(rank);}
         };
-        let mut offset=0usize;
-        for number in 0..self.pages.as_deref().unwrap_or(&[]).len(){
-            let (page,_)=self.blackchpok_read_frozen_page(number)?;
+        self.blackchpok_visit_pages(|_,_,_,_,_|true,|_,offset,pin,route|{
+            let (page,_)=blackchpok_read_routed_page(&self.root,pin,route,self.state.generation)?;
             for (i,t) in page.tasks.iter().enumerate(){observe(offset+i,t);}
-            offset+=page.tasks.len();
-        }
-        if offset!=prefix{return Err(blackchpok_denied("Cold directory mismatch"));}
+            Ok(())
+        })?;
         for (i,t) in self.state.tasks.iter().enumerate(){observe(prefix+i,t);}
         if recent.len()<BLACKCHPOK_HOT_TAIL{return Ok(0);}
         let boundary=recent.peek().unwrap().0;
@@ -2170,10 +2482,11 @@ impl BlackChpokNativeQueue {
             if latest.as_ref().is_none_or(|old|ticket.attempt>old.attempt){latest=Some(ticket);}
             Ok(())
         };
-        for number in 0..self.pages.as_deref().unwrap_or(&[]).len(){
-            let (page,_)=self.blackchpok_read_frozen_page(number)?;
+        self.blackchpok_visit_pages(|_,_,_,_,_|true,|_,_,pin,route|{
+            let (page,_)=blackchpok_read_routed_page(&self.root,pin,route,self.state.generation)?;
             for task in &page.tasks{observe(task)?;}
-        }
+            Ok(())
+        })?;
         for task in self.blackchpok_active_tasks(){observe(task)?;}
         if let Some(ticket)=latest{self.blackchpok_archive_accepted(&ticket)?;}
         Ok(())
@@ -2302,15 +2615,17 @@ impl BlackChpokNativeQueue {
         }
         if matched!=self.cold.len(){return Err(blackchpok_denied("Cold task missing"));}
         next.generation=self.state.generation.checked_add(1).ok_or_else(||blackchpok_invalid("Queue generation"))?;
-        if self.pages.is_none(){
+        if !self.blackchpok_is_paged(){
             let bytes=blackchpok_encode_segmented(&next,&cold)?;
             self.blackchpok_publish_state(next,bytes)?;
             self.cold=cold;
             return Ok(());
         }
-        let mut pages=self.pages.as_ref().unwrap().clone();
-        if blackchpok_page_prefix(&pages)?!=prefix||self.archive_routes.len()!=pages.len(){
-            return Err(blackchpok_denied("Archive directory mismatch"));
+        let mut pages=self.pages.clone();
+        let mut tree=self.tree.clone();
+        self.blackchpok_archive_page_count()?;
+        if let Some(pages)=&pages{
+            if blackchpok_page_prefix(pages)?!=prefix{return Err(blackchpok_denied("Archive directory mismatch"));}
         }
         prefix.checked_add(next.tasks.len()).ok_or_else(||blackchpok_invalid("Queue row overflow"))?;
         // Validate only the mutable graph. External edges must resolve to
@@ -2362,7 +2677,8 @@ impl BlackChpokNativeQueue {
         drop(available);
         let mut frozen=Vec::new();
         let mut route=None;
-        if selected.len()==BLACKCHPOK_METADATA_PAGE_ROWS&&pages.len()<BLACKCHPOK_METADATA_MAX_PAGES{
+        if selected.len()==BLACKCHPOK_METADATA_PAGE_ROWS
+            &&pages.as_ref().is_none_or(|p|p.len()<BLACKCHPOK_METADATA_MAX_PAGES){
             if !self.blackchpok_matches_disk()?{self.fault=true;return Err(blackchpok_denied("Queue revision changed"));}
             let mut count=selected.len();
             let (page,pins)=loop{
@@ -2377,7 +2693,13 @@ impl BlackChpokNativeQueue {
             let (read,read_pins)=blackchpok_read_metadata_page(&self.root,&pin,next.generation)?;
             if read.tasks!=page.tasks||read_pins!=pins{return Err(blackchpok_denied("Metadata publication mismatch"));}
             blackchpok_verify_catalog_files(&self.root,&read,&read_pins)?;
-            route=Some(blackchpok_archive_route(&self.root,&pin,&read)?);
+            let exact_route=blackchpok_archive_route(&self.root,&pin,&read)?;
+            if let Some(tree)=&mut tree{
+                blackchpok_tree_append(&self.root,tree,&pin,&exact_route)?;
+            }else{
+                pages.as_mut().ok_or_else(||blackchpok_denied("Missing archive directory"))?.push(pin);
+                route=Some(exact_route);
+            }
             // Move only selected rows; relative order of the remaining
             // active work and all previously committed pages is unchanged.
             let chosen:HashSet<usize>=selected[..count].iter().copied().collect();
@@ -2388,10 +2710,13 @@ impl BlackChpokNativeQueue {
             if frozen!=read.tasks{return Err(blackchpok_denied("Archive selection changed"));}
             for id in read_pins.keys(){cold.remove(id);}
             next.tasks=remaining;
-            pages.push(pin);
         }
         blackchpok_metadata_cost(&next.tasks)?;
-        let bytes=blackchpok_encode_paged_tail(&next,&cold,&pages)?;
+        let bytes=if let Some(tree)=&tree{
+            blackchpok_encode_tree_tail(&next,&cold,tree)?
+        }else{
+            blackchpok_encode_paged_tail(&next,&cold,pages.as_deref().ok_or_else(||blackchpok_denied("Missing archive directory"))?)?
+        };
         // Prepare only local mutable ordinals before I/O; frozen IDs
         // remain on disk. Publish before changing the active state.
         let next_prefix=prefix+frozen.len();
@@ -2408,7 +2733,8 @@ impl BlackChpokNativeQueue {
         // The exact page is now committed. Drop every archived task
         // allocation; the queue holds only page pins and routing hints.
         drop(frozen);
-        self.pages=Some(pages);
+        self.pages=pages;
+        self.tree=tree;
         if let Some(route)=route{self.archive_routes.push(route);}
         self.disk=Some(revision);
         self.cold=cold;
@@ -2505,7 +2831,7 @@ impl BlackChpokNativeQueue {
         if self.blackchpok_scope_conflict(chat,workspace) {
             return Err(blackchpok_denied("Queue workspace mismatch"));
         }
-        let index=if self.pages.is_some(){
+        let index=if self.blackchpok_is_paged(){
             match self.blackchpok_ready_paged(chat){
                 Ok(index)=>index,
                 Err(e)=>{self.fault=true;return Err(e);}
@@ -3234,6 +3560,70 @@ mod blackchpok_tests {
         graph.blackchpok_tasks(&[third,second]).unwrap();
         assert!(graph.blackchpok_finish().is_err());
         assert_eq!(fs::read_dir(&root.0).unwrap().count(),0);
+    }
+
+    #[test]
+    fn blackchpok_tree_directory_appends_reopens_and_fences_corruption(){
+        let root=BlackChpokTemp::blackchpok_new();
+        let cold=BlackChpokColdCatalog::new();
+        let mut forest=Vec::new();
+        for i in 0..5u64{
+            let id=format!("tree_{i}");
+            let mut spec=blackchpok_spec(&id,true,&[]);
+            if i>0{spec.dependencies.push(format!("tree_{}",i-1));}
+            let state=BlackChpokQueueState{generation:i+1,paused:false,tasks:vec![
+                BlackChpokTask{spec,status:BlackChpokTaskStatus::Done,recovery_required:false,
+                    attempt:i+1,result:"accepted".into(),journal:Some(Vec::new()),archived_journal:None}]};
+            let pin=blackchpok_publish_metadata_page(&root.0,&state,&cold,0,1).unwrap();
+            let route=blackchpok_archive_route(&root.0,&pin,&state).unwrap();
+            blackchpok_tree_append(&root.0,&mut forest,&pin,&route).unwrap();
+        }
+        assert_eq!(blackchpok_tree_totals(&forest).unwrap(),(5,5));
+        assert_eq!(forest.iter().map(|p|p.height).collect::<Vec<_>>(),vec![2,0]);
+        let tail=BlackChpokQueueState{generation:5,paused:false,tasks:Vec::new()};
+        let raw=blackchpok_encode_tree_tail(&tail,&cold,&forest).unwrap();
+        fs::write(root.0.join(BLACKCHPOK_SNAPSHOT),raw).unwrap();
+        let mut q=BlackChpokNativeQueue::blackchpok_open(&root.0).unwrap();
+        assert!(q.pages.is_none()&&q.archive_routes.is_empty());
+        assert!(q.state.tasks.is_empty());
+        assert_eq!(q.tree.as_ref().unwrap(),&forest);
+        assert_eq!(q.blackchpok_task_count(),5);
+        let rows=q.blackchpok_display_page(0).unwrap();
+        assert_eq!(rows.iter().map(|r|r.task.spec.id.as_str()).collect::<Vec<_>>(),vec!["tree_4","tree_3","tree_2","tree_1","tree_0"]);
+        let ticket=rows[4].task.blackchpok_ticket();
+        assert_eq!(q.blackchpok_read_display_result(&ticket).unwrap(),"accepted");
+        assert!(q.blackchpok_enqueue(blackchpok_spec("tree_1",true,&[])).is_err());
+        q.blackchpok_enqueue(blackchpok_spec("dependent",true,&["tree_0","tree_4"])).unwrap();
+        let next=q.blackchpok_reserve("chat","trusted-root").unwrap().unwrap();
+        q.blackchpok_settle_verified(&next,BlackChpokVerifiedOutcome::Completed,"new result".into()).unwrap();
+        assert_eq!(q.tree.as_ref().unwrap(),&forest);
+        let path=blackchpok_tree_path(&root.0,&forest[0]);
+        let exact=fs::read(&path).unwrap();
+        fs::write(&path,b"bad tree").unwrap();
+        assert!(q.blackchpok_read_display_result(&ticket).is_err());
+        drop(q);
+        assert!(BlackChpokNativeQueue::blackchpok_open(&root.0).is_err());
+        fs::write(&path,exact).unwrap();
+        let q=BlackChpokNativeQueue::blackchpok_open(&root.0).unwrap();
+        assert_eq!(q.blackchpok_task_count(),6);
+        assert_eq!(q.blackchpok_read_display_result(&next).unwrap(),"new result");
+    }
+
+    #[test]
+    fn blackchpok_new_tree_profile_preserves_existing_flat_profile(){
+        let fresh=BlackChpokTemp::blackchpok_new();
+        let mut q=BlackChpokNativeQueue::blackchpok_open_tree(&fresh.0).unwrap();
+        q.blackchpok_enqueue(blackchpok_spec("first",true,&[])).unwrap();
+        assert!(fs::read(fresh.0.join(BLACKCHPOK_SNAPSHOT)).unwrap().starts_with(BLACKCHPOK_MAGIC_V7));
+        drop(q);
+        let old=BlackChpokTemp::blackchpok_new();
+        let mut q=BlackChpokNativeQueue::blackchpok_open_paged(&old.0).unwrap();
+        q.blackchpok_enqueue(blackchpok_spec("first",true,&[])).unwrap();
+        drop(q);
+        let mut q=BlackChpokNativeQueue::blackchpok_open_tree(&old.0).unwrap();
+        assert!(q.tree.is_none());
+        q.blackchpok_enqueue(blackchpok_spec("second",true,&["first"])).unwrap();
+        assert!(fs::read(old.0.join(BLACKCHPOK_SNAPSHOT)).unwrap().starts_with(BLACKCHPOK_MAGIC_V6));
     }
 
     #[test]

@@ -53,7 +53,7 @@ fn blackchpok_profile_path(parent:&Path,create:bool)->io::Result<PathBuf>{
     Ok(root)
 }
 fn blackchpok_open_profile(parent:&Path)->io::Result<BlackChpokNativeQueue>{
-    BlackChpokNativeQueue::blackchpok_open_paged(&blackchpok_profile_path(parent,true)?)
+    BlackChpokNativeQueue::blackchpok_open_tree(&blackchpok_profile_path(parent,true)?)
 }
 fn blackchpok_inspect_profile_stage(parent:&Path)->io::Result<BlackChpokStagedReview>{
     BlackChpokNativeQueue::blackchpok_inspect_staged(&blackchpok_profile_path(parent,false)?)
