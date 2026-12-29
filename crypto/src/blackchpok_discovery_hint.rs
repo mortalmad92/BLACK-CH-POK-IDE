@@ -167,6 +167,36 @@ const BLACKCHPOK_EXCHANGE_RECORD_BYTES: usize = BLACKCHPOK_ML_DSA_PUBLIC_BYTES +
 pub const BLACKCHPOK_EXCHANGE_MAX_BYTES: usize =
     BLACKCHPOK_EXCHANGE_HEADER + BLACKCHPOK_EXCHANGE_RECORD_MAX * BLACKCHPOK_EXCHANGE_RECORD_BYTES;
 
+const BLACKCHPOK_LOOKUP_DOMAIN:&[u8]=b"BLACKCHPOK:DISCOVERY:LOOKUP:v1\0";
+pub const BLACKCHPOK_LOOKUP_BYTES:usize=BLACKCHPOK_LOOKUP_DOMAIN.len()+97;
+pub const BLACKCHPOK_RELAY_CACHE_MAX_BYTES:usize=BLACKCHPOK_DISCOVERY_CAPACITY*BLACKCHPOK_EXCHANGE_RECORD_BYTES;
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct BlackChpokDiscoveryLookup{network:[u8;48],target:[u8;48],role:BlackChpokDiscoveryRole}
+impl BlackChpokDiscoveryLookup{
+    pub fn blackchpok_new(network:[u8;48],target:[u8;48],role:BlackChpokDiscoveryRole)->Result<Self,BlackChpokDiscoveryError>{
+        if network==[0;48]||target==[0;48]{return Err(BlackChpokDiscoveryError::Scope);}
+        Ok(Self{network,target,role})
+    }
+    pub fn blackchpok_for_pin(network:[u8;48],pin:[u8;48],role:BlackChpokDiscoveryRole)->Result<Self,BlackChpokDiscoveryError>{
+        if pin==[0;48]{return Err(BlackChpokDiscoveryError::Authority);}
+        Self::blackchpok_new(network,blackchpok_peer_id(&network,&pin),role)
+    }
+    pub fn blackchpok_encode(&self)->Vec<u8>{
+        let mut bytes=Vec::with_capacity(BLACKCHPOK_LOOKUP_BYTES);
+        bytes.extend_from_slice(BLACKCHPOK_LOOKUP_DOMAIN);
+        bytes.extend_from_slice(&self.network);bytes.extend_from_slice(&self.target);
+        bytes.push(self.role.blackchpok_code());bytes
+    }
+    pub fn blackchpok_decode(bytes:&[u8])->Result<Self,BlackChpokDiscoveryError>{
+        use BlackChpokDiscoveryError as E;
+        if bytes.len()!=BLACKCHPOK_LOOKUP_BYTES||!bytes.starts_with(BLACKCHPOK_LOOKUP_DOMAIN){return Err(E::Layout);}
+        let n=BLACKCHPOK_LOOKUP_DOMAIN.len();
+        Self::blackchpok_new(bytes[n..n+48].try_into().map_err(|_|E::Layout)?,
+            bytes[n+48..n+96].try_into().map_err(|_|E::Layout)?,BlackChpokDiscoveryRole::blackchpok_decode(bytes[n+96])?)
+    }
+}
+fn blackchpok_distance(target:&[u8;48],peer:&[u8;48])->[u8;48]{std::array::from_fn(|i|target[i]^peer[i])}
+
 // The carrier's public transport key pin is separate from a target's raw
 // discovery-key pin. The local provisioner authorizes both independently.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -207,6 +237,8 @@ pub struct BlackChpokDiscoveryExchange {
     targets: BTreeMap<[u8;48], BlackChpokDiscoveryRole>,
     cursor: usize,
     cooldowns: Vec<(u64,u32)>,
+    records:BTreeMap<[u8;48],Vec<u8>>,
+    relay_requests:usize,
 }
 
 #[derive(Debug,PartialEq,Eq)]
@@ -242,6 +274,7 @@ impl BlackChpokDiscoveryExchange {
             table: BlackChpokDiscoveryTable::blackchpok_new(network, targets.len(), now)?,
             sources: approved_sources, targets: approved_targets, cursor: 0,
             cooldowns: vec![(0,0);sources.len()],
+            records:BTreeMap::new(),relay_requests:0,
         })
     }
 
@@ -250,7 +283,9 @@ impl BlackChpokDiscoveryExchange {
         self.table.blackchpok_advance(now)?;
         if self.table.window != previous {
             for (_, batches) in &mut self.sources { *batches = 0; }
+            self.relay_requests=0;
         }
+        self.records.retain(|peer,_|self.table.hints.contains_key(peer));
         Ok(())
     }
 
@@ -360,9 +395,45 @@ impl BlackChpokDiscoveryExchange {
                 results.push(Err(E::Scope));
                 continue;
             }
-            results.push(self.table.blackchpok_admit(now, pin, public, wire));
+            let admitted=self.table.blackchpok_admit(now,pin,public,wire);
+            if let Ok(hint)=admitted{self.records.insert(hint.peer,record.to_vec());}
+            results.push(admitted);
         }
         Ok(results)
+    }
+
+    /// Only independently approved authenticated recipients. Return the
+    /// original publisher signatures; no endpoint, enrollment or renewal.
+    /// The transport owner must bound I/O and retain its own send lease.
+    pub fn blackchpok_relay_nearest(&mut self,now:u64,approved_recipient:[u8;48],
+        authenticated_recipient:[u8;48],query:&[u8],
+        gate:&crate::blackchpok_resource_gate::BlackChpokResourceGate)
+        ->Result<Option<Vec<u8>>,BlackChpokDiscoveryPollError>{
+        use BlackChpokDiscoveryPollError as P;
+        use BlackChpokDiscoveryError as E;
+        use crate::blackchpok_resource_gate::BlackChpokResourceLane;
+        self.blackchpok_advance(now).map_err(P::Discovery)?;
+        if approved_recipient==[0;48]||approved_recipient!=authenticated_recipient{return Err(P::Discovery(E::Authority));}
+        if self.relay_requests>=BLACKCHPOK_DISCOVERY_ATTEMPTS{return Err(P::Discovery(E::Budget));}
+        let lease=gate.blackchpok_reserve(BlackChpokResourceLane::Optional,
+            BLACKCHPOK_EXCHANGE_MAX_BYTES*2).map_err(P::Resource)?;
+        self.relay_requests+=1;
+        let lookup=BlackChpokDiscoveryLookup::blackchpok_decode(query).map_err(P::Discovery)?;
+        if lookup.network!=self.table.network{return Err(P::Discovery(E::Scope));}
+        lease.blackchpok_check().map_err(P::Resource)?;
+        let mut nearest=self.table.hints.values().filter(|hint|hint.role==lookup.role).collect::<Vec<_>>();
+        nearest.sort_unstable_by_key(|hint|blackchpok_distance(&lookup.target,&hint.peer));
+        nearest.truncate(BLACKCHPOK_EXCHANGE_RECORD_MAX);
+        if nearest.is_empty(){return Ok(None);}
+        let mut response=Vec::with_capacity(BLACKCHPOK_EXCHANGE_HEADER+nearest.len()*BLACKCHPOK_EXCHANGE_RECORD_BYTES);
+        response.extend_from_slice(BLACKCHPOK_EXCHANGE_DOMAIN);response.extend_from_slice(&self.table.network);
+        response.push(nearest.len() as u8);
+        for hint in nearest{
+            lease.blackchpok_check().map_err(P::Resource)?;
+            response.extend_from_slice(self.records.get(&hint.peer).ok_or(P::Discovery(E::Layout))?);
+        }
+        lease.blackchpok_check().map_err(P::Resource)?;
+        Ok(Some(response))
     }
 
     pub fn blackchpok_candidates(&mut self, now: u64, role: BlackChpokDiscoveryRole)
@@ -872,6 +943,75 @@ mod blackchpok_tests {
             out[..batch.len()].copy_from_slice(&batch);Ok((pin,batch.len()))
         }).unwrap().unwrap(),vec![Err(E::Replay)]);
         assert_eq!(gate.blackchpok_snapshot().unwrap().optional.slots,0);
+    }
+
+    #[test]
+    fn blackchpok_distributed_lookup_preserves_original_signatures_and_expiry(){
+        use crate::blackchpok_resource_gate::{BlackChpokResourceGate,BlackChpokResourceLimit};
+        use BlackChpokDiscoveryRole as R;
+        use BlackChpokDiscoveryError as E;
+        use BlackChpokDiscoveryPollError as P;
+        let network=[1;48];
+        let keys=(0..6).map(|_|blackchpok_key()).collect::<Vec<_>>();
+        let targets=keys.iter().map(|key|BlackChpokDiscoveryTarget{pin:blackchpok_pin(key),role:R::Chain}).collect::<Vec<_>>();
+        let gate=BlackChpokResourceGate::blackchpok_new(
+            BlackChpokResourceLimit{bytes:BLACKCHPOK_EXCHANGE_MAX_BYTES*2+1,slots:2},
+            BlackChpokResourceLimit{bytes:1,slots:1}).unwrap();
+        let query=BlackChpokDiscoveryLookup::blackchpok_for_pin(network,targets[5].pin,R::Chain).unwrap();
+        let request=query.blackchpok_encode();
+        assert_eq!(BlackChpokDiscoveryLookup::blackchpok_decode(&request),Ok(query));
+        for n in 0..request.len(){assert!(BlackChpokDiscoveryLookup::blackchpok_decode(&request[..n]).is_err());}
+        let mut first=BlackChpokDiscoveryExchange::blackchpok_new(network,&[[8;48]],&targets,100).unwrap();
+        for group in keys.chunks(3){
+            let records=group.iter().map(|key|(blackchpok_public(key),blackchpok_wire(key,network,R::Chain,100))).collect::<Vec<_>>();
+            let refs=records.iter().map(|(public,wire)|(public,wire.as_slice())).collect::<Vec<_>>();
+            let batch=blackchpok_exchange_encode(network,&refs).unwrap();
+            assert!(first.blackchpok_receive(100,[8;48],&batch).unwrap().iter().all(Result::is_ok));
+        }
+        assert_eq!(first.records.len(),6);
+        assert!(first.records.values().map(Vec::len).sum::<usize>()<=BLACKCHPOK_RELAY_CACHE_MAX_BYTES);
+        assert!(matches!(first.blackchpok_relay_nearest(100,[9;48],[9;48],&request,&gate),Err(P::Resource(_))));
+        gate.blackchpok_configure_optional(true).unwrap();
+        assert_eq!(first.blackchpok_relay_nearest(100,[9;48],[7;48],&request,&gate),Err(P::Discovery(E::Authority)));
+        let wrong=BlackChpokDiscoveryLookup::blackchpok_new([2;48],query.target,R::Chain).unwrap().blackchpok_encode();
+        assert_eq!(first.blackchpok_relay_nearest(100,[9;48],[9;48],&wrong,&gate),Err(P::Discovery(E::Scope)));
+        let batch=first.blackchpok_relay_nearest(100,[9;48],[9;48],&request,&gate).unwrap().unwrap();
+        assert_eq!(batch.len(),BLACKCHPOK_EXCHANGE_MAX_BYTES);
+        let mut second=BlackChpokDiscoveryExchange::blackchpok_new(network,&[[9;48]],&targets,100).unwrap();
+        let accepted=second.blackchpok_receive(100,[9;48],&batch).unwrap();
+        assert_eq!(accepted[0].unwrap().peer,query.target);
+        assert!(accepted.iter().all(Result::is_ok));
+        let forwarded=second.blackchpok_relay_nearest(101,[10;48],[10;48],&request,&gate).unwrap().unwrap();
+        assert_eq!(forwarded,batch);
+        let mut last=BlackChpokDiscoveryExchange::blackchpok_new(network,&[[10;48]],&targets[5..],101).unwrap();
+        let accepted=last.blackchpok_receive(101,[10;48],&forwarded).unwrap();
+        assert_eq!(accepted[0].unwrap().peer,query.target);
+        assert!(accepted[1..].iter().all(|item|*item==Err(E::Authority)));
+        assert_eq!(last.records.len(),1);
+        assert_eq!(last.blackchpok_receive(102,[10;48],&forwarded).unwrap()[0],Err(E::Replay));
+        assert!(second.blackchpok_relay_nearest(220,[10;48],[10;48],&request,&gate).unwrap().is_none());
+        assert!(second.records.is_empty());
+        assert_eq!(gate.blackchpok_snapshot().unwrap().optional.slots,0);
+    }
+
+    #[test]
+    fn blackchpok_lookup_serving_budget_is_bounded(){
+        use crate::blackchpok_resource_gate::{BlackChpokResourceGate,BlackChpokResourceLimit};
+        use BlackChpokDiscoveryRole as R;
+        use BlackChpokDiscoveryError as E;
+        use BlackChpokDiscoveryPollError as P;
+        let mut exchange=BlackChpokDiscoveryExchange::blackchpok_new([1;48],&[[2;48]],
+            &[BlackChpokDiscoveryTarget{pin:[3;48],role:R::Chain}],100).unwrap();
+        let gate=BlackChpokResourceGate::blackchpok_new(
+            BlackChpokResourceLimit{bytes:BLACKCHPOK_EXCHANGE_MAX_BYTES*2+1,slots:2},
+            BlackChpokResourceLimit{bytes:1,slots:1}).unwrap();
+        gate.blackchpok_configure_optional(true).unwrap();
+        for _ in 0..BLACKCHPOK_DISCOVERY_ATTEMPTS{
+            assert_eq!(exchange.blackchpok_relay_nearest(100,[4;48],[4;48],&[],&gate),Err(P::Discovery(E::Layout)));
+        }
+        let query=BlackChpokDiscoveryLookup::blackchpok_new([1;48],[5;48],R::Chain).unwrap().blackchpok_encode();
+        assert_eq!(exchange.blackchpok_relay_nearest(159,[4;48],[4;48],&query,&gate),Err(P::Discovery(E::Budget)));
+        assert!(exchange.blackchpok_relay_nearest(160,[4;48],[4;48],&query,&gate).unwrap().is_none());
     }
 
     #[test]

@@ -1506,12 +1506,13 @@ mod blackchpok_tests {
             BlackChpokOwnerPolicyFloor, BlackChpokOwnerPolicyTrust, blackchpok_owner_policy_message,
             blackchpok_endpoint_message, BLACKCHPOK_ENDPOINT_WIRE_BYTES,
             blackchpok_discovery_message, blackchpok_exchange_encode, BlackChpokDiscoveryExchange,
-            BlackChpokDiscoveryTarget,
+            BlackChpokDiscoveryTarget,BlackChpokDiscoveryLookup,BLACKCHPOK_LOOKUP_BYTES,
         };
         use std::{net::{Ipv4Addr, TcpListener}, time::{Instant, Duration}};
         let (consumer_key, consumer_pin) = blackchpok_ephemeral_identity();
         let (source_key, source_pin) = blackchpok_ephemeral_identity();
         let (target_key, target_pin) = blackchpok_ephemeral_identity();
+        let (upstream_key,upstream_pin)=blackchpok_ephemeral_identity();
         let (_, failed_pin) = blackchpok_ephemeral_identity();
         let publisher = PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap();
         let public: [u8;blackchpok_crypto::BLACKCHPOK_ML_DSA_PUBLIC_BYTES] =
@@ -1523,7 +1524,7 @@ mod blackchpok_tests {
         let failed_addr = failed.local_addr().unwrap();
         let source_identity = hash(&source_pin);
         let (client, server, _) = blackchpok_channel_pair_with_keys(
-            consumer_key.clone(), consumer_pin.clone(), source_key, source_pin);
+            consumer_key.clone(), consumer_pin.clone(), source_key.clone(), source_pin.clone());
         let authenticated_source = hash(client.channel.as_ref().unwrap().0.peer_certificates().unwrap()[0].as_ref());
         assert_eq!(authenticated_source, source_identity);
         let recipient = hash(server.channel.as_ref().unwrap().0.peer_certificates().unwrap()[0].as_ref());
@@ -1552,11 +1553,42 @@ mod blackchpok_tests {
             BlackChpokResourceLimit{bytes:blackchpok_crypto::blackchpok_discovery_hint::BLACKCHPOK_EXCHANGE_MAX_BYTES*2+1,slots:2},
             BlackChpokResourceLimit{bytes:1,slots:1}).unwrap();
         discovery_gate.blackchpok_configure_optional(true).unwrap();
+        let upstream_identity=hash(&upstream_pin);
+        let (up_client,up_server,_)=blackchpok_channel_pair_with_keys(source_key,source_pin,upstream_key,upstream_pin);
+        let actual_upstream=hash(up_client.channel.as_ref().unwrap().0.peer_certificates().unwrap()[0].as_ref());
+        assert_eq!(actual_upstream,upstream_identity);
+        let mut up_client=BlackChpokReviewTlsIo{channel:up_client,deadline};
+        let mut up_server=BlackChpokReviewTlsIo{channel:up_server,deadline};
+        let mut retained=BlackChpokDiscoveryExchange::blackchpok_new(network,&[upstream_identity],
+            &[BlackChpokDiscoveryTarget{pin:scope.publisher,role}],now()).unwrap();
+        std::thread::scope(|threads|{
+            let upstream=threads.spawn(move||{
+                up_server.write_all(&batch).unwrap();up_server.flush().unwrap();
+            });
+            let received=retained.blackchpok_poll_source(&now,&discovery_gate,|pin,out|{
+                assert_eq!(pin,actual_upstream);up_client.read_exact(&mut out[..batch_len])?;
+                Ok((actual_upstream,batch_len))
+            }).unwrap().unwrap();
+            assert_eq!(received.len(),1);assert!(received[0].is_ok());
+            upstream.join().unwrap();
+        });
+        drop(up_client);
+        let lookup=BlackChpokDiscoveryLookup::blackchpok_for_pin(network,scope.publisher,role).unwrap().blackchpok_encode();
+        let serving_gate=BlackChpokResourceGate::blackchpok_new(
+            BlackChpokResourceLimit{bytes:blackchpok_crypto::blackchpok_discovery_hint::BLACKCHPOK_EXCHANGE_MAX_BYTES*2+1,slots:2},
+            BlackChpokResourceLimit{bytes:1,slots:1}).unwrap();
+        serving_gate.blackchpok_configure_optional(true).unwrap();
+        let relay_gate=&serving_gate;
+        let expected_recipient=hash(&consumer_pin);
         let mut offer = vec![0;BLACKCHPOK_ENDPOINT_WIRE_BYTES];
         std::thread::scope(|threads| {
             let relay = threads.spawn(move || {
-                server.write_all(&batch).unwrap();
-                server.flush().unwrap();
+                let mut request=[0;BLACKCHPOK_LOOKUP_BYTES];
+                server.read_exact(&mut request).unwrap();
+                let reply=retained.blackchpok_relay_nearest(now(),expected_recipient,recipient,&request,relay_gate)
+                    .unwrap().unwrap();
+                assert_eq!(reply.len(),batch_len);
+                server.write_all(&reply).unwrap();server.flush().unwrap();
                 let mut received = [0;32];
                 server.read_exact(&mut received).unwrap();
                 let mut wire = blackchpok_endpoint_message(BlackChpokEndpointScope { challenge: received, ..scope },
@@ -1568,6 +1600,7 @@ mod blackchpok_tests {
             });
             let outcomes=exchange.blackchpok_poll_source(&now,&discovery_gate,|pin,buffer|{
                 assert_eq!(pin,authenticated_source);
+                client.write_all(&lookup)?;client.flush()?;
                 client.read_exact(&mut buffer[..batch_len])?;
                 Ok((authenticated_source,batch_len))
             }).unwrap().unwrap();
