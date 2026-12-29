@@ -1573,7 +1573,7 @@ mod blackchpok_tests {
             upstream.join().unwrap();
         });
         drop(up_client);
-        let lookup=BlackChpokDiscoveryLookup::blackchpok_for_pin(network,scope.publisher,role).unwrap().blackchpok_encode();
+        let lookup=BlackChpokDiscoveryLookup::blackchpok_for_pin(network,scope.publisher,role).unwrap();
         let serving_gate=BlackChpokResourceGate::blackchpok_new(
             BlackChpokResourceLimit{bytes:blackchpok_crypto::blackchpok_discovery_hint::BLACKCHPOK_EXCHANGE_MAX_BYTES*2+1,slots:2},
             BlackChpokResourceLimit{bytes:1,slots:1}).unwrap();
@@ -1585,10 +1585,12 @@ mod blackchpok_tests {
             let relay = threads.spawn(move || {
                 let mut request=[0;BLACKCHPOK_LOOKUP_BYTES];
                 server.read_exact(&mut request).unwrap();
-                let reply=retained.blackchpok_relay_nearest(now(),expected_recipient,recipient,&request,relay_gate)
-                    .unwrap().unwrap();
-                assert_eq!(reply.len(),batch_len);
-                server.write_all(&reply).unwrap();server.flush().unwrap();
+                retained.blackchpok_serve_lookup(now(),expected_recipient,recipient,&request,relay_gate,|body|{
+                    let reply=body.unwrap();
+                    assert_eq!(reply.len(),batch_len);
+                    assert_eq!(relay_gate.blackchpok_snapshot().unwrap().optional.slots,1);
+                    server.write_all(reply)?;server.flush()
+                }).unwrap();
                 let mut received = [0;32];
                 server.read_exact(&mut received).unwrap();
                 let mut wire = blackchpok_endpoint_message(BlackChpokEndpointScope { challenge: received, ..scope },
@@ -1598,15 +1600,15 @@ mod blackchpok_tests {
                 server.write_all(&wire).unwrap();
                 server.flush().unwrap();
             });
-            let outcomes=exchange.blackchpok_poll_source(&now,&discovery_gate,|pin,buffer|{
+            let result=exchange.blackchpok_lookup(lookup,&now,&discovery_gate,|pin,query,buffer|{
                 assert_eq!(pin,authenticated_source);
-                client.write_all(&lookup)?;client.flush()?;
+                client.write_all(query)?;client.flush()?;
                 client.read_exact(&mut buffer[..batch_len])?;
                 Ok((authenticated_source,batch_len))
-            }).unwrap().unwrap();
+            }).unwrap();
             assert_eq!(discovery_gate.blackchpok_snapshot().unwrap().optional.slots,0);
-            assert_eq!(outcomes.len(), 1);
-            let admitted = outcomes[0].unwrap();
+            assert_eq!((result.attempted,result.failed),(1,0));
+            let admitted=result.exact.unwrap();
             assert_eq!(exchange.blackchpok_candidates(now(), role).unwrap(), vec![admitted]);
             // No address offer is requested before the pinned PEX hint passes.
             client.write_all(&nonce).unwrap();

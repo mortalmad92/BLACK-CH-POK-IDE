@@ -248,6 +248,15 @@ pub enum BlackChpokDiscoveryPollError {
     Transport(std::io::ErrorKind),
 }
 
+/// One bounded lookup sweep; no hint is a dial grant or a liveness proof.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct BlackChpokDiscoverySearch{
+    pub exact:Option<BlackChpokDiscoveryHint>,
+    pub attempted:usize,
+    pub failed:usize,
+    pub deferred:usize,
+}
+
 impl BlackChpokDiscoveryExchange {
     pub fn blackchpok_new(network: [u8;48], sources: &[[u8;48]],
         targets: &[BlackChpokDiscoveryTarget], now: u64) -> Result<Self, BlackChpokDiscoveryError> {
@@ -331,6 +340,14 @@ impl BlackChpokDiscoveryExchange {
         gate:&crate::blackchpok_resource_gate::BlackChpokResourceGate,
         fetch:impl FnOnce([u8;48],&mut [u8])->std::io::Result<([u8;48],usize)>)
         ->Result<Option<Vec<Result<BlackChpokDiscoveryHint,BlackChpokDiscoveryError>>>,BlackChpokDiscoveryPollError>{
+        self.blackchpok_poll_selected(&mut clock,gate,|this,now|this.blackchpok_next_source(now),false,fetch)
+    }
+
+    fn blackchpok_poll_selected(&mut self,clock:&mut impl FnMut()->u64,
+        gate:&crate::blackchpok_resource_gate::BlackChpokResourceGate,
+        select:impl FnOnce(&mut Self,u64)->Result<Option<[u8;48]>,BlackChpokDiscoveryError>,
+        allow_empty:bool,fetch:impl FnOnce([u8;48],&mut [u8])->std::io::Result<([u8;48],usize)>)
+        ->Result<Option<Vec<Result<BlackChpokDiscoveryHint,BlackChpokDiscoveryError>>>,BlackChpokDiscoveryPollError>{
         use BlackChpokDiscoveryPollError as P;
         use BlackChpokDiscoveryError as E;
         use crate::blackchpok_resource_gate::BlackChpokResourceLane;
@@ -339,7 +356,7 @@ impl BlackChpokDiscoveryExchange {
         // can revoke this cooperative lease during the read.
         let lease=gate.blackchpok_reserve(BlackChpokResourceLane::Optional,
             BLACKCHPOK_EXCHANGE_MAX_BYTES*2).map_err(P::Resource)?;
-        let Some(pin)=self.blackchpok_next_source(now).map_err(P::Discovery)? else{return Ok(None);};
+        let Some(pin)=select(self,now).map_err(P::Discovery)? else{return Ok(None);};
         let index=self.sources.iter().position(|(known,_)|*known==pin).ok_or(P::Discovery(E::Authority))?;
         let window=self.table.window;
         self.sources[index].1+=1;
@@ -353,6 +370,7 @@ impl BlackChpokDiscoveryExchange {
         if self.table.window!=window{return Err(P::Discovery(E::Expired));}
         lease.blackchpok_check().map_err(P::Resource)?;
         let result=match response{
+            Ok((peer,0)) if peer==pin&&allow_empty=>Ok(Vec::new()),
             Ok((peer,len)) if peer==pin&&len<=buffer.len()=>
                 self.blackchpok_receive_reserved(finished,&buffer[..len]).map_err(P::Discovery),
             Ok((peer,_)) if peer!=pin=>Err(P::Discovery(E::Authority)),
@@ -367,6 +385,58 @@ impl BlackChpokDiscoveryExchange {
             self.cooldowns[index]=(finished.saturating_add(delay),failures);
         }
         result.map(Some)
+    }
+
+    /// Iterative lookup over the locally approved source set only. One
+    /// dispatch per source per sweep, shared window credits and cooldowns.
+    /// Prefer close scoped source identities; never turn returned publisher
+    /// records into transport routes. An exact cached hint is sufficient
+    /// for discovery only. A subsequent endpoint challenge is mandatory.
+    pub fn blackchpok_lookup(&mut self,lookup:BlackChpokDiscoveryLookup,
+        mut clock:impl FnMut()->u64,gate:&crate::blackchpok_resource_gate::BlackChpokResourceGate,
+        mut fetch:impl FnMut([u8;48],&[u8],&mut [u8])->std::io::Result<([u8;48],usize)>)
+        ->Result<BlackChpokDiscoverySearch,BlackChpokDiscoveryPollError>{
+        use BlackChpokDiscoveryPollError as P;
+        use BlackChpokDiscoveryError as E;
+        if lookup.network!=self.table.network{return Err(P::Discovery(E::Scope));}
+        if !self.targets.iter().any(|(pin,role)|*role==lookup.role
+            &&blackchpok_peer_id(&lookup.network,pin)==lookup.target){return Err(P::Discovery(E::Authority));}
+        self.blackchpok_advance(clock()).map_err(P::Discovery)?;
+        let mut report=BlackChpokDiscoverySearch{exact:None,attempted:0,failed:0,deferred:0};
+        let mut visited=[false;BLACKCHPOK_EXCHANGE_SOURCE_MAX];
+        let query=lookup.blackchpok_encode();
+        loop{
+            self.blackchpok_advance(clock()).map_err(P::Discovery)?;
+            report.exact=self.table.hints.get(&lookup.target).copied().filter(|hint|hint.role==lookup.role);
+            if report.exact.is_some(){return Ok(report);}
+            // Do not consume a new window's credits for an already visited
+            // source, even if the clock advances during this sweep.
+            let result=self.blackchpok_poll_selected(&mut clock,gate,|this,now|{
+                this.blackchpok_advance(now)?;
+                let chosen=this.sources.iter().enumerate().filter(|(i,(_,credits))|
+                    !visited[*i]&&*credits<BLACKCHPOK_EXCHANGE_BATCHES_PER_WINDOW&&now>=this.cooldowns[*i].0)
+                    .min_by_key(|(i,(pin,_))|(this.cooldowns[*i].1,
+                        blackchpok_distance(&lookup.target,&blackchpok_peer_id(&lookup.network,pin))))
+                    .map(|(i,(pin,_))|(i,*pin));
+                if let Some((i,pin))=chosen{visited[i]=true;Ok(Some(pin))}else{Ok(None)}
+            },true,|pin,out|{report.attempted+=1;fetch(pin,&query,out)});
+            match result{
+                Ok(Some(items))=>{
+                    if !items.iter().any(Result::is_ok){report.failed+=1;}
+                }
+                Ok(None)=>{
+                    report.deferred=visited[..self.sources.len()].iter().filter(|seen|!**seen).count();
+                    return Ok(report);
+                }
+                Err(P::Transport(_))|Err(P::Discovery(E::Authority|E::Layout|E::Scope|E::Expired))=>report.failed+=1,
+                Err(error)=>return Err(error),
+            }
+            if visited[..self.sources.len()].iter().all(|seen|*seen){
+                self.blackchpok_advance(clock()).map_err(P::Discovery)?;
+                report.exact=self.table.hints.get(&lookup.target).copied().filter(|hint|hint.role==lookup.role);
+                return Ok(report);
+            }
+        }
     }
 
     fn blackchpok_receive_reserved(&mut self,now:u64,bytes:&[u8])
@@ -409,6 +479,21 @@ impl BlackChpokDiscoveryExchange {
         authenticated_recipient:[u8;48],query:&[u8],
         gate:&crate::blackchpok_resource_gate::BlackChpokResourceGate)
         ->Result<Option<Vec<u8>>,BlackChpokDiscoveryPollError>{
+        let mut output=None;
+        self.blackchpok_serve_lookup(now,approved_recipient,authenticated_recipient,query,gate,|body|{
+            output=body.map(<[u8]>::to_vec);Ok(())
+        })?;
+        Ok(output)
+    }
+
+    /// Managed send keeps the reservation alive through the transport
+    /// callback, including an explicit empty response. The transport must
+    /// enforce its own deadline and stop on error; no effect retry here.
+    pub fn blackchpok_serve_lookup(&mut self,now:u64,approved_recipient:[u8;48],
+        authenticated_recipient:[u8;48],query:&[u8],
+        gate:&crate::blackchpok_resource_gate::BlackChpokResourceGate,
+        send:impl FnOnce(Option<&[u8]>)->std::io::Result<()>)
+        ->Result<(),BlackChpokDiscoveryPollError>{
         use BlackChpokDiscoveryPollError as P;
         use BlackChpokDiscoveryError as E;
         use crate::blackchpok_resource_gate::BlackChpokResourceLane;
@@ -424,7 +509,11 @@ impl BlackChpokDiscoveryExchange {
         let mut nearest=self.table.hints.values().filter(|hint|hint.role==lookup.role).collect::<Vec<_>>();
         nearest.sort_unstable_by_key(|hint|blackchpok_distance(&lookup.target,&hint.peer));
         nearest.truncate(BLACKCHPOK_EXCHANGE_RECORD_MAX);
-        if nearest.is_empty(){return Ok(None);}
+        if nearest.is_empty(){
+            lease.blackchpok_check().map_err(P::Resource)?;
+            send(None).map_err(|e|P::Transport(e.kind()))?;
+            return lease.blackchpok_check().map_err(P::Resource);
+        }
         let mut response=Vec::with_capacity(BLACKCHPOK_EXCHANGE_HEADER+nearest.len()*BLACKCHPOK_EXCHANGE_RECORD_BYTES);
         response.extend_from_slice(BLACKCHPOK_EXCHANGE_DOMAIN);response.extend_from_slice(&self.table.network);
         response.push(nearest.len() as u8);
@@ -433,7 +522,8 @@ impl BlackChpokDiscoveryExchange {
             response.extend_from_slice(self.records.get(&hint.peer).ok_or(P::Discovery(E::Layout))?);
         }
         lease.blackchpok_check().map_err(P::Resource)?;
-        Ok(Some(response))
+        send(Some(&response)).map_err(|e|P::Transport(e.kind()))?;
+        lease.blackchpok_check().map_err(P::Resource)
     }
 
     pub fn blackchpok_candidates(&mut self, now: u64, role: BlackChpokDiscoveryRole)
@@ -991,6 +1081,59 @@ mod blackchpok_tests {
         assert_eq!(last.blackchpok_receive(102,[10;48],&forwarded).unwrap()[0],Err(E::Replay));
         assert!(second.blackchpok_relay_nearest(220,[10;48],[10;48],&request,&gate).unwrap().is_none());
         assert!(second.records.is_empty());
+        assert_eq!(gate.blackchpok_snapshot().unwrap().optional.slots,0);
+    }
+
+    #[test]
+    fn blackchpok_iterative_lookup_falls_back_without_enrolling_sources(){
+        use crate::blackchpok_resource_gate::{BlackChpokResourceGate,BlackChpokResourceLimit,BlackChpokResourceLane};
+        use BlackChpokDiscoveryRole as R;
+        use BlackChpokDiscoveryPollError as P;
+        use BlackChpokDiscoveryError as E;
+        let network=[1;48];let key=blackchpok_key();let public=blackchpok_public(&key);
+        let target=BlackChpokDiscoveryTarget{pin:blackchpok_pin(&key),role:R::Chain};
+        let query=BlackChpokDiscoveryLookup::blackchpok_for_pin(network,target.pin,R::Chain).unwrap();
+        let sources=[[2;48],[3;48],[4;48]];
+        let mut client=BlackChpokDiscoveryExchange::blackchpok_new(network,&sources,&[target],100).unwrap();
+        let gate=BlackChpokResourceGate::blackchpok_new(
+            BlackChpokResourceLimit{bytes:BLACKCHPOK_EXCHANGE_MAX_BYTES*2+1,slots:2},
+            BlackChpokResourceLimit{bytes:1,slots:1}).unwrap();
+        let wire=blackchpok_wire(&key,network,R::Chain,100);
+        let batch=blackchpok_exchange_encode(network,&[(&public,&wire)]).unwrap();
+        let mut contacted=Vec::new();
+        assert!(matches!(client.blackchpok_lookup(query,||100,&gate,|_,_,_|panic!("disabled")),Err(P::Resource(_))));
+        gate.blackchpok_configure_optional(true).unwrap();
+        let result=client.blackchpok_lookup(query,||100,&gate,|pin,request,out|{
+            assert!(sources.contains(&pin)&&!contacted.contains(&pin));
+            assert_eq!(BlackChpokDiscoveryLookup::blackchpok_decode(request),Ok(query));
+            contacted.push(pin);
+            match contacted.len(){
+                1=>Err(std::io::ErrorKind::ConnectionReset.into()),
+                2=>Ok((pin,0)),
+                _=>{out[..batch.len()].copy_from_slice(&batch);Ok((pin,batch.len()))}
+            }
+        }).unwrap();
+        assert_eq!((result.attempted,result.failed),(3,2));
+        assert_eq!(result.exact.unwrap().peer,query.target);
+        assert_eq!(client.blackchpok_lookup(query,||101,&gate,|_,_,_|panic!("cached")).unwrap().attempted,0);
+        let unknown=BlackChpokDiscoveryLookup::blackchpok_new(network,[9;48],R::Chain).unwrap();
+        assert_eq!(client.blackchpok_lookup(unknown,||101,&gate,|_,_,_|panic!("unknown target")),Err(P::Discovery(E::Authority)));
+        // Expired cache, source loss: no false exact result and no unbounded retry.
+        let result=client.blackchpok_lookup(query,||220,&gate,|pin,_,_|Ok((pin,0))).unwrap();
+        assert_eq!((result.exact,result.attempted,result.failed),(None,3,3));
+        let result=client.blackchpok_lookup(query,||221,&gate,|_,_,_|panic!("cooldown")).unwrap();
+        assert_eq!((result.attempted,result.deferred),(0,3));
+        // A live serving reservation persists through the callback.
+        let mut relay=BlackChpokDiscoveryExchange::blackchpok_new(network,&[[8;48]],&[target],100).unwrap();
+        relay.blackchpok_receive(100,[8;48],&batch).unwrap();
+        let request=query.blackchpok_encode();
+        let error=relay.blackchpok_serve_lookup(100,[5;48],[5;48],&request,&gate,|body|{
+            assert_eq!(body,Some(batch.as_slice()));
+            assert_eq!(gate.blackchpok_snapshot().unwrap().optional.slots,1);
+            let priority=gate.blackchpok_reserve(BlackChpokResourceLane::Priority,1).unwrap();
+            drop(priority);Ok(())
+        });
+        assert!(matches!(error,Err(P::Resource(_))));
         assert_eq!(gate.blackchpok_snapshot().unwrap().optional.slots,0);
     }
 
