@@ -214,6 +214,12 @@ pub(crate) mod blackchpok_tests{
         session.piece=raw.as_bytes().to_vec();
         BlackChpokNativeModel::blackchpok_new(session).unwrap()
     }
+    /// Multiple responses from the same synthetic native session.
+    pub(crate) fn blackchpok_fixture_sequence(raw:&[&str])->impl BlackChpokLocalModel{
+        let mut session=blackchpok_fixture();
+        session.script=Some(raw.iter().map(|s|s.as_bytes().to_vec()).collect());
+        BlackChpokNativeModel::blackchpok_new(session).unwrap()
+    }
     /// Called from the existing actual isolated compiler rehearsal.
     pub(crate) fn blackchpok_guardian_compiler_rehearsal(
         backend:&mut impl crate::blackchpok_verification_compiler::BlackChpokCompilerBackend,

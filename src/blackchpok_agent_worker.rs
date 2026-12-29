@@ -1,8 +1,9 @@
 //! First-party material under BCCL-1.0; see LICENSE. Third-party rights preserved.
 //! BLACKCHPOK_AI: MODULE=BLACKCHPOK-AGENT-WORKER; STATE=IMPLEMENTED_UNVERIFIED
-//! PURPOSE: one trusted-host read-only task off the GUI thread.
+//! PURPOSE: one-shot or continuous trusted-host read-only tasks off the GUI thread.
 //! BOUNDARY: no loader or admission authority; factory supplied by trusted host.
 //! HANDOFF: docs/blackchpok_handoff.md
+//! Provenance: STABLE 40d155931fb66121775cc0b65c0cdcb255c8cdd8, blackchpok_ide/autonomous.py.
 #![forbid(unsafe_code)]
 use crate::{blackchpok_agent::{BlackChpokAgent,BlackChpokAgentError as E,BlackChpokAgentStep,
     BlackChpokLocalModel,BlackChpokModelError},blackchpok_queue::BlackChpokNativeQueue,
@@ -12,6 +13,7 @@ use std::{io,path::PathBuf,sync::{Arc,atomic::{AtomicBool,Ordering},
 
 const BLACKCHPOK_REVIEW_TIMEOUT:Duration=Duration::from_secs(600);
 const BLACKCHPOK_REVIEW_POLL:Duration=Duration::from_millis(50);
+const BLACKCHPOK_HOT_GOAL_BYTES:usize=8192;
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub(crate) enum BlackChpokWorkerStatus{Accepted,Stopped,NoTask}
 pub(crate) struct BlackChpokWorkerExit{
@@ -25,12 +27,17 @@ pub(crate) struct BlackChpokWorkerExit{
 pub(crate) fn blackchpok_execute_host_review(agent:&mut BlackChpokAgent,model:&mut impl BlackChpokLocalModel,
     requested_tokens:u32,max_steps:u32,stop:&AtomicBool,
     review:impl FnOnce(&BlackChpokAgent,&str)->bool)->Result<BlackChpokWorkerStatus,E>{
+    blackchpok_execute_review_inner(agent,model,requested_tokens,max_steps,stop,|agent,text|Ok(review(agent,text)))
+}
+fn blackchpok_execute_review_inner(agent:&mut BlackChpokAgent,model:&mut impl BlackChpokLocalModel,
+    requested_tokens:u32,max_steps:u32,stop:&AtomicBool,
+    review:impl FnOnce(&mut BlackChpokAgent,&str)->Result<bool,E>)->Result<BlackChpokWorkerStatus,E>{
     match agent.blackchpok_run_to_review(model,requested_tokens,max_steps,stop)?{
         BlackChpokAgentStep::Stopped=>Ok(BlackChpokWorkerStatus::Stopped),
         BlackChpokAgentStep::ResultReview=>{
             if stop.load(Ordering::Acquire){agent.blackchpok_stop()?;return Ok(BlackChpokWorkerStatus::Stopped);}
-            let text=agent.blackchpok_result_review().ok_or(E::InvalidState)?;
-            if !review(agent,text)||stop.load(Ordering::Acquire){
+            let text=agent.blackchpok_result_review().ok_or(E::InvalidState)?.to_owned();
+            if !review(agent,&text)?||stop.load(Ordering::Acquire){
                 agent.blackchpok_stop()?;return Ok(BlackChpokWorkerStatus::Stopped);
             }
             match agent.blackchpok_review_result_cancellable(true,stop){
@@ -50,6 +57,12 @@ pub(crate) struct BlackChpokAgentWorker{
     thread:Option<JoinHandle<BlackChpokWorkerExit>>,
     review:Option<String>,
     decided:bool,
+    continuous:bool,
+    idle:Arc<AtomicBool>,
+    goals:SyncSender<String>,
+    goal_acks:Receiver<Result<(),E>>,
+    goal_pending:bool,
+    goal_ack:Option<Result<(),E>>,
 }
 impl BlackChpokAgentWorker{
     /// The model is created and destroyed on this worker; it need not be
@@ -59,8 +72,23 @@ impl BlackChpokAgentWorker{
         ->io::Result<Self>
     where M:BlackChpokLocalModel+'static,
           F:FnOnce(&AtomicBool)->Result<M,BlackChpokModelError>+Send+'static{
+        Self::blackchpok_spawn(queue,workspace,chat,factory,false)
+    }
+    pub(crate) fn blackchpok_start_continuous<M,F>(queue:BlackChpokNativeQueue,workspace:PathBuf,chat:String,factory:F)
+        ->io::Result<Self>
+    where M:BlackChpokLocalModel+'static,
+          F:FnOnce(&AtomicBool)->Result<M,BlackChpokModelError>+Send+'static{
+        Self::blackchpok_spawn(queue,workspace,chat,factory,true)
+    }
+    fn blackchpok_spawn<M,F>(queue:BlackChpokNativeQueue,workspace:PathBuf,chat:String,factory:F,continuous:bool)
+        ->io::Result<Self>
+    where M:BlackChpokLocalModel+'static,
+          F:FnOnce(&AtomicBool)->Result<M,BlackChpokModelError>+Send+'static{
         let stop=Arc::new(AtomicBool::new(false));
         let flag=stop.clone();
+        let idle=Arc::new(AtomicBool::new(false));let waiting=idle.clone();
+        let (goals,goal_rx)=mpsc::sync_channel::<String>(1);
+        let (goal_ack_tx,goal_acks)=mpsc::sync_channel(1);
         let (review_tx,reviews)=mpsc::sync_channel(1);
         let (decision,decision_rx)=mpsc::sync_channel(1);
         let thread=thread::Builder::new().name("blackchpok_agent_worker".into()).spawn(move||{
@@ -70,26 +98,63 @@ impl BlackChpokAgentWorker{
                 Ok(a)=>a,Err(e)=>return BlackChpokWorkerExit{queue:None,result:Err(e)},
             };
             let result=(||{
-                if flag.load(Ordering::Acquire){return Ok(BlackChpokWorkerStatus::Stopped);}
-                if !agent.blackchpok_start_next(&chat)?{return Ok(BlackChpokWorkerStatus::NoTask);}
-                if flag.load(Ordering::Acquire){return Ok(BlackChpokWorkerStatus::Stopped);}
-                let mut model=match factory(&flag){
-                    Ok(m)=>m,
-                    Err(BlackChpokModelError::Cancelled)=>return Ok(BlackChpokWorkerStatus::Stopped),
-                    Err(e)=>return Err(E::Model(e)),
+                let mut factory=Some(factory);
+                let mut model=None;
+                // Only this worker writes the queue. The UI receives a
+                // success acknowledgment *after* the durable commit.
+                let persist=|agent:&mut BlackChpokAgent,goal:String|->Result<(),E>{
+                    if flag.load(Ordering::Acquire){return Err(E::Cancelled);}
+                    let result=agent.blackchpok_enqueue_hot_goal(&chat,goal);
+                    if goal_ack_tx.try_send(result).is_err(){return Err(E::Storage);}
+                    result
                 };
-                blackchpok_execute_host_review(&mut agent,&mut model,128,32,&flag,|_,text|{
-                    if review_tx.try_send(text.to_owned()).is_err(){return false;}
-                    let deadline=Instant::now()+BLACKCHPOK_REVIEW_TIMEOUT;
-                    loop{
-                        if flag.load(Ordering::Acquire)||Instant::now()>=deadline{return false;}
-                        match decision_rx.recv_timeout(BLACKCHPOK_REVIEW_POLL){
-                            Ok(())=>return !flag.load(Ordering::Acquire)&&Instant::now()<deadline,
-                            Err(mpsc::RecvTimeoutError::Timeout)=>(),
-                            Err(mpsc::RecvTimeoutError::Disconnected)=>return false,
+                loop{
+                    if flag.load(Ordering::Acquire){return Ok(BlackChpokWorkerStatus::Stopped);}
+                    if continuous{
+                        if let Ok(goal)=goal_rx.try_recv(){persist(&mut agent,goal)?;}
+                    }
+                    if !agent.blackchpok_start_next(&chat)?{
+                        if !continuous{return Ok(BlackChpokWorkerStatus::NoTask);}
+                        waiting.store(true,Ordering::Release);
+                        // No repeated disk writes, scans or model calls while
+                        // idle; a fresh user goal wakes the retained session.
+                        loop{
+                            if flag.load(Ordering::Acquire){return Ok(BlackChpokWorkerStatus::Stopped);}
+                            match goal_rx.recv_timeout(BLACKCHPOK_REVIEW_POLL){
+                                Ok(goal)=>{waiting.store(false,Ordering::Release);persist(&mut agent,goal)?;break;}
+                                Err(mpsc::RecvTimeoutError::Timeout)=>(),
+                                Err(mpsc::RecvTimeoutError::Disconnected)=>return Ok(BlackChpokWorkerStatus::Stopped),
+                            }
+                        }
+                        continue;
+                    }
+                    if flag.load(Ordering::Acquire){return Ok(BlackChpokWorkerStatus::Stopped);}
+                    if model.is_none(){
+                        match factory.take().ok_or(E::InvalidState)?(&flag){
+                            Ok(m)=>model=Some(m),
+                            Err(BlackChpokModelError::Cancelled)=>return Ok(BlackChpokWorkerStatus::Stopped),
+                            Err(e)=>return Err(E::Model(e)),
                         }
                     }
-                })
+                    let status=blackchpok_execute_review_inner(&mut agent,model.as_mut().ok_or(E::InvalidState)?,128,32,&flag,|agent,text|{
+                        if review_tx.try_send(text.to_owned()).is_err(){return Ok(false);}
+                        let deadline=Instant::now()+BLACKCHPOK_REVIEW_TIMEOUT;
+                        loop{
+                            if flag.load(Ordering::Acquire)||Instant::now()>=deadline{return Ok(false);}
+                            if continuous{
+                                if let Ok(goal)=goal_rx.try_recv(){persist(agent,goal)?;}
+                            }
+                            match decision_rx.recv_timeout(BLACKCHPOK_REVIEW_POLL){
+                                Ok(())=>return Ok(!flag.load(Ordering::Acquire)&&Instant::now()<deadline),
+                                Err(mpsc::RecvTimeoutError::Timeout)=>(),
+                                Err(mpsc::RecvTimeoutError::Disconnected)=>return Ok(false),
+                            }
+                        }
+                    })?;
+                    if !continuous||status!=BlackChpokWorkerStatus::Accepted{return Ok(status);}
+                    // The same model and queue lease survive task settlement.
+                    // Re-enter dispatch: ready user goals outrank agent goals.
+                }
             })();
             // Preserve the single lease; a failed durable fence takes
             // precedence over model/approval errors. Never reopen silently.
@@ -98,20 +163,44 @@ impl BlackChpokAgentWorker{
                 Err(e)=>BlackChpokWorkerExit{queue:None,result:Err(e)},
             }
         })?;
-        Ok(Self{stop,reviews,decision,thread:Some(thread),review:None,decided:false})
+        Ok(Self{stop,reviews,decision,thread:Some(thread),review:None,decided:false,
+            continuous,idle,goals,goal_acks,goal_pending:false,goal_ack:None})
     }
 
     pub(crate) fn blackchpok_poll(&mut self)->Option<BlackChpokWorkerExit>{
+        self.blackchpok_poll_goal_ack();
         if let Ok(text)=self.reviews.try_recv(){
-            if !self.decided&&!self.stop.load(Ordering::Acquire){self.review=Some(text);}
+            if !self.stop.load(Ordering::Acquire){
+                self.decided=false;self.review=Some(text);
+            }
         }
         if self.thread.as_ref().is_some_and(|t|t.is_finished()){
             self.review=None;
-            return Some(self.thread.take().unwrap().join().unwrap_or(
-                BlackChpokWorkerExit{queue:None,result:Err(E::Storage)}));
+            let exit=self.thread.take().unwrap().join().unwrap_or(
+                BlackChpokWorkerExit{queue:None,result:Err(E::Storage)});
+            self.blackchpok_poll_goal_ack();
+            if self.goal_pending{self.goal_pending=false;self.goal_ack=Some(Err(E::Cancelled));}
+            return Some(exit);
         }
         None
     }
+
+    fn blackchpok_poll_goal_ack(&mut self){
+        if let Ok(ack)=self.goal_acks.try_recv(){self.goal_pending=false;self.goal_ack=Some(ack);}
+    }
+    pub(crate) fn blackchpok_take_goal_ack(&mut self)->Option<Result<(),E>>{self.goal_ack.take()}
+    pub(crate) fn blackchpok_submit_goal(&mut self,goal:&str)->bool{
+        let goal=goal.trim();
+        if !self.continuous||self.goal_pending||self.goal_ack.is_some()||self.stop.load(Ordering::Acquire)
+            ||self.thread.as_ref().is_none_or(|t|t.is_finished())||goal.is_empty()||goal.len()>BLACKCHPOK_HOT_GOAL_BYTES{
+            return false;
+        }
+        if self.goals.try_send(goal.to_owned()).is_err(){return false;}
+        self.goal_pending=true;true
+    }
+    pub(crate) fn blackchpok_goal_pending(&self)->bool{self.goal_pending}
+    pub(crate) fn blackchpok_continuous(&self)->bool{self.continuous}
+    pub(crate) fn blackchpok_idle(&self)->bool{self.idle.load(Ordering::Acquire)}
 
     pub(crate) fn blackchpok_review(&self)->Option<&str>{
         if self.stop.load(Ordering::Acquire)||self.decided||self.thread.as_ref().is_none_or(|t|t.is_finished()){None}

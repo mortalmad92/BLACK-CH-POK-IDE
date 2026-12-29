@@ -137,6 +137,27 @@ impl BlackChpokAgent {
             .map_err(|_| BlackChpokAgentError::Storage)
     }
 
+    /// Host-originated hot input in the existing workspace/chat. A new
+    /// goal has no dependencies and cannot rewrite an active ticket.
+    pub(crate) fn blackchpok_enqueue_hot_goal(&mut self,chat:&str,goal:String)->Result<(),BlackChpokAgentError>{
+        if chat.trim().is_empty()||goal.trim().is_empty()||goal.len()>8192
+            ||self.phase==BlackChpokAgentPhase::Fenced||self.queue.blackchpok_paused()
+            ||self.queue.blackchpok_tasks().iter().any(|t|t.recovery_required){
+            return Err(BlackChpokAgentError::InvalidState);
+        }
+        let workspace=self.tools.blackchpok_workspace().to_str().ok_or(BlackChpokAgentError::InvalidState)?;
+        if self.queue.blackchpok_tasks().iter().any(|t|t.spec.chat_id==chat&&t.spec.workspace!=workspace){
+            return Err(BlackChpokAgentError::Tool(BlackChpokToolCode::PermissionDenied));
+        }
+        let mut number=self.queue.blackchpok_tasks().len().checked_add(1).ok_or(BlackChpokAgentError::Storage)?;
+        let id=loop{
+            let id=format!("blackchpok_task_{number}");
+            if !self.queue.blackchpok_tasks().iter().any(|t|t.spec.id==id){break id;}
+            number=number.checked_add(1).ok_or(BlackChpokAgentError::Storage)?;
+        };
+        self.blackchpok_enqueue(id,chat.to_owned(),goal,true,vec![])
+    }
+
     pub fn blackchpok_start_next(&mut self, chat: &str) -> Result<bool, BlackChpokAgentError> {
         if self.phase != BlackChpokAgentPhase::Idle { return Err(BlackChpokAgentError::InvalidState); }
         let workspace = self.tools.blackchpok_workspace().to_str().ok_or(BlackChpokAgentError::InvalidState)?;
