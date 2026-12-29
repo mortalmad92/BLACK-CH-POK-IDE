@@ -885,6 +885,8 @@ struct BlackChpokArchiveRoute{
     goal_terms:[u64;128],
     goal_exact:[u64;128],
     lookup:Option<(usize,[u8;32])>,
+    // Conservative startup validation charge, not a resident row cache.
+    validation_cost:usize,
 }
 #[derive(Debug,PartialEq,Eq)]
 struct BlackChpokIndexedArchiveRow{page:usize,row:usize,attempt:u64,dependencies:Vec<String>}
@@ -904,7 +906,8 @@ impl BlackChpokArchiveRoute{
     fn blackchpok_may_contain(&self,id:&str)->bool{blackchpok_route_contains(&self.filter,id)}
 }
 fn blackchpok_archive_route(root:&Path,pin:&BlackChpokMetadataPage,page:&BlackChpokQueueState)->io::Result<BlackChpokArchiveRoute>{
-    let mut route=BlackChpokArchiveRoute{filter:[0;128],chat_ids:[0;128],goal_terms:[0;128],goal_exact:[0;128],lookup:None};
+    let mut route=BlackChpokArchiveRoute{filter:[0;128],chat_ids:[0;128],goal_terms:[0;128],goal_exact:[0;128],lookup:None,
+        validation_cost:blackchpok_validation_cost(&page.tasks)?};
     for task in &page.tasks{
         blackchpok_route_insert(&mut route.filter,&task.spec.id);
         blackchpok_route_insert(&mut route.chat_ids,&task.spec.chat_id);
@@ -1049,6 +1052,21 @@ fn blackchpok_metadata_cost(tasks:&[BlackChpokTask])->io::Result<usize>{
     }
     Ok(total)
 }
+// Charge each row for the startup identity, scope and attempt sets. This
+// deliberately charges repeated scopes conservatively and is no larger
+// than the previous per-row projection estimate for admitted ID lengths.
+fn blackchpok_validation_cost(tasks:&[BlackChpokTask])->io::Result<usize>{
+    tasks.iter().try_fold(0usize,|total,t|{
+        let s=&t.spec;
+        let cost=256usize.saturating_add(s.id.len()).saturating_add(s.chat_id.len().saturating_mul(2))
+            .saturating_add(s.workspace.len());
+        blackchpok_validation_add(total,cost)
+    })
+}
+fn blackchpok_validation_add(a:usize,b:usize)->io::Result<usize>{
+    a.checked_add(b).filter(|n|*n<=BLACKCHPOK_METADATA_MAX_COST)
+        .ok_or_else(||blackchpok_invalid("Startup validation budget"))
+}
 fn blackchpok_page_eligible(task:&BlackChpokTask)->bool{
     matches!(task.status,BlackChpokTaskStatus::Done|BlackChpokTaskStatus::Failed)
         &&!task.recovery_required&&task.attempt!=0
@@ -1119,7 +1137,7 @@ fn blackchpok_decode_root(root:&Path,bytes:&[u8])->io::Result<(BlackChpokQueueSt
     let mut ids=std::collections::HashMap::<String,String>::new();
     let mut chats=std::collections::HashMap::<String,String>::new();
     let mut attempts=HashSet::new();
-    let mut validation_cost=0usize;
+    let mut validation_cost=blackchpok_validation_cost(&tail.tasks)?;
     let mut observe=|task:&BlackChpokTask|->io::Result<()>{
         let s=&task.spec;
         if ids.contains_key(&s.id)||s.dependencies.iter().any(|d|ids.get(d)!=Some(&s.chat_id)){
@@ -1128,22 +1146,20 @@ fn blackchpok_decode_root(root:&Path,bytes:&[u8])->io::Result<(BlackChpokQueueSt
         if let Some(workspace)=chats.get(&s.chat_id){
             if workspace!=&s.workspace{return Err(blackchpok_invalid("Conflicting persisted workspace"));}
         }else{
-            validation_cost=validation_cost.checked_add(128+s.chat_id.len()+s.workspace.len())
-                .filter(|n|*n<=BLACKCHPOK_METADATA_MAX_COST).ok_or_else(||blackchpok_invalid("Startup validation budget"))?;
             chats.insert(s.chat_id.clone(),s.workspace.clone());
         }
         if task.attempt!=0&&!attempts.insert(task.attempt){return Err(blackchpok_invalid("Duplicate dispatch generation"));}
-        validation_cost=validation_cost.checked_add(192+s.id.len()+s.chat_id.len())
-            .filter(|n|*n<=BLACKCHPOK_METADATA_MAX_COST).ok_or_else(||blackchpok_invalid("Startup validation budget"))?;
         ids.insert(s.id.clone(),s.chat_id.clone());
         Ok(())
     };
     let mut routes=Vec::with_capacity(pages.len());
     for pin in &pages{
         let (page,pins)=blackchpok_read_metadata_page(root,pin,tail.generation)?;
+        let route=blackchpok_archive_route(root,pin,&page)?;
+        validation_cost=blackchpok_validation_add(validation_cost,route.validation_cost)?;
         for task in &page.tasks{observe(task)?;}
         blackchpok_verify_catalog_files(root,&page,&pins)?;
-        routes.push(blackchpok_archive_route(root,pin,&page)?);
+        routes.push(route);
     }
     for task in &tail.tasks{observe(task)?;}
     blackchpok_validate_catalog(&tail,&cold)?;
@@ -2050,6 +2066,11 @@ impl BlackChpokNativeQueue {
             }
         }
         blackchpok_metadata_cost(&next.tasks)?;
+        // Do not publish a root that the next startup cannot admit.
+        // Per-page charges are canonical-derived and no row objects remain.
+        let active_cost=blackchpok_validation_cost(&next.tasks)?;
+        self.archive_routes.iter().try_fold(active_cost,|total,route|
+            blackchpok_validation_add(total,route.validation_cost))?;
         // Select a dependency-closed subsequence of the mutable tail.
         // No per-commit copy or set of the entire immutable prefix.
         let mut available=HashSet::with_capacity(BLACKCHPOK_METADATA_PAGE_ROWS);
@@ -2879,6 +2900,22 @@ mod blackchpok_tests {
         catalog.insert("orphan".into(),BlackChpokColdResult{digest:[1;32],len:4096,checkpoint_len:5000});
         assert!(blackchpok_encode_segmented(&state,&catalog).is_err());
     }
+    #[test]
+    fn blackchpok_startup_budget_is_additive_and_fail_closed(){
+        let tasks=vec![
+            BlackChpokTask{spec:blackchpok_spec("one",true,&[]),status:BlackChpokTaskStatus::Done,
+                recovery_required:false,attempt:1,result:"one".into(),journal:Some(Vec::new()),archived_journal:None},
+            BlackChpokTask{spec:blackchpok_spec("two",true,&["one"]),status:BlackChpokTaskStatus::Done,
+                recovery_required:false,attempt:2,result:"two".into(),journal:Some(Vec::new()),archived_journal:None},
+        ];
+        let first=blackchpok_validation_cost(&tasks[..1]).unwrap();
+        let second=blackchpok_validation_cost(&tasks[1..]).unwrap();
+        assert_eq!(blackchpok_validation_add(first,second).unwrap(),blackchpok_validation_cost(&tasks).unwrap());
+        assert_eq!(blackchpok_validation_add(BLACKCHPOK_METADATA_MAX_COST-first,first).unwrap(),BLACKCHPOK_METADATA_MAX_COST);
+        assert!(blackchpok_validation_add(BLACKCHPOK_METADATA_MAX_COST,first).is_err());
+        assert!(blackchpok_validation_add(usize::MAX,1).is_err());
+    }
+
     #[test]
     fn blackchpok_paged_metadata_crosses_legacy_row_limit_and_preserves_graph(){
         let root=BlackChpokTemp::blackchpok_new();
