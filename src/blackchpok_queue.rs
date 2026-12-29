@@ -392,14 +392,54 @@ pub(crate) fn blackchpok_plain_file(path: &Path) -> io::Result<bool> {
         Err(e) => Err(e),
     }
 }
-fn blackchpok_read_snapshot(path: &Path) -> io::Result<Option<Vec<u8>>> {
-    if !blackchpok_plain_file(path)? { return Ok(None); }
-    let mut bytes = Vec::new();
-    let mut file=crate::blackchpok_verification::blackchpok_open_read(path)?;
-    if !crate::blackchpok_verification::blackchpok_single_link(&file)? || !file.metadata()?.is_file(){return Err(blackchpok_denied("Linked queue snapshot"));}
-    (&mut file).take((BLACKCHPOK_MAX_BYTES+1) as u64).read_to_end(&mut bytes)?;
-    if bytes.len() > BLACKCHPOK_MAX_BYTES { return Err(blackchpok_invalid("Queue bytes")); }
+fn blackchpok_open_snapshot(path:&Path)->io::Result<Option<File>>{
+    if !blackchpok_plain_file(path)?{return Ok(None);}
+    let file=crate::blackchpok_verification::blackchpok_open_read(path)?;
+    if !crate::blackchpok_verification::blackchpok_single_link(&file)?||!file.metadata()?.is_file(){
+        return Err(blackchpok_denied("Linked queue snapshot"));
+    }
+    Ok(Some(file))
+}
+fn blackchpok_read_bounded(path:&Path,max:usize)->io::Result<Option<Vec<u8>>>{
+    let Some(mut file)=blackchpok_open_snapshot(path)?else{return Ok(None);};
+    if file.metadata()?.len()>max as u64{return Err(blackchpok_invalid("Queue bytes"));}
+    let mut bytes=Vec::new();
+    (&mut file).take((max+1) as u64).read_to_end(&mut bytes)?;
+    if bytes.len()>max{return Err(blackchpok_invalid("Queue bytes"));}
     Ok(Some(bytes))
+}
+fn blackchpok_read_snapshot(path:&Path)->io::Result<Option<Vec<u8>>>{
+    blackchpok_read_bounded(path,BLACKCHPOK_MAX_BYTES)
+}
+
+// Keep a fixed-size identity, not a second resident copy of the entire
+// committed snapshot. The provider is the existing OS SHA-256 adapter.
+// The cooperative private-profile writer lease is still mandatory.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+struct BlackChpokDiskRevision{
+    digest:[u8;32],
+    len:u64,
+    compact:bool,
+}
+impl BlackChpokDiskRevision{
+    fn blackchpok_from_bytes(bytes:&[u8])->io::Result<Self>{
+        Ok(Self{digest:crate::blackchpok_os_sha256::blackchpok_sha256_bytes(bytes)?,
+            len:bytes.len() as u64,compact:bytes.starts_with(BLACKCHPOK_MAGIC_V4)})
+    }
+    fn blackchpok_matches(&self,bytes:&[u8])->io::Result<bool>{
+        Ok(bytes.len() as u64==self.len&&Self::blackchpok_from_bytes(bytes)?==*self)
+    }
+}
+fn blackchpok_revision_matches(path:&Path,expected:Option<BlackChpokDiskRevision>)->io::Result<bool>{
+    match (blackchpok_open_snapshot(path)?,expected){
+        (None,None)=>Ok(true),
+        (Some(mut file),Some(revision))=>{
+            if file.metadata()?.len()!=revision.len||revision.len>BLACKCHPOK_MAX_BYTES as u64{return Ok(false);}
+            let digest=crate::blackchpok_os_sha256::blackchpok_sha256(&mut file)?;
+            Ok(digest==revision.digest&&file.metadata()?.len()==revision.len)
+        }
+        _=>Ok(false),
+    }
 }
 fn blackchpok_exclusive(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
@@ -548,7 +588,50 @@ const BLACKCHPOK_COLD_BATCH:usize=8;
 const BLACKCHPOK_HOT_TAIL:usize=32;
 const BLACKCHPOK_COLD_MIN_RESULT:usize=4096;
 
-struct BlackChpokColdResult{digest:[u8;32],len:usize}
+const BLACKCHPOK_CHECKPOINT_INDEX_MAGIC:&[u8]=b"BCPCIDX01";
+const BLACKCHPOK_CHECKPOINT_INDEX_MAX:usize=2*BLACKCHPOK_MAX_ID+128;
+
+struct BlackChpokColdResult{digest:[u8;32],len:usize,checkpoint_len:usize}
+
+// Each immutable index record is addressed directly by dispatch generation.
+// The exact canonical task and checkpoint digest bind the entire scope,
+// dependency graph and journal; index data alone cannot settle a task.
+fn blackchpok_checkpoint_index_bytes(task:&BlackChpokTask,cold:&BlackChpokColdResult)->io::Result<Vec<u8>>{
+    let mut out=BLACKCHPOK_CHECKPOINT_INDEX_MAGIC.to_vec();
+    blackchpok_put_num(&mut out,task.attempt)?;
+    blackchpok_put_text(&mut out,&task.spec.id)?;
+    blackchpok_put_text(&mut out,&task.spec.chat_id)?;
+    blackchpok_put_num(&mut out,cold.len as u64)?;
+    blackchpok_put_num(&mut out,cold.checkpoint_len as u64)?;
+    out.extend_from_slice(&cold.digest);
+    if out.len()>BLACKCHPOK_CHECKPOINT_INDEX_MAX{return Err(blackchpok_invalid("Checkpoint index bounds"));}
+    Ok(out)
+}
+
+// Publication is idempotent only for byte-identical files. Never replace
+// mismatched evidence. Read bounds derive from the known expected bytes.
+fn blackchpok_publish_exact(root:&Path,path:&Path,stage:&Path,bytes:&[u8])->io::Result<()>{
+    let existing=blackchpok_read_bounded(path,bytes.len())?;
+    let staged=blackchpok_read_bounded(stage,bytes.len())?;
+    if let Some(old)=existing{
+        if old!=bytes||staged.is_some(){return Err(blackchpok_denied("Checkpoint publication requires review"));}
+        return Ok(());
+    }
+    match staged{
+        Some(old) if old!=bytes=>return Err(blackchpok_denied("Conflicting checkpoint stage")),
+        Some(_)=>{OpenOptions::new().write(true).open(stage)?.sync_all()?;}
+        None=>{let mut file=blackchpok_exclusive(stage)?;file.write_all(bytes)?;file.sync_all()?;}
+    }
+    if blackchpok_read_bounded(stage,bytes.len())?.as_deref()!=Some(bytes)||blackchpok_plain_file(path)?{
+        return Err(blackchpok_denied("Checkpoint publication changed"));
+    }
+    blackchpok_publish_replace(stage,path)?;
+    if blackchpok_read_bounded(path,bytes.len())?.as_deref()!=Some(bytes){
+        return Err(blackchpok_invalid("Checkpoint publication mismatch"));
+    }
+    OpenOptions::new().write(true).open(path)?.sync_all()?;
+    blackchpok_sync_directory(root)
+}
 
 fn blackchpok_checkpoint_bytes(task:&BlackChpokTask)->io::Result<Vec<u8>>{
     if !blackchpok_history_eligible(task){return Err(blackchpok_denied("Unaccepted checkpoint"));}
@@ -589,7 +672,7 @@ pub struct BlackChpokNativeQueue {
     root: PathBuf,
     _lease: BlackChpokWriterLease,
     state: BlackChpokQueueState,
-    disk: Option<Vec<u8>>,
+    disk: Option<BlackChpokDiskRevision>,
     fault: bool,
     cold:std::collections::HashMap<String,BlackChpokColdResult>,
 }
@@ -607,8 +690,10 @@ impl BlackChpokNativeQueue {
     fn blackchpok_open_locked(root: PathBuf, lease: BlackChpokWriterLease) -> io::Result<Self> {
         blackchpok_absent(&root.join(BLACKCHPOK_STAGED))?;
         blackchpok_absent(&root.join(BLACKCHPOK_RECOVERY_STAGE))?;
-        let disk = blackchpok_read_snapshot(&root.join(BLACKCHPOK_SNAPSHOT))?;
-        let state = match &disk { Some(b) => blackchpok_decode(b)?, None => BlackChpokQueueState::default() };
+        let (state,disk)=match blackchpok_read_snapshot(&root.join(BLACKCHPOK_SNAPSHOT))?{
+            Some(bytes)=>(blackchpok_decode(&bytes)?,Some(BlackChpokDiskRevision::blackchpok_from_bytes(&bytes)?)),
+            None=>(BlackChpokQueueState::default(),None),
+        };
         let mut q = Self { root, _lease: lease, state, disk, fault: false,cold:std::collections::HashMap::new() };
         if q.state.tasks.iter().any(|t| t.status == BlackChpokTaskStatus::Active) {
             let mut next = q.state.clone();
@@ -710,40 +795,53 @@ impl BlackChpokNativeQueue {
         self.cold.get(&task.spec.id).map_or(task.result.len(),|c|c.len)
     }
 
-    fn blackchpok_publish_checkpoint(&self,task:&BlackChpokTask)->io::Result<[u8;32]>{
+    fn blackchpok_checkpoint_index_path(&self,attempt:u64)->PathBuf{
+        self.blackchpok_checkpoint_path(attempt).with_extension("v1.index")
+    }
+    fn blackchpok_matches_disk(&self)->io::Result<bool>{
+        blackchpok_revision_matches(&self.root.join(BLACKCHPOK_SNAPSHOT),self.disk)
+    }
+    fn blackchpok_read_current(&self)->io::Result<Vec<u8>>{
+        let pin=self.disk.ok_or_else(||blackchpok_denied("Committed queue missing"))?;
+        let bytes=blackchpok_read_snapshot(&self.root.join(BLACKCHPOK_SNAPSHOT))?
+            .ok_or_else(||blackchpok_denied("Committed queue missing"))?;
+        if !pin.blackchpok_matches(&bytes)?{return Err(blackchpok_denied("Queue revision changed"));}
+        Ok(bytes)
+    }
+    fn blackchpok_publish_checkpoint(&self,task:&BlackChpokTask)->io::Result<BlackChpokColdResult>{
         let bytes=blackchpok_checkpoint_bytes(task)?;
-        let digest=crate::blackchpok_os_sha256::blackchpok_sha256_bytes(&bytes)?;
+        let cold=BlackChpokColdResult{digest:crate::blackchpok_os_sha256::blackchpok_sha256_bytes(&bytes)?,
+            len:task.result.len(),checkpoint_len:bytes.len()};
         let path=self.blackchpok_checkpoint_path(task.attempt);
-        let stage=path.with_extension("v1.staged");
-        let existing=blackchpok_read_snapshot(&path)?;
-        let staged=blackchpok_read_snapshot(&stage)?;
-        if let Some(old)=existing{
-            if old!=bytes||staged.is_some(){return Err(blackchpok_denied("Checkpoint requires review"));}
-        }else{
-            match staged{
-                Some(old) if old!=bytes=>return Err(blackchpok_denied("Conflicting checkpoint stage")),
-                Some(_)=>{OpenOptions::new().write(true).open(&stage)?.sync_all()?;}
-                None=>{let mut file=blackchpok_exclusive(&stage)?;file.write_all(&bytes)?;file.sync_all()?;}
-            }
-            if blackchpok_read_snapshot(&stage)?.as_deref()!=Some(bytes.as_slice())||blackchpok_read_snapshot(&path)?.is_some(){
-                return Err(blackchpok_denied("Checkpoint publication changed"));
-            }
-            blackchpok_publish_replace(&stage,&path)?;
-        }
-        let read=blackchpok_read_snapshot(&path)?.ok_or_else(||blackchpok_invalid("Checkpoint missing"))?;
+        blackchpok_publish_exact(&self.root,&path,&path.with_extension("v1.staged"),&bytes)?;
+        let read=blackchpok_read_bounded(&path,cold.checkpoint_len)?.ok_or_else(||blackchpok_invalid("Checkpoint missing"))?;
         if read!=bytes||blackchpok_decode_checkpoint(&read)?!=*task{
             return Err(blackchpok_invalid("Checkpoint publication mismatch"));
         }
+        // A checkpoint must be durable before its index is published. Sync
+        // even an exact preexisting copy after an interrupted publication.
         OpenOptions::new().write(true).open(&path)?.sync_all()?;
         blackchpok_sync_directory(&self.root)?;
-        Ok(digest)
+        let index=self.blackchpok_checkpoint_index_path(task.attempt);
+        let index_bytes=blackchpok_checkpoint_index_bytes(task,&cold)?;
+        blackchpok_publish_exact(&self.root,&index,&index.with_extension("v1.index.staged"),&index_bytes)?;
+        OpenOptions::new().write(true).open(&index)?.sync_all()?;
+        blackchpok_sync_directory(&self.root)?;
+        Ok(cold)
     }
 
     fn blackchpok_load_cold(&self,stub:&BlackChpokTask)->io::Result<BlackChpokTask>{
         let cold=self.cold.get(&stub.spec.id).ok_or_else(||blackchpok_denied("Cold identity missing"))?;
         let path=self.blackchpok_checkpoint_path(stub.attempt);
+        let index=self.blackchpok_checkpoint_index_path(stub.attempt);
         blackchpok_absent(&path.with_extension("v1.staged"))?;
-        let bytes=blackchpok_read_snapshot(&path)?.ok_or_else(||blackchpok_denied("Checkpoint missing"))?;
+        blackchpok_absent(&index.with_extension("v1.index.staged"))?;
+        let expected=blackchpok_checkpoint_index_bytes(stub,cold)?;
+        if blackchpok_read_bounded(&index,BLACKCHPOK_CHECKPOINT_INDEX_MAX)?.as_deref()!=Some(expected.as_slice()){
+            return Err(blackchpok_denied("Checkpoint index changed"));
+        }
+        let bytes=blackchpok_read_bounded(&path,cold.checkpoint_len)?.ok_or_else(||blackchpok_denied("Checkpoint missing"))?;
+        if bytes.len()!=cold.checkpoint_len{return Err(blackchpok_denied("Checkpoint length changed"));}
         if crate::blackchpok_os_sha256::blackchpok_sha256_bytes(&bytes)?!=cold.digest{
             return Err(blackchpok_denied("Checkpoint digest changed"));
         }
@@ -771,22 +869,21 @@ impl BlackChpokNativeQueue {
             .filter(|&i|{let t=&self.state.tasks[i];t.result.len()>=BLACKCHPOK_COLD_MIN_RESULT&&!self.blackchpok_is_cold(t)})
             .take(count).collect::<Vec<_>>();
         if candidates.is_empty(){return Ok(0);}
-        if blackchpok_read_snapshot(&self.root.join(BLACKCHPOK_SNAPSHOT))?!=self.disk{
+        if !self.blackchpok_matches_disk()?{
             return Err(blackchpok_denied("Queue revision changed"));
         }
         let mut published=Vec::with_capacity(candidates.len());
         for i in candidates{
             let task=&self.state.tasks[i];
-            let digest=self.blackchpok_publish_checkpoint(task)?;
-            published.push((i,digest));
+            let cold=self.blackchpok_publish_checkpoint(task)?;
+            published.push((i,cold));
         }
         // All candidates succeeded before any RAM mutation.
         let mut released=0usize;
-        for (i,digest) in published{
+        for (i,cold) in published{
             let task=&mut self.state.tasks[i];
-            let len=task.result.len();
             released=released.saturating_add(task.result.capacity());
-            self.cold.insert(task.spec.id.clone(),BlackChpokColdResult{digest,len});
+            self.cold.insert(task.spec.id.clone(),cold);
             task.result=String::new();
         }
         Ok(released)
@@ -796,7 +893,27 @@ impl BlackChpokNativeQueue {
     // Any mutation must preserve the exact original cold task and evidence.
     fn blackchpok_restore_cold_into(&self,next:&mut BlackChpokQueueState)->io::Result<()>{
         if self.cold.is_empty(){return Ok(());}
-        let original=blackchpok_decode(self.disk.as_deref().ok_or_else(||blackchpok_denied("Committed queue missing"))?)?;
+        // Read one bounded checkpoint at a time on the normal path.
+        // A missing or damaged derived copy never changes committed
+        // authority: fall back to the pinned canonical snapshot.
+        if !self.blackchpok_matches_disk()?{return Err(blackchpok_denied("Queue revision changed"));}
+        let mut results=Vec::with_capacity(self.cold.len());
+        let mut fallback=false;
+        for (i,task) in next.tasks.iter().enumerate(){
+            if self.blackchpok_is_cold(task){
+                match self.blackchpok_load_cold(task){
+                    Ok(full)=>results.push((i,full.result)),
+                    Err(_)=>{fallback=true;break;}
+                }
+            }
+        }
+        if !fallback{
+            if results.len()!=self.cold.len(){return Err(blackchpok_denied("Cold task missing"));}
+            for (i,result) in results{next.tasks[i].result=result;}
+            return Ok(());
+        }
+        drop(results);
+        let original=blackchpok_decode(&self.blackchpok_read_current()?)?;
         let mut restored=0;
         for (task,old) in next.tasks.iter_mut().zip(original.tasks){
             if let Some(cold)=self.cold.get(&task.spec.id){
@@ -815,7 +932,7 @@ impl BlackChpokNativeQueue {
     /// the UI. No disk write, and no trust in a missing/corrupt derived copy.
     pub(crate) fn blackchpok_restore_cold(&mut self)->io::Result<()>{
         if self.cold.is_empty(){return Ok(());}
-        if self.fault||blackchpok_read_snapshot(&self.root.join(BLACKCHPOK_SNAPSHOT))?!=self.disk{
+        if self.fault||!self.blackchpok_matches_disk()?{
             return Err(blackchpok_denied("Queue revision changed"));
         }
         let mut next=self.state.clone();
@@ -833,7 +950,7 @@ impl BlackChpokNativeQueue {
     /// Existing matching segments are idempotent. Never overwrite a
     /// corrupt/foreign segment or silently discard a partial stage.
     pub(crate) fn blackchpok_archive_accepted(&self,ticket:&BlackChpokTicket)->io::Result<()>{
-        if self.fault||blackchpok_read_snapshot(&self.root.join(BLACKCHPOK_SNAPSHOT))?!=self.disk{
+        if self.fault||!self.blackchpok_matches_disk()?{
             return Err(blackchpok_denied("Queue revision changed"));
         }
         let stub=&self.state.tasks[self.blackchpok_ticket_index(ticket)?];
@@ -875,7 +992,7 @@ impl BlackChpokNativeQueue {
     pub(crate) fn blackchpok_recover_history(&self,workspace:&str)->io::Result<()>{
         if workspace.is_empty()||self.fault||self.state.paused
             ||self.state.tasks.iter().any(|t|t.recovery_required)
-            ||blackchpok_read_snapshot(&self.root.join(BLACKCHPOK_SNAPSHOT))?!=self.disk{
+            ||!self.blackchpok_matches_disk()?{
             return Err(blackchpok_denied("History recovery requires a committed idle queue"));
         }
         let eligible=|t:&&BlackChpokTask|t.spec.workspace==workspace&&blackchpok_history_eligible(t);
@@ -930,17 +1047,18 @@ impl BlackChpokNativeQueue {
         if self.fault { return Err(blackchpok_denied("Queue storage fenced")); }
         next.generation = self.state.generation.checked_add(1).ok_or_else(|| blackchpok_invalid("Queue generation"))?;
         if let Err(e)=self.blackchpok_restore_cold_into(&mut next){self.fault=true;return Err(e);}
-        let bytes=if self.disk.as_ref().is_none_or(|b|b.starts_with(BLACKCHPOK_MAGIC_V4)){
+        let bytes=if self.disk.is_none_or(|pin|pin.compact){
             blackchpok_encode(&next)?
         }else{blackchpok_encode_mode(&next,false)?};
+        let revision=BlackChpokDiskRevision::blackchpok_from_bytes(&bytes)?;
         let path = self.root.join(BLACKCHPOK_SNAPSHOT);
         let stage = self.root.join(BLACKCHPOK_STAGED);
         let result = (|| -> io::Result<()> {
-            if blackchpok_read_snapshot(&path)? != self.disk { return Err(blackchpok_denied("Queue revision changed")); }
+            if !self.blackchpok_matches_disk()? { return Err(blackchpok_denied("Queue revision changed")); }
             let mut file = blackchpok_exclusive(&stage)?;
             file.write_all(&bytes)?; file.sync_all()?; drop(file);
             // Existing destination must still be our exact revision.
-            if blackchpok_read_snapshot(&path)? != self.disk { return Err(blackchpok_denied("Queue revision changed")); }
+            if !self.blackchpok_matches_disk()? { return Err(blackchpok_denied("Queue revision changed")); }
             blackchpok_publish_replace(&stage, &path)?;
             // A read-back is necessary even if rename returned success.
             if blackchpok_read_snapshot(&path)?.as_deref() != Some(bytes.as_slice()) {
@@ -954,7 +1072,7 @@ impl BlackChpokNativeQueue {
         for task in &mut next.tasks{
             if self.cold.contains_key(&task.spec.id){task.result=String::new();}
         }
-        self.disk = Some(bytes); self.state = next; Ok(())
+        self.disk = Some(revision); self.state = next; Ok(())
     }
 
     pub fn blackchpok_enqueue(&mut self, spec: BlackChpokNewTask) -> io::Result<()> {
@@ -1022,7 +1140,7 @@ impl BlackChpokNativeQueue {
         -> io::Result<BlackChpokOperationReceipt>
     {
         let i = self.blackchpok_ticket_index(ticket)?;
-        if self.fault || blackchpok_read_snapshot(&self.root.join(BLACKCHPOK_SNAPSHOT))? != self.disk {
+        if self.fault || !self.blackchpok_matches_disk()? {
             return Err(blackchpok_denied("Queue storage fenced"));
         }
         self.state.tasks[i].blackchpok_receipts().and_then(|rows| rows.iter().find(|r| r.id == id))
@@ -1037,7 +1155,7 @@ impl BlackChpokNativeQueue {
             || self.state.tasks[i].status != BlackChpokTaskStatus::Active
             || self.state.tasks[i].recovery_required
             || self.state.tasks.iter().any(|t| t.recovery_required)
-            || blackchpok_read_snapshot(&self.root.join(BLACKCHPOK_SNAPSHOT))? != self.disk
+            || !self.blackchpok_matches_disk()?
         {
             return Err(blackchpok_denied("Read dispatch fenced"));
         }
@@ -1474,6 +1592,16 @@ mod blackchpok_tests {
         assert_eq!(q.blackchpok_tasks()[1].result.capacity(),0);
         assert_eq!(q.blackchpok_result_len(&q.blackchpok_tasks()[1]),result.len());
         assert_eq!(blackchpok_decode_checkpoint(&fs::read(&path).unwrap()).unwrap(),exact);
+        let index=q.blackchpok_checkpoint_index_path(second.attempt);
+        let index_bytes=fs::read(&index).unwrap();
+        assert!(index_bytes.starts_with(BLACKCHPOK_CHECKPOINT_INDEX_MAGIC));
+        assert!(index_bytes.len()<=BLACKCHPOK_CHECKPOINT_INDEX_MAX);
+        assert_eq!(q.blackchpok_read_history(&second).unwrap().1,result);
+        let mut damaged=index_bytes.clone();damaged[0]^=1;
+        fs::write(&index,&damaged).unwrap();
+        assert!(q.blackchpok_read_history(&second).is_err());
+        assert_eq!(fs::read(&index).unwrap(),damaged);
+        fs::write(&index,&index_bytes).unwrap();
         assert_eq!(q.blackchpok_read_history(&second).unwrap().1,result);
         assert_eq!(q.blackchpok_edit_receipt(&second,[1;16]).unwrap().evidence_sha256,Some([3;32]));
         assert_eq!(q.blackchpok_evict_cold("trusted-root").unwrap(),0);
@@ -1494,6 +1622,56 @@ mod blackchpok_tests {
         assert_eq!(fs::read(&path).unwrap(),b"damaged derived copy");
         assert!(q.blackchpok_evict_cold("trusted-root").is_err());
         assert_eq!(q.blackchpok_tasks()[1],exact);
+    }
+
+    #[test]
+    fn blackchpok_checkpoint_index_recovers_only_exact_interrupted_publication(){
+        let root=BlackChpokTemp::blackchpok_new();
+        let mut q=BlackChpokNativeQueue::blackchpok_open(&root.0).unwrap();
+        q.blackchpok_enqueue(blackchpok_spec("job",true,&[])).unwrap();
+        let ticket=q.blackchpok_reserve("chat","trusted-root").unwrap().unwrap();
+        q.blackchpok_settle_verified(&ticket,BlackChpokVerifiedOutcome::Completed,"done".into()).unwrap();
+        let exact=q.blackchpok_tasks()[0].clone();
+        let before=fs::read(root.0.join(BLACKCHPOK_SNAPSHOT)).unwrap();
+        q.blackchpok_publish_checkpoint(&exact).unwrap();
+        let index=q.blackchpok_checkpoint_index_path(ticket.attempt);
+        let stage=index.with_extension("v1.index.staged");
+        let bytes=fs::read(&index).unwrap();
+        fs::rename(&index,&stage).unwrap();
+        drop(q);
+        let q=BlackChpokNativeQueue::blackchpok_open(&root.0).unwrap();
+        q.blackchpok_publish_checkpoint(&exact).unwrap();
+        assert!(!stage.exists());
+        assert_eq!(fs::read(&index).unwrap(),bytes);
+        fs::rename(&index,&stage).unwrap();
+        fs::write(&stage,b"foreign index").unwrap();
+        assert!(q.blackchpok_publish_checkpoint(&exact).is_err());
+        assert!(!index.exists());
+        assert_eq!(fs::read(&stage).unwrap(),b"foreign index");
+        assert_eq!(fs::read(root.0.join(BLACKCHPOK_SNAPSHOT)).unwrap(),before);
+        assert_eq!(q.blackchpok_tasks()[0],exact);
+    }
+
+    #[test]
+    fn blackchpok_disk_revision_fences_same_length_valid_replacement(){
+        let root=BlackChpokTemp::blackchpok_new();
+        let mut q=BlackChpokNativeQueue::blackchpok_open(&root.0).unwrap();
+        q.blackchpok_enqueue(blackchpok_spec("first",true,&[])).unwrap();
+        let path=root.0.join(BLACKCHPOK_SNAPSHOT);
+        let original=fs::read(&path).unwrap();
+        assert!(q.blackchpok_matches_disk().unwrap());
+        assert!(std::mem::size_of::<BlackChpokDiskRevision>()<=64);
+        let mut foreign=blackchpok_decode(&original).unwrap();
+        foreign.tasks[0].spec.id="other".into();
+        let bytes=blackchpok_encode(&foreign).unwrap();
+        assert_eq!(bytes.len(),original.len());
+        assert_ne!(bytes,original);
+        fs::write(&path,&bytes).unwrap();
+        assert!(!q.blackchpok_matches_disk().unwrap());
+        assert!(q.blackchpok_enqueue(blackchpok_spec("second",true,&[])).is_err());
+        assert!(q.blackchpok_storage_fault());
+        assert_eq!(fs::read(&path).unwrap(),bytes);
+        assert_eq!(q.blackchpok_tasks()[0].spec.id,"first");
     }
 
     #[test]
