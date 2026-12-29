@@ -50,6 +50,41 @@ $capabilities = cmake -E capabilities | Out-String | ConvertFrom-Json
 if ($generator -cnotin @($capabilities.generators | ForEach-Object { $_.name })) { throw "CMake does not support $generator" }
 $generatorArgs = @('-G',$generator,'-A','x64','-T','host=x64',"-DCMAKE_GENERATOR_INSTANCE=$($instance.installationPath)")
 @("Generator: $generator","Instance: $($instance.installationPath)","Version: $($instance.installationVersion)") | Tee-Object -FilePath (Join-Path $evidence 'blackchpok_visual_studio.txt')
+# Validate structured CTest output instead of version-specific summary text.
+function blackchpok_check_gate_report([xml]$report) {
+    $suite = $report.DocumentElement
+    if ($null -eq $suite -or $suite.Name -cne 'testsuite') { throw 'Missing CTest suite' }
+    foreach ($key in @('tests','failures','disabled','skipped')) {
+        $expectedCount = if ($key -eq 'tests') { '1' } else { '0' }
+        if ($suite.GetAttribute($key) -cne $expectedCount) { throw "Unexpected CTest count: $key" }
+    }
+    if ($suite.HasAttribute('errors') -and $suite.GetAttribute('errors') -cne '0') { throw 'CTest errors' }
+    $cases = @($suite.SelectNodes('testcase'))
+    if ($cases.Count -ne 1) { throw 'Expected exactly one native gate test' }
+    $case = $cases[0]
+    if ($case.GetAttribute('name') -cne 'blackchpok_native_bridge_static_gate' -or $case.GetAttribute('status') -cne 'run' -or $case.SelectNodes('failure|error|skipped').Count -ne 0) { throw 'Unexpected native gate result' }
+    $out = @($case.SelectNodes('system-out'))
+    if ($out.Count -ne 1 -or [regex]::Matches($out[0].InnerText,'(?m)^BLACKCHPOK_V5_STATIC_BACKEND_NEGATIVE_GATE_OK\r?$').Count -ne 1) { throw 'Missing or duplicate native gate marker' }
+}
+# Exercise the report validator before upstream compilation.
+$goodReport = '<testsuite tests="1" failures="0" disabled="0" skipped="0"><testcase name="blackchpok_native_bridge_static_gate" status="run"><system-out>BLACKCHPOK_V5_STATIC_BACKEND_NEGATIVE_GATE_OK</system-out></testcase></testsuite>'
+blackchpok_check_gate_report ([xml]$goodReport)
+foreach ($bad in @(
+    $goodReport.Replace('tests="1"','tests="0"'),
+    $goodReport.Replace('failures="0"','failures="1"'),
+    $goodReport.Replace('disabled="0"','disabled="1"'),
+    $goodReport.Replace('skipped="0"','skipped="1"'),
+    $goodReport.Replace('status="run"','status="notrun"'),
+    $goodReport.Replace('blackchpok_native_bridge_static_gate','wrong_test'),
+    $goodReport.Replace('</testcase>','<failure/></testcase>'),
+    $goodReport.Replace('BLACKCHPOK_V5_STATIC_BACKEND_NEGATIVE_GATE_OK','wrong marker'),
+    $goodReport.Replace('BLACKCHPOK_V5_STATIC_BACKEND_NEGATIVE_GATE_OK',('BLACKCHPOK_V5_STATIC_BACKEND_NEGATIVE_GATE_OK'+[char]10+'BLACKCHPOK_V5_STATIC_BACKEND_NEGATIVE_GATE_OK'))
+)) {
+    $rejected = $false
+    try { blackchpok_check_gate_report ([xml]$bad) } catch { $rejected = $true }
+    if (-not $rejected) { throw 'CTest report validator accepted a negative fixture' }
+}
+Write-Output 'BLACKCHPOK_V5_REPORT_VALIDATOR_OK'
 $flags = @(
     '-DBUILD_SHARED_LIBS=OFF','-DGGML_BACKEND_DL=OFF','-DGGML_CPU=ON',
     '-DGGML_NATIVE=OFF','-DGGML_CPU_ALL_VARIANTS=OFF','-DGGML_STATIC=OFF',
@@ -131,6 +166,19 @@ foreach ($dir in @($build,$bridgeBuild)) {
 # keys, project secrets or deployment authority. This only exercises synthetic
 # rejected calls, not the product DLL or the admitted physical rehearsal.
 $testLog = Join-Path $evidence 'blackchpok_gate_test.txt'
-ctest --test-dir $bridgeBuild -C Release -R '^blackchpok_native_bridge_static_gate$' --no-tests=error --timeout 30 --verbose | Tee-Object -FilePath $testLog
-if (-not (Select-String -LiteralPath $testLog -SimpleMatch 'BLACKCHPOK_V5_STATIC_BACKEND_NEGATIVE_GATE_OK' -Quiet) -or -not (Select-String -LiteralPath $testLog -Pattern '100% tests passed, 0 tests failed out of 1' -Quiet)) { throw 'Native negative fixture did not pass exactly once' }
+$junit = Join-Path $evidence 'blackchpok_gate_test.xml'
+ctest --test-dir $bridgeBuild -C Release -R '^blackchpok_native_bridge_static_gate$' --no-tests=error --timeout 30 --output-junit $junit --verbose | Tee-Object -FilePath $testLog
+if ($LASTEXITCODE -ne 0) { throw 'Native gate CTest process failed' }
+if (-not (Test-Path -LiteralPath $junit -PathType Leaf)) { throw 'Missing CTest report' }
+$settings = [System.Xml.XmlReaderSettings]::new()
+$settings.DtdProcessing = [System.Xml.DtdProcessing]::Prohibit
+$settings.XmlResolver = $null
+$settings.MaxCharactersInDocument = 65536
+$reader = [System.Xml.XmlReader]::Create($junit,$settings)
+try {
+    $report = [System.Xml.XmlDocument]::new()
+    $report.XmlResolver = $null
+    $report.Load($reader)
+} finally { $reader.Dispose() }
+blackchpok_check_gate_report $report
 Write-Output 'BLACKCHPOK_V5_CI_REVIEW_ONLY_OK'

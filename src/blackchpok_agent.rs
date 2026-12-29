@@ -241,7 +241,14 @@ impl BlackChpokAgent {
         }
         let prompt = BlackChpokAgentPrompt { goal: &a.goal, events: &a.events, mode: self.tools.blackchpok_mode() };
         let window = model.blackchpok_context_window();
-        let used = model.blackchpok_prompt_tokens_for(&prompt,requested_tokens).map_err(BlackChpokAgentError::Model)?;
+        let measured = model.blackchpok_prompt_tokens_for(&prompt,requested_tokens);
+        // Measurement may fail while a stop arrives. Fence before errors,
+        // budget checks or any tool action, using existing durable recovery.
+        if stop.load(Ordering::Acquire) || matches!(&measured, Err(BlackChpokModelError::Cancelled)) {
+            self.blackchpok_stop()?;
+            return Ok(BlackChpokAgentStep::Stopped);
+        }
+        let used = measured.map_err(BlackChpokAgentError::Model)?;
         let output = blackchpok_bounded_output_tokens(window, used, requested_tokens, None)
             .map_err(|_| BlackChpokAgentError::ContextFull)?;
         if stop.load(Ordering::Acquire) { self.blackchpok_stop()?; return Ok(BlackChpokAgentStep::Stopped); }
@@ -539,6 +546,42 @@ mod blackchpok_tests {
         a.blackchpok_step(&mut m,100,&stop).unwrap();
         assert_eq!(a.blackchpok_step(&mut m,100,&stop),Ok(BlackChpokAgentStep::BlackChpokObservation));
         assert_eq!(a.blackchpok_events().last(),Some(&BlackChpokAgentEvent::ToolRejected(BlackChpokToolCode::PermissionDenied)));
+    }
+    #[test]
+    fn blackchpok_prompt_measurement_stop_precedes_model_and_context_errors() {
+        struct BlackChpokMeasurement<'a> {
+            stop: &'a AtomicBool,
+            signal: bool,
+            result: Result<u32,BlackChpokModelError>,
+        }
+        impl BlackChpokLocalModel for BlackChpokMeasurement<'_> {
+            fn blackchpok_context_window(&self)->u32 { 2048 }
+            fn blackchpok_prompt_tokens(&mut self,_:&BlackChpokAgentPrompt<'_>)->Result<u32,BlackChpokModelError> {
+                if self.signal { self.stop.store(true,Ordering::Release); }
+                self.result
+            }
+            fn blackchpok_generate(&mut self,_:&BlackChpokAgentPrompt<'_>,_:u32,_:&AtomicBool)->Result<BlackChpokAgentAction,BlackChpokModelError> {
+                panic!("measurement failure or cancellation must never generate")
+            }
+        }
+        for (signal,result) in [(true,Ok(2048)),(true,Err(BlackChpokModelError::Unavailable)),
+            (false,Err(BlackChpokModelError::Cancelled))] {
+            let (p,w,mut a)=blackchpok_setup(BlackChpokPermissionMode::Workspace);
+            let stop=AtomicBool::new(false);
+            let mut model=BlackChpokMeasurement{stop:&stop,signal,result};
+            assert_eq!(a.blackchpok_step(&mut model,100,&stop),Ok(BlackChpokAgentStep::Stopped));
+            assert_eq!(a.blackchpok_phase(),BlackChpokAgentPhase::Fenced);
+            assert!(a.blackchpok_tasks()[0].recovery_required);
+            assert_eq!(fs::read(w.0.join("a.rs")).unwrap(),b"one\r\ntwo\r\n");
+            drop(a);
+            let a=BlackChpokAgent::blackchpok_open(&p.0,&w.0,BlackChpokPermissionMode::Workspace).unwrap();
+            assert_eq!(a.blackchpok_phase(),BlackChpokAgentPhase::Fenced);
+        }
+        let (_p,_w,mut a)=blackchpok_setup(BlackChpokPermissionMode::Workspace);
+        let stop=AtomicBool::new(false);
+        let mut model=BlackChpokMeasurement{stop:&stop,signal:false,result:Err(BlackChpokModelError::Unavailable)};
+        assert_eq!(a.blackchpok_step(&mut model,100,&stop),Err(BlackChpokAgentError::Model(BlackChpokModelError::Unavailable)));
+        assert_eq!(a.blackchpok_phase(),BlackChpokAgentPhase::Running);
     }
     #[test]
     fn blackchpok_context_budget_and_stop_do_not_generate_or_requeue() {
