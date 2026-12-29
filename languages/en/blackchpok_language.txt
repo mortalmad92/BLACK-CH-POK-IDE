@@ -181,6 +181,7 @@ blackchpok_queue_load_result=Load archived result
 blackchpok_queue_load_journal=Load archived Guardian journal
 blackchpok_queue_dependencies=Dependencies
 blackchpok_queue_load_dependencies=Load archived dependencies
+blackchpok_queue_load_goal=Load archived goal
 blackchpok_queue_failed=Failed
 blackchpok_queue_cancelled=Cancelled
 

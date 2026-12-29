@@ -181,6 +181,7 @@ blackchpok_queue_load_result=Завантажити архівний резул�
 blackchpok_queue_load_journal=Завантажити архівний журнал Guardian
 blackchpok_queue_dependencies=Залежності
 blackchpok_queue_load_dependencies=Завантажити архівні залежності
+blackchpok_queue_load_goal=Завантажити архівну ціль
 blackchpok_queue_failed=Помилка
 blackchpok_queue_cancelled=Скасовано
 

@@ -127,7 +127,7 @@ impl BlackChpokAgent {
         if root.starts_with(tools.blackchpok_workspace())||tools.blackchpok_workspace().starts_with(root){
             return Err(BlackChpokAgentError::Tool(BlackChpokToolCode::PermissionDenied));
         }
-        let phase = if queue.blackchpok_paused() || queue.blackchpok_tasks().iter().any(|t| t.recovery_required) {
+        let phase = if queue.blackchpok_paused() || queue.blackchpok_active_tasks().iter().any(|t| t.recovery_required) {
             BlackChpokAgentPhase::Fenced
         } else { BlackChpokAgentPhase::Idle };
         Ok(Self { queue, tools, phase, active: None, review: None, final_text: None,final_plan:None,compiler_profile:None,compiler_attempts:0,history_enabled:false })
@@ -159,7 +159,7 @@ impl BlackChpokAgent {
     pub(crate) fn blackchpok_enqueue_hot_goal(&mut self,chat:&str,goal:String)->Result<(),BlackChpokAgentError>{
         if chat.trim().is_empty()||goal.trim().is_empty()||goal.len()>8192
             ||self.phase==BlackChpokAgentPhase::Fenced||self.queue.blackchpok_paused()
-            ||self.queue.blackchpok_tasks().iter().any(|t|t.recovery_required){
+            ||self.queue.blackchpok_active_tasks().iter().any(|t|t.recovery_required){
             return Err(BlackChpokAgentError::InvalidState);
         }
         let workspace=self.tools.blackchpok_workspace().to_str().ok_or(BlackChpokAgentError::InvalidState)?;
@@ -167,7 +167,7 @@ impl BlackChpokAgent {
             return Err(BlackChpokAgentError::Tool(BlackChpokToolCode::PermissionDenied));
         }
         // Explicitly repeated completed goals remain permitted.
-        if self.queue.blackchpok_tasks().iter().any(|t|t.spec.chat_id==chat&&t.spec.workspace==workspace
+        if self.queue.blackchpok_active_tasks().iter().any(|t|t.spec.chat_id==chat&&t.spec.workspace==workspace
             &&t.spec.from_user&&matches!(t.status,BlackChpokTaskStatus::Pending|BlackChpokTaskStatus::Active)
             &&t.spec.goal.trim()==goal.trim()){return Ok(());}
         let mut number=self.queue.blackchpok_tasks().len().checked_add(1).ok_or(BlackChpokAgentError::Storage)?;
@@ -185,7 +185,7 @@ impl BlackChpokAgent {
         let Some(ticket) = self.queue.blackchpok_reserve(chat, workspace).map_err(|_| BlackChpokAgentError::Storage)? else {
             return Ok(false);
         };
-        let tasks=self.queue.blackchpok_tasks();
+        let tasks=self.queue.blackchpok_active_tasks();
         let current=tasks.iter().find(|t| t.spec.id==ticket.id).ok_or(BlackChpokAgentError::Storage)?;
         let goal=current.spec.goal.clone();
         let events=if self.history_enabled{
@@ -364,7 +364,7 @@ impl BlackChpokAgent {
     /// If durable state is uncertain, refuse handoff; reopen must revalidate.
     pub(crate) fn blackchpok_release_queue(mut self)->Result<BlackChpokNativeQueue,BlackChpokAgentError>{
         if self.active.is_some(){self.blackchpok_stop()?;}
-        if self.queue.blackchpok_storage_fault()||self.queue.blackchpok_tasks().iter().any(|t|t.status==BlackChpokTaskStatus::Active){
+        if self.queue.blackchpok_storage_fault()||self.queue.blackchpok_active_tasks().iter().any(|t|t.status==BlackChpokTaskStatus::Active){
             return Err(BlackChpokAgentError::Storage);
         }
         // Cold result allocations stay released. The IDE reads a selected
@@ -584,7 +584,7 @@ impl BlackChpokAgent {
     pub(crate) fn blackchpok_approve_worker_edit(&mut self,stop:&AtomicBool)->Result<(),BlackChpokAgentError>{
         if stop.load(Ordering::Acquire){self.blackchpok_stop()?;return Err(BlackChpokAgentError::Cancelled);}
         let ticket=self.blackchpok_ensure_live()?;
-        let task=self.queue.blackchpok_tasks().iter().find(|t|t.spec.id==ticket.id).ok_or(BlackChpokAgentError::Storage)?;
+        let task=self.queue.blackchpok_active_tasks().iter().find(|t|t.spec.id==ticket.id).ok_or(BlackChpokAgentError::Storage)?;
         let ordinal=task.blackchpok_receipts().ok_or(BlackChpokAgentError::Storage)?.len().checked_add(1)
             .and_then(|n|u32::try_from(n).ok()).ok_or(BlackChpokAgentError::Storage)?;
         let mut id=[0u8;16];
@@ -625,7 +625,7 @@ impl BlackChpokAgent {
                 self.blackchpok_event(BlackChpokAgentEvent::ToolRejected(e));
                 let ticket = self.blackchpok_ticket()?;
                 if e == BlackChpokToolCode::UncertainEffect || self.queue.blackchpok_storage_fault()
-                    || self.queue.blackchpok_tasks().iter().any(|t| t.recovery_required) {
+                    || self.queue.blackchpok_active_tasks().iter().any(|t| t.recovery_required) {
                     self.phase = BlackChpokAgentPhase::Fenced;
                 } else {
                     self.phase = BlackChpokAgentPhase::Running;
@@ -679,7 +679,7 @@ impl BlackChpokAgent {
         self.final_text = None;
         self.final_plan = None;
         self.phase = BlackChpokAgentPhase::Fenced;
-        if self.queue.blackchpok_tasks().iter().any(|t| t.spec.id == ticket.id && t.status == BlackChpokTaskStatus::Active) {
+        if self.queue.blackchpok_active_tasks().iter().any(|t| t.spec.id == ticket.id && t.status == BlackChpokTaskStatus::Active) {
             self.queue.blackchpok_interrupt(&ticket).map_err(|_| BlackChpokAgentError::Storage)?;
         }
         Ok(())
@@ -720,12 +720,11 @@ fn blackchpok_memory_excerpt(result:&str,query:&str,budget:usize)->Option<String
 }
 fn blackchpok_prior_results(queue:&BlackChpokNativeQueue,
     current:&crate::blackchpok_queue::BlackChpokTask)->Vec<BlackChpokAgentEvent>{
-    let eligible=queue.blackchpok_tasks().iter().enumerate().filter(|(_,t)|t.spec.id!=current.spec.id
+    let eligible=|t:&crate::blackchpok_queue::BlackChpokTask|t.spec.id!=current.spec.id
         &&t.spec.chat_id==current.spec.chat_id&&t.spec.workspace==current.spec.workspace
         &&t.status==BlackChpokTaskStatus::Done&&!t.recovery_required
         &&t.blackchpok_journal_summary().is_some_and(|s|s.pending==0&&s.uncertain==0)
-        &&queue.blackchpok_result_len(t)!=0&&!t.spec.goal.contains('\0')
-        &&t.spec.id.len().saturating_add(t.spec.goal.len())<8192);
+        &&queue.blackchpok_result_len(t)!=0&&queue.blackchpok_recall_goal_eligible(t);
     // Bounded local lexical relevance, not an embedding/semantic claim.
     // Direct dependencies outrank matches, matches outrank recent fallback.
     let terms=current.spec.goal.split(|c:char|!c.is_alphanumeric()&&c!='_')
@@ -749,12 +748,13 @@ fn blackchpok_prior_results(queue:&BlackChpokNativeQueue,
     let mut cold=std::collections::BinaryHeap::<std::cmp::Reverse<BlackChpokRank>>::new();
     let direct:std::collections::HashSet<&str>=current.spec.dependencies.iter().map(String::as_str).collect();
     let tasks=queue.blackchpok_tasks();
-    for (i,t) in eligible{
-        let rank=std::cmp::Reverse((direct.contains(t.spec.id.as_str()),score(&t.spec.goal,&t.result),t.attempt,i));
+    if queue.blackchpok_visit_recall_goals(&current.spec.chat_id,&current.spec.workspace,&terms,|i,t,goal|{
+        if !eligible(t){return;}
+        let rank=std::cmp::Reverse((direct.contains(t.spec.id.as_str()),score(goal,&t.result),t.attempt,i));
         let (heap,limit)=if queue.blackchpok_is_cold(t){(&mut cold,32)}else{(&mut hot,64)};
         if heap.len()<limit{heap.push(rank);}
         else if heap.peek().is_some_and(|worst|rank.0>worst.0){heap.pop();heap.push(rank);}
-    }
+    }).is_err(){return Vec::new();}
     let mut ranked=hot.into_iter().chain(cold).map(|r|r.0).collect::<Vec<_>>();
     ranked.sort_unstable_by(|a,b|b.cmp(a));
     let candidates=ranked.into_iter().take(64).map(|(_,_,_,i)|&tasks[i]).collect::<Vec<_>>();
