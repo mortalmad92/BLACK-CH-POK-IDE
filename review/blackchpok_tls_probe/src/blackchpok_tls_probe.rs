@@ -1505,7 +1505,7 @@ mod blackchpok_tests {
             BlackChpokOwnerRouteApproval, blackchpok_owner_route_message, BlackChpokOwnerPolicy,
             BlackChpokOwnerPolicyFloor, BlackChpokOwnerPolicyTrust, blackchpok_owner_policy_message,
             blackchpok_endpoint_message, BLACKCHPOK_ENDPOINT_WIRE_BYTES,
-            blackchpok_discovery_message, blackchpok_exchange_encode, BlackChpokDiscoveryExchange,
+            blackchpok_discovery_message, blackchpok_exchange_encode,
             BlackChpokDiscoveryTarget,BlackChpokRoleDiscovery,BLACKCHPOK_LOOKUP_BYTES,
             blackchpok_read_lookup_response,blackchpok_write_lookup_response,
         };
@@ -1547,8 +1547,12 @@ mod blackchpok_tests {
         let batch = blackchpok_exchange_encode(network, &[(&public, &hint)]).unwrap();
         // Fixed single-record fixture. Never allocate from a peer-declared length.
         let batch_len=batch.len();
-        use blackchpok_crypto::blackchpok_discovery_hint::BlackChpokDiscoveryRole as R;
-        let local_role=match role{R::Chain=>R::LightNode,R::LightNode=>R::Ide,R::Ide=>R::Chain};
+        use blackchpok_crypto::blackchpok_discovery_hint::BlackChpokDiscoveryRole as DiscoveryRole;
+        let (local_role,relay_role)=match role{
+            DiscoveryRole::Chain=>(DiscoveryRole::LightNode,DiscoveryRole::Ide),
+            DiscoveryRole::LightNode=>(DiscoveryRole::Ide,DiscoveryRole::Chain),
+            DiscoveryRole::Ide=>(DiscoveryRole::Chain,DiscoveryRole::LightNode),
+        };
         let mut exchange = BlackChpokRoleDiscovery::blackchpok_new(network,local_role,recipient,
             hash(b"synthetic local discovery identity"),&[source_identity],
             &[BlackChpokDiscoveryTarget { pin: scope.publisher, role }], now()).unwrap();
@@ -1563,13 +1567,15 @@ mod blackchpok_tests {
         assert_eq!(actual_upstream,upstream_identity);
         let mut up_client=BlackChpokReviewTlsIo{channel:up_client,deadline};
         let mut up_server=BlackChpokReviewTlsIo{channel:up_server,deadline};
-        let mut retained=BlackChpokDiscoveryExchange::blackchpok_new(network,&[upstream_identity],
+        let mut retained=BlackChpokRoleDiscovery::blackchpok_new(network,relay_role,source_identity,
+            hash(b"synthetic relay discovery identity"),&[upstream_identity],
             &[BlackChpokDiscoveryTarget{pin:scope.publisher,role}],now()).unwrap();
+        let relay_stop=std::sync::atomic::AtomicBool::new(false);
         std::thread::scope(|threads|{
             let upstream=threads.spawn(move||{
                 up_server.write_all(&batch).unwrap();up_server.flush().unwrap();
             });
-            let received=retained.blackchpok_poll_source(&now,&discovery_gate,|pin,out|{
+            let received=retained.blackchpok_bootstrap(&now,&relay_stop,&discovery_gate,|pin,out|{
                 assert_eq!(pin,actual_upstream);up_client.read_exact(&mut out[..batch_len])?;
                 Ok((actual_upstream,batch_len))
             }).unwrap().unwrap();
@@ -1589,7 +1595,7 @@ mod blackchpok_tests {
             let relay = threads.spawn(move || {
                 let mut request=[0;BLACKCHPOK_LOOKUP_BYTES];
                 server.read_exact(&mut request).unwrap();
-                retained.blackchpok_serve_lookup(now(),expected_recipient,recipient,&request,relay_gate,|body|{
+                retained.blackchpok_serve_lookup(now(),&relay_stop,expected_recipient,recipient,&request,relay_gate,|body|{
                     let reply=body.unwrap();
                     assert_eq!(reply.len(),batch_len);
                     assert_eq!(relay_gate.blackchpok_snapshot().unwrap().optional.slots,1);

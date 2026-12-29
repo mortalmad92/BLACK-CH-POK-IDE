@@ -394,6 +394,11 @@ impl BlackChpokDiscoveryExchange {
         let response=fetch(pin,&mut buffer);
         let finished=clock();
         self.blackchpok_advance(finished).map_err(P::Discovery)?;
+        // Preserve cooperative cancellation even if the work window
+        // changed or priority revoked the optional lease during I/O.
+        if response.as_ref().is_err_and(|error|error.kind()==std::io::ErrorKind::Interrupted){
+            return Err(P::Transport(std::io::ErrorKind::Interrupted));
+        }
         // A late response cannot borrow the next window's signature budget.
         if self.table.window!=window{return Err(P::Discovery(E::Expired));}
         lease.blackchpok_check().map_err(P::Resource)?;
@@ -568,6 +573,7 @@ impl BlackChpokDiscoveryExchange {
 /// creation. Product entrypoints must not start it without transport review.
 pub struct BlackChpokRoleDiscovery{
     local_role:BlackChpokDiscoveryRole,
+    stopped:bool,
     exchange:BlackChpokDiscoveryExchange,
     schedule:Vec<(BlackChpokDiscoveryLookup,u64,u32)>,
     cursor:usize,
@@ -591,7 +597,51 @@ impl BlackChpokRoleDiscovery{
         let exchange=BlackChpokDiscoveryExchange::blackchpok_new(network,sources,targets,now)?;
         let schedule=targets.iter().map(|target|Ok((BlackChpokDiscoveryLookup::blackchpok_for_pin(
             network,target.pin,target.role)?,now,0))).collect::<Result<Vec<_>,BlackChpokDiscoveryError>>()?;
-        Ok(Self{local_role,exchange,schedule,cursor:0})
+        Ok(Self{local_role,stopped:false,exchange,schedule,cursor:0})
+    }
+    /// Sticky role shutdown. A new role instance requires fresh host
+    /// admission; resetting a caller's signal cannot revive this session.
+    fn blackchpok_observe_stop(&mut self,stop:&std::sync::atomic::AtomicBool)->bool{
+        self.stopped|=stop.load(std::sync::atomic::Ordering::Acquire);
+        self.stopped
+    }
+    /// Bootstrap an already authenticated source using the same cache,
+    /// source credits and resource gate as subsequent target sweeps.
+    pub fn blackchpok_bootstrap(&mut self,clock:impl FnMut()->u64,
+        stop:&std::sync::atomic::AtomicBool,gate:&crate::blackchpok_resource_gate::BlackChpokResourceGate,
+        fetch:impl FnOnce([u8;48],&mut [u8])->std::io::Result<([u8;48],usize)>)
+        ->Result<Option<Vec<Result<BlackChpokDiscoveryHint,BlackChpokDiscoveryError>>>,BlackChpokDiscoveryPollError>{
+        use std::sync::atomic::Ordering;
+        if self.blackchpok_observe_stop(stop){return Ok(None);}
+        let result=self.exchange.blackchpok_poll_source(clock,gate,|pin,out|{
+            if stop.load(Ordering::Acquire){return Err(std::io::ErrorKind::Interrupted.into());}
+            let response=fetch(pin,out);
+            if stop.load(Ordering::Acquire){return Err(std::io::ErrorKind::Interrupted.into());}
+            response
+        });
+        if self.blackchpok_observe_stop(stop){return Ok(None);}
+        result
+    }
+    /// Serve original signed records from this role's own verified cache.
+    /// The host separately approves the recipient and supplies the actual
+    /// authenticated pin. Shutdown prevents another send, not rollback of
+    /// bytes already transmitted by an admitted callback.
+    pub fn blackchpok_serve_lookup(&mut self,now:u64,
+        stop:&std::sync::atomic::AtomicBool,approved_recipient:[u8;48],authenticated_recipient:[u8;48],
+        query:&[u8],gate:&crate::blackchpok_resource_gate::BlackChpokResourceGate,
+        send:impl FnOnce(Option<&[u8]>)->std::io::Result<()>)
+        ->Result<(),BlackChpokDiscoveryPollError>{
+        use std::{io::ErrorKind as E,sync::atomic::Ordering};
+        use BlackChpokDiscoveryPollError as P;
+        if self.blackchpok_observe_stop(stop){return Err(P::Transport(E::Interrupted));}
+        let result=self.exchange.blackchpok_serve_lookup(now,approved_recipient,authenticated_recipient,query,gate,|body|{
+            if stop.load(Ordering::Acquire){return Err(E::Interrupted.into());}
+            send(body)?;
+            if stop.load(Ordering::Acquire){return Err(E::Interrupted.into());}
+            Ok(())
+        });
+        if self.blackchpok_observe_stop(stop){return Err(P::Transport(E::Interrupted));}
+        result
     }
     /// One due target per tick; all roles share the same admission,
     /// work credits and signed cache. A cached hint is not reachability.
@@ -602,7 +652,7 @@ impl BlackChpokRoleDiscovery{
         ->Result<Option<BlackChpokRoleDiscoveryTick>,BlackChpokDiscoveryPollError>{
         use BlackChpokDiscoveryPollError as P;
         use std::{io::ErrorKind as E,sync::atomic::Ordering};
-        if stop.load(Ordering::Acquire){return Ok(None);}
+        if self.blackchpok_observe_stop(stop){return Ok(None);}
         let now=clock();
         self.exchange.blackchpok_advance(now).map_err(P::Discovery)?;
         let mut selected=None;
@@ -624,7 +674,7 @@ impl BlackChpokRoleDiscovery{
         });
         let finished=clock();
         self.exchange.blackchpok_advance(finished).map_err(P::Discovery)?;
-        if stop.load(Ordering::Acquire){return Ok(None);}
+        if self.blackchpok_observe_stop(stop){return Ok(None);}
         let mut report=result?;
         // Check expiration again after the last transport/clock read.
         report.exact=report.exact.filter(|hint|hint.expires>finished);
@@ -637,6 +687,7 @@ impl BlackChpokRoleDiscovery{
     }
     pub fn blackchpok_candidates(&mut self,now:u64,role:BlackChpokDiscoveryRole)
         ->Result<Vec<BlackChpokDiscoveryHint>,BlackChpokDiscoveryError>{
+        if self.stopped{return Ok(Vec::new());}
         self.exchange.blackchpok_candidates(now,role)
     }
 }
@@ -1310,6 +1361,52 @@ mod blackchpok_tests {
         }
         assert!(BlackChpokRoleDiscovery::blackchpok_new(network,R::Ide,[8;48],[7;48],
             &[[8;48]],&targets,100).is_err());
+    }
+
+    #[test]
+    fn blackchpok_role_bootstrap_relay_shutdown_and_fresh_admission(){
+        use crate::blackchpok_resource_gate::{BlackChpokResourceGate,BlackChpokResourceLimit};
+        use BlackChpokDiscoveryRole as R;
+        use BlackChpokDiscoveryPollError as P;
+        use std::sync::atomic::{AtomicBool,Ordering};
+        let network=[1;48];let key=blackchpok_key();let public=blackchpok_public(&key);
+        let target=BlackChpokDiscoveryTarget{pin:blackchpok_pin(&key),role:R::Chain};
+        let query=BlackChpokDiscoveryLookup::blackchpok_for_pin(network,target.pin,R::Chain).unwrap().blackchpok_encode();
+        let wire=blackchpok_wire(&key,network,R::Chain,100);
+        let batch=blackchpok_exchange_encode(network,&[(&public,&wire)]).unwrap();
+        let gate=BlackChpokResourceGate::blackchpok_new(
+            BlackChpokResourceLimit{bytes:BLACKCHPOK_EXCHANGE_MAX_BYTES*2+1,slots:2},
+            BlackChpokResourceLimit{bytes:1,slots:1}).unwrap();
+        gate.blackchpok_configure_optional(true).unwrap();
+        let stop=AtomicBool::new(false);
+        let mut relay=BlackChpokRoleDiscovery::blackchpok_new(network,R::LightNode,[6;48],[7;48],&[[8;48]],&[target],100).unwrap();
+        assert!(relay.blackchpok_bootstrap(||100,&stop,&gate,|pin,out|{
+            out[..batch.len()].copy_from_slice(&batch);Ok((pin,batch.len()))
+        }).unwrap().unwrap()[0].is_ok());
+        relay.blackchpok_serve_lookup(100,&stop,[9;48],[9;48],&query,&gate,|body|{
+            assert_eq!(body,Some(batch.as_slice()));
+            assert_eq!(gate.blackchpok_snapshot().unwrap().optional.slots,1);
+            Ok(())
+        }).unwrap();
+        let error=relay.blackchpok_serve_lookup(101,&stop,[9;48],[9;48],&query,&gate,|_|{
+            stop.store(true,Ordering::Release);Ok(())
+        });
+        assert_eq!(error,Err(P::Transport(std::io::ErrorKind::Interrupted)));
+        stop.store(false,Ordering::Release);
+        assert!(relay.blackchpok_candidates(101,R::Chain).unwrap().is_empty());
+        assert!(relay.blackchpok_tick(||101,&stop,&gate,|_,_,_|panic!("stopped")).unwrap().is_none());
+        assert!(relay.blackchpok_bootstrap(||101,&stop,&gate,|_,_|panic!("stopped")).unwrap().is_none());
+        assert!(relay.blackchpok_serve_lookup(101,&stop,[9;48],[9;48],&query,&gate,|_|panic!("stopped")).is_err());
+        let mut fresh=BlackChpokRoleDiscovery::blackchpok_new(network,R::Ide,[6;48],[7;48],&[[8;48]],&[target],101).unwrap();
+        assert!(fresh.blackchpok_candidates(101,R::Chain).unwrap().is_empty());
+        let clock=std::cell::Cell::new(159);
+        let mut calls=0;
+        assert!(fresh.blackchpok_tick(||clock.get(),&stop,&gate,|_,_,_|{
+            calls+=1;clock.set(160);stop.store(true,Ordering::Release);
+            Err(std::io::ErrorKind::Interrupted.into())
+        }).unwrap().is_none());
+        assert_eq!(calls,1);
+        assert_eq!(gate.blackchpok_snapshot().unwrap().optional.slots,0);
     }
 
     #[test]
