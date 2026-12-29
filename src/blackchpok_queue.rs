@@ -903,7 +903,7 @@ fn blackchpok_route_contains(filter:&[u64;128],text:&str)->bool{
 impl BlackChpokArchiveRoute{
     fn blackchpok_may_contain(&self,id:&str)->bool{blackchpok_route_contains(&self.filter,id)}
 }
-fn blackchpok_archive_route(root:&Path,pin:&BlackChpokMetadataPage,page:&BlackChpokQueueState)->io::Result<BlackChpokArchiveRoute>{
+fn blackchpok_derive_archive_route(root:&Path,pin:&BlackChpokMetadataPage,page:&BlackChpokQueueState)->io::Result<BlackChpokArchiveRoute>{
     let mut route=BlackChpokArchiveRoute{filter:[0;128],chat_ids:[0;128],goal_terms:[0;128],goal_exact:[0;128],lookup:None,
         attempts:[0;128],persisted:false};
     for task in &page.tasks{
@@ -925,6 +925,10 @@ fn blackchpok_archive_route(root:&Path,pin:&BlackChpokMetadataPage,page:&BlackCh
         let expected=blackchpok_metadata_lookup_bytes(pin,page)?;
         route.lookup=Some((expected.len(),crate::blackchpok_os_sha256::blackchpok_sha256_bytes(&expected)?));
     }
+    Ok(route)
+}
+fn blackchpok_archive_route(root:&Path,pin:&BlackChpokMetadataPage,page:&BlackChpokQueueState)->io::Result<BlackChpokArchiveRoute>{
+    let mut route=blackchpok_derive_archive_route(root,pin,page)?;
     let route_path=blackchpok_route_path(root,pin);
     route.persisted=blackchpok_plain_file(&route_path)?;
     blackchpok_verify_route_file(root,pin,&route)?;
@@ -1257,7 +1261,10 @@ fn blackchpok_publish_metadata_page(root:&Path,state:&BlackChpokQueueState,cold:
     blackchpok_publish_exact(root,&lookup,&lookup.with_extension("lookup.staged"),&index)?;
     OpenOptions::new().write(true).open(&lookup)?.sync_all()?;
     blackchpok_sync_directory(root)?;
-    let route=blackchpok_archive_route(root,&pin,&page)?;
+    // Derive expected bytes without rejecting an exact interrupted
+    // publication stage. The common publisher compares both files and
+    // permits only an identical retry. Committed reads remain strict.
+    let route=blackchpok_derive_archive_route(root,&pin,&page)?;
     let route_path=blackchpok_route_path(root,&pin);
     let route_bytes=blackchpok_route_bytes(&pin,&route);
     blackchpok_publish_exact(root,&route_path,&route_path.with_extension("route.staged"),&route_bytes)?;
@@ -2957,6 +2964,28 @@ mod blackchpok_tests {
         catalog.insert("orphan".into(),BlackChpokColdResult{digest:[1;32],len:4096,checkpoint_len:5000});
         assert!(blackchpok_encode_segmented(&state,&catalog).is_err());
     }
+    #[test]
+    fn blackchpok_route_publication_retries_only_exact_interrupted_stage(){
+        let root=BlackChpokTemp::blackchpok_new();
+        let state=BlackChpokQueueState{generation:1,paused:false,tasks:vec![
+            BlackChpokTask{spec:blackchpok_spec("first",true,&[]),status:BlackChpokTaskStatus::Done,
+                recovery_required:false,attempt:1,result:"accepted".into(),journal:Some(Vec::new()),archived_journal:None}]};
+        let cold=BlackChpokColdCatalog::new();
+        let pin=blackchpok_publish_metadata_page(&root.0,&state,&cold,0,1).unwrap();
+        let path=blackchpok_route_path(&root.0,&pin);
+        let stage=path.with_extension("route.staged");
+        let exact=fs::read(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        fs::write(&stage,b"foreign stage").unwrap();
+        assert!(blackchpok_publish_metadata_page(&root.0,&state,&cold,0,1).is_err());
+        assert!(!path.exists());
+        assert_eq!(fs::read(&stage).unwrap(),b"foreign stage");
+        fs::write(&stage,&exact).unwrap();
+        assert_eq!(blackchpok_publish_metadata_page(&root.0,&state,&cold,0,1).unwrap(),pin);
+        assert!(!stage.exists());
+        assert_eq!(fs::read(&path).unwrap(),exact);
+    }
+
     #[test]
     fn blackchpok_directory_crosses_former_total_history_limit(){
         let pages=(0..1025u64).map(|n|{
