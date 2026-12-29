@@ -335,6 +335,25 @@ impl BlackChpokHistoryRetention{
         if self.anchor.blackchpok_head(&self.scope)?!=blackchpok_history_stable(receipt){return Err(E::FloorMismatch);}
         Ok(receipt)
     }
+    /// Check the observer's exact predecessor and the actual retained
+    /// intent BEFORE any local application, including an explicit resume.
+    /// A caller-supplied pending flag alone is never authority.
+    pub fn blackchpok_check_apply(&self,config:[u8;48],prior:BlackChpokPhaseArchiveFloor,
+        target:BlackChpokPhaseArchiveFloor,resume:bool)->Result<(),BlackChpokAnchorStoreError>{
+        use BlackChpokAnchorStoreError as E;
+        if config!=self.config{return Err(E::Scope);}
+        if resume{
+            let (receipt,pinned)=self.pending.ok_or(E::Poisoned)?;
+            if self.retained.is_some()||receipt.floor!=prior||pinned!=target{return Err(E::FloorMismatch);}
+            let (pending,_)=blackchpok_history_transition(receipt,target)?;
+            if self.anchor.blackchpok_head(&self.scope)?!=pending{return Err(E::FloorMismatch);}
+        }else{
+            let receipt=self.blackchpok_receipt(config)?;
+            if self.pending.is_some()||receipt.floor!=prior{return Err(E::FloorMismatch);}
+            blackchpok_history_transition(receipt,target)?;
+        }
+        Ok(())
+    }
     /// Persist intent before invoking any possibly committing local API.
     pub fn blackchpok_begin(&mut self,config:[u8;48],target:BlackChpokPhaseArchiveFloor)
         ->Result<(),BlackChpokAnchorStoreError>{
@@ -590,5 +609,33 @@ impl BlackChpokTransportPinRetention{
         self.anchor.blackchpok_compare_and_set(&self.scope,prior.unwrap_or(self.initial),next)?;
         if self.blackchpok_head()?!=Some(next){return Err(E::FloorMismatch);}
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod blackchpok_history_apply_integrity_tests{
+    use super::*;
+    #[test]
+    fn blackchpok_history_apply_requires_actual_intent_and_exact_prior(){
+        use crate::blackchpok_storage_lease::blackchpok_tests::BlackChpokTestRoot;
+        let root=BlackChpokTestRoot::blackchpok_new();
+        let archive=BlackChpokTestRoot::blackchpok_new();
+        let authority=BlackChpokTestRoot::blackchpok_new();
+        let genesis=BlackChpokPhaseArchiveFloor{height:0,record_digest:[1;48]};
+        let target=BlackChpokPhaseArchiveFloor{height:1,record_digest:[2;48]};
+        let wrong=BlackChpokPhaseArchiveFloor{height:0,record_digest:[9;48]};
+        let config=[3;48];
+        let mut retention=BlackChpokHistoryRetention::blackchpok_initialize(&root.0,&archive.0,&authority.0,
+            config,[4;48],genesis,true).unwrap();
+        assert!(retention.blackchpok_check_apply(config,genesis,target,true).is_err());
+        assert!(retention.blackchpok_check_apply(config,wrong,target,false).is_err());
+        assert!(retention.blackchpok_check_apply(config,genesis,target,false).is_ok());
+        retention.blackchpok_begin(config,target).unwrap();
+        assert!(retention.blackchpok_check_apply(config,genesis,target,false).is_err());
+        assert!(retention.blackchpok_check_apply(config,wrong,target,true).is_err());
+        assert!(retention.blackchpok_check_apply([8;48],genesis,target,true).is_err());
+        assert!(retention.blackchpok_check_apply(config,genesis,target,true).is_ok());
+        retention.blackchpok_complete(target).unwrap();
+        assert!(retention.blackchpok_check_apply(config,genesis,target,true).is_err());
     }
 }

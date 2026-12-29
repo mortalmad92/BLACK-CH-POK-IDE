@@ -131,6 +131,9 @@ pub struct BlackChpokChunkAssembly {
     classification: BlackChpokClassification,
     data: Vec<u8>, present: [bool;BLACKCHPOK_CHUNK_MAX],
     cached: usize, received: usize, last_now: u64, closed: bool,
+    // Failed frame reads consume this attempt for this piece. A new
+    // authenticated session must use a strictly newer bounded attempt.
+    attempts: [u32;BLACKCHPOK_CHUNK_MAX],
 }
 impl BlackChpokChunkAssembly {
     /// Caller reserves per-job and global memory separately and pins scope
@@ -150,7 +153,7 @@ impl BlackChpokChunkAssembly {
         data.try_reserve_exact(total).map_err(|_| E::Allocation)?;
         data.resize(total,0);
         Ok(Self { manifest,classification:class,data,present:[false;BLACKCHPOK_CHUNK_MAX],
-            cached:0,received:0,last_now:now,closed:false })
+            cached:0,received:0,last_now:now,closed:false,attempts:[0;BLACKCHPOK_CHUNK_MAX] })
     }
     fn blackchpok_observe(&mut self, now: u64) -> Result<(),BlackChpokChunkError> {
         if self.closed { return Err(BlackChpokChunkError::Replay); }
@@ -200,8 +203,11 @@ impl BlackChpokChunkAssembly {
         self.blackchpok_observe(now)?;
         let expected=self.manifest.blackchpok_request(index,session,request.attempt,request.expires)?;
         if *request!=expected || peer!=expected.recipient { return Err(E::Scope); }
-        if self.present[index] { return Err(E::Replay); }
+        if self.present[index] || request.attempt<=self.attempts[index] { return Err(E::Replay); }
         let mut gate=BlackChpokDisclosure::blackchpok_new(expected,self.classification,now,sender).map_err(E::Mesh)?;
+        // Consume before reading the stream, including truncated or
+        // invalid frames. Cache imports remain separately verified.
+        self.attempts[index]=request.attempt;
         let body=blackchpok_mesh_receive(io,&mut gate,&expected,peer,session,now).map_err(E::Mesh)?;
         self.blackchpok_insert(index,&body,false)
     }
@@ -245,6 +251,34 @@ mod blackchpok_tests {
         assembly.blackchpok_receive(&mut wire.as_slice(),1,&request,scope.recipient,request.session,3,public).unwrap();
         assert_eq!(assembly.blackchpok_receive(&mut wire.as_slice(),1,&request,scope.recipient,request.session,3,public),Err(BlackChpokChunkError::Replay));
         assert_eq!(assembly.blackchpok_progress(),BlackChpokChunkProgress{total_bytes:body.len(),missing_bytes:0,cached_bytes:BLACKCHPOK_CHUNK_BYTES,received_bytes:4});
+        assert_eq!(assembly.blackchpok_finish(4).unwrap(),body);
+    }
+    #[test]
+    fn blackchpok_failed_chunk_attempt_cannot_be_reused() {
+        let scope=blackchpok_scope();let key=blackchpok_key();let public=blackchpok_public(&key);
+        let body=b"repair";
+        let manifest=BlackChpokChunkManifest::blackchpok_build(scope,body).unwrap();
+        let sig=blackchpok_sign(&key,&manifest.blackchpok_message().unwrap());
+        let mut assembly=BlackChpokChunkAssembly::blackchpok_new(manifest.clone(),scope,
+            BlackChpokClassification::Synthetic,1,body.len()+BLACKCHPOK_CHUNK_BYTES,&public,&sig).unwrap();
+        let first=manifest.blackchpok_request(0,[4;48],1,10).unwrap();
+        assert!(assembly.blackchpok_receive(&mut &b""[..],0,&first,scope.recipient,first.session,2,public).is_err());
+        assert_eq!(assembly.blackchpok_progress().received_bytes,0);
+        let encode=|request:&BlackChpokMeshRequest|{
+            let sig=blackchpok_sign(&key,&request.blackchpok_message().unwrap());
+            let mut gate=BlackChpokDisclosure::blackchpok_new(*request,BlackChpokClassification::Synthetic,2,public).unwrap();
+            let mut wire=Vec::new();
+            blackchpok_mesh_send(&mut wire,&mut gate,request,scope.recipient,request.session,body,2,&sig).unwrap();
+            wire
+        };
+        let old=encode(&first);
+        let mut input=old.as_slice();
+        assert_eq!(assembly.blackchpok_receive(&mut input,0,&first,scope.recipient,first.session,3,public),
+            Err(BlackChpokChunkError::Replay));
+        assert_eq!(input.len(),old.len());
+        let second=manifest.blackchpok_request(0,[5;48],2,10).unwrap();
+        let wire=encode(&second);
+        assembly.blackchpok_receive(&mut wire.as_slice(),0,&second,scope.recipient,second.session,3,public).unwrap();
         assert_eq!(assembly.blackchpok_finish(4).unwrap(),body);
     }
     #[test]

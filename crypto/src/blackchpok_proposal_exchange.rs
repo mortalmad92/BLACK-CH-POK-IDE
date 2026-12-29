@@ -144,7 +144,13 @@ pub fn blackchpok_verify_budgeted_compact_proposal(
         blackchpok_code_mesh::BlackChpokClassification};
     use BlackChpokProposalError as E;
     let bytes=manifest.bytes as usize;
-    if bytes==0||bytes>BLACKCHPOK_ARTIFACT_MAX||chunks.len()!=manifest.chunks.len(){return Err(E::Capacity);}
+    if bytes==0||bytes>BLACKCHPOK_ARTIFACT_MAX||bytes>BLACKCHPOK_PROPOSAL_MAX_BYTES
+        ||chunks.len()!=manifest.chunks.len(){return Err(E::Capacity);}
+    manifest.blackchpok_message().map_err(|_|E::Framing)?;
+    if manifest.scope!=expected||chunks.iter().enumerate().any(|(i,chunk)|
+        manifest.blackchpok_range(i).map_or(true,|range|range.len()!=chunk.len())){
+        return Err(E::Framing);
+    }
     let budget=bytes.checked_mul(2).and_then(|n|n.checked_add(BLACKCHPOK_CHUNK_BYTES)).ok_or(E::Capacity)?;
     let lease=gate.blackchpok_reserve(BlackChpokResourceLane::Priority,budget).map_err(|_|E::Capacity)?;
     let mut assembly=BlackChpokChunkAssembly::blackchpok_new(manifest,expected,BlackChpokClassification::Synthetic,

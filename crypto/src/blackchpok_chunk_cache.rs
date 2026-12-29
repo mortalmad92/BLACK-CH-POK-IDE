@@ -62,6 +62,13 @@ impl BlackChpokChunkCache {
         self.last_now=now;Ok(())
     }
     pub fn blackchpok_revoke(&mut self){self.closed=true;}
+    fn blackchpok_check_inventory(&mut self)->Result<(),BlackChpokChunkCacheError>{
+        use BlackChpokChunkCacheError as E;
+        let result=blackchpok_candidate_count(&self.lease.root,self.manifest.chunks.len() as u64)
+            .map_err(E::Directory).and_then(|count|if count==self.count{Ok(())}else{Err(E::Integrity)});
+        if result.is_err(){self.closed=true;}
+        result
+    }
     fn blackchpok_check(&self,index:usize,body:&[u8])->Result<(),BlackChpokChunkCacheError>{
         use BlackChpokChunkCacheError as E;
         let range=self.manifest.blackchpok_range(index).map_err(E::Chunk)?;
@@ -81,7 +88,7 @@ impl BlackChpokChunkCache {
     /// Verify readback and sync before publishing any cache presence.
     pub fn blackchpok_store(&mut self,index:usize,body:&[u8],now:u64)->Result<(),BlackChpokChunkCacheError>{
         use BlackChpokChunkCacheError as E;
-        self.blackchpok_observe(now)?;self.blackchpok_check(index,body)?;
+        self.blackchpok_observe(now)?;self.blackchpok_check_inventory()?;self.blackchpok_check(index,body)?;
         if self.records[index]!=0{return Err(E::Replay);}
         let mut record=BLACKCHPOK_CACHE_DOMAIN.to_vec();record.extend_from_slice(&self.scope);
         record.extend_from_slice(&(index as u32).to_be_bytes());record.extend_from_slice(&now.to_be_bytes());
@@ -114,6 +121,7 @@ impl BlackChpokChunkCache {
     pub fn blackchpok_inventory(&mut self,now:u64)->Result<BlackChpokChunkInventory,BlackChpokChunkCacheError>{
         use BlackChpokChunkCacheError as E;
         self.blackchpok_observe(now)?;
+        self.blackchpok_check_inventory()?;
         let mut indices=Vec::new();
         for index in 0..self.manifest.chunks.len(){
             if self.blackchpok_read(index,now)?.is_some(){indices.push(index);}
@@ -125,6 +133,8 @@ impl BlackChpokChunkCache {
         use BlackChpokChunkCacheError as E;
         // The assembly's complete manifest, not a matching chunk alone, must
         // agree with this cache's exact recipient/job/revision/expiry.
+        self.blackchpok_observe(now)?;
+        self.blackchpok_check_inventory()?;
         let inventory=assembly.blackchpok_inventory(now).map_err(E::Chunk)?;
         if inventory.manifest!=self.scope{return Err(E::Scope);}
         for index in inventory.blackchpok_missing(&self.manifest).map_err(E::Chunk)? {
@@ -156,6 +166,25 @@ mod blackchpok_tests {
         }
     }
     impl Drop for BlackChpokCacheRoot{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+    #[test]
+    fn blackchpok_live_cache_refuses_unexpected_candidate_before_repair(){
+        use BlackChpokChunkCacheError as E;
+        let root=BlackChpokCacheRoot::blackchpok_new();
+        let scope=BlackChpokChunkScope{network:[1;48],job:[2;48],recipient:[3;48],revision:1,expires:20};
+        let key=blackchpok_key();let public=blackchpok_public(&key);
+        let body=b"fixture";
+        let manifest=BlackChpokChunkManifest::blackchpok_build(scope,body).unwrap();
+        let sig=blackchpok_sign(&key,&manifest.blackchpok_message().unwrap());
+        let mut cache=BlackChpokChunkCache::blackchpok_open(&root.0,manifest.clone(),scope,
+            BlackChpokClassification::Synthetic,1,body.len()+BLACKCHPOK_CACHE_HEADER,&public,&sig).unwrap();
+        let mut assembly=BlackChpokChunkAssembly::blackchpok_new(manifest,scope,
+            BlackChpokClassification::Synthetic,1,body.len()+BLACKCHPOK_CHUNK_BYTES,&public,&sig).unwrap();
+        blackchpok_store_candidate(&root.0,1,b"unexpected unretained candidate").unwrap();
+        assert_eq!(cache.blackchpok_restore(&mut assembly,2),Err(E::Integrity));
+        assert_eq!(assembly.blackchpok_progress().cached_bytes,0);
+        assert_eq!(cache.blackchpok_store(0,body,2),Err(E::Poisoned));
+        assert_eq!(cache.blackchpok_inventory(2),Err(E::Poisoned));
+    }
     #[test]
     fn blackchpok_cache_reopen_inventory_and_scope_fence(){
         use BlackChpokChunkCacheError as E;

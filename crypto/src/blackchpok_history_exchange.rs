@@ -71,6 +71,8 @@ pub struct BlackChpokHistoryRequest {
 impl BlackChpokHistoryRequest {
     pub fn blackchpok_new(config: [u8;48], prior: BlackChpokPhaseArchiveFloor,
         target: BlackChpokPhaseArchiveFloor) -> io::Result<Self> {
+        if config==[0;48]||prior.record_digest==[0;48]||target.record_digest==[0;48]
+            ||target.record_digest==prior.record_digest{return Err(io::ErrorKind::InvalidInput.into());}
         let count = target.height.checked_sub(prior.height).filter(|&n|
             n > 0 && n <= BLACKCHPOK_CATCHUP_MAX_BLOCKS as u64)
             .ok_or(io::ErrorKind::InvalidInput)? as usize;
@@ -503,6 +505,7 @@ pub fn blackchpok_apply_retained(observer:&mut BlackChpokPublicObserver,retentio
     if bundles.len()!=1||prior.height.checked_add(1)!=Some(target.height){
         return Err(E::InvalidInput.into());
     }
+    retention.blackchpok_check_apply(config,prior,target,pending.is_some()).map_err(|_|E::PermissionDenied)?;
     observer.blackchpok_check_history_range(target,bundles).map_err(|_|E::InvalidData)?;
     if let Some(pinned)=pending{
         if pinned!=target{return Err(E::PermissionDenied.into());}
@@ -1057,6 +1060,18 @@ mod blackchpok_tests {
             .blackchpok_encode().unwrap();
         for _ in 0..2 { blackchpok_write_frame_bounded(&mut bytes, &bundle, BLACKCHPOK_PUBLIC_MAX_BYTES).unwrap(); }
         (request, bytes)
+    }
+    #[test]
+    fn blackchpok_history_rejects_zero_or_unchanged_scope_before_transport(){
+        let (request,_)=blackchpok_fixture();
+        let mut target=request.target;
+        assert!(BlackChpokHistoryRequest::blackchpok_new([0;48],request.prior,target).is_err());
+        target.record_digest=[0;48];
+        assert!(BlackChpokHistoryRequest::blackchpok_new([3;48],request.prior,target).is_err());
+        target.record_digest=request.prior.record_digest;
+        assert!(BlackChpokHistoryRequest::blackchpok_new([3;48],request.prior,target).is_err());
+        let mut prior=request.prior;prior.record_digest=[0;48];
+        assert!(BlackChpokHistoryRequest::blackchpok_new([3;48],prior,request.target).is_err());
     }
     #[test]
     fn blackchpok_history_scope_and_complete_response_required() {
