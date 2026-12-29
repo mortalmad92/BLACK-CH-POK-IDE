@@ -25,10 +25,8 @@ const BLACKCHPOK_MAGIC_V5: &[u8] = b"BCPQNEW05";
 const BLACKCHPOK_MAGIC_V6: &[u8] = b"BCPQNEW06";
 const BLACKCHPOK_METADATA_PAGE_ROWS:usize=128;
 const BLACKCHPOK_METADATA_MAX_PAGES:usize=4096;
-// Transitional total history ceiling until a scalable persistent
-// directory is accepted. The separate byte budget bounds active state
-// and transient startup validation, not resident archived rows.
-const BLACKCHPOK_METADATA_MAX_ROWS:usize=131072;
+// The V6 directory retains its explicit page bound; no independent
+// total-history row or aggregate startup graph allocation limit.
 const BLACKCHPOK_METADATA_MAX_COST:usize=256*1024*1024;
 const BLACKCHPOK_TEXT_REFERENCE: u64 = 1u64 << 63;
 const BLACKCHPOK_MAX_OPERATIONS: usize = 4096;
@@ -885,8 +883,8 @@ struct BlackChpokArchiveRoute{
     goal_terms:[u64;128],
     goal_exact:[u64;128],
     lookup:Option<(usize,[u8;32])>,
-    // Conservative startup validation charge, not a resident row cache.
-    validation_cost:usize,
+    attempts:[u64;128],
+    persisted:bool,
 }
 #[derive(Debug,PartialEq,Eq)]
 struct BlackChpokIndexedArchiveRow{page:usize,row:usize,attempt:u64,dependencies:Vec<String>}
@@ -907,10 +905,11 @@ impl BlackChpokArchiveRoute{
 }
 fn blackchpok_archive_route(root:&Path,pin:&BlackChpokMetadataPage,page:&BlackChpokQueueState)->io::Result<BlackChpokArchiveRoute>{
     let mut route=BlackChpokArchiveRoute{filter:[0;128],chat_ids:[0;128],goal_terms:[0;128],goal_exact:[0;128],lookup:None,
-        validation_cost:blackchpok_validation_cost(&page.tasks)?};
+        attempts:[0;128],persisted:false};
     for task in &page.tasks{
         blackchpok_route_insert(&mut route.filter,&task.spec.id);
         blackchpok_route_insert(&mut route.chat_ids,&task.spec.chat_id);
+        blackchpok_route_insert(&mut route.attempts,&task.attempt.to_string());
         blackchpok_route_insert(&mut route.goal_exact,task.spec.goal.trim());
         // Same lexical window, tokenizer and normalization as agent recall.
         // Filter negatives cannot discard a matching goal; positives are
@@ -926,7 +925,57 @@ fn blackchpok_archive_route(root:&Path,pin:&BlackChpokMetadataPage,page:&BlackCh
         let expected=blackchpok_metadata_lookup_bytes(pin,page)?;
         route.lookup=Some((expected.len(),crate::blackchpok_os_sha256::blackchpok_sha256_bytes(&expected)?));
     }
+    let route_path=blackchpok_route_path(root,pin);
+    route.persisted=blackchpok_plain_file(&route_path)?;
+    blackchpok_verify_route_file(root,pin,&route)?;
     Ok(route)
+}
+const BLACKCHPOK_ROUTE_MAGIC:&[u8]=b"BCPMRTE01";
+fn blackchpok_route_path(root:&Path,pin:&BlackChpokMetadataPage)->PathBuf{
+    blackchpok_page_path(root,pin).with_extension("v1.route")
+}
+fn blackchpok_route_bytes(pin:&BlackChpokMetadataPage,route:&BlackChpokArchiveRoute)->Vec<u8>{
+    let mut out=BLACKCHPOK_ROUTE_MAGIC.to_vec();
+    out.extend_from_slice(&pin.digest);
+    out.extend_from_slice(&(pin.rows as u64).to_le_bytes());
+    for filter in [&route.filter,&route.chat_ids,&route.goal_terms,&route.goal_exact,&route.attempts]{
+        for word in filter{out.extend_from_slice(&word.to_le_bytes());}
+    }
+    match route.lookup{
+        Some((len,digest))=>{
+            out.push(1);
+            out.extend_from_slice(&(len as u64).to_le_bytes());
+            out.extend_from_slice(&digest);
+        }
+        None=>out.push(0),
+    }
+    out
+}
+// Routing hints never become authority. New sidecars are exact,
+// immutable derived copies; legacy absence needs no migration.
+fn blackchpok_verify_route_file(root:&Path,pin:&BlackChpokMetadataPage,route:&BlackChpokArchiveRoute)->io::Result<()>{
+    let path=blackchpok_route_path(root,pin);
+    blackchpok_absent(&path.with_extension("route.staged"))?;
+    if route.persisted||blackchpok_plain_file(&path)?{
+        let expected=blackchpok_route_bytes(pin,route);
+        if blackchpok_read_bounded(&path,expected.len())?.as_deref()!=Some(expected.as_slice()){
+            return Err(blackchpok_denied("Archive route changed or missing"));
+        }
+    }
+    Ok(())
+}
+fn blackchpok_read_routed_page(root:&Path,pin:&BlackChpokMetadataPage,route:&BlackChpokArchiveRoute,generation:u64)
+    ->io::Result<(BlackChpokQueueState,BlackChpokColdCatalog)>{
+    let lookup=blackchpok_page_path(root,pin).with_extension("v1.lookup");
+    if route.lookup.is_some()&&!blackchpok_plain_file(&lookup)?{
+        return Err(blackchpok_denied("Archive index missing"));
+    }
+    let read=blackchpok_read_metadata_page(root,pin,generation)?;
+    if route.lookup.is_some()&&!blackchpok_plain_file(&lookup)?{
+        return Err(blackchpok_denied("Archive index missing"));
+    }
+    blackchpok_verify_route_file(root,pin,route)?;
+    Ok(read)
 }
 fn blackchpok_lookup_archive_index(root:&Path,pages:&[BlackChpokMetadataPage],routes:&[BlackChpokArchiveRoute],
     generation:u64,id:&str)->io::Result<Option<BlackChpokIndexedArchiveRow>>{
@@ -934,6 +983,7 @@ fn blackchpok_lookup_archive_index(root:&Path,pages:&[BlackChpokMetadataPage],ro
     let mut found=None;
     for (number,(pin,route)) in pages.iter().zip(routes).enumerate(){
         if !route.blackchpok_may_contain(id){continue;}
+        blackchpok_verify_route_file(root,pin,route)?;
         let path=blackchpok_page_path(root,pin).with_extension("v1.lookup");
         blackchpok_absent(&path.with_extension("lookup.staged"))?;
         let hit=if let Some((len,digest))=route.lookup{
@@ -1035,8 +1085,7 @@ fn blackchpok_page_prefix(pages:&[BlackChpokMetadataPage])->io::Result<usize>{
             ||pin.len>BLACKCHPOK_MAX_BYTES||pin.digest==[0;32]||!digests.insert(pin.digest){
             return Err(blackchpok_invalid("Metadata page reference"));
         }
-        total=total.checked_add(pin.rows).filter(|n|*n<=BLACKCHPOK_METADATA_MAX_ROWS)
-            .ok_or_else(||blackchpok_invalid("Metadata row budget"))?;
+        total=total.checked_add(pin.rows).ok_or_else(||blackchpok_invalid("Metadata row overflow"))?;
     }
     Ok(total)
 }
@@ -1052,21 +1101,6 @@ fn blackchpok_metadata_cost(tasks:&[BlackChpokTask])->io::Result<usize>{
     }
     Ok(total)
 }
-// Charge each row for the startup identity, scope and attempt sets. This
-// deliberately charges repeated scopes conservatively and is no larger
-// than the previous per-row projection estimate for admitted ID lengths.
-fn blackchpok_validation_cost(tasks:&[BlackChpokTask])->io::Result<usize>{
-    tasks.iter().try_fold(0usize,|total,t|{
-        let s=&t.spec;
-        let cost=256usize.saturating_add(s.id.len()).saturating_add(s.chat_id.len().saturating_mul(2))
-            .saturating_add(s.workspace.len());
-        blackchpok_validation_add(total,cost)
-    })
-}
-fn blackchpok_validation_add(a:usize,b:usize)->io::Result<usize>{
-    a.checked_add(b).filter(|n|*n<=BLACKCHPOK_METADATA_MAX_COST)
-        .ok_or_else(||blackchpok_invalid("Startup validation budget"))
-}
 fn blackchpok_page_eligible(task:&BlackChpokTask)->bool{
     matches!(task.status,BlackChpokTaskStatus::Done|BlackChpokTaskStatus::Failed)
         &&!task.recovery_required&&task.attempt!=0
@@ -1079,9 +1113,8 @@ fn blackchpok_partition(state:&BlackChpokQueueState,cold:&BlackChpokColdCatalog,
     Ok((BlackChpokQueueState{generation:state.generation,paused:state.paused,tasks:rows.to_vec()},pins))
 }
 fn blackchpok_encode_paged(state:&BlackChpokQueueState,cold:&BlackChpokColdCatalog,pages:&[BlackChpokMetadataPage])->io::Result<Vec<u8>>{
-    blackchpok_validate_mode(state,false,BLACKCHPOK_METADATA_MAX_ROWS)?;
+    blackchpok_validate_mode(state,false,usize::MAX)?;
     blackchpok_validate_catalog(state,cold)?;
-    blackchpok_metadata_cost(&state.tasks)?;
     let prefix=blackchpok_page_prefix(pages)?;
     if prefix>state.tasks.len()||!state.tasks[..prefix].iter().all(blackchpok_page_eligible){
         return Err(blackchpok_invalid("Metadata prefix"));
@@ -1091,9 +1124,7 @@ fn blackchpok_encode_paged(state:&BlackChpokQueueState,cold:&BlackChpokColdCatal
 }
 fn blackchpok_encode_paged_tail(tail:&BlackChpokQueueState,cold:&BlackChpokColdCatalog,pages:&[BlackChpokMetadataPage])->io::Result<Vec<u8>>{
     let prefix=blackchpok_page_prefix(pages)?;
-    if prefix.checked_add(tail.tasks.len()).is_none_or(|n|n>BLACKCHPOK_METADATA_MAX_ROWS){
-        return Err(blackchpok_invalid("Paged root rows"));
-    }
+    prefix.checked_add(tail.tasks.len()).ok_or_else(||blackchpok_invalid("Paged root row overflow"))?;
     let inner=blackchpok_encode_segmented_external(tail,cold,true)?;
     let mut out=BLACKCHPOK_MAGIC_V6.to_vec();
     blackchpok_put_num(&mut out,pages.len() as u64)?;
@@ -1109,6 +1140,63 @@ fn blackchpok_encode_paged_tail(tail:&BlackChpokQueueState,cold:&BlackChpokColdC
     let sum=blackchpok_checksum(&out);
     blackchpok_put_num(&mut out,sum)?;
     Ok(out)
+}
+// The segment codec has already validated local IDs, scopes and attempts.
+ // Resolve external backward edges and global collisions with bounded
+ // batches. Prior pages are verified in order, so a first exact chat
+ // match is sufficient to establish its previously validated scope.
+fn blackchpok_validate_prior_pages(root:&Path,pages:&[BlackChpokMetadataPage],routes:&[BlackChpokArchiveRoute],
+    generation:u64,tasks:&[BlackChpokTask])->io::Result<()>{
+    use std::collections::HashMap;
+    if pages.len()!=routes.len(){return Err(blackchpok_denied("Startup directory mismatch"));}
+    let local:HashMap<&str,usize>=tasks.iter().enumerate().map(|(i,t)|(t.spec.id.as_str(),i)).collect();
+    if local.len()!=tasks.len(){return Err(blackchpok_invalid("Duplicate local identity"));}
+    for (batch,rows) in tasks.chunks(32).enumerate(){
+        let mut required=HashMap::<&str,(&str,&str)>::new();
+        let mut chats=HashMap::<&str,&str>::new();
+        let ids:HashSet<&str>=rows.iter().map(|t|t.spec.id.as_str()).collect();
+        let attempts:HashSet<u64>=rows.iter().filter(|t|t.attempt!=0).map(|t|t.attempt).collect();
+        let attempt_keys=attempts.iter().map(u64::to_string).collect::<Vec<_>>();
+        for (offset,t) in rows.iter().enumerate(){
+            let scope=(t.spec.chat_id.as_str(),t.spec.workspace.as_str());
+            chats.insert(scope.0,scope.1);
+            for dep in &t.spec.dependencies{
+                if let Some(&i)=local.get(dep.as_str()){
+                    let prior=&tasks[i];
+                    if i>=batch*32+offset||prior.spec.chat_id!=scope.0||prior.spec.workspace!=scope.1{
+                        return Err(blackchpok_invalid("Invalid local prerequisite"));
+                    }
+                }else if required.insert(dep.as_str(),scope).is_some_and(|old|old!=scope){
+                    return Err(blackchpok_invalid("Conflicting external prerequisite scope"));
+                }
+            }
+        }
+        for (pin,route) in pages.iter().zip(routes).rev(){
+            if !ids.iter().any(|id|route.blackchpok_may_contain(id))
+                &&!required.keys().any(|id|route.blackchpok_may_contain(id))
+                &&!chats.keys().any(|chat|blackchpok_route_contains(&route.chat_ids,chat))
+                &&!attempt_keys.iter().any(|key|blackchpok_route_contains(&route.attempts,key)){
+                continue;
+            }
+            let (page,_)=blackchpok_read_routed_page(root,pin,route,generation)?;
+            for t in &page.tasks{
+                let s=&t.spec;
+                if ids.contains(s.id.as_str())||attempts.contains(&t.attempt){
+                    return Err(blackchpok_invalid("Duplicate global identity or attempt"));
+                }
+                if let Some(workspace)=chats.remove(s.chat_id.as_str()){
+                    if workspace!=s.workspace.as_str(){return Err(blackchpok_invalid("Conflicting persisted workspace"));}
+                }
+                if let Some(scope)=required.remove(s.id.as_str()){
+                    if scope!=(s.chat_id.as_str(),s.workspace.as_str()){
+                        return Err(blackchpok_invalid("Invalid external prerequisite scope"));
+                    }
+                }
+            }
+        }
+        if !required.is_empty(){return Err(blackchpok_invalid("Missing external prerequisite"));}
+    }
+    Ok(())
 }
 fn blackchpok_decode_root(root:&Path,bytes:&[u8])->io::Result<(BlackChpokQueueState,BlackChpokColdCatalog,Option<Vec<BlackChpokMetadataPage>>,usize,Vec<BlackChpokArchiveRoute>)>{
     if !bytes.starts_with(BLACKCHPOK_MAGIC_V6){
@@ -1128,40 +1216,21 @@ fn blackchpok_decode_root(root:&Path,bytes:&[u8])->io::Result<(BlackChpokQueueSt
     let prefix=blackchpok_page_prefix(&pages)?;
     let len=r.blackchpok_count(BLACKCHPOK_MAX_BYTES)?;
     let (tail,cold)=blackchpok_decode_segmented_external(r.blackchpok_take(len)?,true)?;
-    if !r.0.is_empty()||prefix.saturating_add(tail.tasks.len())>BLACKCHPOK_METADATA_MAX_ROWS{
-        return Err(blackchpok_invalid("Paged root rows or trailing bytes"));
-    }
+    prefix.checked_add(tail.tasks.len()).ok_or_else(||blackchpok_invalid("Paged root row overflow"))?;
+    if !r.0.is_empty(){return Err(blackchpok_invalid("Paged root trailing bytes"));}
     blackchpok_metadata_cost(&tail.tasks)?;
-    // Startup validates the entire exact graph, but retains only compact
-    // transient identity/scope/attempt sets, never archived task objects.
-    let mut ids=std::collections::HashMap::<String,String>::new();
-    let mut chats=std::collections::HashMap::<String,String>::new();
-    let mut attempts=HashSet::new();
-    let mut validation_cost=blackchpok_validation_cost(&tail.tasks)?;
-    let mut observe=|task:&BlackChpokTask|->io::Result<()>{
-        let s=&task.spec;
-        if ids.contains_key(&s.id)||s.dependencies.iter().any(|d|ids.get(d)!=Some(&s.chat_id)){
-            return Err(blackchpok_invalid("Invalid global identity or prerequisite"));
-        }
-        if let Some(workspace)=chats.get(&s.chat_id){
-            if workspace!=&s.workspace{return Err(blackchpok_invalid("Conflicting persisted workspace"));}
-        }else{
-            chats.insert(s.chat_id.clone(),s.workspace.clone());
-        }
-        if task.attempt!=0&&!attempts.insert(task.attempt){return Err(blackchpok_invalid("Duplicate dispatch generation"));}
-        ids.insert(s.id.clone(),s.chat_id.clone());
-        Ok(())
-    };
+    // Validate in committed order. Only the current segment and one
+    // candidate predecessor page are decoded simultaneously; all earlier
+    // rows are represented by bounded per-page routing hints.
     let mut routes=Vec::with_capacity(pages.len());
-    for pin in &pages{
+    for (number,pin) in pages.iter().enumerate(){
         let (page,pins)=blackchpok_read_metadata_page(root,pin,tail.generation)?;
         let route=blackchpok_archive_route(root,pin,&page)?;
-        validation_cost=blackchpok_validation_add(validation_cost,route.validation_cost)?;
-        for task in &page.tasks{observe(task)?;}
+        blackchpok_validate_prior_pages(root,&pages[..number],&routes,tail.generation,&page.tasks)?;
         blackchpok_verify_catalog_files(root,&page,&pins)?;
         routes.push(route);
     }
-    for task in &tail.tasks{observe(task)?;}
+    blackchpok_validate_prior_pages(root,&pages,&routes,tail.generation,&tail.tasks)?;
     blackchpok_validate_catalog(&tail,&cold)?;
     Ok((tail,cold,Some(pages),prefix,routes))
 }
@@ -1187,6 +1256,12 @@ fn blackchpok_publish_metadata_page(root:&Path,state:&BlackChpokQueueState,cold:
     let index=blackchpok_metadata_lookup_bytes(&pin,&page)?;
     blackchpok_publish_exact(root,&lookup,&lookup.with_extension("lookup.staged"),&index)?;
     OpenOptions::new().write(true).open(&lookup)?.sync_all()?;
+    blackchpok_sync_directory(root)?;
+    let route=blackchpok_archive_route(root,&pin,&page)?;
+    let route_path=blackchpok_route_path(root,&pin);
+    let route_bytes=blackchpok_route_bytes(&pin,&route);
+    blackchpok_publish_exact(root,&route_path,&route_path.with_extension("route.staged"),&route_bytes)?;
+    OpenOptions::new().write(true).open(&route_path)?.sync_all()?;
     blackchpok_sync_directory(root)?;
     Ok(pin)
 }
@@ -1569,17 +1644,7 @@ impl BlackChpokNativeQueue {
     fn blackchpok_read_frozen_page(&self,number:usize)->io::Result<(BlackChpokQueueState,BlackChpokColdCatalog)>{
         let pin=self.pages.as_ref().and_then(|p|p.get(number)).ok_or_else(||blackchpok_denied("Metadata locator missing"))?;
         let route=self.archive_routes.get(number).ok_or_else(||blackchpok_denied("Archive route missing"))?;
-        let lookup=blackchpok_page_path(&self.root,pin).with_extension("v1.lookup");
-        // A known sidecar may not silently disappear during this session.
-        // Older pages opened without a sidecar remain supported.
-        if route.lookup.is_some()&&!blackchpok_plain_file(&lookup)?{
-            return Err(blackchpok_denied("Archive index missing"));
-        }
-        let read=blackchpok_read_metadata_page(&self.root,pin,self.state.generation)?;
-        if route.lookup.is_some()&&!blackchpok_plain_file(&lookup)?{
-            return Err(blackchpok_denied("Archive index missing"));
-        }
-        Ok(read)
+        blackchpok_read_routed_page(&self.root,pin,route,self.state.generation)
     }
     // Resolve prerequisites from active identities or verified disk runs.
     // A failed settled prerequisite is not ready; damage is an error.
@@ -1705,7 +1770,7 @@ impl BlackChpokNativeQueue {
             return Err(blackchpok_denied("Cold history requires idle queue"));
         }
         let prefix=self.pages.as_deref().map(blackchpok_page_prefix).transpose()?.unwrap_or(0);
-        let limit=if self.pages.is_some(){BLACKCHPOK_METADATA_MAX_ROWS}else if self.segmented{BLACKCHPOK_MAX_TASKS}else{BLACKCHPOK_COLD_LIMIT};
+        let limit=if self.segmented{BLACKCHPOK_MAX_TASKS}else{BLACKCHPOK_COLD_LIMIT};
         if self.cold.len()>=limit{return Ok(0);}
         // Retain the exact newest per-workspace hot tail without sorting
         // the entire history. Candidate eviction is bounded to one batch.
@@ -2030,12 +2095,10 @@ impl BlackChpokNativeQueue {
         if blackchpok_page_prefix(&pages)?!=prefix||self.archive_routes.len()!=pages.len(){
             return Err(blackchpok_denied("Archive directory mismatch"));
         }
-        if prefix.checked_add(next.tasks.len()).is_none_or(|n|n>BLACKCHPOK_METADATA_MAX_ROWS){
-            return Err(blackchpok_invalid("Queue bounds"));
-        }
+        prefix.checked_add(next.tasks.len()).ok_or_else(||blackchpok_invalid("Queue row overflow"))?;
         // Validate only the mutable graph. External edges must resolve to
         // an earlier exact committed archive identity in the same scope.
-        blackchpok_validate_mode(&next,true,BLACKCHPOK_METADATA_MAX_ROWS)?;
+        blackchpok_validate_mode(&next,true,BLACKCHPOK_MAX_TASKS+BLACKCHPOK_METADATA_PAGE_ROWS)?;
         blackchpok_validate_catalog(&next,&cold)?;
         let local=blackchpok_identity_index(&next)?;
         for (i,t) in next.tasks.iter().enumerate(){
@@ -2066,11 +2129,6 @@ impl BlackChpokNativeQueue {
             }
         }
         blackchpok_metadata_cost(&next.tasks)?;
-        // Do not publish a root that the next startup cannot admit.
-        // Per-page charges are canonical-derived and no row objects remain.
-        let active_cost=blackchpok_validation_cost(&next.tasks)?;
-        self.archive_routes.iter().try_fold(active_cost,|total,route|
-            blackchpok_validation_add(total,route.validation_cost))?;
         // Select a dependency-closed subsequence of the mutable tail.
         // No per-commit copy or set of the entire immutable prefix.
         let mut available=HashSet::with_capacity(BLACKCHPOK_METADATA_PAGE_ROWS);
@@ -2398,8 +2456,7 @@ impl BlackChpokNativeQueue {
         if self.fault||self.state.paused||self.blackchpok_active_tasks().iter().any(|t|t.recovery_required)
             ||parent.status!=BlackChpokTaskStatus::Active||!parent.spec.from_user
             ||parent.blackchpok_receipts().is_none_or(|rows|!rows.is_empty())
-            ||!(1..=8).contains(&goals.len())||self.blackchpok_task_count().saturating_add(goals.len())>
-                (if self.pages.is_some(){BLACKCHPOK_METADATA_MAX_ROWS}else{BLACKCHPOK_MAX_TASKS}){
+            ||!(1..=8).contains(&goals.len())||self.state.tasks.len().saturating_add(goals.len())>BLACKCHPOK_MAX_TASKS{
             return Err(blackchpok_denied("Plan scope or capacity"));
         }
         let mut specs=Vec::with_capacity(goals.len());
@@ -2901,19 +2958,52 @@ mod blackchpok_tests {
         assert!(blackchpok_encode_segmented(&state,&catalog).is_err());
     }
     #[test]
-    fn blackchpok_startup_budget_is_additive_and_fail_closed(){
-        let tasks=vec![
-            BlackChpokTask{spec:blackchpok_spec("one",true,&[]),status:BlackChpokTaskStatus::Done,
-                recovery_required:false,attempt:1,result:"one".into(),journal:Some(Vec::new()),archived_journal:None},
-            BlackChpokTask{spec:blackchpok_spec("two",true,&["one"]),status:BlackChpokTaskStatus::Done,
-                recovery_required:false,attempt:2,result:"two".into(),journal:Some(Vec::new()),archived_journal:None},
-        ];
-        let first=blackchpok_validation_cost(&tasks[..1]).unwrap();
-        let second=blackchpok_validation_cost(&tasks[1..]).unwrap();
-        assert_eq!(blackchpok_validation_add(first,second).unwrap(),blackchpok_validation_cost(&tasks).unwrap());
-        assert_eq!(blackchpok_validation_add(BLACKCHPOK_METADATA_MAX_COST-first,first).unwrap(),BLACKCHPOK_METADATA_MAX_COST);
-        assert!(blackchpok_validation_add(BLACKCHPOK_METADATA_MAX_COST,first).is_err());
-        assert!(blackchpok_validation_add(usize::MAX,1).is_err());
+    fn blackchpok_directory_crosses_former_total_history_limit(){
+        let pages=(0..1025u64).map(|n|{
+            let mut digest=[1u8;32];
+            digest[..8].copy_from_slice(&n.to_le_bytes());
+            BlackChpokMetadataPage{rows:BLACKCHPOK_METADATA_PAGE_ROWS,len:100,digest}
+        }).collect::<Vec<_>>();
+        assert_eq!(blackchpok_page_prefix(&pages).unwrap(),131200);
+        let state=BlackChpokQueueState::default();
+        let bytes=blackchpok_encode_paged_tail(&state,&BlackChpokColdCatalog::new(),&pages).unwrap();
+        assert!(bytes.starts_with(BLACKCHPOK_MAGIC_V6));
+        // This is a structural directory test, not a 131200-row disk benchmark.
+        let mut duplicate=pages.clone();
+        duplicate.push(pages[0].clone());
+        assert!(blackchpok_page_prefix(&duplicate).is_err());
+    }
+
+    #[test]
+    fn blackchpok_startup_rejects_cross_page_identity_attempt_scope_and_forward_edges(){
+        let root=BlackChpokTemp::blackchpok_new();
+        let make=|id:&str,attempt:u64|BlackChpokTask{spec:blackchpok_spec(id,true,&[]),status:BlackChpokTaskStatus::Done,
+            recovery_required:false,attempt,result:"accepted".into(),journal:Some(Vec::new()),archived_journal:None};
+        let cold=BlackChpokColdCatalog::new();
+        let first=BlackChpokQueueState{generation:1,paused:false,tasks:vec![make("first",1)]};
+        let p=blackchpok_publish_metadata_page(&root.0,&first,&cold,0,1).unwrap();
+        for scenario in 0..5{
+            let mut row=make("second",2);
+            match scenario{
+                0=>row.spec.id="first".into(),
+                1=>row.attempt=1,
+                2=>row.spec.workspace="foreign-workspace".into(),
+                3=>row.spec.dependencies.push("future".into()),
+                _=>row.spec.dependencies.push("first".into()),
+            }
+            let next=BlackChpokQueueState{generation:2,paused:false,tasks:vec![row]};
+            let pin=blackchpok_publish_metadata_page(&root.0,&next,&cold,0,1).unwrap();
+            let tail=BlackChpokQueueState{generation:3,paused:false,tasks:Vec::new()};
+            let raw=blackchpok_encode_paged_tail(&tail,&cold,&[p.clone(),pin]).unwrap();
+            assert_eq!(blackchpok_decode_root(&root.0,&raw).is_ok(),scenario==4);
+        }
+        let mut forward=make("first_of_tail",2);
+        forward.spec.dependencies.push("last_of_tail".into());
+        let tail=BlackChpokQueueState{generation:3,paused:false,tasks:vec![forward,make("last_of_tail",3)]};
+        // External segment codec deliberately permits unresolved forward
+        // references; root validation must still reject them.
+        let raw=blackchpok_encode_paged_tail(&tail,&cold,&[p]).unwrap();
+        assert!(blackchpok_decode_root(&root.0,&raw).is_err());
     }
 
     #[test]
@@ -3089,6 +3179,17 @@ mod blackchpok_tests {
         let lookup=page.with_extension("v1.lookup");
         let index=fs::read(&lookup).unwrap();
         assert!(index.starts_with(BLACKCHPOK_METADATA_LOOKUP_MAGIC));
+        let route_path=page.with_extension("v1.route");
+        let route_bytes=fs::read(&route_path).unwrap();
+        assert!(route_bytes.starts_with(BLACKCHPOK_ROUTE_MAGIC));
+        let first_ticket=blackchpok_test_row(&q,0).blackchpok_ticket();
+        fs::write(&route_path,b"foreign route").unwrap();
+        assert!(q.blackchpok_read_display_result(&first_ticket).is_err());
+        assert_eq!(fs::read(&route_path).unwrap(),b"foreign route");
+        fs::write(&route_path,&route_bytes).unwrap();
+        fs::remove_file(&route_path).unwrap();
+        assert!(q.blackchpok_read_display_result(&first_ticket).is_err());
+        fs::write(&route_path,&route_bytes).unwrap();
         let first=blackchpok_test_row(&q,0).blackchpok_ticket();
         fs::write(&lookup,b"foreign lookup").unwrap();
         assert!(q.blackchpok_read_display_result(&first).is_err());
@@ -3117,8 +3218,9 @@ mod blackchpok_tests {
         assert_eq!(fs::read(&page).unwrap(),b"damaged page");
         drop(q);
         fs::write(&page,bytes).unwrap();
-        // Pre-S99 V6 pages did not contain a derived lookup sidecar.
+        // Older V6 pages did not contain either derived sidecar.
         // Absence alone is not authority to create, delete or replay tasks.
+        fs::remove_file(&route_path).unwrap();
         fs::remove_file(&lookup).unwrap();
         let mut q=BlackChpokNativeQueue::blackchpok_open(&root.0).unwrap();
         assert!(!lookup.exists());
