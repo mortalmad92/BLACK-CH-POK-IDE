@@ -21,6 +21,8 @@ pub(crate) struct BlackChpokModelHub{
     bundle_pin:String,
     bundle_worker:Option<Receiver<io::Result<usize>>>,
     bundle_result:Option<io::Result<usize>>,
+    pair_worker:Option<Receiver<io::Result<crate::blackchpok_runtime_bundle::BlackChpokV5PairReview>>>,
+    pair_result:Option<io::Result<crate::blackchpok_runtime_bundle::BlackChpokV5PairReview>>,
     profile_help:String,
     profile_context:u32,
     profile_budget_mib:u32,
@@ -61,16 +63,25 @@ impl BlackChpokModelHub{
                 Err(mpsc::TryRecvError::Empty)=>(),
             }
         }
+        if let Some(worker)=&self.pair_worker{
+            match worker.try_recv(){
+                Ok(result)=>{self.pair_result=Some(result);self.pair_worker=None;}
+                Err(mpsc::TryRecvError::Disconnected)=>{
+                    self.pair_result=Some(Err(io::ErrorKind::BrokenPipe.into()));self.pair_worker=None;
+                }
+                Err(mpsc::TryRecvError::Empty)=>{}
+            }
+        }
         ui.separator();
         ui.heading(tr("blackchpok_model_bundle"));
         ui.label(tr("blackchpok_model_bundle_notice"));
-        let busy=self.worker.is_some()||self.bundle_worker.is_some();
+        let busy=self.worker.is_some()||self.bundle_worker.is_some()||self.pair_worker.is_some();
         let mut changed=false;
         changed|=ui.add_enabled(!busy,egui::TextEdit::singleline(&mut self.bundle_path).char_limit(4096)
             .hint_text(tr("blackchpok_model_bundle_path")).desired_width(f32::INFINITY)).changed();
         changed|=ui.add_enabled(!busy,egui::TextEdit::singleline(&mut self.bundle_pin).char_limit(64)
             .hint_text(tr("blackchpok_model_bundle_pin")).desired_width(f32::INFINITY)).changed();
-        if changed{self.bundle_result=None;}
+        if changed{self.bundle_result=None;self.pair_result=None;}
         if ui.add_enabled(!busy&&Path::new(&self.bundle_path).is_absolute()&&
             crate::blackchpok_os_sha256::blackchpok_parse_sha256(&self.bundle_pin).is_some(),
             egui::Button::new(tr("blackchpok_model_bundle_check"))).clicked(){
@@ -95,11 +106,11 @@ impl BlackChpokModelHub{
         ui.separator();
         ui.heading(tr("blackchpok_model_local"));
         ui.label(tr("blackchpok_model_local_notice"));
-        let busy=self.worker.is_some()||self.bundle_worker.is_some();
+        let busy=self.worker.is_some()||self.bundle_worker.is_some()||self.pair_worker.is_some();
         if ui.add_enabled(!busy,egui::TextEdit::singleline(&mut self.path)
-            .hint_text(tr("blackchpok_model_path")).char_limit(4096)).changed(){self.result=None;self.profile=None;}
+            .hint_text(tr("blackchpok_model_path")).char_limit(4096)).changed(){self.result=None;self.profile=None;self.pair_result=None;}
         if ui.add_enabled(!busy,egui::TextEdit::singleline(&mut self.model_pin).char_limit(64)
-            .hint_text(tr("blackchpok_model_optional_pin")).desired_width(f32::INFINITY)).changed(){self.result=None;self.profile=None;}
+            .hint_text(tr("blackchpok_model_optional_pin")).desired_width(f32::INFINITY)).changed(){self.result=None;self.profile=None;self.pair_result=None;}
         let path=PathBuf::from(&self.path);
         let pin_ok=self.model_pin.is_empty()||crate::blackchpok_os_sha256::blackchpok_parse_sha256(&self.model_pin).is_some();
         if ui.add_enabled(!busy&&pin_ok&&blackchpok_model_path(&path),
@@ -120,6 +131,39 @@ impl BlackChpokModelHub{
             }){
                 Ok(_)=>self.worker=Some(receive),
                 Err(e)=>self.result=Some(Err(e)),
+            }
+        }
+        ui.separator();
+        ui.heading(tr("blackchpok_model_pair_title"));
+        ui.label(tr("blackchpok_model_pair_notice"));
+        let pair_busy=self.worker.is_some()||self.bundle_worker.is_some()||self.pair_worker.is_some();
+        if ui.add_enabled(!pair_busy&&blackchpok_model_path(&path)&&Path::new(&self.bundle_path).is_absolute()
+            &&crate::blackchpok_os_sha256::blackchpok_parse_sha256(&self.model_pin).is_some()
+            &&crate::blackchpok_os_sha256::blackchpok_parse_sha256(&self.bundle_pin).is_some(),
+            egui::Button::new(tr("blackchpok_model_pair_check"))).clicked(){
+            let root=PathBuf::from(&self.bundle_path);
+            let path=PathBuf::from(&self.path);
+            let bundle_pin=self.bundle_pin.clone();let model_pin=self.model_pin.clone();
+            let (send,receive)=mpsc::sync_channel(1);let ctx=ui.ctx().clone();
+            self.pair_result=None;
+            match std::thread::Builder::new().name("blackchpok_v5_pair_review".into()).spawn(move||{
+                let result=crate::blackchpok_runtime_bundle::blackchpok_review_v5_pair(&root,&bundle_pin,&path,&model_pin);
+                let _=send.send(result);ctx.request_repaint();
+            }){
+                Ok(_)=>self.pair_worker=Some(receive),
+                Err(e)=>self.pair_result=Some(Err(e)),
+            }
+        }
+        if self.pair_worker.is_some(){ui.label(tr("blackchpok_model_inspecting"));}
+        if let Some(result)=&self.pair_result{
+            match result{
+                Ok(review)=>{
+                    ui.label(format!("{}: {} · CPU/F16 · {}",tr("blackchpok_model_pair_match"),review.bundle_files,review.budget.context));
+                    ui.label(format!("{}: {:.2} MiB",tr("blackchpok_model_pair_generation"),review.budget.generation_bytes as f64/1048576.));
+                    ui.label(format!("{}: {:.2} MiB",tr("blackchpok_model_pair_embedding"),review.budget.embedding_bytes as f64/1048576.));
+                    ui.label(tr("blackchpok_model_pair_blocked"));
+                }
+                Err(_)=>{ui.label(tr("blackchpok_model_pair_rejected"));}
             }
         }
         if busy{ui.label(tr("blackchpok_model_inspecting"));}

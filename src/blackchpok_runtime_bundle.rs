@@ -167,6 +167,23 @@ pub(crate) fn blackchpok_verify_model(path:&Path,pin:&str)->io::Result<BlackChpo
     selected.blackchpok_check_revision()?;
     Ok(selected)
 }
+/// Combined review only. Both independently supplied pins are required;
+/// neither matching hashes nor geometry is a native execution admission.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub(crate) struct BlackChpokV5PairReview{
+    pub(crate) bundle_files:usize,
+    pub(crate) budget:crate::blackchpok_native_profile::BlackChpokV5Budget,
+}
+pub(crate) fn blackchpok_review_v5_pair(root:&Path,bundle_pin:&str,path:&Path,model_pin:&str)
+    ->io::Result<BlackChpokV5PairReview>{
+    let bundle=blackchpok_verify_bundle(root,bundle_pin)?;
+    let mut model=blackchpok_verify_model(path,model_pin)?;
+    if model.blackchpok_path().starts_with(bundle.blackchpok_root()){return Err(blackchpok_denied());}
+    let layout=model.blackchpok_inspect_layout()?;
+    let budget=crate::blackchpok_native_profile::blackchpok_v5_cpu_budget(&layout,
+        crate::blackchpok_native_profile::BLACKCHPOK_V5_REVIEW_CONTEXT).map_err(|_|blackchpok_invalid())?;
+    Ok(BlackChpokV5PairReview{bundle_files:bundle.blackchpok_count(),budget})
+}
 #[cfg(test)]
 mod blackchpok_tests{
     use super::*;
@@ -189,6 +206,36 @@ mod blackchpok_tests{
         let manifest=root.0.join(BLACKCHPOK_MANIFEST);
         fs::write(&manifest,format!("{}  {}\n{}  license.txt\n",blackchpok_digest(&bridge),BLACKCHPOK_BRIDGE,blackchpok_digest(&notice))).unwrap();
         let pin=blackchpok_digest(&manifest);(root,pin)
+    }
+    #[test]
+    fn blackchpok_v5_pair_requires_both_pins_and_exact_budget(){
+        let (root,pin)=blackchpok_fixture();
+        let outside=BlackChpokTemp::blackchpok_new();
+        let model=outside.0.join("model.gguf");
+        fs::write(&model,crate::blackchpok_gguf::blackchpok_tests::blackchpok_review_fixture_bytes()).unwrap();
+        let model_pin=blackchpok_digest(&model);
+        let result=blackchpok_review_v5_pair(&root.0,&pin,&model,&model_pin).unwrap();
+        let layout=crate::blackchpok_gguf::blackchpok_inspect_layout(&model).unwrap();
+        assert_eq!(result.bundle_files,2);
+        assert_eq!(result.budget.context,2048);
+        assert_eq!(result.budget.kv_bytes,402653184);
+        assert_eq!(result.budget.generation_bytes,layout.tensor_data_bytes+402653184+2*1024*1024*1024);
+        assert_eq!(result.budget.embedding_bytes,result.budget.generation_bytes+805306368+2*1024*1024*1024);
+        assert!(!result.budget.blackchpok_fits(result.budget.generation_bytes-1,false));
+        assert!(result.budget.blackchpok_fits(result.budget.generation_bytes,false));
+        assert!(!result.budget.blackchpok_fits(result.budget.embedding_bytes-1,true));
+        assert!(result.budget.blackchpok_fits(result.budget.embedding_bytes,true));
+        assert!(crate::blackchpok_native_profile::blackchpok_v5_cpu_budget(&layout,511).is_err());
+        assert!(crate::blackchpok_native_profile::blackchpok_v5_cpu_budget(&layout,32769).is_err());
+        let mut invalid=layout.clone();invalid.metadata.split_count=Some(2);
+        assert!(crate::blackchpok_native_profile::blackchpok_v5_cpu_budget(&invalid,2048).is_err());
+        invalid=layout.clone();invalid.tensor_data_bytes=u64::MAX;
+        assert!(crate::blackchpok_native_profile::blackchpok_v5_cpu_budget(&invalid,2048).is_err());
+        assert!(blackchpok_review_v5_pair(&root.0,&"0".repeat(64),&model,&model_pin).is_err());
+        assert!(blackchpok_review_v5_pair(&root.0,&pin,&model,&"0".repeat(64)).is_err());
+        fs::write(&model,b"not a model").unwrap();
+        assert!(blackchpok_review_v5_pair(&root.0,&pin,&model,&model_pin).is_err());
+        assert!(blackchpok_review_v5_pair(&root.0,&pin,&model,&blackchpok_digest(&model)).is_err());
     }
     #[test]
     fn blackchpok_complete_inventory_and_external_pin(){

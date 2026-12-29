@@ -318,7 +318,7 @@ fn blackchpok_same_metadata(a:&std::fs::Metadata,b:&std::fs::Metadata)->io::Resu
     #[cfg(not(any(unix,windows)))]{Ok(false)}
 }
 #[cfg(test)]
-mod blackchpok_tests{
+pub(crate) mod blackchpok_tests{
     use super::*;
     fn blackchpok_strval(out:&mut Vec<u8>,s:&str){out.extend((s.len() as u64).to_le_bytes());out.extend(s.as_bytes());}
     fn blackchpok_field(out:&mut Vec<u8>,key:&str,kind:u32){blackchpok_strval(out,key);out.extend(kind.to_le_bytes());}
@@ -339,6 +339,9 @@ mod blackchpok_tests{
         blackchpok_tensor(&mut b,"first",16,&[first_dim,2],0); // IQ2_XXS: 2*66 bytes at width 256
         blackchpok_tensor(&mut b,second_name,second_kind,&[256],second_offset);
         b.resize((b.len()+31)&!31,0);b.resize(b.len()+512,0);b
+    }
+    pub(crate) fn blackchpok_review_fixture_bytes()->Vec<u8>{
+        blackchpok_layout_fixture(160,18,256,"second")
     }
     #[test]
     fn blackchpok_large_metadata_skip_avoids_copying_payload_and_preserves_result(){

@@ -139,19 +139,10 @@ unsafe fn blackchpok_open_admitted_session(mut bundle:BlackChpokVerifiedBundle,
     model.blackchpok_recheck().map_err(|_|BlackChpokModelError::Unavailable)?;
     if model.blackchpok_path().starts_with(bundle.blackchpok_root()){return Err(BlackChpokModelError::Unavailable);}
     let layout=model.blackchpok_inspect_layout().map_err(|_|BlackChpokModelError::Unavailable)?;
-    if !(512..=131072).contains(&context)||layout.metadata.context_length.is_none_or(|n|context>n)
-        ||layout.metadata.split_count.is_some_and(|n|n>1){return Err(BlackChpokModelError::ContextUnavailable);}
-    // First admission is conservative CPU/F16 only. Historical GPU/MoE
-    // options remain in native_profile but require measured backend acceptance.
-    use crate::blackchpok_context::{blackchpok_estimate_kv,BlackChpokKvFormat};
-    let shape=layout.metadata.blackchpok_uniform_kv_shape(1).ok_or(BlackChpokModelError::Unavailable)?;
-    let kv=blackchpok_estimate_kv(shape,BlackChpokKvFormat::F16,BlackChpokKvFormat::F16,context,0)
-        .ok_or(BlackChpokModelError::Unavailable)?.payload_bytes;
-    let need=layout.tensor_data_bytes.checked_add(kv).and_then(|n|n.checked_add(2*1024*1024*1024))
-        .ok_or(BlackChpokModelError::Unavailable)?;
-    let embed_need=kv.checked_mul(2).and_then(|n|n.checked_add(2*1024*1024*1024))
-        .and_then(|n|n.checked_add(need)).ok_or(BlackChpokModelError::Unavailable)?;
-    if available_ram<need||(allow_embeddings&&available_ram<embed_need){return Err(BlackChpokModelError::Unavailable);}
+    // The Model Hub review uses this exact same conservative budget.
+    // A budget match alone never authorizes a library or model.
+    let budget=crate::blackchpok_native_profile::blackchpok_v5_cpu_budget(&layout,context)?;
+    if !budget.blackchpok_fits(available_ram,allow_embeddings){return Err(BlackChpokModelError::Unavailable);}
     let folder=blackchpok_cstr(bundle.blackchpok_root().to_str().ok_or(BlackChpokModelError::Unavailable)?)?;
     let model_name=blackchpok_cstr(model.blackchpok_path().to_str().ok_or(BlackChpokModelError::Unavailable)?)?;
     blackchpok_check(stop)?;
@@ -313,7 +304,8 @@ mod blackchpok_acceptance_tests{
         // SAFETY: This ignored test is only for a host that has already
         // independently accepted the complete V5 ABI and its dependencies.
         // The environment opt-in is a test interlock, NOT an attestation.
-        let mut session=unsafe{blackchpok_open_admitted_session(bundle,model,ram,2048,true,&stop)}.unwrap();
+        let mut session=unsafe{blackchpok_open_admitted_session(bundle,model,ram,
+            crate::blackchpok_native_profile::BLACKCHPOK_V5_REVIEW_CONTEXT,true,&stop)}.unwrap();
         let ids=session.blackchpok_tokenize("Synthetic CPU abort rehearsal.","Return a short test response.",&stop).unwrap();
         assert!(!ids.is_empty()&&ids.len()<=512);
         let native_ids=ids.iter().map(|v|i32::try_from(*v).unwrap()).collect::<Vec<_>>();
@@ -358,5 +350,41 @@ mod blackchpok_acceptance_tests{
         assert_eq!(first.len(),after.len());
         assert!(first.iter().zip(&after).map(|(a,b)|a*b).sum::<f64>()>0.999);
         println!("BLACKCHPOK_V5_PHYSICAL_MODEL_AND_EMBEDDING_OK");
+
+        // Same admitted session, actual native model and durable agent. The
+        // acceptance fixture creates only an isolated synthetic profile.
+        use crate::{blackchpok_agent::{BlackChpokAgent,BlackChpokAgentStep},
+            blackchpok_queue::BlackChpokNativeQueue,
+            blackchpok_autonomous_policy::BlackChpokTaskStatus};
+        use std::{fs,path::PathBuf};
+        struct BlackChpokProbeRoot(PathBuf);
+        impl Drop for BlackChpokProbeRoot{
+            fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}
+        }
+        let root=std::env::temp_dir().canonicalize().unwrap().join(format!("blackchpok_v5_agent_{}_{}",
+            std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&root).unwrap();
+        let root=BlackChpokProbeRoot(root);
+        let profile=root.0.join("profile");
+        let workspace=root.0.join("workspace");
+        fs::create_dir(&profile).unwrap();
+        fs::create_dir(&workspace).unwrap();
+        let mut agent=BlackChpokAgent::blackchpok_open(&profile,&workspace,BlackChpokPermissionMode::ReadOnly).unwrap();
+        agent.blackchpok_enqueue("native-probe".into(),"native-review".into(),prompt.goal.into(),true,vec![]).unwrap();
+        assert!(agent.blackchpok_start_next("native-review").unwrap());
+        assert_eq!(agent.blackchpok_step(&mut native,128,&stop),Ok(BlackChpokAgentStep::ResultReview));
+        assert_eq!(agent.blackchpok_result_review(),Some("BLACKCHPOK_V5_PROBE"));
+        assert_eq!(agent.blackchpok_tasks()[0].status,BlackChpokTaskStatus::Active);
+        assert!(agent.blackchpok_events().is_empty());
+        // Synthetic host explicitly accepts only this known expected result.
+        agent.blackchpok_review_result(true).unwrap();
+        drop(agent);
+        let queue=BlackChpokNativeQueue::blackchpok_open(&profile).unwrap();
+        assert_eq!(queue.blackchpok_tasks()[0].status,BlackChpokTaskStatus::Done);
+        assert_eq!(queue.blackchpok_tasks()[0].result,"BLACKCHPOK_V5_PROBE");
+        assert!(queue.blackchpok_tasks()[0].blackchpok_receipts().unwrap().is_empty());
+        assert!(fs::read_dir(&workspace).unwrap().next().is_none());
+        drop(queue);
+        println!("BLACKCHPOK_V5_PHYSICAL_AGENT_QUEUE_OK");
     }
 }

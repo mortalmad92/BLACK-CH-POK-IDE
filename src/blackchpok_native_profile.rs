@@ -113,6 +113,35 @@ impl BlackChpokNativeOptions{
         Ok(())
     }
 }
+/// Shared conservative CPU/F16 requirements for the first V5 lane.
+pub(crate) const BLACKCHPOK_V5_REVIEW_CONTEXT:u32=2048;
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub(crate) struct BlackChpokV5Budget{
+    pub(crate) context:u32,
+    pub(crate) kv_bytes:u64,
+    pub(crate) generation_bytes:u64,
+    pub(crate) embedding_bytes:u64,
+}
+pub(crate) fn blackchpok_v5_cpu_budget(layout:&crate::blackchpok_gguf::BlackChpokTensorLayout,context:u32)
+    ->Result<BlackChpokV5Budget,crate::blackchpok_agent::BlackChpokModelError>{
+    use crate::{blackchpok_agent::BlackChpokModelError as E,
+        blackchpok_context::{blackchpok_estimate_kv,BlackChpokKvFormat}};
+    if !(512..=131072).contains(&context)||layout.metadata.context_length.is_none_or(|n|context>n)
+        ||layout.metadata.split_count.is_some_and(|n|n>1){return Err(E::ContextUnavailable);}
+    let shape=layout.metadata.blackchpok_uniform_kv_shape(1).ok_or(E::Unavailable)?;
+    let kv=blackchpok_estimate_kv(shape,BlackChpokKvFormat::F16,BlackChpokKvFormat::F16,context,0)
+        .ok_or(E::Unavailable)?.payload_bytes;
+    let generation=layout.tensor_data_bytes.checked_add(kv).and_then(|n|n.checked_add(2*1024*1024*1024))
+        .ok_or(E::Unavailable)?;
+    let embedding=kv.checked_mul(2).and_then(|n|n.checked_add(2*1024*1024*1024))
+        .and_then(|n|n.checked_add(generation)).ok_or(E::Unavailable)?;
+    Ok(BlackChpokV5Budget{context,kv_bytes:kv,generation_bytes:generation,embedding_bytes:embedding})
+}
+impl BlackChpokV5Budget{
+    pub(crate) fn blackchpok_fits(&self,available:u64,embeddings:bool)->bool{
+        available>=if embeddings{self.embedding_bytes}else{self.generation_bytes}
+    }
+}
 /// Report file storage types, not a promise of native kernel support.
 fn blackchpok_iq_counts(types:&std::collections::BTreeMap<u32,u64>)->(u64,u64){
     let sum=|ids:&[u32]|ids.iter().filter_map(|id|types.get(id)).fold(0u64,|a,b|a.saturating_add(*b));
