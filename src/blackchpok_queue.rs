@@ -640,6 +640,28 @@ impl BlackChpokNativeQueue {
         blackchpok_sync_directory(&self.root)
     }
 
+    /// Repair only derived history from the committed queue, under its
+    /// existing writer lease. Check interrupted stages in this workspace
+    /// and the newest accepted turn (which may have no stage after a
+    /// crash between settlement and archive creation). Do not bulk
+    /// backfill older unstaged history or retry any accepted task.
+    pub(crate) fn blackchpok_recover_history(&self,workspace:&str)->io::Result<()>{
+        if workspace.is_empty()||self.fault||self.state.paused
+            ||self.state.tasks.iter().any(|t|t.recovery_required)
+            ||blackchpok_read_snapshot(&self.root.join(BLACKCHPOK_SNAPSHOT))?!=self.disk{
+            return Err(blackchpok_denied("History recovery requires a committed idle queue"));
+        }
+        let eligible=|t:&&BlackChpokTask|t.spec.workspace==workspace&&blackchpok_history_eligible(t);
+        let latest=self.state.tasks.iter().filter(eligible).map(|t|t.attempt).max();
+        for task in self.state.tasks.iter().filter(eligible){
+            let stage=self.blackchpok_history_path(task.attempt).with_extension("v1.staged");
+            if blackchpok_plain_file(&stage)?||Some(task.attempt)==latest{
+                self.blackchpok_archive_accepted(&task.blackchpok_ticket())?;
+            }
+        }
+        Ok(())
+    }
+
     /// Old tasks may predate the archive. Missing segments do not imply
     /// missing history: committed queue bytes remain the canonical copy.
     /// A present segment must match exactly; a pending stage is not history.
@@ -983,6 +1005,52 @@ mod blackchpok_tests {
         assert_eq!(fs::read(&path).unwrap(),b"corrupted segment");
         assert_eq!(queue.blackchpok_tasks()[0].result,"Прийнятий результат");
         assert_eq!(fs::read(tmp.0.join(BLACKCHPOK_SNAPSHOT)).unwrap(),before);
+    }
+
+    #[test]
+    fn blackchpok_history_recovery_repairs_committed_turns_without_replay(){
+        let tmp=BlackChpokTemp::blackchpok_new();
+        let mut queue=BlackChpokNativeQueue::blackchpok_open(&tmp.0).unwrap();
+        queue.blackchpok_enqueue(blackchpok_spec("old",true,&[])).unwrap();
+        let old=queue.blackchpok_reserve("chat","trusted-root").unwrap().unwrap();
+        queue.blackchpok_settle_verified(&old,BlackChpokVerifiedOutcome::Completed,"old result".into()).unwrap();
+        queue.blackchpok_enqueue(blackchpok_spec("latest",true,&[])).unwrap();
+        let latest=queue.blackchpok_reserve("chat","trusted-root").unwrap().unwrap();
+        queue.blackchpok_settle_verified(&latest,BlackChpokVerifiedOutcome::Completed,"latest result".into()).unwrap();
+        let mut foreign_spec=blackchpok_spec("foreign",true,&[]);
+        foreign_spec.workspace="other-root".into();
+        foreign_spec.chat_id="foreign-chat".into();
+        queue.blackchpok_enqueue(foreign_spec).unwrap();
+        let foreign=queue.blackchpok_reserve("foreign-chat","other-root").unwrap().unwrap();
+        queue.blackchpok_settle_verified(&foreign,BlackChpokVerifiedOutcome::Completed,"foreign result".into()).unwrap();
+        let old_path=queue.blackchpok_history_path(old.attempt);
+        let latest_path=queue.blackchpok_history_path(latest.attempt);
+        let foreign_stage=queue.blackchpok_history_path(foreign.attempt).with_extension("v1.staged");
+        let old_stage=old_path.with_extension("v1.staged");
+        let old_bytes=blackchpok_history_bytes(&queue.blackchpok_tasks()[0]).unwrap();
+        let latest_bytes=blackchpok_history_bytes(&queue.blackchpok_tasks()[1]).unwrap();
+        let snapshot=tmp.0.join(BLACKCHPOK_SNAPSHOT);
+        let before=fs::read(&snapshot).unwrap();
+        fs::write(&old_stage,&old_bytes).unwrap();
+        fs::write(&foreign_stage,b"foreign interrupted stage").unwrap();
+        drop(queue);
+        let queue=BlackChpokNativeQueue::blackchpok_open(&tmp.0).unwrap();
+        queue.blackchpok_recover_history("trusted-root").unwrap();
+        assert!(!old_stage.exists());
+        assert_eq!(fs::read(&old_path).unwrap(),old_bytes);
+        assert_eq!(fs::read(&latest_path).unwrap(),latest_bytes);
+        assert_eq!(fs::read(&foreign_stage).unwrap(),b"foreign interrupted stage");
+        queue.blackchpok_recover_history("trusted-root").unwrap();
+        assert_eq!(fs::read(&snapshot).unwrap(),before);
+        assert!(queue.blackchpok_tasks().iter().all(|t|t.status==BlackChpokTaskStatus::Done));
+        // A conflicting stage must remain intact and must not change the
+        // accepted queue or either previously published result.
+        fs::write(&old_stage,b"partial stage").unwrap();
+        assert!(queue.blackchpok_recover_history("trusted-root").is_err());
+        assert_eq!(fs::read(&old_stage).unwrap(),b"partial stage");
+        assert_eq!(fs::read(&old_path).unwrap(),old_bytes);
+        assert_eq!(fs::read(&latest_path).unwrap(),latest_bytes);
+        assert_eq!(fs::read(&snapshot).unwrap(),before);
     }
 
     #[test]

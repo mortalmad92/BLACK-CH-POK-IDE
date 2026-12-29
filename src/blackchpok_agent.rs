@@ -134,6 +134,8 @@ impl BlackChpokAgent {
     }
     pub(crate) fn blackchpok_enable_history(&mut self)->Result<(),BlackChpokAgentError>{
         if self.phase!=BlackChpokAgentPhase::Idle{return Err(BlackChpokAgentError::InvalidState);}
+        let workspace=self.tools.blackchpok_workspace().to_str().ok_or(BlackChpokAgentError::InvalidState)?;
+        self.queue.blackchpok_recover_history(workspace).map_err(|_|BlackChpokAgentError::Storage)?;
         self.history_enabled=true;Ok(())
     }
     pub fn blackchpok_phase(&self) -> BlackChpokAgentPhase { self.phase }
