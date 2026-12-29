@@ -720,12 +720,12 @@ fn blackchpok_memory_excerpt(result:&str,query:&str,budget:usize)->Option<String
 }
 fn blackchpok_prior_results(queue:&BlackChpokNativeQueue,
     current:&crate::blackchpok_queue::BlackChpokTask)->Vec<BlackChpokAgentEvent>{
-    let mut eligible=queue.blackchpok_tasks().iter().filter(|t|t.spec.id!=current.spec.id
+    let eligible=queue.blackchpok_tasks().iter().enumerate().filter(|(_,t)|t.spec.id!=current.spec.id
         &&t.spec.chat_id==current.spec.chat_id&&t.spec.workspace==current.spec.workspace
         &&t.status==BlackChpokTaskStatus::Done&&!t.recovery_required
         &&t.blackchpok_journal_summary().is_some_and(|s|s.pending==0&&s.uncertain==0)
         &&queue.blackchpok_result_len(t)!=0&&!t.spec.goal.contains('\0')
-        &&t.spec.id.len().saturating_add(t.spec.goal.len())<8192).collect::<Vec<_>>();
+        &&t.spec.id.len().saturating_add(t.spec.goal.len())<8192);
     // Bounded local lexical relevance, not an embedding/semantic claim.
     // Direct dependencies outrank matches, matches outrank recent fallback.
     let terms=current.spec.goal.split(|c:char|!c.is_alphanumeric()&&c!='_')
@@ -742,16 +742,22 @@ fn blackchpok_prior_results(queue:&BlackChpokNativeQueue,
                 terms.contains(&lower).then_some(lower)
             }).collect::<std::collections::BTreeSet<_>>().len()
     };
-    let mut candidates=eligible.drain(..).map(|t|(t,score(&t.spec.goal,&t.result))).collect::<Vec<_>>();
-    candidates.sort_unstable_by(|(a,sa),(b,sb)|current.spec.dependencies.contains(&b.spec.id)
-        .cmp(&current.spec.dependencies.contains(&a.spec.id)).then_with(||sb.cmp(sa))
-        .then_with(||b.attempt.cmp(&a.attempt)));
-    let mut cold=0usize;
-    let candidates=candidates.into_iter().filter(|(t,_)|{
-        if !queue.blackchpok_is_cold(t){return true;}
-        if cold==32{return false;}
-        cold+=1;true
-    }).take(64).map(|(t,_)|t).collect::<Vec<_>>();
+    // Keep the best 64 hot and best 32 cold candidates in two bounded
+    // min-heaps. Merging these is equivalent to the prior full sort/quota.
+    type BlackChpokRank=(bool,usize,u64,usize);
+    let mut hot=std::collections::BinaryHeap::<std::cmp::Reverse<BlackChpokRank>>::new();
+    let mut cold=std::collections::BinaryHeap::<std::cmp::Reverse<BlackChpokRank>>::new();
+    let direct:std::collections::HashSet<&str>=current.spec.dependencies.iter().map(String::as_str).collect();
+    let tasks=queue.blackchpok_tasks();
+    for (i,t) in eligible{
+        let rank=std::cmp::Reverse((direct.contains(t.spec.id.as_str()),score(&t.spec.goal,&t.result),t.attempt,i));
+        let (heap,limit)=if queue.blackchpok_is_cold(t){(&mut cold,32)}else{(&mut hot,64)};
+        if heap.len()<limit{heap.push(rank);}
+        else if heap.peek().is_some_and(|worst|rank.0>worst.0){heap.pop();heap.push(rank);}
+    }
+    let mut ranked=hot.into_iter().chain(cold).map(|r|r.0).collect::<Vec<_>>();
+    ranked.sort_unstable_by(|a,b|b.cmp(a));
+    let candidates=ranked.into_iter().take(64).map(|(_,_,_,i)|&tasks[i]).collect::<Vec<_>>();
     let tickets=candidates.iter().map(|task|BlackChpokTicket{id:task.spec.id.clone(),
         chat_id:task.spec.chat_id.clone(),workspace:task.spec.workspace.clone(),attempt:task.attempt}).collect::<Vec<_>>();
     let mut verified=Vec::new();

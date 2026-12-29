@@ -94,7 +94,9 @@ struct BlackChpokQueueInspection{
     id:BlackChpokOperationId,
     observation:Result<BlackChpokEditObservation,BlackChpokToolCode>,
 }
-struct BlackChpokHistoryView{ticket:BlackChpokTicket,result:Option<String>,receipts:Option<Vec<BlackChpokOperationReceipt>>}
+struct BlackChpokHistoryView{ticket:BlackChpokTicket,result:Option<String>,receipts:Option<Vec<BlackChpokOperationReceipt>>,dependencies:Option<Vec<String>>}
+#[derive(Clone,Copy)]
+enum BlackChpokHistoryRequest{Result,Journal,Dependencies}
 type BlackChpokQueueReply=(Option<BlackChpokNativeQueue>,io::Result<()>,Option<BlackChpokQueueInspection>,Option<BlackChpokStagedReview>,Option<BlackChpokHistoryView>);
 const BLACKCHPOK_RECEIPTS_PER_PAGE:usize=32;
 #[derive(Default)]
@@ -335,7 +337,6 @@ impl BlackChpokQueuePanel{
         }
         let queue=self.queue.as_ref().unwrap();
         let inspection=&self.inspection;
-        let pages=&mut self.inspection_pages;
         let mut request=None;
         // Bounded rendering of the entire retained task history, not
         // just the most recent 100. No extra disk write on navigation.
@@ -349,6 +350,7 @@ impl BlackChpokQueuePanel{
             if ui.add_enabled(self.task_page+1<page_count,egui::Button::new(tr("blackchpok_queue_next"))).clicked(){self.task_page+=1;}
         });
         if self.task_page!=previous_page{self.history_view=None;self.inspection_pages.clear();}
+        let pages=&mut self.inspection_pages;
         let mut history_request=None;
         for task in queue.blackchpok_tasks().iter().rev().skip(self.task_page*BLACKCHPOK_TASKS_PER_PAGE).take(BLACKCHPOK_TASKS_PER_PAGE){
             let status=tr(match task.status{
@@ -370,7 +372,27 @@ impl BlackChpokQueuePanel{
                         }else if let Some(result)=self.history_view.as_ref().filter(|v|v.ticket==ticket).and_then(|v|v.result.as_deref()){
                             ui.add(egui::Label::new(result).selectable(true));
                         }else if ui.button(tr("blackchpok_queue_load_result")).clicked(){
-                            history_request=Some((ticket,true));
+                            history_request=Some((ticket,BlackChpokHistoryRequest::Result));
+                        }
+                    });
+                });
+            }
+            let dependency_count=queue.blackchpok_dependency_count(task);
+            if dependency_count!=0{
+                ui.push_id(("blackchpok_dependencies",&task.spec.id),|ui|{
+                    ui.collapsing(format!("{}: {dependency_count}",tr("blackchpok_queue_dependencies")),|ui|{
+                        let ticket=BlackChpokTicket{id:task.spec.id.clone(),chat_id:task.spec.chat_id.clone(),
+                            workspace:task.spec.workspace.clone(),attempt:task.attempt};
+                        let loaded=self.history_view.as_ref().filter(|v|v.ticket==ticket).and_then(|v|v.dependencies.as_deref());
+                        let deps=if !task.spec.dependencies.is_empty(){Some(task.spec.dependencies.as_slice())}else{loaded};
+                        if let Some(deps)=deps{
+                            let row_height=ui.text_style_height(&egui::TextStyle::Body);
+                            egui::ScrollArea::vertical().id_salt("blackchpok_dependency_list").max_height(160.0).show_rows(ui,
+                                row_height,deps.len(),|ui,range|{
+                                    for i in range{ui.add(egui::Label::new(deps[i].as_str()).selectable(true));}
+                                });
+                        }else if ui.button(tr("blackchpok_queue_load_dependencies")).clicked(){
+                            history_request=Some((ticket,BlackChpokHistoryRequest::Dependencies));
                         }
                     });
                 });
@@ -395,7 +417,7 @@ impl BlackChpokQueuePanel{
                         let rows=task.blackchpok_receipts().or_else(||self.history_view.as_ref()
                             .filter(|v|v.ticket==ticket).and_then(|v|v.receipts.as_deref()));
                         let Some(rows)=rows else{
-                            if ui.button(tr("blackchpok_queue_load_journal")).clicked(){history_request=Some((ticket,false));}
+                            if ui.button(tr("blackchpok_queue_load_journal")).clicked(){history_request=Some((ticket,BlackChpokHistoryRequest::Journal));}
                             return;
                         };
                         if rows.is_empty(){ui.label(tr("blackchpok_queue_journal_empty"));return;}
@@ -435,15 +457,15 @@ impl BlackChpokQueuePanel{
             }
             ui.separator();
         }
-        if let Some((ticket,want_result))=history_request{
+        if let Some((ticket,want))=history_request{
             let queue=self.queue.take().unwrap();
             let existing=self.history_view.take().filter(|v|v.ticket==ticket);
             self.blackchpok_launch(ui.ctx(),move||{
-                let mut view=existing.unwrap_or_else(||BlackChpokHistoryView{ticket:ticket.clone(),result:None,receipts:None});
-                let result=if want_result{
-                    queue.blackchpok_read_display_result(&ticket).map(|value|view.result=Some(value))
-                }else{
-                    queue.blackchpok_read_display_receipts(&ticket).map(|value|view.receipts=Some(value))
+                let mut view=existing.unwrap_or_else(||BlackChpokHistoryView{ticket:ticket.clone(),result:None,receipts:None,dependencies:None});
+                let result=match want{
+                    BlackChpokHistoryRequest::Result=>queue.blackchpok_read_display_result(&ticket).map(|value|view.result=Some(value)),
+                    BlackChpokHistoryRequest::Journal=>queue.blackchpok_read_display_receipts(&ticket).map(|value|view.receipts=Some(value)),
+                    BlackChpokHistoryRequest::Dependencies=>queue.blackchpok_read_display_spec(&ticket).map(|value|view.dependencies=Some(value.dependencies)),
                 };
                 // Never keep stale cached evidence after a failed read.
                 let view=result.is_ok().then_some(view);
