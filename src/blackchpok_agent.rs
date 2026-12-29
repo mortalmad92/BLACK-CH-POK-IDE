@@ -742,47 +742,45 @@ fn blackchpok_prior_results(queue:&BlackChpokNativeQueue,
     };
     // Keep the best 64 hot and best 32 cold candidates in two bounded
     // min-heaps. Merging these is equivalent to the prior full sort/quota.
-    type BlackChpokRank=(bool,usize,u64,usize);
+    type BlackChpokRank=(bool,usize,u64,usize,String);
     let mut hot=std::collections::BinaryHeap::<std::cmp::Reverse<BlackChpokRank>>::new();
     let mut cold=std::collections::BinaryHeap::<std::cmp::Reverse<BlackChpokRank>>::new();
     let direct:std::collections::HashSet<&str>=current.spec.dependencies.iter().map(String::as_str).collect();
-    let tasks=queue.blackchpok_tasks();
-    if queue.blackchpok_visit_recall_goals(&current.spec.chat_id,&current.spec.workspace,&terms,|i,t,goal|{
+    if queue.blackchpok_visit_recall_goals(&current.spec.chat_id,&current.spec.workspace,&terms,|i,t,goal,result,metadata|{
         if !eligible(t){return;}
-        let Some((goal_eligible,result_len,is_cold))=queue.blackchpok_recall_metadata(i)else{return;};
+        let (goal_eligible,result_len,is_cold)=metadata;
         if !goal_eligible||result_len==0{return;}
-        let rank=std::cmp::Reverse((direct.contains(t.spec.id.as_str()),score(goal,&t.result),t.attempt,i));
+        let rank=std::cmp::Reverse((direct.contains(t.spec.id.as_str()),score(goal,result),t.attempt,i,t.spec.id.clone()));
         let (heap,limit)=if is_cold{(&mut cold,32)}else{(&mut hot,64)};
         if heap.len()<limit{heap.push(rank);}
         else if heap.peek().is_some_and(|worst|rank.0>worst.0){heap.pop();heap.push(rank);}
     }).is_err(){return Vec::new();}
     let mut ranked=hot.into_iter().chain(cold).map(|r|r.0).collect::<Vec<_>>();
     ranked.sort_unstable_by(|a,b|b.cmp(a));
-    let candidates=ranked.into_iter().take(64).map(|(_,_,_,i)|&tasks[i]).collect::<Vec<_>>();
-    let tickets=candidates.iter().map(|task|BlackChpokTicket{id:task.spec.id.clone(),
-        chat_id:task.spec.chat_id.clone(),workspace:task.spec.workspace.clone(),attempt:task.attempt}).collect::<Vec<_>>();
+    let tickets=ranked.into_iter().take(64).map(|(_,_,attempt,_,id)|BlackChpokTicket{id,
+        chat_id:current.spec.chat_id.clone(),workspace:current.spec.workspace.clone(),attempt}).collect::<Vec<_>>();
     let mut verified=Vec::new();
     if queue.blackchpok_visit_history(&tickets,|i,record|{
         let Ok((goal,result))=record else{return;};
-        let task=candidates[i];
-        let overhead=task.spec.id.len().saturating_add(goal.len());
+        let task=&tickets[i];
+        let overhead=task.id.len().saturating_add(goal.len());
         let Some(budget)=8192usize.checked_sub(overhead)else{return;};
         let relevance=score(&goal,&result);
         // Retain only bounded exact excerpts, not all candidate payloads.
         let Some(excerpt)=blackchpok_memory_excerpt(&result,&current.spec.goal,budget.min(2048))else{return;};
         verified.push((task,relevance,goal,excerpt));
     }).is_err(){return Vec::new();}
-    verified.sort_unstable_by(|(a,sa,..),(b,sb,..)|current.spec.dependencies.contains(&b.spec.id)
-        .cmp(&current.spec.dependencies.contains(&a.spec.id)).then_with(||sb.cmp(sa))
+    verified.sort_unstable_by(|(a,sa,..),(b,sb,..)|current.spec.dependencies.contains(&b.id)
+        .cmp(&current.spec.dependencies.contains(&a.id)).then_with(||sb.cmp(sa))
         .then_with(||b.attempt.cmp(&a.attempt)));
     let mut remaining=8192usize;
     let mut out=Vec::new();
     for (task,_,goal,result) in verified{
         if out.len()==4{break;}
-        let size=task.spec.id.len().saturating_add(goal.len()).saturating_add(result.len());
+        let size=task.id.len().saturating_add(goal.len()).saturating_add(result.len());
         if size>remaining{continue;}
         remaining-=size;
-        out.push(BlackChpokAgentEvent::PriorResult{task_id:task.spec.id.clone(),goal,result});
+        out.push(BlackChpokAgentEvent::PriorResult{task_id:task.id.clone(),goal,result});
     }
     out
 }

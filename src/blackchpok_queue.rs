@@ -1359,6 +1359,7 @@ impl BlackChpokNativeQueue {
     }
     // Recall already visits exact global ordinals. Do not route the same
     // archived identity again merely to inspect its bounded projection.
+    #[cfg(test)]
     pub(crate) fn blackchpok_recall_metadata(&self,ordinal:usize)->Option<(bool,usize,bool)>{
         let task=self.state.tasks.get(ordinal)?;
         let archived=self.archived.get(ordinal);
@@ -1408,38 +1409,39 @@ impl BlackChpokNativeQueue {
         Ok(false)
     }
 
-    // Visit exact goal text for pages that can match a query. Nonmatching
-    // pages still contribute their dependency priority and recency at zero
-    // lexical rank. At most one decoded metadata page is held at a time.
+    // Read recall metadata directly from immutable disk pages, not the
+    // resident historical row vector. Route by chat, hold one page at a
+    // time, and preserve the existing lexical preselection policy.
     pub(crate) fn blackchpok_visit_recall_goals(&self,chat:&str,workspace:&str,terms:&std::collections::BTreeSet<String>,
-        mut visit:impl FnMut(usize,&BlackChpokTask,&str))->io::Result<()>{
+        mut visit:impl FnMut(usize,&BlackChpokTask,&str,&str,(bool,usize,bool)))->io::Result<()>{
         if self.fault||!self.blackchpok_matches_disk()?{return Err(blackchpok_denied("Recall metadata fenced"));}
+        let pages=self.pages.as_deref().unwrap_or(&[]);
+        if pages.len()!=self.archive_routes.len(){return Err(blackchpok_denied("Recall directory mismatch"));}
         let mut offset=0usize;
-        for (number,route) in self.archive_routes.iter().enumerate(){
-            let pin=self.pages.as_ref().and_then(|p|p.get(number)).ok_or_else(||blackchpok_denied("Recall page missing"))?;
+        for (number,(pin,route)) in pages.iter().zip(&self.archive_routes).enumerate(){
             let end=offset.checked_add(pin.rows).ok_or_else(||blackchpok_invalid("Recall ordinal"))?;
             if !blackchpok_route_contains(&route.chat_ids,chat){offset=end;continue;}
-            let rows=self.state.tasks.get(offset..end).ok_or_else(||blackchpok_denied("Recall page bounds"))?;
-            let relevant=rows.iter().any(|t|t.spec.chat_id==chat&&t.spec.workspace==workspace&&blackchpok_history_eligible(t));
-            let matching=relevant&&terms.iter().any(|term|blackchpok_route_contains(&route.goal_terms,term));
-            if matching{
-                let (page,pins)=self.blackchpok_read_frozen_page(number)?;
-                for (row,stub) in rows.iter().enumerate(){
-                    if stub.spec.chat_id!=chat||stub.spec.workspace!=workspace{continue;}
-                    let locator=*self.archived.get(offset+row).ok_or_else(||blackchpok_denied("Recall locator missing"))?;
-                    let full=self.blackchpok_verify_frozen_row(stub,locator,&page,&pins)?;
-                    visit(offset+row,stub,&full.spec.goal);
-                }
-            }else if relevant{
-                for (row,stub) in rows.iter().enumerate(){
-                    if stub.spec.chat_id==chat&&stub.spec.workspace==workspace{visit(offset+row,stub,"");}
-                }
+            let matching=terms.iter().any(|term|blackchpok_route_contains(&route.goal_terms,term));
+            let (page,pins)=self.blackchpok_read_frozen_page(number)?;
+            for (row,task) in page.tasks.iter().enumerate(){
+                if task.spec.chat_id!=chat||task.spec.workspace!=workspace||!blackchpok_history_eligible(task){continue;}
+                let goal_eligible=!task.spec.goal.contains('\0')&&task.spec.id.len().saturating_add(task.spec.goal.len())<8192;
+                let result_len=pins.get(&task.spec.id).map_or(task.result.len(),|p|p.len);
+                let goal=if matching{task.spec.goal.as_str()}else{""};
+                // As before, cold result text participates only in exact
+                // final reranking, not the cheap metadata preselection.
+                visit(offset+row,task,goal,"",(goal_eligible,result_len,true));
             }
             offset=end;
         }
         if offset!=self.archived.len(){return Err(blackchpok_denied("Recall directory mismatch"));}
-        for (row,task) in self.state.tasks[offset..].iter().enumerate(){
-            if task.spec.chat_id==chat&&task.spec.workspace==workspace{visit(offset+row,task,&task.spec.goal);}
+        for (row,task) in self.blackchpok_active_tasks().iter().enumerate(){
+            if task.spec.chat_id==chat&&task.spec.workspace==workspace&&blackchpok_history_eligible(task){
+                let cold=self.cold.get(&task.spec.id);
+                let goal_eligible=!task.spec.goal.contains('\0')&&task.spec.id.len().saturating_add(task.spec.goal.len())<8192;
+                let result_len=cold.map_or(task.result.len(),|p|p.len);
+                visit(offset+row,task,&task.spec.goal,&task.result,(goal_eligible,result_len,cold.is_some()));
+            }
         }
         if !self.blackchpok_matches_disk()?{return Err(blackchpok_denied("Recall metadata revision changed"));}
         Ok(())
@@ -1509,7 +1511,18 @@ impl BlackChpokNativeQueue {
 
     fn blackchpok_read_frozen_page(&self,number:usize)->io::Result<(BlackChpokQueueState,BlackChpokColdCatalog)>{
         let pin=self.pages.as_ref().and_then(|p|p.get(number)).ok_or_else(||blackchpok_denied("Metadata locator missing"))?;
-        blackchpok_read_metadata_page(&self.root,pin,self.state.generation)
+        let route=self.archive_routes.get(number).ok_or_else(||blackchpok_denied("Archive route missing"))?;
+        let lookup=blackchpok_page_path(&self.root,pin).with_extension("v1.lookup");
+        // A known sidecar may not silently disappear during this session.
+        // Older pages opened without a sidecar remain supported.
+        if route.lookup.is_some()&&!blackchpok_plain_file(&lookup)?{
+            return Err(blackchpok_denied("Archive index missing"));
+        }
+        let read=blackchpok_read_metadata_page(&self.root,pin,self.state.generation)?;
+        if route.lookup.is_some()&&!blackchpok_plain_file(&lookup)?{
+            return Err(blackchpok_denied("Archive index missing"));
+        }
+        Ok(read)
     }
     fn blackchpok_verify_frozen_row<'a>(&self,stub:&BlackChpokTask,locator:BlackChpokArchivedRow,
         page:&'a BlackChpokQueueState,pins:&BlackChpokColdCatalog)->io::Result<&'a BlackChpokTask>{
@@ -3067,6 +3080,15 @@ mod blackchpok_tests {
         fs::write(&lookup,index).unwrap();
         let mut q=BlackChpokNativeQueue::blackchpok_open(&root.0).unwrap();
         assert_eq!(q.blackchpok_read_display_result(&first).unwrap(),"archived result");
+        // A sidecar known at open cannot disappear before dispatch.
+        let exact_index=fs::read(&lookup).unwrap();
+        fs::remove_file(&lookup).unwrap();
+        assert!(q.blackchpok_reserve("chat","trusted-root").is_err());
+        assert!(q.blackchpok_storage_fault());
+        assert!(!lookup.exists());
+        drop(q);
+        fs::write(&lookup,exact_index).unwrap();
+        let mut q=BlackChpokNativeQueue::blackchpok_open(&root.0).unwrap();
         let bytes=fs::read(&page).unwrap();
         fs::write(&page,b"damaged page").unwrap();
         assert!(q.blackchpok_reserve("chat","trusted-root").is_err());
@@ -3302,11 +3324,11 @@ mod blackchpok_tests {
         assert!(q.blackchpok_tasks().iter().all(|t|t.spec.goal.capacity()==0));
         let terms=std::collections::BTreeSet::from(["україна".to_owned()]);
         let mut matched=Vec::new();
-        q.blackchpok_visit_recall_goals("chat","trusted-root",&terms,|i,_,goal|matched.push((i,goal.to_owned()))).unwrap();
+        q.blackchpok_visit_recall_goals("chat","trusted-root",&terms,|i,_,goal,result,metadata|{assert!(result.is_empty());assert_eq!(metadata,(true,8,true));matched.push((i,goal.to_owned()));}).unwrap();
         assert_eq!(matched,vec![(0,"Alpha Україна".to_owned()),(1,"  distinct historical objective  ".to_owned())]);
         let mut absent=Vec::new();
         q.blackchpok_visit_recall_goals("chat","trusted-root",&std::collections::BTreeSet::new(),
-            |i,_,goal|absent.push((i,goal.to_owned()))).unwrap();
+            |i,_,goal,_,_|absent.push((i,goal.to_owned()))).unwrap();
         assert_eq!(absent,vec![(0,String::new()),(1,String::new())]);
         q.blackchpok_enqueue(blackchpok_spec("plan",true,&[])).unwrap();
         let ticket=q.blackchpok_reserve("chat","trusted-root").unwrap().unwrap();
@@ -3316,7 +3338,8 @@ mod blackchpok_tests {
         let raw=fs::read(&path).unwrap();
         fs::write(&path,b"damaged").unwrap();
         assert!(q.blackchpok_plan_specs(&ticket,&["distinct historical objective".into()]).is_err());
-        assert!(q.blackchpok_visit_recall_goals("chat","trusted-root",&terms,|_,_,_|{}).is_err());
+        assert!(q.blackchpok_visit_recall_goals("chat","trusted-root",&terms,|_,_,_,_,_|{}).is_err());
+        assert!(q.blackchpok_visit_recall_goals("chat","trusted-root",&std::collections::BTreeSet::new(),|_,_,_,_,_|{}).is_err());
         assert_eq!(fs::read(&path).unwrap(),b"damaged");
         fs::write(&path,raw).unwrap();
     }
