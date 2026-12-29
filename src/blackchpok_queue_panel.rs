@@ -6,13 +6,13 @@
 #![forbid(unsafe_code)]
 use crate::{blackchpok_autonomous_policy::BlackChpokTaskStatus,
     blackchpok_language::BlackChpokLanguage,
-    blackchpok_queue::{BlackChpokNativeQueue,BlackChpokNewTask,BlackChpokTicket,BlackChpokOperationId,BlackChpokOperationState},
+    blackchpok_queue::{BlackChpokNativeQueue,BlackChpokNewTask,BlackChpokTicket,BlackChpokOperationId,BlackChpokOperationState,BlackChpokStagedReview},
     blackchpok_verification::{BlackChpokWorkspaceTools,BlackChpokEditObservation,BlackChpokToolCode,BlackChpokPermissionMode}};
 use eframe::egui;
 use std::{collections::BTreeMap,fs,io,path::{Path,PathBuf},sync::mpsc::{self,Receiver}};
 
 const BLACKCHPOK_PROFILE_DIR:&str="blackchpok_queue_profile";
-fn blackchpok_open_profile(parent:&Path)->io::Result<BlackChpokNativeQueue>{
+fn blackchpok_profile_path(parent:&Path,create:bool)->io::Result<PathBuf>{
     if !parent.is_absolute(){return Err(io::ErrorKind::InvalidInput.into());}
     let before=fs::symlink_metadata(parent)?;
     if !before.is_dir()||before.file_type().is_symlink(){return Err(io::ErrorKind::PermissionDenied.into());}
@@ -23,15 +23,18 @@ fn blackchpok_open_profile(parent:&Path)->io::Result<BlackChpokNativeQueue>{
     let parent=parent.canonicalize()?;
     if parent.parent().is_none(){return Err(io::ErrorKind::PermissionDenied.into());}
     let root=parent.join(BLACKCHPOK_PROFILE_DIR);
-    let mut builder=fs::DirBuilder::new();
-    #[cfg(unix)]{
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    match builder.create(&root){
-        Ok(())=>crate::blackchpok_durable::blackchpok_sync_directory(&parent)?,
-        Err(e) if e.kind()==io::ErrorKind::AlreadyExists=>(),
-        Err(e)=>return Err(e),
+    // Recovery inspection must not create a profile or choose a new root.
+    if create{
+        let mut builder=fs::DirBuilder::new();
+        #[cfg(unix)]{
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        match builder.create(&root){
+            Ok(())=>crate::blackchpok_durable::blackchpok_sync_directory(&parent)?,
+            Err(e) if e.kind()==io::ErrorKind::AlreadyExists=>(),
+            Err(e)=>return Err(e),
+        }
     }
     let meta=fs::symlink_metadata(&root)?;
     if !meta.is_dir()||meta.file_type().is_symlink()||root.canonicalize()?!=root{
@@ -45,7 +48,19 @@ fn blackchpok_open_profile(parent:&Path)->io::Result<BlackChpokNativeQueue>{
         use std::os::windows::fs::MetadataExt;
         if meta.file_attributes()&0x400!=0{return Err(io::ErrorKind::PermissionDenied.into());}
     }
-    BlackChpokNativeQueue::blackchpok_open(&root)
+    Ok(root)
+}
+fn blackchpok_open_profile(parent:&Path)->io::Result<BlackChpokNativeQueue>{
+    BlackChpokNativeQueue::blackchpok_open(&blackchpok_profile_path(parent,true)?)
+}
+fn blackchpok_inspect_profile_stage(parent:&Path)->io::Result<BlackChpokStagedReview>{
+    BlackChpokNativeQueue::blackchpok_inspect_staged(&blackchpok_profile_path(parent,false)?)
+}
+fn blackchpok_confirm_profile_stage(review:BlackChpokStagedReview,confirmed:bool)->io::Result<BlackChpokNativeQueue>{
+    if !confirmed{return Err(io::ErrorKind::PermissionDenied.into());}
+    // Exact reviewed bytes are rechecked under the native writer lease.
+    // Never promote a staged revision or grant task/effect authorization.
+    BlackChpokNativeQueue::blackchpok_recover_reviewed_stage(review)
 }
 fn blackchpok_enqueue_goal(queue:&mut BlackChpokNativeQueue,root:&Path,chat:String,goal:String)->io::Result<()>{
     let tools=BlackChpokWorkspaceTools::blackchpok_new(root).map_err(|_|io::ErrorKind::PermissionDenied)?;
@@ -77,7 +92,7 @@ struct BlackChpokQueueInspection{
     id:BlackChpokOperationId,
     observation:Result<BlackChpokEditObservation,BlackChpokToolCode>,
 }
-type BlackChpokQueueReply=(Option<BlackChpokNativeQueue>,io::Result<()>,Option<BlackChpokQueueInspection>);
+type BlackChpokQueueReply=(Option<BlackChpokNativeQueue>,io::Result<()>,Option<BlackChpokQueueInspection>,Option<BlackChpokStagedReview>);
 const BLACKCHPOK_RECEIPTS_PER_PAGE:usize=32;
 #[derive(Default)]
 pub(crate) struct BlackChpokQueuePanel{
@@ -85,6 +100,8 @@ pub(crate) struct BlackChpokQueuePanel{
     queue:Option<BlackChpokNativeQueue>,
     worker:Option<Receiver<BlackChpokQueueReply>>,
     inspection:Option<BlackChpokQueueInspection>,
+    staged:Option<BlackChpokStagedReview>,
+    stage_confirmed:bool,
     inspection_pages:BTreeMap<String,usize>,
     error:bool,
 }
@@ -93,6 +110,8 @@ impl BlackChpokQueuePanel{
         let (tx,rx)=mpsc::sync_channel(1);let ctx=ctx.clone();
         self.error=false;
         self.inspection=None;
+        self.staged=None;
+        self.stage_confirmed=false;
         match std::thread::Builder::new().name("blackchpok_queue_io".into()).spawn(move||{
             let _=tx.send(work());ctx.request_repaint();
         }){
@@ -103,7 +122,7 @@ impl BlackChpokQueuePanel{
     fn blackchpok_poll(&mut self){
         let Some(worker)=&self.worker else{return;};
         match worker.try_recv(){
-            Ok((queue,result,inspection))=>{self.queue=queue;self.error=result.is_err();self.inspection=inspection;self.worker=None;}
+            Ok((queue,result,inspection,staged))=>{self.queue=queue;self.error=result.is_err();self.inspection=inspection;self.staged=staged;self.stage_confirmed=false;self.worker=None;}
             Err(mpsc::TryRecvError::Disconnected)=>{self.worker=None;self.error=true;}
             Err(mpsc::TryRecvError::Empty)=>(),
         }
@@ -116,12 +135,45 @@ impl BlackChpokQueuePanel{
         if self.error{ui.label(tr("blackchpok_queue_error"));}
         if busy{ui.label(tr("blackchpok_queue_busy"));return;}
         if self.queue.is_none(){
+            if let Some(review)=&self.staged{
+                ui.label(egui::RichText::new(tr("blackchpok_queue_stage_title")).strong());
+                ui.add(egui::Label::new(review.blackchpok_root().display().to_string()).selectable(true));
+                ui.label(format!("{}: {}",tr("blackchpok_queue_stage_committed"),review.committed_generation));
+                let staged_generation=review.staged_generation.map(|n|n.to_string())
+                    .unwrap_or_else(||tr("blackchpok_queue_stage_invalid").to_owned());
+                ui.label(format!("{}: {} ({} B)",tr("blackchpok_queue_stage_candidate"),staged_generation,review.staged_bytes));
+                if let Some(bytes)=review.recovery_bytes{
+                    ui.label(format!("{}: {bytes} B",tr("blackchpok_queue_stage_prior")));
+                }
+                ui.label(tr("blackchpok_queue_stage_notice"));
+                ui.checkbox(&mut self.stage_confirmed,tr("blackchpok_queue_stage_confirm"));
+                let apply=ui.add_enabled(self.stage_confirmed,egui::Button::new(tr("blackchpok_queue_stage_apply"))).clicked();
+                let cancel=ui.button(tr("blackchpok_queue_stage_cancel")).clicked();
+                if cancel{
+                    self.staged=None;self.stage_confirmed=false;
+                }else if apply{
+                    let review=self.staged.take().expect("reviewed stage");
+                    let confirmed=std::mem::take(&mut self.stage_confirmed);
+                    self.blackchpok_launch(ui.ctx(),move||match blackchpok_confirm_profile_stage(review,confirmed){
+                        Ok(queue)=>(Some(queue),Ok(()),None,None),Err(e)=>(None,Err(e),None,None),
+                    });
+                }
+                return;
+            }
             ui.add(egui::TextEdit::singleline(&mut self.parent).char_limit(4096)
                 .hint_text(tr("blackchpok_queue_parent")).desired_width(f32::INFINITY));
-            if ui.add_enabled(Path::new(&self.parent).is_absolute(),egui::Button::new(tr("blackchpok_queue_open"))).clicked(){
+            let valid=Path::new(&self.parent).is_absolute();
+            if ui.add_enabled(valid,egui::Button::new(tr("blackchpok_queue_open"))).clicked(){
                 let parent=PathBuf::from(&self.parent);
                 self.blackchpok_launch(ui.ctx(),move||match blackchpok_open_profile(&parent){
-                    Ok(queue)=>(Some(queue),Ok(()),None),Err(e)=>(None,Err(e),None),
+                    Ok(queue)=>(Some(queue),Ok(()),None,None),Err(e)=>(None,Err(e),None,None),
+                });
+                return;
+            }
+            if ui.add_enabled(valid,egui::Button::new(tr("blackchpok_queue_stage_inspect"))).clicked(){
+                let parent=PathBuf::from(&self.parent);
+                self.blackchpok_launch(ui.ctx(),move||match blackchpok_inspect_profile_stage(&parent){
+                    Ok(review)=>(None,Ok(()),None,Some(review)),Err(e)=>(None,Err(e),None,None),
                 });
             }
             return;
@@ -143,7 +195,7 @@ impl BlackChpokQueuePanel{
         if close{self.queue=None;self.inspection=None;self.inspection_pages.clear();self.goal.clear();self.workspace.clear();self.chat.clear();return;}
         if pause{
             let mut queue=self.queue.take().unwrap();
-            self.blackchpok_launch(ui.ctx(),move||{let result=queue.blackchpok_set_paused(!paused);(Some(queue),result,None)});
+            self.blackchpok_launch(ui.ctx(),move||{let result=queue.blackchpok_set_paused(!paused);(Some(queue),result,None,None)});
             return;
         }
         ui.add(egui::TextEdit::singleline(&mut self.workspace).char_limit(4096).hint_text(tr("blackchpok_queue_workspace")).desired_width(f32::INFINITY));
@@ -153,7 +205,7 @@ impl BlackChpokQueuePanel{
             egui::Button::new(tr("blackchpok_queue_add"))).clicked(){
             let mut queue=self.queue.take().unwrap();
             let root=PathBuf::from(&self.workspace);let chat=self.chat.trim().to_owned();let goal=self.goal.clone();
-            self.blackchpok_launch(ui.ctx(),move||{let result=blackchpok_enqueue_goal(&mut queue,&root,chat,goal);(Some(queue),result,None)});
+            self.blackchpok_launch(ui.ctx(),move||{let result=blackchpok_enqueue_goal(&mut queue,&root,chat,goal);(Some(queue),result,None,None)});
             return;
         }
         let queue=self.queue.as_ref().unwrap();
@@ -237,7 +289,7 @@ impl BlackChpokQueuePanel{
             let queue=self.queue.take().unwrap();
             self.blackchpok_launch(ui.ctx(),move||{
                 let observation=blackchpok_inspect_task_edit(&queue,&ticket,id);
-                (Some(queue),Ok(()),Some(BlackChpokQueueInspection{ticket,id,observation}))
+                (Some(queue),Ok(()),Some(BlackChpokQueueInspection{ticket,id,observation}),None)
             });
         }
     }
@@ -311,5 +363,47 @@ mod blackchpok_tests{
         assert!(queue.blackchpok_tasks()[1].recovery_required);
         assert!(queue.blackchpok_tasks()[1].result.is_empty());
         assert_eq!(fs::read(workspace.join("sample.rs")).unwrap(),b"pub fn sample() {}");
+
+        // Continue the same accepted/cancelled agent history through the
+        // exact host recovery path used by the IDE. Synthetic interruption
+        // only; never point the rehearsal at a real profile.
+        let root=queue.blackchpok_evidence_root().to_path_buf();
+        drop(queue);
+        let committed=root.join("blackchpok_queue.v1");
+        let staged=root.join("blackchpok_queue.v1.staged");
+        let before=fs::read(&committed).unwrap();
+        let partial=b"synthetic interrupted queue publication";
+        fs::write(&staged,partial).unwrap();
+        assert!(blackchpok_open_profile(&parent).is_err());
+        let review=blackchpok_inspect_profile_stage(&parent).unwrap();
+        assert_eq!(review.blackchpok_root(),root.as_path());
+        assert_eq!(review.staged_generation,None);
+        assert!(blackchpok_confirm_profile_stage(review,false).is_err());
+        assert_eq!(fs::read(&committed).unwrap(),before);
+        assert_eq!(fs::read(&staged).unwrap(),partial);
+        let review=blackchpok_inspect_profile_stage(&parent).unwrap();
+        fs::write(&staged,b"changed after review").unwrap();
+        assert!(blackchpok_confirm_profile_stage(review,true).is_err());
+        assert_eq!(fs::read(&committed).unwrap(),before);
+        fs::write(&staged,partial).unwrap();
+        let review=blackchpok_inspect_profile_stage(&parent).unwrap();
+        let mut queue=blackchpok_confirm_profile_stage(review,true).unwrap();
+        assert!(queue.blackchpok_paused());
+        assert_eq!(queue.blackchpok_tasks()[0].result,"inspection complete");
+        assert!(queue.blackchpok_tasks()[1].recovery_required);
+        assert!(queue.blackchpok_reserve("chat",workspace.canonicalize().unwrap().to_str().unwrap()).unwrap().is_none());
+        assert!(!staged.exists());
+        assert!(fs::read_dir(&root).unwrap().filter_map(Result::ok)
+            .any(|entry|entry.file_name().to_string_lossy().starts_with("blackchpok_queue.blackchpok_archive.staged.")
+                &&fs::read(entry.path()).is_ok_and(|bytes|bytes==partial)));
+        drop(queue);
+        let queue=blackchpok_open_profile(&parent).unwrap();
+        assert!(queue.blackchpok_paused());
+        assert!(queue.blackchpok_tasks()[1].recovery_required);
+        assert_eq!(queue.blackchpok_tasks()[0].result,"inspection complete");
+        assert_eq!(fs::read(workspace.join("sample.rs")).unwrap(),b"pub fn sample() {}");
+        let absent=temp.0.join("absent_profile");fs::create_dir(&absent).unwrap();
+        assert!(blackchpok_inspect_profile_stage(&absent).is_err());
+        assert!(!absent.join(BLACKCHPOK_PROFILE_DIR).exists());
     }
 }

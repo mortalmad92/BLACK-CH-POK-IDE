@@ -413,6 +413,9 @@ pub struct BlackChpokStagedReview {
     pub staged_bytes: usize,
     pub recovery_bytes: Option<usize>,
 }
+impl BlackChpokStagedReview{
+    pub(crate) fn blackchpok_root(&self)->&Path{&self.root}
+}
 
 fn blackchpok_profile(root: &Path) -> io::Result<PathBuf> {
     if !root.is_absolute() { return Err(blackchpok_denied("Absolute private queue profile required")); }
