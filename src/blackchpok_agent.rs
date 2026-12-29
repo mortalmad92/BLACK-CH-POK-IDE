@@ -24,6 +24,7 @@ pub enum BlackChpokAgentEvent {
     EditRejected { path: String },
     ToolRejected(BlackChpokToolCode),
     Retrieved { hits:Vec<crate::blackchpok_rag::BlackChpokHit> },
+    PriorResult { task_id:String, goal:String, result:String },
     CompilerDiagnostic { path:String,state:crate::blackchpok_verification_compiler::BlackChpokCompilerState,codes:Vec<String>,locations:Vec<crate::blackchpok_verification_compiler::BlackChpokCompilerLocation>,candidate:String,repair:Option<String> },
 }
 
@@ -50,6 +51,8 @@ pub struct BlackChpokAgentPrompt<'a> {
 /// The implementation must honor cancellation and the output token budget.
 /// The core does not claim to interrupt a noncooperative blocking adapter.
 pub trait BlackChpokLocalModel {
+    // Optional measured cumulative native completions, never estimated tokens.
+    fn blackchpok_metrics(&self)->Option<BlackChpokModelMetrics>{None}
     fn blackchpok_context_window(&self) -> u32;
     fn blackchpok_prompt_tokens(&mut self, prompt: &BlackChpokAgentPrompt<'_>) -> Result<u32, BlackChpokModelError>;
     /// Existing adapters retain their counting contract. Adapters that
@@ -68,6 +71,10 @@ pub trait BlackChpokLocalModel {
     }
     fn blackchpok_generate(&mut self, prompt: &BlackChpokAgentPrompt<'_>, max_tokens: u32,
                 stop: &AtomicBool) -> Result<BlackChpokAgentAction, BlackChpokModelError>;
+}
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+pub struct BlackChpokModelMetrics{
+    pub completions:u64,pub prompt_tokens:u64,pub generated_tokens:u64,pub cached_tokens:u64,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BlackChpokModelError { Unavailable, InvalidResponse, Cancelled, ContextUnavailable }
@@ -98,6 +105,7 @@ pub struct BlackChpokAgent {
     final_plan: Option<Vec<String>>,
     compiler_profile:Option<String>,
     compiler_attempts:u8,
+    history_enabled:bool,
 }
 
 impl BlackChpokAgent {
@@ -122,7 +130,11 @@ impl BlackChpokAgent {
         let phase = if queue.blackchpok_paused() || queue.blackchpok_tasks().iter().any(|t| t.recovery_required) {
             BlackChpokAgentPhase::Fenced
         } else { BlackChpokAgentPhase::Idle };
-        Ok(Self { queue, tools, phase, active: None, review: None, final_text: None,final_plan:None,compiler_profile:None,compiler_attempts:0 })
+        Ok(Self { queue, tools, phase, active: None, review: None, final_text: None,final_plan:None,compiler_profile:None,compiler_attempts:0,history_enabled:false })
+    }
+    pub(crate) fn blackchpok_enable_history(&mut self)->Result<(),BlackChpokAgentError>{
+        if self.phase!=BlackChpokAgentPhase::Idle{return Err(BlackChpokAgentError::InvalidState);}
+        self.history_enabled=true;Ok(())
     }
     pub fn blackchpok_phase(&self) -> BlackChpokAgentPhase { self.phase }
     pub fn blackchpok_tasks(&self) -> &[crate::blackchpok_queue::BlackChpokTask] { self.queue.blackchpok_tasks() }
@@ -166,9 +178,11 @@ impl BlackChpokAgent {
         let Some(ticket) = self.queue.blackchpok_reserve(chat, workspace).map_err(|_| BlackChpokAgentError::Storage)? else {
             return Ok(false);
         };
-        let goal = self.queue.blackchpok_tasks().iter().find(|t| t.spec.id == ticket.id)
-            .ok_or(BlackChpokAgentError::Storage)?.spec.goal.clone();
-        self.active = Some(BlackChpokAgentActive { ticket, goal, events: Vec::new(), last_read: None });
+        let tasks=self.queue.blackchpok_tasks();
+        let current=tasks.iter().find(|t| t.spec.id==ticket.id).ok_or(BlackChpokAgentError::Storage)?;
+        let goal=current.spec.goal.clone();
+        let events=if self.history_enabled{blackchpok_prior_results(tasks,current)}else{Vec::new()};
+        self.active = Some(BlackChpokAgentActive { ticket, goal, events, last_read: None });
         self.compiler_attempts=0;
         self.phase = BlackChpokAgentPhase::Running;
         Ok(true)
@@ -522,7 +536,12 @@ impl BlackChpokAgent {
             self.review.as_mut().ok_or(BlackChpokAgentError::InvalidState)?
                 .blackchpok_attach_compiler_receipt(&receipt,&profile).map_err(BlackChpokAgentError::Tool)?;
         }else{
-            let repair=receipt.blackchpok_additive_repair(&candidate);
+            let repair=receipt.blackchpok_additive_repair(&candidate).or_else(||{
+                if state!=BlackChpokCompilerState::Failed{return None;}
+                let active=self.active.as_ref()?;
+                blackchpok_better_failed_seed(&active.events,&path,&candidate,
+                    receipt.blackchpok_codes(),receipt.blackchpok_locations())
+            });
             self.review=None;
             self.blackchpok_event(BlackChpokAgentEvent::CompilerDiagnostic{path,state,codes:receipt.blackchpok_codes().to_vec(),
                 locations:receipt.blackchpok_locations().to_vec(),candidate,repair});
@@ -615,6 +634,54 @@ impl BlackChpokAgent {
 fn blackchpok_rust_source(path:&str)->bool{
     Path::new(path).extension().is_some_and(|ext|ext.eq_ignore_ascii_case("rs"))
 }
+/// Reuse accepted task history as bounded optional chat memory. Exact
+/// scope, resolved journals and direct dependencies first, then most
+/// recently reserved accepted tasks. Never mutate or summarize the ledger.
+fn blackchpok_prior_results(tasks:&[crate::blackchpok_queue::BlackChpokTask],
+    current:&crate::blackchpok_queue::BlackChpokTask)->Vec<BlackChpokAgentEvent>{
+    let mut eligible=tasks.iter().filter(|t|t.spec.id!=current.spec.id
+        &&t.spec.chat_id==current.spec.chat_id&&t.spec.workspace==current.spec.workspace
+        &&t.status==BlackChpokTaskStatus::Done&&!t.recovery_required
+        &&t.blackchpok_journal_summary().is_some_and(|s|s.pending==0&&s.uncertain==0)
+        &&!t.result.is_empty()&&!t.result.contains('\0')&&!t.spec.goal.contains('\0')).collect::<Vec<_>>();
+    eligible.sort_unstable_by(|a,b|current.spec.dependencies.contains(&b.spec.id)
+        .cmp(&current.spec.dependencies.contains(&a.spec.id)).then_with(||b.attempt.cmp(&a.attempt)));
+    let mut remaining=8192usize;
+    let mut out=Vec::new();
+    for task in eligible{
+        if out.len()==4{break;}
+        let size=task.spec.id.len().saturating_add(task.spec.goal.len()).saturating_add(task.result.len());
+        if size>remaining{continue;}
+        remaining-=size;
+        out.push(BlackChpokAgentEvent::PriorResult{task_id:task.spec.id.clone(),
+            goal:task.spec.goal.clone(),result:task.result.clone()});
+    }
+    out
+}
+/// Historical repair seed selection is advice, not proof of correctness.
+/// Compare only uncapped, typed, same-read failed candidates with a strict
+/// diagnostic-code subset. A fresh guarded edit and compile are mandatory.
+fn blackchpok_better_failed_seed(events:&[BlackChpokAgentEvent],path:&str,latest:&str,
+    codes:&[String],locations:&[crate::blackchpok_verification_compiler::BlackChpokCompilerLocation])->Option<String>{
+    use crate::blackchpok_verification_compiler::{BlackChpokCompilerLocation,BlackChpokCompilerState};
+    let comparable=|c:&[String],l:&[BlackChpokCompilerLocation]|!c.is_empty()&&c.len()<32
+        &&!l.is_empty()&&l.len()<16&&l.iter().all(|v|c.contains(&v.code))
+        &&c.iter().all(|code|l.iter().any(|v|&v.code==code));
+    if !comparable(codes,locations){return None;}
+    let mut best:Option<(&str,usize)>=None;
+    for event in events.iter().rev(){
+        match event{
+            BlackChpokAgentEvent::Read{..}|BlackChpokAgentEvent::EditApplied{..}|BlackChpokAgentEvent::EditRejected{..}=>break,
+            BlackChpokAgentEvent::CompilerDiagnostic{path:p,state:BlackChpokCompilerState::Failed,codes:c,locations:l,candidate,..}
+                if p==path&&candidate!=latest&&comparable(c,l)&&c.len()<codes.len()
+                    &&c.iter().all(|v|codes.contains(v))=>{
+                if best.is_none_or(|(_,size)|c.len()<size){best=Some((candidate.as_str(),c.len()));}
+            }
+            _=>(),
+        }
+    }
+    best.map(|(source,_)|source.to_owned())
+}
 fn blackchpok_event_bytes(event:&BlackChpokAgentEvent)->usize{
     match event{
         BlackChpokAgentEvent::Read{path,text}=>path.len().saturating_add(text.len()),
@@ -622,6 +689,7 @@ fn blackchpok_event_bytes(event:&BlackChpokAgentEvent)->usize{
         BlackChpokAgentEvent::EditProposed{path}|BlackChpokAgentEvent::EditApplied{path}|BlackChpokAgentEvent::EditRejected{path}=>path.len(),
         BlackChpokAgentEvent::ToolRejected(_)=>1,
         BlackChpokAgentEvent::CompilerDiagnostic{path,codes,locations,candidate,repair,..}=>path.len().saturating_add(candidate.len()).saturating_add(repair.as_ref().map_or(0,|s|s.len())).saturating_add(codes.len()*8+locations.len()*64),
+        BlackChpokAgentEvent::PriorResult{task_id,goal,result}=>task_id.len().saturating_add(goal.len()).saturating_add(result.len()),
         BlackChpokAgentEvent::Retrieved{hits}=>hits.iter().fold(0usize,|n,h|n.saturating_add(h.path.len()).saturating_add(h.text.len()).saturating_add(32)),
     }
 }
@@ -667,6 +735,49 @@ mod blackchpok_tests {
     }
     fn blackchpok_read()->BlackChpokAgentAction {BlackChpokAgentAction::Read{path:"a.rs".into()}}
     fn blackchpok_edit()->BlackChpokAgentAction {BlackChpokAgentAction::EditLines{path:"a.rs".into(),start:2,end:2,replacement:"three".into()}}
+    #[test]
+    fn blackchpok_failed_seed_only_uses_strict_same_read_diagnostic_subset(){
+        use crate::blackchpok_verification_compiler::{BlackChpokCompilerLocation,BlackChpokCompilerState};
+        let diagnostic=|path:&str,text:&str,codes:&[&str]|BlackChpokAgentEvent::CompilerDiagnostic{
+            path:path.into(),state:BlackChpokCompilerState::Failed,candidate:text.into(),repair:None,
+            codes:codes.iter().map(|s|s.to_string()).collect(),
+            locations:codes.iter().map(|s|BlackChpokCompilerLocation{code:s.to_string(),line:1,column:1}).collect()};
+        let latest=diagnostic("a.rs","latest",&["E0308","E0425"]);
+        let BlackChpokAgentEvent::CompilerDiagnostic{codes,locations,..}=latest else{unreachable!()};
+        let events=vec![BlackChpokAgentEvent::Read{path:"a.rs".into(),text:"original".into()},
+            diagnostic("a.rs","better",&["E0308"]),diagnostic("other.rs","foreign",&["E0425"]),
+            diagnostic("a.rs","different",&["E0384"])];
+        assert_eq!(blackchpok_better_failed_seed(&events,"a.rs","latest",&codes,&locations),Some("better".into()));
+        assert!(blackchpok_better_failed_seed(&events,"a.rs","better",&codes,&locations).is_none());
+        assert!(blackchpok_better_failed_seed(&events,"a.rs","latest",&codes,&[]).is_none());
+        let mut events=events;events.push(BlackChpokAgentEvent::Read{path:"a.rs".into(),text:"new revision".into()});
+        assert!(blackchpok_better_failed_seed(&events,"a.rs","latest",&codes,&locations).is_none());
+    }
+    #[test]
+    fn blackchpok_history_survives_reopen_without_cross_chat_or_effect_authority(){
+        let (p,w,mut agent)=blackchpok_setup(BlackChpokPermissionMode::ReadOnly);
+        let stop=AtomicBool::new(false);
+        agent.blackchpok_enqueue("child".into(),"chat".into(),"next".into(),false,vec!["job".into()]).unwrap();
+        agent.blackchpok_enqueue("foreign".into(),"other".into(),"private".into(),true,vec![]).unwrap();
+        let mut model=BlackChpokScript::blackchpok_new(vec![BlackChpokAgentAction::Final{text:"accepted context".into()}]);
+        assert_eq!(agent.blackchpok_run_to_review(&mut model,100,8,&stop),Ok(BlackChpokAgentStep::ResultReview));
+        agent.blackchpok_review_result_cancellable(true,&stop).unwrap();
+        assert!(agent.blackchpok_start_next("other").unwrap());
+        let mut model=BlackChpokScript::blackchpok_new(vec![BlackChpokAgentAction::Final{text:"foreign secret".into()}]);
+        assert_eq!(agent.blackchpok_run_to_review(&mut model,100,8,&stop),Ok(BlackChpokAgentStep::ResultReview));
+        agent.blackchpok_review_result_cancellable(true,&stop).unwrap();
+        drop(agent.blackchpok_release_queue().unwrap());
+        let mut agent=BlackChpokAgent::blackchpok_open(&p.0,&w.0,BlackChpokPermissionMode::ReadOnly).unwrap();
+        agent.blackchpok_enable_history().unwrap();
+        assert!(agent.blackchpok_start_next("chat").unwrap());
+        assert!(matches!(agent.blackchpok_events(),[BlackChpokAgentEvent::PriorResult{task_id,result,..}]
+            if task_id=="job"&&result=="accepted context"));
+        let mut model=BlackChpokScript::blackchpok_new(vec![blackchpok_edit()]);
+        assert_eq!(agent.blackchpok_step(&mut model,100,&stop),Ok(BlackChpokAgentStep::BlackChpokObservation));
+        assert!(agent.blackchpok_edit_review().is_none());
+        assert_eq!(fs::read(w.0.join("a.rs")).unwrap(),b"one\r\ntwo\r\n");
+        assert!(agent.blackchpok_release_queue().unwrap().blackchpok_tasks()[1].recovery_required);
+    }
     #[test]
     fn blackchpok_plan_approval_is_atomic_and_revalidated(){
         for scenario in 0..4{

@@ -190,6 +190,17 @@ impl BlackChpokQueuePanel{
             ui.label(tr(if worker.blackchpok_stopping(){"blackchpok_queue_agent_stopping"}
                 else if worker.blackchpok_idle(){"blackchpok_queue_agent_idle"}
                 else{"blackchpok_queue_agent_running"}));
+            if let Some(stats)=worker.blackchpok_metrics(){
+                ui.collapsing(tr("blackchpok_queue_agent_metrics"),|ui|{
+                    ui.label(format!("{}: {}",tr("blackchpok_queue_agent_loads"),stats.model_loads));
+                    ui.label(format!("{}: {}",tr("blackchpok_queue_agent_completed"),stats.accepted_tasks));
+                    if let Some(model)=stats.model{
+                        ui.label(format!("{}: {}",tr("blackchpok_queue_agent_prompt_tokens"),model.prompt_tokens));
+                        ui.label(format!("{}: {}",tr("blackchpok_queue_agent_generated_tokens"),model.generated_tokens));
+                        ui.label(format!("{}: {}",tr("blackchpok_queue_agent_cached_tokens"),model.cached_tokens));
+                    }
+                });
+            }
             if worker.blackchpok_continuous(){
                 ui.add_enabled(!worker.blackchpok_goal_pending()&&!worker.blackchpok_stopping(),
                     egui::TextEdit::multiline(&mut self.agent_goal).char_limit(8192).desired_rows(2)
@@ -548,6 +559,12 @@ mod blackchpok_tests{
         assert!(panel.agent_worker.as_mut().unwrap().blackchpok_accept());
         blackchpok_wait(&mut panel,|p|p.agent_worker.as_ref().is_some_and(|w|w.blackchpok_idle()));
         assert_eq!(count.load(Ordering::SeqCst),1);
+        let stats=panel.agent_worker.as_ref().unwrap().blackchpok_metrics().unwrap();
+        assert_eq!(stats.model_loads,1);
+        assert_eq!(stats.accepted_tasks,4);
+        let native=stats.model.unwrap();
+        assert_eq!(native.completions,4);
+        assert!(native.prompt_tokens>0&&native.generated_tokens>0);
         panel.agent_worker.as_mut().unwrap().blackchpok_stop();
         blackchpok_wait(&mut panel,|p|p.agent_worker.is_none());
         assert_eq!(panel.agent_status,Some(BlackChpokWorkerStatus::Stopped));

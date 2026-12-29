@@ -6,14 +6,23 @@
 //! Provenance: STABLE 40d155931fb66121775cc0b65c0cdcb255c8cdd8, blackchpok_ide/autonomous.py.
 #![forbid(unsafe_code)]
 use crate::{blackchpok_agent::{BlackChpokAgent,BlackChpokAgentError as E,BlackChpokAgentStep,
-    BlackChpokLocalModel,BlackChpokModelError},blackchpok_queue::BlackChpokNativeQueue,
+    BlackChpokLocalModel,BlackChpokModelError,BlackChpokModelMetrics},blackchpok_queue::BlackChpokNativeQueue,
     blackchpok_verification::BlackChpokPermissionMode};
-use std::{io,path::PathBuf,sync::{Arc,atomic::{AtomicBool,Ordering},
+use std::{io,path::PathBuf,sync::{Arc,Mutex,atomic::{AtomicBool,Ordering},
     mpsc::{self,Receiver,SyncSender}},thread::{self,JoinHandle},time::{Duration,Instant}};
 
 const BLACKCHPOK_REVIEW_TIMEOUT:Duration=Duration::from_secs(600);
 const BLACKCHPOK_REVIEW_POLL:Duration=Duration::from_millis(50);
 const BLACKCHPOK_HOT_GOAL_BYTES:usize=8192;
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+pub(crate) struct BlackChpokWorkerMetrics{
+    pub(crate) model_loads:u64,
+    pub(crate) accepted_tasks:u64,
+    pub(crate) model:Option<BlackChpokModelMetrics>,
+}
+fn blackchpok_idle_backoff(current:Duration)->Duration{
+    current.saturating_mul(2).min(Duration::from_millis(500))
+}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub(crate) enum BlackChpokWorkerStatus{Accepted,Stopped,NoTask}
 pub(crate) struct BlackChpokWorkerExit{
@@ -63,6 +72,7 @@ pub(crate) struct BlackChpokAgentWorker{
     goal_acks:Receiver<Result<(),E>>,
     goal_pending:bool,
     goal_ack:Option<Result<(),E>>,
+    metrics:Arc<Mutex<BlackChpokWorkerMetrics>>,
 }
 impl BlackChpokAgentWorker{
     /// The model is created and destroyed on this worker; it need not be
@@ -87,6 +97,8 @@ impl BlackChpokAgentWorker{
         let stop=Arc::new(AtomicBool::new(false));
         let flag=stop.clone();
         let idle=Arc::new(AtomicBool::new(false));let waiting=idle.clone();
+        let metrics=Arc::new(Mutex::new(BlackChpokWorkerMetrics::default()));
+        let measured=metrics.clone();
         let (goals,goal_rx)=mpsc::sync_channel::<String>(1);
         let (goal_ack_tx,goal_acks)=mpsc::sync_channel(1);
         let (review_tx,reviews)=mpsc::sync_channel(1);
@@ -98,6 +110,7 @@ impl BlackChpokAgentWorker{
                 Ok(a)=>a,Err(e)=>return BlackChpokWorkerExit{queue:None,result:Err(e)},
             };
             let result=(||{
+                if continuous{agent.blackchpok_enable_history()?;}
                 let mut factory=Some(factory);
                 let mut model=None;
                 // Only this worker writes the queue. The UI receives a
@@ -118,11 +131,12 @@ impl BlackChpokAgentWorker{
                         waiting.store(true,Ordering::Release);
                         // No repeated disk writes, scans or model calls while
                         // idle; a fresh user goal wakes the retained session.
+                        let mut delay=BLACKCHPOK_REVIEW_POLL;
                         loop{
                             if flag.load(Ordering::Acquire){return Ok(BlackChpokWorkerStatus::Stopped);}
-                            match goal_rx.recv_timeout(BLACKCHPOK_REVIEW_POLL){
+                            match goal_rx.recv_timeout(delay){
                                 Ok(goal)=>{waiting.store(false,Ordering::Release);persist(&mut agent,goal)?;break;}
-                                Err(mpsc::RecvTimeoutError::Timeout)=>(),
+                                Err(mpsc::RecvTimeoutError::Timeout)=>delay=blackchpok_idle_backoff(delay),
                                 Err(mpsc::RecvTimeoutError::Disconnected)=>return Ok(BlackChpokWorkerStatus::Stopped),
                             }
                         }
@@ -131,12 +145,16 @@ impl BlackChpokAgentWorker{
                     if flag.load(Ordering::Acquire){return Ok(BlackChpokWorkerStatus::Stopped);}
                     if model.is_none(){
                         match factory.take().ok_or(E::InvalidState)?(&flag){
-                            Ok(m)=>model=Some(m),
+                            Ok(m)=>{
+                                if let Ok(mut stats)=measured.lock(){stats.model_loads=stats.model_loads.saturating_add(1);}
+                                model=Some(m);
+                            },
                             Err(BlackChpokModelError::Cancelled)=>return Ok(BlackChpokWorkerStatus::Stopped),
                             Err(e)=>return Err(E::Model(e)),
                         }
                     }
-                    let status=blackchpok_execute_review_inner(&mut agent,model.as_mut().ok_or(E::InvalidState)?,128,32,&flag,|agent,text|{
+                    let model=model.as_mut().ok_or(E::InvalidState)?;
+                    let status=blackchpok_execute_review_inner(&mut agent,model,128,32,&flag,|agent,text|{
                         if review_tx.try_send(text.to_owned()).is_err(){return Ok(false);}
                         let deadline=Instant::now()+BLACKCHPOK_REVIEW_TIMEOUT;
                         loop{
@@ -150,7 +168,14 @@ impl BlackChpokAgentWorker{
                                 Err(mpsc::RecvTimeoutError::Disconnected)=>return Ok(false),
                             }
                         }
-                    })?;
+                    });
+                    if let Ok(mut stats)=measured.lock(){
+                        stats.model=model.blackchpok_metrics();
+                        if matches!(status,Ok(BlackChpokWorkerStatus::Accepted)){
+                            stats.accepted_tasks=stats.accepted_tasks.saturating_add(1);
+                        }
+                    }
+                    let status=status?;
                     if !continuous||status!=BlackChpokWorkerStatus::Accepted{return Ok(status);}
                     // The same model and queue lease survive task settlement.
                     // Re-enter dispatch: ready user goals outrank agent goals.
@@ -164,7 +189,7 @@ impl BlackChpokAgentWorker{
             }
         })?;
         Ok(Self{stop,reviews,decision,thread:Some(thread),review:None,decided:false,
-            continuous,idle,goals,goal_acks,goal_pending:false,goal_ack:None})
+            continuous,idle,goals,goal_acks,goal_pending:false,goal_ack:None,metrics})
     }
 
     pub(crate) fn blackchpok_poll(&mut self)->Option<BlackChpokWorkerExit>{
@@ -197,6 +222,9 @@ impl BlackChpokAgentWorker{
         }
         if self.goals.try_send(goal.to_owned()).is_err(){return false;}
         self.goal_pending=true;true
+    }
+    pub(crate) fn blackchpok_metrics(&self)->Option<BlackChpokWorkerMetrics>{
+        self.metrics.try_lock().ok().map(|stats|*stats)
     }
     pub(crate) fn blackchpok_goal_pending(&self)->bool{self.goal_pending}
     pub(crate) fn blackchpok_continuous(&self)->bool{self.continuous}
