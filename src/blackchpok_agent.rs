@@ -117,7 +117,7 @@ impl BlackChpokAgent {
         if root.starts_with(tools.blackchpok_workspace())||tools.blackchpok_workspace().starts_with(&root){
             return Err(BlackChpokAgentError::Tool(BlackChpokToolCode::PermissionDenied));
         }
-        let queue=BlackChpokNativeQueue::blackchpok_open_tree(&root).map_err(|_|BlackChpokAgentError::Storage)?;
+        let queue=BlackChpokNativeQueue::blackchpok_open_indexed(&root).map_err(|_|BlackChpokAgentError::Storage)?;
         Self::blackchpok_from_queue(queue,workspace,mode)
     }
     /// Move the existing IDE queue lease into the agent. No second writer.
