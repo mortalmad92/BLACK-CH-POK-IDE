@@ -483,10 +483,10 @@ mod blackchpok_acceptance_tests{
             goal:"Read sample.rs, then propose an exact edit replacing {1} with {2}. After the host approves, return final text BLACKCHPOK_JOINT_OK. No other changes.".into()}).unwrap();
         // SAFETY: exact independently admitted native pair and measured
         // budget, same dedicated host gate as the existing V5 rehearsal.
-        let factory=unsafe{blackchpok_admitted_model_factory(bundle,model,ram,
-            crate::blackchpok_native_profile::BLACKCHPOK_V5_REVIEW_CONTEXT,false)};
-        let mut worker=BlackChpokAgentWorker::blackchpok_start_guardian_research(queue,workspace.clone(),
-            "joint-fixture".into(),factory,compiler,research).unwrap();
+        let mut panel=crate::blackchpok_queue_panel::BlackChpokQueuePanel::blackchpok_physical_fixture(queue);
+        unsafe{blackchpok_start_admitted_guardian_agent(&mut panel,workspace.clone(),"joint-fixture".into(),
+            bundle,model,ram,crate::blackchpok_native_profile::BLACKCHPOK_V5_REVIEW_CONTEXT,false,compiler,Some(research))}.unwrap();
+        let mut worker=panel.blackchpok_take_physical_fixture_worker();
         let wait=|worker:&mut BlackChpokAgentWorker,condition:fn(&BlackChpokAgentWorker)->bool|{
             let deadline=Instant::now()+Duration::from_secs(300);
             loop{

@@ -118,6 +118,14 @@ pub(crate) struct BlackChpokQueuePanel{
     error:bool,
 }
 impl BlackChpokQueuePanel{
+    #[cfg(all(test,windows,target_arch="x86_64"))]
+    pub(crate) fn blackchpok_physical_fixture(queue:BlackChpokNativeQueue)->Self{
+        Self{queue:Some(queue),..Self::default()}
+    }
+    #[cfg(all(test,windows,target_arch="x86_64"))]
+    pub(crate) fn blackchpok_take_physical_fixture_worker(&mut self)->BlackChpokAgentWorker{
+        self.agent_worker.take().expect("admitted native worker")
+    }
     /// Trusted host entry point only: the Model Hub's review result does
     /// not confer native admission. No default or scripted UI loader.
     pub(crate) fn blackchpok_start_readonly_agent<M,F>(&mut self,workspace:PathBuf,chat:String,factory:F)->io::Result<()>

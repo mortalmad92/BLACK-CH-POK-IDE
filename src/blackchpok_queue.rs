@@ -16,6 +16,24 @@ use crate::blackchpok_durable::{blackchpok_lock_writer, blackchpok_unlock_writer
 use std::{collections::HashSet, fs::{self, File, OpenOptions}, io::{self, Read, Write},
     path::{Path, PathBuf}};
 
+// Test-only logical byte accounting at every queue file write boundary.
+// Successful write_all calls are counted, not OS cache flushes, metadata,
+// device sectors or physical NAND writes. The production path is unchanged.
+#[cfg(test)]
+std::thread_local!{
+    static BLACKCHPOK_TEST_WRITTEN_BYTES:std::cell::Cell<u64>=const{std::cell::Cell::new(0)};
+}
+#[inline]
+fn blackchpok_write_bytes(writer:&mut impl Write,bytes:&[u8])->io::Result<()>{
+    writer.write_all(bytes)?;
+    #[cfg(test)]
+    BLACKCHPOK_TEST_WRITTEN_BYTES.with(|n|n.set(n.get().checked_add(bytes.len() as u64).expect("test byte counter overflow")));
+    Ok(())
+}
+#[cfg(test)]
+fn blackchpok_test_reset_written_bytes()->u64{
+    BLACKCHPOK_TEST_WRITTEN_BYTES.with(|n|n.replace(0))
+}
 const BLACKCHPOK_MAGIC_V1: &[u8] = b"BCPQNEW01";
 const BLACKCHPOK_MAGIC_V2: &[u8] = b"BCPQNEW02";
 const BLACKCHPOK_MAGIC: &[u8] = b"BCPQNEW03";
@@ -529,7 +547,7 @@ impl BlackChpokWriterLease {
         }
         blackchpok_lock_writer(&file)?;
         if created {
-            file.write_all(BLACKCHPOK_LOCK_MARKER)?;
+            blackchpok_write_bytes(&mut file,BLACKCHPOK_LOCK_MARKER)?;
             file.sync_all()?;
             blackchpok_sync_directory(root)?;
         } else {
@@ -583,7 +601,7 @@ fn blackchpok_absent(path: &Path) -> io::Result<()> {
 fn blackchpok_archive(root: &Path, label: &str, bytes: &[u8]) -> io::Result<()> {
     let path = root.join(format!("blackchpok_queue.blackchpok_archive.{label}.{:016x}", blackchpok_checksum(bytes)));
     match blackchpok_exclusive(&path) {
-        Ok(mut f) => { f.write_all(bytes)?; f.sync_all()?; }
+        Ok(mut f) => { blackchpok_write_bytes(&mut f,bytes)?; f.sync_all()?; }
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
         Err(e) => return Err(e),
     }
@@ -751,7 +769,7 @@ fn blackchpok_publish_exact(root:&Path,path:&Path,stage:&Path,bytes:&[u8])->io::
     match staged{
         Some(old) if old!=bytes=>return Err(blackchpok_denied("Conflicting checkpoint stage")),
         Some(_)=>{OpenOptions::new().write(true).open(stage)?.sync_all()?;}
-        None=>{let mut file=blackchpok_exclusive(stage)?;file.write_all(bytes)?;file.sync_all()?;}
+        None=>{let mut file=blackchpok_exclusive(stage)?;blackchpok_write_bytes(&mut file,bytes)?;file.sync_all()?;}
     }
     if blackchpok_read_bounded(stage,bytes.len())?.as_deref()!=Some(bytes)||blackchpok_plain_file(path)?{
         return Err(blackchpok_denied("Checkpoint publication changed"));
@@ -1723,12 +1741,12 @@ struct BlackChpokGraphFact{
     kind:u8, key:String, ordinal:u64, reference:bool, value:String,
 }
 fn blackchpok_write_graph_fact(w:&mut impl Write,f:&BlackChpokGraphFact)->io::Result<()>{
-    w.write_all(&[f.kind,u8::from(f.reference)])?;
-    w.write_all(&f.ordinal.to_le_bytes())?;
+    blackchpok_write_bytes(w,&[f.kind,u8::from(f.reference)])?;
+    blackchpok_write_bytes(w,&f.ordinal.to_le_bytes())?;
     for text in [&f.key,&f.value]{
         let n=u32::try_from(text.len()).map_err(|_|blackchpok_invalid("Graph fact length"))?;
-        w.write_all(&n.to_le_bytes())?;
-        w.write_all(text.as_bytes())?;
+        blackchpok_write_bytes(w,&n.to_le_bytes())?;
+        blackchpok_write_bytes(w,text.as_bytes())?;
     }
     Ok(())
 }
@@ -2241,7 +2259,7 @@ impl BlackChpokNativeQueue {
             blackchpok_sync_directory(&root)?;
         }
         let mut f = blackchpok_exclusive(&recovery)?;
-        f.write_all(&bytes)?;
+        blackchpok_write_bytes(&mut f,&bytes)?;
         f.sync_all()?;
         drop(f);
         if blackchpok_read_snapshot(&snapshot)?.as_deref() != Some(review.committed.as_slice())
@@ -2820,7 +2838,7 @@ impl BlackChpokNativeQueue {
         match staged{
             Some(old) if old!=bytes=>return Err(blackchpok_denied("History stage differs from committed turn")),
             Some(_)=>{OpenOptions::new().write(true).open(&stage)?.sync_all()?;}
-            None=>{let mut file=blackchpok_exclusive(&stage)?;file.write_all(&bytes)?;file.sync_all()?;}
+            None=>{let mut file=blackchpok_exclusive(&stage)?;blackchpok_write_bytes(&mut file,&bytes)?;file.sync_all()?;}
         }
         if blackchpok_history_read(&stage)?.as_deref()!=Some(bytes.as_slice())
             ||blackchpok_history_read(&path)?.is_some(){
@@ -3145,7 +3163,7 @@ impl BlackChpokNativeQueue {
         let result = (|| -> io::Result<()> {
             if !self.blackchpok_matches_disk()? { return Err(blackchpok_denied("Queue revision changed")); }
             let mut file = blackchpok_exclusive(&stage)?;
-            file.write_all(bytes)?; file.sync_all()?; drop(file);
+            blackchpok_write_bytes(&mut file,bytes)?; file.sync_all()?; drop(file);
             // Existing destination must still be our exact revision.
             if !self.blackchpok_matches_disk()? { return Err(blackchpok_denied("Queue revision changed")); }
             blackchpok_publish_replace(&stage, &path)?;
@@ -4109,6 +4127,7 @@ mod blackchpok_tests {
         let mut index=None;
         let pages=64usize;
         let total=pages*BLACKCHPOK_METADATA_PAGE_ROWS;
+        blackchpok_test_reset_written_bytes();
         let started=Instant::now();
         for number in 0..pages{
             let offset=number*BLACKCHPOK_METADATA_PAGE_ROWS;
@@ -4126,8 +4145,13 @@ mod blackchpok_tests {
         }
         let tail=BlackChpokQueueState{generation:total as u64,paused:false,tasks:Vec::new()};
         let raw=blackchpok_encode_indexed_tail(&tail,&cold,&forest,Some(&index)).unwrap();
-        fs::write(root.0.join(BLACKCHPOK_SNAPSHOT),raw).unwrap();
+        let mut snapshot=File::create(root.0.join(BLACKCHPOK_SNAPSHOT)).unwrap();
+        blackchpok_write_bytes(&mut snapshot,&raw).unwrap();
+        snapshot.sync_all().unwrap();
+        drop(snapshot);
         let build_ms=started.elapsed().as_millis();
+        let build_write_bytes=blackchpok_test_reset_written_bytes();
+        assert!(build_write_bytes>0);
         // First open establishes the writer lease marker. Subsequent
         // clean opens must not change file inventory, bytes or mtimes.
         let q=BlackChpokNativeQueue::blackchpok_open(&root.0).unwrap();
@@ -4142,7 +4166,9 @@ mod blackchpok_tests {
         }).collect::<std::collections::BTreeSet<_>>();
         let before=files();
         let mut open_ms=Vec::new();
+        let mut reopen_write_bytes=Vec::new();
         for _ in 0..3{
+            blackchpok_test_reset_written_bytes();
             let start=Instant::now();
             let q=BlackChpokNativeQueue::blackchpok_open(&root.0).unwrap();
             open_ms.push(start.elapsed().as_millis());
@@ -4158,10 +4184,13 @@ mod blackchpok_tests {
             }
             assert!(q.blackchpok_disk_archive_identity("missing_scale").unwrap().is_none());
             drop(q);
+            let logical=blackchpok_test_reset_written_bytes();
+            assert_eq!(logical,0,"clean V8 open/read must not write queue bytes");
+            reopen_write_bytes.push(logical);
             assert_eq!(before,files());
         }
         let bytes=before.iter().map(|(_,n,_)|*n).sum::<u64>();
-        println!("BLACKCHPOK_V8_SCALE rows={total} pages={pages} keys={} files={} stored_bytes={bytes} build_ms={build_ms} reopen_ms={open_ms:?} unchanged_inventory=true",total*3,before.len());
+        println!("BLACKCHPOK_V8_SCALE rows={total} pages={pages} keys={} files={} stored_bytes={bytes} build_ms={build_ms} build_logical_write_bytes={build_write_bytes} reopen_ms={open_ms:?} reopen_logical_write_bytes={reopen_write_bytes:?} unchanged_inventory=true",total*3,before.len());
     }
 
     #[test]

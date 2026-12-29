@@ -199,7 +199,11 @@ jobs:
           if [[ "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]; then
             export BLACKCHPOK_TEST_RUSTC_SYSROOT="$(rustc +1.88.0-${{ matrix.target }} --print sysroot)"
           fi
-          cargo +1.88.0-${{ matrix.target }} test --target "${{ matrix.target }}" --locked --all-targets
+          # Expose successful fixture telemetry without repeating the test.
+          suite_log="${RUNNER_TEMP}/blackchpok_ide_suite.log"
+          cargo +1.88.0-${{ matrix.target }} test --target "${{ matrix.target }}" --locked --all-targets -- --show-output | tee "$suite_log"
+          test "$(grep -Fc 'BLACKCHPOK_V8_SCALE rows=' "$suite_log")" = 1
+          grep -Fq 'reopen_logical_write_bytes=[0, 0, 0] unchanged_inventory=true' "$suite_log"
           log="${RUNNER_TEMP}/blackchpok_ide_host_query.log"
           cargo +1.88.0-${{ matrix.target }} test --target "${{ matrix.target }}" --locked --test blackchpok_ide_process blackchpok_ide_process_refuses_duplicate_and_invalid_review_query -- --exact --ignored --nocapture | tee "$log"
           grep -F 'test blackchpok_ide_process_refuses_duplicate_and_invalid_review_query ... ok' "$log"

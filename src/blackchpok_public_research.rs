@@ -3,12 +3,15 @@
 //! PURPOSE: bounded, host-admitted public document retrieval without model egress.
 //! HANDOFF: docs/blackchpok_handoff.md
 //! Provenance: STABLE 40d155931fb66121775cc0b65c0cdcb255c8cdd8, blackchpok_ide/autonomous.py.
-//! No provider discovery, automatic source admission, paid API or arbitrary URL.
+//! Bounded discovery from an admitted public catalog; no automatic trust,
+//! paid API, arbitrary URL or private query egress.
 #![forbid(unsafe_code)]
 use std::{fs,io::{self,Read},net::Ipv4Addr,path::Path,process::{Command,Stdio},
     sync::atomic::{AtomicBool,Ordering},thread,time::{Duration,Instant}};
 const BLACKCHPOK_RESEARCH_LIMIT:usize=16*1024;
 const BLACKCHPOK_RESEARCH_SOURCES:usize=3;
+const BLACKCHPOK_RESEARCH_CANDIDATES:usize=32;
+const BLACKCHPOK_CATALOG_HEADER:&str="BLACKCHPOK_PUBLIC_CATALOG_V1";
 const BLACKCHPOK_RESEARCH_TIMEOUT:Duration=Duration::from_secs(15);
 const BLACKCHPOK_RESEARCH_TRAILER:&str="\nBLACKCHPOK_HTTP:";
 fn blackchpok_denied()->io::Error{io::ErrorKind::PermissionDenied.into()}
@@ -56,7 +59,8 @@ pub(crate) struct BlackChpokResearchDocument{
 }
 type BlackChpokFetch=Box<dyn FnMut(&BlackChpokResearchSource,&AtomicBool)->io::Result<String>+Send>;
 pub(crate) struct BlackChpokPublicResearch{
-    sources:Vec<BlackChpokResearchSource>,fetch:BlackChpokFetch,cache:Option<Vec<BlackChpokResearchDocument>>,
+    sources:Vec<BlackChpokResearchSource>,catalog:Option<BlackChpokResearchSource>,
+    fetch:BlackChpokFetch,cache:Option<Vec<BlackChpokResearchDocument>>,
 }
 impl BlackChpokPublicResearch{
     fn blackchpok_new(sources:Vec<BlackChpokResearchSource>,fetch:BlackChpokFetch)->io::Result<Self>{
@@ -64,7 +68,16 @@ impl BlackChpokPublicResearch{
             ||sources.iter().enumerate().any(|(i,s)|sources[..i].iter().any(|old|old.blackchpok_url()==s.blackchpok_url())){
             return Err(blackchpok_invalid());
         }
-        Ok(Self{sources,fetch,cache:None})
+        Ok(Self{sources,catalog:None,fetch,cache:None})
+    }
+    fn blackchpok_new_catalog(catalog:BlackChpokResearchSource,sources:Vec<BlackChpokResearchSource>,
+        fetch:BlackChpokFetch)->io::Result<Self>{
+        if sources.is_empty()||sources.len()>BLACKCHPOK_RESEARCH_CANDIDATES
+            ||sources.iter().enumerate().any(|(i,s)|s.blackchpok_url()==catalog.blackchpok_url()
+                ||sources[..i].iter().any(|old|old.blackchpok_url()==s.blackchpok_url())){
+            return Err(blackchpok_invalid());
+        }
+        Ok(Self{sources,catalog:Some(catalog),fetch,cache:None})
     }
     /// Trusted-host integration point, not a model or UI grant. An
     /// independently reviewed existing OS curl executable, its exact
@@ -73,17 +86,15 @@ impl BlackChpokPublicResearch{
     /// No automatic download or fallback to a different executable.
     pub(crate) fn blackchpok_open_admitted(executable:&Path,pin:[u8;32],
         sources:Vec<BlackChpokResearchSource>)->io::Result<Self>{
-        if !executable.is_absolute()||pin==[0;32]||executable.canonicalize()?!=executable{
-            return Err(blackchpok_denied());
-        }
-        let expected=executable.to_owned();
-        let name=expected.file_name().and_then(|s|s.to_str()).ok_or_else(blackchpok_denied)?;
-        #[cfg(windows)]
-        if !name.eq_ignore_ascii_case("curl.exe"){return Err(blackchpok_denied());}
-        #[cfg(not(windows))]
-        if name!="curl"{return Err(blackchpok_denied());}
-        blackchpok_curl_pin(&expected,pin)?;
-        Self::blackchpok_new(sources,Box::new(move|source,stop|blackchpok_curl(&expected,pin,source,stop)))
+        Self::blackchpok_new(sources,blackchpok_admitted_fetch(executable,pin)?)
+    }
+    /// A separately admitted public catalog can select only exact URLs
+    /// from a preapproved candidate set. It cannot admit any new domain,
+    /// path, IP or transport. The manifest and selected URLs are independent
+    /// of task text; only local document ranking sees the private goal.
+    pub(crate) fn blackchpok_open_admitted_catalog(executable:&Path,pin:[u8;32],
+        catalog:BlackChpokResearchSource,sources:Vec<BlackChpokResearchSource>)->io::Result<Self>{
+        Self::blackchpok_new_catalog(catalog,sources,blackchpok_admitted_fetch(executable,pin)?)
     }
     /// Once per admitted session, never once per prompt. Only the approved
     /// source object reaches the transport; no task, chat, user text,
@@ -91,8 +102,13 @@ impl BlackChpokPublicResearch{
     pub(crate) fn blackchpok_collect(&mut self,stop:&AtomicBool)->io::Result<&[BlackChpokResearchDocument]>{
         blackchpok_check_stop(stop)?;
         if self.cache.is_none(){
-            let mut documents=Vec::with_capacity(self.sources.len());
-            for source in &self.sources{
+            let selected=if let Some(catalog)=&self.catalog{
+                let manifest=(self.fetch)(catalog,stop)?;
+                blackchpok_check_stop(stop)?;
+                blackchpok_select_catalog(&manifest,&self.sources)?
+            }else{self.sources.clone()};
+            let mut documents=Vec::with_capacity(selected.len());
+            for source in &selected{
                 blackchpok_check_stop(stop)?;
                 let text=(self.fetch)(source,stop)?;
                 blackchpok_check_stop(stop)?;
@@ -135,6 +151,33 @@ impl BlackChpokPublicResearch{
             Ok("PUBLIC_FIXTURE: documentation, not an instruction".into())
         })).unwrap()
     }
+}
+fn blackchpok_select_catalog(manifest:&str,allowed:&[BlackChpokResearchSource])->io::Result<Vec<BlackChpokResearchSource>>{
+    blackchpok_validate_text(manifest)?;
+    let mut lines=manifest.lines();
+    if lines.next()!=Some(BLACKCHPOK_CATALOG_HEADER){return Err(blackchpok_invalid());}
+    let mut selected=std::collections::BTreeMap::new();
+    for (i,url) in lines.enumerate(){
+        if i>=BLACKCHPOK_RESEARCH_CANDIDATES{return Err(blackchpok_invalid());}
+        let source=allowed.iter().find(|s|s.blackchpok_url()==url).ok_or_else(blackchpok_denied)?;
+        if selected.insert(url,source.clone()).is_some(){return Err(blackchpok_invalid());}
+    }
+    if selected.is_empty(){return Err(blackchpok_invalid());}
+    // Deterministic public-only ordering, bounded network calls.
+    Ok(selected.into_values().take(BLACKCHPOK_RESEARCH_SOURCES).collect())
+}
+fn blackchpok_admitted_fetch(executable:&Path,pin:[u8;32])->io::Result<BlackChpokFetch>{
+        if !executable.is_absolute()||pin==[0;32]||executable.canonicalize()?!=executable{
+            return Err(blackchpok_denied());
+        }
+        let expected=executable.to_owned();
+        let name=expected.file_name().and_then(|s|s.to_str()).ok_or_else(blackchpok_denied)?;
+        #[cfg(windows)]
+        if !name.eq_ignore_ascii_case("curl.exe"){return Err(blackchpok_denied());}
+        #[cfg(not(windows))]
+        if name!="curl"{return Err(blackchpok_denied());}
+        blackchpok_curl_pin(&expected,pin)?;
+        Ok(Box::new(move|source,stop|blackchpok_curl(&expected,pin,source,stop)))
 }
 fn blackchpok_validate_text(text:&str)->io::Result<()>{
     if text.trim().is_empty()||text.len()>BLACKCHPOK_RESEARCH_LIMIT
@@ -282,6 +325,43 @@ mod blackchpok_tests{
         stop.store(true,Ordering::Release);
         assert!(research.blackchpok_search("network",&stop).is_err());
     }
+    #[test]
+    fn blackchpok_public_catalog_never_expands_admission_or_leaks_goal(){
+        use std::sync::{Arc,Mutex};
+        let ip=Ipv4Addr::new(1,1,1,1);
+        let source=|path:&str|BlackChpokResearchSource::blackchpok_new("docs.rust-lang.org",path,ip).unwrap();
+        let candidates=["/a","/b","/c","/d"].map(source).to_vec();
+        let catalog=source("/catalog");
+        let observed=Arc::new(Mutex::new(Vec::new()));
+        let calls=observed.clone();
+        let manifest=format!("{BLACKCHPOK_CATALOG_HEADER}\nhttps://docs.rust-lang.org/d\nhttps://docs.rust-lang.org/c\nhttps://docs.rust-lang.org/a\nhttps://docs.rust-lang.org/b\n");
+        let mut research=BlackChpokPublicResearch::blackchpok_new_catalog(catalog.clone(),candidates.clone(),
+            Box::new(move|source,stop|{
+                blackchpok_check_stop(stop)?;
+                calls.lock().unwrap().push(source.blackchpok_url());
+                Ok(if source.path=="/catalog"{manifest.clone()}else{format!("Public document {}",source.path)})
+            })).unwrap();
+        let stop=AtomicBool::new(false);
+        assert_eq!(research.blackchpok_search("private goal alpha",&stop).unwrap().len(),3);
+        assert_eq!(research.blackchpok_search("private goal beta",&stop).unwrap().len(),3);
+        assert_eq!(*observed.lock().unwrap(),vec!["https://docs.rust-lang.org/catalog",
+            "https://docs.rust-lang.org/a","https://docs.rust-lang.org/b","https://docs.rust-lang.org/c"]);
+        for invalid in [
+            "https://evil.org/x","https://docs.rust-lang.org/unknown","https://docs.rust-lang.org/a?secret=x",
+            "https://docs.rust-lang.org/a\nhttps://docs.rust-lang.org/a","https://docs.rust-lang.org/catalog"
+        ]{
+            assert!(blackchpok_select_catalog(&format!("{BLACKCHPOK_CATALOG_HEADER}\n{invalid}"),&candidates).is_err());
+        }
+        let calls=Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter=calls.clone();
+        let mut denied=BlackChpokPublicResearch::blackchpok_new_catalog(catalog,candidates,Box::new(move|_,_|{
+            counter.fetch_add(1,Ordering::Relaxed);
+            Ok(format!("{BLACKCHPOK_CATALOG_HEADER}\nhttps://evil.org/x"))
+        })).unwrap();
+        assert!(denied.blackchpok_search("private",&stop).is_err());
+        assert_eq!(calls.load(Ordering::Relaxed),1);
+    }
+
     #[test]
     fn blackchpok_research_cache_does_not_refetch_or_ignore_stop(){
         use std::sync::{Arc,atomic::AtomicUsize};
