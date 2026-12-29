@@ -136,6 +136,7 @@ impl BlackChpokAgent {
         if self.phase!=BlackChpokAgentPhase::Idle{return Err(BlackChpokAgentError::InvalidState);}
         let workspace=self.tools.blackchpok_workspace().to_str().ok_or(BlackChpokAgentError::InvalidState)?;
         self.queue.blackchpok_recover_history(workspace).map_err(|_|BlackChpokAgentError::Storage)?;
+        self.queue.blackchpok_evict_cold(workspace).map_err(|_|BlackChpokAgentError::Storage)?;
         self.history_enabled=true;Ok(())
     }
     pub fn blackchpok_phase(&self) -> BlackChpokAgentPhase { self.phase }
@@ -362,6 +363,7 @@ impl BlackChpokAgent {
         if self.queue.blackchpok_storage_fault()||self.queue.blackchpok_tasks().iter().any(|t|t.status==BlackChpokTaskStatus::Active){
             return Err(BlackChpokAgentError::Storage);
         }
+        self.queue.blackchpok_restore_cold().map_err(|_|BlackChpokAgentError::Storage)?;
         Ok(self.queue)
     }
 
@@ -622,6 +624,7 @@ impl BlackChpokAgent {
         // return the queue with the committed result intact.
         if self.history_enabled{
             self.queue.blackchpok_archive_accepted(&ticket).map_err(|_|BlackChpokAgentError::Storage)?;
+            self.queue.blackchpok_evict_cold(&ticket.workspace).map_err(|_|BlackChpokAgentError::Storage)?;
         }
         Ok(())
     }
@@ -653,21 +656,30 @@ fn blackchpok_prior_results(queue:&BlackChpokNativeQueue,
         &&t.spec.chat_id==current.spec.chat_id&&t.spec.workspace==current.spec.workspace
         &&t.status==BlackChpokTaskStatus::Done&&!t.recovery_required
         &&t.blackchpok_journal_summary().is_some_and(|s|s.pending==0&&s.uncertain==0)
-        &&!t.result.is_empty()&&!t.result.contains('\0')&&!t.spec.goal.contains('\0')).collect::<Vec<_>>();
+        &&queue.blackchpok_result_len(t)!=0&&!t.spec.goal.contains('\0')
+        &&t.spec.id.len().saturating_add(t.spec.goal.len()).saturating_add(queue.blackchpok_result_len(t))<=8192).collect::<Vec<_>>();
     // Bounded local lexical relevance, not an embedding/semantic claim.
     // Direct dependencies outrank matches, matches outrank recent fallback.
     let terms=current.spec.goal.split(|c:char|!c.is_alphanumeric()&&c!='_')
         .filter(|s|s.len()<=128&&s.chars().count()>=3).take(24).map(str::to_lowercase)
         .collect::<std::collections::BTreeSet<_>>();
-    let mut ranked=eligible.drain(..).map(|task|{
+    let mut ranked=eligible.drain(..).filter_map(|task|{
+        let restored;
+        let result=if queue.blackchpok_is_cold(task){
+            let ticket=BlackChpokTicket{id:task.spec.id.clone(),chat_id:task.spec.chat_id.clone(),
+                workspace:task.spec.workspace.clone(),attempt:task.attempt};
+            restored=queue.blackchpok_read_history(&ticket).ok()?.1;
+            restored.as_str()
+        }else{task.result.as_str()};
+        if result.contains('\0'){return None;}
         let score=task.spec.goal.split(|c:char|!c.is_alphanumeric()&&c!='_')
-            .chain(task.result.split(|c:char|!c.is_alphanumeric()&&c!='_'))
+            .chain(result.split(|c:char|!c.is_alphanumeric()&&c!='_'))
             .take(4096).filter_map(|word|{
                 if word.len()>128{return None;}
                 let lower=word.to_lowercase();
                 terms.contains(&lower).then_some(lower)
             }).collect::<std::collections::BTreeSet<_>>().len();
-        (task,score)
+        Some((task,score))
     }).collect::<Vec<_>>();
     ranked.sort_unstable_by(|(a,ascore),(b,bscore)|current.spec.dependencies.contains(&b.spec.id)
         .cmp(&current.spec.dependencies.contains(&a.spec.id)).then_with(||bscore.cmp(ascore))
@@ -678,7 +690,7 @@ fn blackchpok_prior_results(queue:&BlackChpokNativeQueue,
     const BLACKCHPOK_RECALL_CHECKS:usize=64;
     for (task,_) in ranked{
         if out.len()==4||checked==BLACKCHPOK_RECALL_CHECKS{break;}
-        let size=task.spec.id.len().saturating_add(task.spec.goal.len()).saturating_add(task.result.len());
+        let size=task.spec.id.len().saturating_add(task.spec.goal.len()).saturating_add(queue.blackchpok_result_len(task));
         if size>remaining{continue;}
         checked+=1;
         let ticket=BlackChpokTicket{id:task.spec.id.clone(),chat_id:task.spec.chat_id.clone(),
