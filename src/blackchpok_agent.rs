@@ -224,6 +224,51 @@ impl BlackChpokAgent {
     /// One foreground step; no sleeps, hidden retries, tool execution while
     /// waiting for approval, or automatic final acceptance. A context/model
     /// failure leaves the task active for host intervention or explicit stop.
+    /// Bounded host-controlled execution of one already reserved task.
+    /// Never reserves another task, approves an edit, verifies a compiler
+    /// receipt or accepts a result. Return at the first host review boundary.
+    /// A terminal model error or exhausted step budget durably fences work.
+    pub(crate) fn blackchpok_run_to_review(&mut self,model:&mut impl BlackChpokLocalModel,
+        requested_tokens:u32,max_steps:u32,stop:&AtomicBool)->Result<BlackChpokAgentStep,BlackChpokAgentError>{
+        if requested_tokens==0||!(1..=128).contains(&max_steps){return Err(BlackChpokAgentError::InvalidState);}
+        if self.phase==BlackChpokAgentPhase::Fenced{return Err(BlackChpokAgentError::InvalidState);}
+        for _ in 0..max_steps{
+            match self.blackchpok_step(model,requested_tokens,stop){
+                Ok(BlackChpokAgentStep::BlackChpokObservation)=>(),
+                Ok(boundary)=>return Ok(boundary),
+                Err(error)=>{
+                    // A failed durable stop takes precedence over the
+                    // original model/limit error; never hide storage failure.
+                    if self.active.is_some(){self.blackchpok_stop()?;}
+                    return Err(error);
+                }
+            }
+        }
+        self.blackchpok_stop()?;
+        Err(BlackChpokAgentError::ContextFull)
+    }
+
+    /// Explicit host approval must not publish an outstanding result if
+    /// cancellation is already observed before the settlement starts.
+    /// An in-progress durable commit is not forcibly interrupted.
+    pub(crate) fn blackchpok_review_result_cancellable(&mut self,accept:bool,stop:&AtomicBool)
+        ->Result<(),BlackChpokAgentError>{
+        if self.phase!=BlackChpokAgentPhase::AwaitingResultReview{return Err(BlackChpokAgentError::InvalidState);}
+        if stop.load(Ordering::Acquire){self.blackchpok_stop()?;return Err(BlackChpokAgentError::Cancelled);}
+        self.blackchpok_review_result(accept)
+    }
+
+    /// Hand back the very same queue lease. Closing with a pending review
+    /// or active task is an interruption, not successful task settlement.
+    /// If durable state is uncertain, refuse handoff; reopen must revalidate.
+    pub(crate) fn blackchpok_release_queue(mut self)->Result<BlackChpokNativeQueue,BlackChpokAgentError>{
+        if self.active.is_some(){self.blackchpok_stop()?;}
+        if self.queue.blackchpok_storage_fault()||self.queue.blackchpok_tasks().iter().any(|t|t.status==BlackChpokTaskStatus::Active){
+            return Err(BlackChpokAgentError::Storage);
+        }
+        Ok(self.queue)
+    }
+
     pub fn blackchpok_step(&mut self, model: &mut impl BlackChpokLocalModel, requested_tokens: u32,
                 stop: &AtomicBool) -> Result<BlackChpokAgentStep, BlackChpokAgentError> {
         if self.phase == BlackChpokAgentPhase::Idle { return Ok(BlackChpokAgentStep::Idle); }
@@ -519,6 +564,70 @@ mod blackchpok_tests {
     }
     fn blackchpok_read()->BlackChpokAgentAction {BlackChpokAgentAction::Read{path:"a.rs".into()}}
     fn blackchpok_edit()->BlackChpokAgentAction {BlackChpokAgentAction::EditLines{path:"a.rs".into(),start:2,end:2,replacement:"three".into()}}
+    #[test]
+    fn blackchpok_bounded_host_cycle_stops_at_each_review_and_hands_back_lease(){
+        let (p,w,mut agent)=blackchpok_setup(BlackChpokPermissionMode::Workspace);
+        let stop=AtomicBool::new(false);
+        let mut model=BlackChpokScript::blackchpok_new(vec![blackchpok_read(),blackchpok_edit(),
+            BlackChpokAgentAction::Final{text:"accepted repair".into()}]);
+        assert_eq!(agent.blackchpok_run_to_review(&mut model,100,8,&stop),Ok(BlackChpokAgentStep::EditReview));
+        assert_eq!(model.calls,2);
+        assert_eq!(agent.blackchpok_run_to_review(&mut model,100,8,&stop),Ok(BlackChpokAgentStep::EditReview));
+        assert_eq!(model.calls,2);
+        assert_eq!(fs::read(w.0.join("a.rs")).unwrap(),b"one\r\ntwo\r\n");
+        agent.blackchpok_review_edit(true,[1;16],[2;16]).unwrap();
+        assert_eq!(agent.blackchpok_run_to_review(&mut model,100,8,&stop),Ok(BlackChpokAgentStep::ResultReview));
+        assert_eq!(model.calls,3);
+        assert_eq!(agent.blackchpok_tasks()[0].status,BlackChpokTaskStatus::Active);
+        agent.blackchpok_review_result_cancellable(true,&stop).unwrap();
+        let queue=agent.blackchpok_release_queue().unwrap();
+        assert_eq!(queue.blackchpok_tasks()[0].status,BlackChpokTaskStatus::Done);
+        assert!(BlackChpokNativeQueue::blackchpok_open(&p.0).is_err());
+        assert_eq!(queue.blackchpok_tasks()[0].result,"accepted repair");
+        assert_eq!(queue.blackchpok_tasks()[0].blackchpok_journal_summary().unwrap().confirmed_effect,1);
+        drop(queue);
+        let queue=BlackChpokNativeQueue::blackchpok_open(&p.0).unwrap();
+        assert_eq!(queue.blackchpok_tasks()[0].result,"accepted repair");
+        assert_eq!(fs::read(w.0.join("a.rs")).unwrap(),b"one\r\nthree\r\n");
+    }
+
+    #[test]
+    fn blackchpok_bounded_host_cycle_fences_errors_limits_and_abandoned_review(){
+        for scenario in 0..5{
+            let (p,w,mut agent)=blackchpok_setup(BlackChpokPermissionMode::ReadOnly);
+            let stop=AtomicBool::new(false);
+            let mut model=BlackChpokScript::blackchpok_new(match scenario{
+                0=>vec![blackchpok_read(),BlackChpokAgentAction::Final{text:"not approved".into()}],
+                1=>vec![],
+                _=>vec![BlackChpokAgentAction::Final{text:"not approved".into()}],
+            });
+            match scenario{
+                0=>assert_eq!(agent.blackchpok_run_to_review(&mut model,100,1,&stop),Err(BlackChpokAgentError::ContextFull)),
+                1=>assert_eq!(agent.blackchpok_run_to_review(&mut model,100,8,&stop),Err(BlackChpokAgentError::Model(BlackChpokModelError::Unavailable))),
+                2=>{
+                    assert_eq!(agent.blackchpok_run_to_review(&mut model,100,8,&stop),Ok(BlackChpokAgentStep::ResultReview));
+                    stop.store(true,Ordering::Release);
+                    assert_eq!(agent.blackchpok_review_result_cancellable(true,&stop),Err(BlackChpokAgentError::Cancelled));
+                }
+                3=>assert_eq!(agent.blackchpok_run_to_review(&mut model,100,8,&stop),Ok(BlackChpokAgentStep::ResultReview)),
+                _=>{
+                    assert_eq!(agent.blackchpok_run_to_review(&mut model,100,129,&stop),Err(BlackChpokAgentError::InvalidState));
+                    assert_eq!(model.calls,0);
+                }
+            }
+            let queue=agent.blackchpok_release_queue().unwrap();
+            assert_eq!(queue.blackchpok_tasks()[0].status,BlackChpokTaskStatus::Paused);
+            assert!(queue.blackchpok_tasks()[0].recovery_required);
+            assert!(queue.blackchpok_tasks()[0].result.is_empty());
+            assert!(queue.blackchpok_tasks()[0].blackchpok_receipts().unwrap().is_empty());
+            assert_eq!(fs::read(w.0.join("a.rs")).unwrap(),b"one\r\ntwo\r\n");
+            drop(queue);
+            let mut queue=BlackChpokNativeQueue::blackchpok_open(&p.0).unwrap();
+            assert!(queue.blackchpok_tasks()[0].recovery_required);
+            assert!(queue.blackchpok_reserve("chat",w.0.to_str().unwrap()).unwrap().is_none());
+        }
+    }
+
     #[test]
     fn blackchpok_native_loop_read_review_edit_and_persist_result() {
         let (p,w,mut a)=blackchpok_setup(BlackChpokPermissionMode::Workspace);

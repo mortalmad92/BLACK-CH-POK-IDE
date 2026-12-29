@@ -334,10 +334,15 @@ mod blackchpok_tests{
         let mut model=blackchpok_fixture_model(r#"{"action":"read","path":"sample.rs"}"#);
         assert_eq!(agent.blackchpok_step(&mut model,100,&stop),Ok(BlackChpokAgentStep::BlackChpokObservation));
         let mut model=blackchpok_fixture_model(r#"{"action":"final","text":"inspection complete"}"#);
-        assert_eq!(agent.blackchpok_step(&mut model,100,&stop),Ok(BlackChpokAgentStep::ResultReview));
+        assert_eq!(agent.blackchpok_run_to_review(&mut model,100,8,&stop),Ok(BlackChpokAgentStep::ResultReview));
         assert_eq!(agent.blackchpok_tasks()[0].status,BlackChpokTaskStatus::Active);
-        agent.blackchpok_review_result(true).unwrap();
-        drop(agent);
+        agent.blackchpok_review_result_cancellable(true,&stop).unwrap();
+        // Return the same writer lease to the IDE, then independently
+        // reopen to verify that the accepted result was durably published.
+        let queue=agent.blackchpok_release_queue().unwrap();
+        assert_eq!(queue.blackchpok_tasks()[0].status,BlackChpokTaskStatus::Done);
+        assert!(blackchpok_open_profile(&parent).is_err());
+        drop(queue);
         let queue=blackchpok_open_profile(&parent).unwrap();
         assert_eq!(queue.blackchpok_tasks()[0].status,BlackChpokTaskStatus::Done);
         assert_eq!(queue.blackchpok_tasks()[0].attempt,attempt);
@@ -351,13 +356,15 @@ mod blackchpok_tests{
         let mut agent=BlackChpokAgent::blackchpok_from_queue(queue,&workspace,BlackChpokPermissionMode::ReadOnly).unwrap();
         assert!(agent.blackchpok_start_next("chat").unwrap());
         let mut model=crate::blackchpok_native_model::blackchpok_tests::blackchpok_fixture_cancel_preparation();
-        assert_eq!(agent.blackchpok_step(&mut model,100,&stop),Ok(BlackChpokAgentStep::Stopped));
+        assert_eq!(agent.blackchpok_run_to_review(&mut model,100,8,&stop),Ok(BlackChpokAgentStep::Stopped));
         assert!(stop.load(std::sync::atomic::Ordering::Acquire));
         assert!(agent.blackchpok_events().is_empty());
         assert!(agent.blackchpok_result_review().is_none());
         assert_eq!(agent.blackchpok_tasks()[1].status,BlackChpokTaskStatus::Paused);
         assert!(agent.blackchpok_tasks()[1].recovery_required);
-        drop(agent);
+        let queue=agent.blackchpok_release_queue().unwrap();
+        assert!(queue.blackchpok_tasks()[1].recovery_required);
+        drop(queue);
         let queue=blackchpok_open_profile(&parent).unwrap();
         assert_eq!(queue.blackchpok_tasks()[0].result,"inspection complete");
         assert!(queue.blackchpok_tasks()[1].recovery_required);
