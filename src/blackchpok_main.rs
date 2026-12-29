@@ -328,7 +328,9 @@ impl eframe::App for BlackChpokVisualFoundation {
 }
 fn main() -> eframe::Result<()> {
     // Acquire before preferences, GUI, or future companion launches.
-    let args: Vec<_> = std::env::args_os().skip(1).take(13).collect();
+    let args: Vec<_> = std::env::args_os().skip(1).take(14).collect();
+    if args.len()>13{eprintln!("BLACKCHPOK_IDE_REVIEW_QUERY_ERROR_V1 Arguments");std::process::exit(2);}
+    let discovery_query=args.first().is_some_and(|arg|arg=="--discovery-proof");
     let device_setup = args.first().is_some_and(|arg| arg == "--device-setup");
     let device_view = args.first().is_some_and(|arg| arg == "--device-view");
     let query = args.first().is_some_and(|arg| arg == "--review-query");
@@ -342,7 +344,7 @@ fn main() -> eframe::Result<()> {
         Ok(lease) => lease,
         Err(error) if matches!(error.kind(), std::io::ErrorKind::AlreadyExists | std::io::ErrorKind::WouldBlock) => {
             eprintln!("BlackChpok IDE is already running.");
-            if query || view || cache_query || cache_view || device_view || device_setup { std::process::exit(6); }
+            if query || view || cache_query || cache_view || device_view || device_setup || discovery_query { std::process::exit(6); }
             return Ok(());
         }
         Err(error) => {
@@ -355,9 +357,10 @@ fn main() -> eframe::Result<()> {
         eprintln!("BlackChpok IDE host lease unavailable");
         std::process::exit(1);
     }
-    if query || cache_query {
+    if query || cache_query || discovery_query {
         use std::io::Write;
-        let result=if cache_query{blackchpok_retained_cache::blackchpok_cache_query(&args[1..],None)}
+        let result=if discovery_query{blackchpok_readonly_client::blackchpok_discovery_query(&args[1..],&std::sync::atomic::AtomicBool::new(false))}
+            else if cache_query{blackchpok_retained_cache::blackchpok_cache_query(&args[1..],None)}
             else{blackchpok_readonly_client::blackchpok_query(&args[1..])};
         match result {
             Ok(bytes) => {

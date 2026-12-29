@@ -1627,6 +1627,49 @@ fn blackchpok_native_roles_scenario(protected: bool) {
     let actor = blackchpok_key();
     let device = blackchpok_key();
     let keys: Vec<_> = (0..4).map(|_| blackchpok_key()).collect();
+    // Run in the existing serialized native role gate; not a competing
+    // test that could steal the host role lease. Dedicated public fixture.
+    if !protected{
+        use blackchpok_crypto::blackchpok_discovery_hint::{blackchpok_discovery_message,BlackChpokDiscoveryRole as R};
+        use aws_lc_rs::digest::SHA256;
+        let key=blackchpok_key();
+        let public=blackchpok_public(&key);
+        let pin=blackchpok_hex(digest(&SHA384,&public).as_ref());
+        let network=blackchpok_hex(&[5;48]);
+        let message=blackchpok_discovery_message([5;48],digest(&SHA384,&public).as_ref().try_into().unwrap(),R::Ide,100).unwrap();
+        let mut proof=public.to_vec();proof.extend_from_slice(&message);proof.extend_from_slice(&blackchpok_sign(&key,&message));
+        let path=root.0.join("discovery_proof.bin");
+        std::fs::write(&path,&proof).unwrap();
+        let args:Vec<OsString>=vec![network.clone().into(),pin.clone().into(),"ide".into(),"101".into(),"100".into(),
+            path.clone().into_os_string(),"confirm-discovery-proof".into()];
+        let call=|exe:&Path,fields:&[OsString]|std::process::Command::new(exe).args(["review","discovery-proof"]).args(fields).output().unwrap();
+        let expected=|role:&str|format!("BLACKCHPOK_DISCOVERY_OFFLINE_V1 {role} {network} {pin} ide 101 100 220\n");
+        for (exe,role) in [(chain,"chain"),(light,"light")]{
+            blackchpok_success(call(exe,&args),&expected(role));
+            let mut bad=args.clone();bad[2]="chain".into();
+            blackchpok_failure(call(exe,&bad),4);
+            bad=args.clone();bad[3]="220".into();
+            blackchpok_failure(call(exe,&bad),4);
+            bad=args.clone();bad[6]="no-confirm".into();
+            blackchpok_failure(call(exe,&bad),2);
+        }
+        if let Some(ide)=std::env::var_os("BLACKCHPOK_TEST_IDE_QUERY_BIN"){
+            let exe=light.canonicalize().unwrap();
+            let hash=blackchpok_hex(digest(&SHA256,&std::fs::read(&exe).unwrap()).as_ref());
+            let mut fields=vec![exe.into_os_string(),hash.into()];
+            fields.extend_from_slice(&args);
+            let call_ide=|fields:&[OsString]|std::process::Command::new(&ide).arg("--discovery-proof").args(fields).output().unwrap();
+            blackchpok_success(call_ide(&fields),&expected("light"));
+            fields[1]="11".repeat(32).into();
+            let refused=call_ide(&fields);
+            assert_eq!(refused.status.code(),Some(2));assert!(refused.stdout.is_empty());
+            assert_eq!(refused.stderr,b"BLACKCHPOK_IDE_REVIEW_QUERY_ERROR_V1 Scope\n");
+        }
+        let mut damaged=proof.clone();*damaged.last_mut().unwrap()^=1;
+        std::fs::write(&path,&damaged).unwrap();
+        blackchpok_failure(call(light,&args),4);
+        assert_eq!(std::fs::read(path).unwrap(),damaged);
+    }
     let config = root.0.join("public_genesis.bin");
     use blackchpok_chain_core::blackchpok_chain_admission::{BlackChpokApprovalPin,
         blackchpok_protected_message, blackchpok_protected_envelope};

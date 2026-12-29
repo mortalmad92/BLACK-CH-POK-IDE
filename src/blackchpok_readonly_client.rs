@@ -198,6 +198,68 @@ fn blackchpok_read_bounded(input: impl Read) -> Result<Vec<u8>, BlackChpokQueryE
     Ok(bytes)
 }
 
+/// Local IDE proof query delegates cryptographic verification to an
+/// independently reviewed, exact native role executable. The response
+/// is a scoped offline observation only, not an authenticated peer,
+/// live freshness, network permission or a replacement for host review.
+fn blackchpok_discovery_expected(args:&[OsString])->Result<String,BlackChpokQueryError>{
+    use BlackChpokQueryError as E;
+    if args.len()!=9||args[8]!="confirm-discovery-proof"{return Err(E::Arguments);}
+    let exe=Path::new(&args[0]);
+    let role=match exe.file_name().and_then(OsStr::to_str){
+        Some("blackchpok_chain") if !cfg!(windows)=>"chain",
+        Some("blackchpok_light_node") if !cfg!(windows)=>"light",
+        Some("blackchpok_chain.exe") if cfg!(windows)=>"chain",
+        Some("blackchpok_light_node.exe") if cfg!(windows)=>"light",
+        _=>return Err(E::Arguments),
+    };
+    if !exe.is_absolute()||!Path::new(&args[7]).is_absolute(){return Err(E::Arguments);}
+    let pin=crate::blackchpok_os_sha256::blackchpok_parse_sha256(blackchpok_text(&args[1])?)
+        .filter(|pin|*pin!=[0;32]).ok_or(E::Arguments)?;
+    let _=pin;
+    let network=blackchpok_text(&args[2])?;
+    let publisher=blackchpok_text(&args[3])?;
+    if [network,publisher].iter().any(|v|!blackchpok_hex(v,48)||v.bytes().all(|b|b==b'0')){
+        return Err(E::Arguments);
+    }
+    let target=blackchpok_text(&args[4])?;
+    if !matches!(target,"chain"|"light"|"ide"){return Err(E::Arguments);}
+    let now=blackchpok_number(blackchpok_text(&args[5])?).and_then(|v|u64::try_from(v).ok()).ok_or(E::Arguments)?;
+    let issued=blackchpok_number(blackchpok_text(&args[6])?).and_then(|v|u64::try_from(v).ok()).ok_or(E::Arguments)?;
+    let expires=issued.checked_add(120).ok_or(E::Arguments)?;
+    if issued>now||expires<=now{return Err(E::Arguments);}
+    Ok(format!("BLACKCHPOK_DISCOVERY_OFFLINE_V1 {role} {network} {publisher} {target} {now} {issued} {expires}\n"))
+}
+pub(crate) fn blackchpok_discovery_query(args:&[OsString],cancel:&AtomicBool)->Result<Vec<u8>,BlackChpokQueryError>{
+    use BlackChpokQueryError as E;
+    let expected=blackchpok_discovery_expected(args)?;
+    if cancel.load(Ordering::Acquire){return Err(E::Cancelled);}
+    let exe=Path::new(&args[0]);
+    let resolved=exe.canonicalize().map_err(|_|E::Launch)?;
+    // Trusted local immutable installation, not a hostile-filesystem
+    // execution sandbox. Require exact pin before and after child run.
+    if resolved.file_name()!=exe.file_name()||std::fs::symlink_metadata(exe).map_err(|_|E::Launch)?.file_type().is_symlink(){
+        return Err(E::Launch);
+    }
+    let pin=crate::blackchpok_os_sha256::blackchpok_parse_sha256(blackchpok_text(&args[1])?).ok_or(E::Arguments)?;
+    let check=||->Result<(),E>{
+        if exe.canonicalize().map_err(|_|E::Launch)?!=resolved{return Err(E::Scope);}
+        let mut file=std::fs::File::open(&resolved).map_err(|_|E::Launch)?;
+        let meta=file.metadata().map_err(|_|E::Launch)?;
+        if !meta.is_file()||meta.len()==0||meta.len()>512*1024*1024{return Err(E::Launch);}
+        if crate::blackchpok_os_sha256::blackchpok_sha256(&mut file).map_err(|_|E::Launch)?!=pin{return Err(E::Scope);}
+        Ok(())
+    };
+    check()?;
+    let mut command=Command::new(&resolved);
+    command.args(["review","discovery-proof"]).args(&args[2..]);
+    let response=blackchpok_run_review_command(command,Some(cancel))?;
+    check()?;
+    if cancel.load(Ordering::Acquire){return Err(E::Cancelled);}
+    if response!=expected.as_bytes(){return Err(E::Scope);}
+    Ok(response)
+}
+
 /// Explicit review-only query. No access to mutable ledger internals.
 pub(crate) fn blackchpok_query(args: &[OsString]) -> Result<Vec<u8>, BlackChpokQueryError> {
     BlackChpokQuery::blackchpok_parse(args)?.blackchpok_execute(None)
@@ -380,6 +442,20 @@ mod blackchpok_tests {
         if balance { args.extend([OsString::from(format!("{}:0", "01".repeat(32))), "02".repeat(32).into()]); }
         args
     }
+    #[test]
+    fn blackchpok_discovery_query_checks_scope_and_cancellation_before_launch(){
+        let root=std::env::temp_dir();
+        let mut args=vec![root.join(if cfg!(windows){"blackchpok_light_node.exe"}else{"blackchpok_light_node"}).into_os_string(),
+            "11".repeat(32).into(),"22".repeat(48).into(),"33".repeat(48).into(),"ide".into(),
+            "100".into(),"99".into(),root.join("proof.bin").into_os_string(),"confirm-discovery-proof".into()];
+        let expected=format!("BLACKCHPOK_DISCOVERY_OFFLINE_V1 light {} {} ide 100 99 219\n","22".repeat(48),"33".repeat(48));
+        assert_eq!(blackchpok_discovery_expected(&args).unwrap(),expected);
+        assert_eq!(blackchpok_discovery_query(&args,&AtomicBool::new(true)),Err(BlackChpokQueryError::Cancelled));
+        args[5]="219".into();assert!(blackchpok_discovery_expected(&args).is_err());
+        args[5]="100".into();args[4]="validator".into();assert!(blackchpok_discovery_expected(&args).is_err());
+        args[4]="ide".into();args[1]="00".repeat(32).into();assert!(blackchpok_discovery_expected(&args).is_err());
+    }
+
     #[test]
     fn blackchpok_cancelled_query_never_launches() {
         let args = blackchpok_args(false);

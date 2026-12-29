@@ -115,6 +115,36 @@ enum BlackChpokProcessAction {
     Locked(BlackChpokPhaseArchiveFloor, BlackChpokAccountId),
 }
 
+/// Native role-owned, read-only proof inspection under the existing
+/// process lease. No archive, network, signer or transport admission.
+fn blackchpok_discovery_proof(args:&[OsString],role:BlackChpokArchiveRole)->Result<Vec<u8>,BlackChpokProcessError>{
+    use BlackChpokProcessError as E;
+    use blackchpok_crypto::blackchpok_discovery_hint::{BlackChpokDiscoveryRole as R,
+        blackchpok_verify_offline_hint,BLACKCHPOK_DISCOVERY_WIRE_BYTES};
+    if args.len()!=8||args[7]!="confirm-discovery-proof"{return Err(E::Arguments);}
+    let verifier=match role{
+        BlackChpokArchiveRole::Chain=>"chain",
+        BlackChpokArchiveRole::LightNode=>"light",
+        BlackChpokArchiveRole::Review=>return Err(E::Arguments),
+    };
+    let network=blackchpok_hex::<48>(blackchpok_text(&args[1])?)?;
+    let publisher=blackchpok_hex::<48>(blackchpok_text(&args[2])?)?;
+    if network==[0;48]||publisher==[0;48]{return Err(E::Arguments);}
+    let target=match blackchpok_text(&args[3])?{
+        "chain"=>R::Chain,"light"=>R::LightNode,"ide"=>R::Ide,_=>return Err(E::Arguments),
+    };
+    let now=blackchpok_number(blackchpok_text(&args[4])?)?;
+    let issued=blackchpok_number(blackchpok_text(&args[5])?)?;
+    let path=Path::new(&args[6]);
+    if !path.is_absolute()||std::fs::symlink_metadata(path).map_err(|_|E::Input)?.file_type().is_symlink(){
+        return Err(E::Input);
+    }
+    let proof=blackchpok_read_file(path,blackchpok_crypto::BLACKCHPOK_ML_DSA_PUBLIC_BYTES+BLACKCHPOK_DISCOVERY_WIRE_BYTES)?;
+    let hint=blackchpok_verify_offline_hint(network,publisher,target,now,issued,&proof).map_err(|_|E::Archive)?;
+    Ok(format!("BLACKCHPOK_DISCOVERY_OFFLINE_V1 {verifier} {} {} {} {now} {issued} {}\n",
+        blackchpok_text(&args[1])?,blackchpok_text(&args[2])?,blackchpok_text(&args[3])?,hint.expires).into_bytes())
+}
+
 fn blackchpok_run(args: &[OsString], role: BlackChpokArchiveRole) -> Result<Vec<u8>, BlackChpokProcessError> {
     use BlackChpokProcessError as E;
     // initialize CONFIG CONFIG_SHA384 ARCHIVE ANCHOR
@@ -122,6 +152,7 @@ fn blackchpok_run(args: &[OsString], role: BlackChpokArchiveRole) -> Result<Vec<
     // ingest-stdin CONFIG CONFIG_SHA384 ARCHIVE ANCHOR HEIGHT RECORD_SHA384
     // balance CONFIG CONFIG_SHA384 ARCHIVE ANCHOR HEIGHT RECORD_SHA384 ASSET ACCOUNT
     let mode = args.first().ok_or(E::Arguments).and_then(blackchpok_text)?;
+    if mode=="discovery-proof"{return blackchpok_discovery_proof(args,role);}
     if matches!(mode,"device-profile-provision"|"device-profile-provision-native"){
         if role!=BlackChpokArchiveRole::Chain||args.len()!=11{return Err(E::Arguments);}
         let native=mode=="device-profile-provision-native";

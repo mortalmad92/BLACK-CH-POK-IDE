@@ -155,6 +155,21 @@ impl BlackChpokDiscoveryTable {
     }
 }
 
+/// Independently pinned offline proof review. This intentionally does
+/// not simulate an authenticated source, insert into a live role cache,
+/// approve an endpoint, or claim that the publisher is reachable.
+pub fn blackchpok_verify_offline_hint(network:[u8;48],publisher:[u8;48],
+    role:BlackChpokDiscoveryRole,now:u64,issued:u64,proof:&[u8])
+    ->Result<BlackChpokDiscoveryHint,BlackChpokDiscoveryError>{
+    use BlackChpokDiscoveryError as E;
+    if proof.len()!=BLACKCHPOK_ML_DSA_PUBLIC_BYTES+BLACKCHPOK_DISCOVERY_WIRE_BYTES{return Err(E::Layout);}
+    let (public,wire)=proof.split_at(BLACKCHPOK_ML_DSA_PUBLIC_BYTES);
+    let mut table=BlackChpokDiscoveryTable::blackchpok_new(network,1,now)?;
+    let hint=table.blackchpok_admit(now,publisher,public.try_into().map_err(|_|E::Layout)?,wire)?;
+    if hint.role!=role||hint.issued!=issued{return Err(E::Scope);}
+    Ok(hint)
+}
+
 // BLACKCHPOK_AI: MODULE=BLACKCHPOK-DISCOVERY-EXCHANGE; STATE=IMPLEMENTED_UNVERIFIED
 // BOUNDARY: authenticated source identity from the local transport adapter,
 // immutable independently provisioned source and target pins. No endpoint data.
