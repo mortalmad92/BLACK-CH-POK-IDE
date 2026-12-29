@@ -2182,6 +2182,48 @@ fn blackchpok_native_roles_scenario(protected: bool) {
     assert!(exported.status.success()&&exported.stderr.is_empty(),"{:?}",exported);
     assert_eq!(exported.stdout,wire);
     blackchpok_failure(sealed_call("segmented-head",&sealed_args,None),4);
+    // Native Chain service: exact existing segmented state, no network
+    // or signer, same process role lease. Windows must require SCM.
+    let chain_service=|exe:&Path,extra:&[OsString]|{
+        let mut command=std::process::Command::new(exe);
+        command.args(["service","segmented-offline"]).arg(&config).arg(&config_hash)
+            .arg(&sealed_root.0).arg(&sealed_anchor.0).args(extra).arg("confirm-segmented-offline");
+        command
+    };
+    assert_eq!(chain_service(light,&latest).output().unwrap().status.code(),Some(2));
+    #[cfg(windows)]
+    assert_eq!(chain_service(chain,&latest).output().unwrap().status.code(),Some(7));
+    #[cfg(any(target_os="linux",target_os="macos"))]
+    {
+        assert_eq!(chain_service(chain,&sealed_args).output().unwrap().status.code(),Some(7));
+        let mut service=chain_service(chain,&latest).stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(30);
+        // Wait for the actual segmented archive lease. No duplicate role.
+        loop{
+            if blackchpok_crypto::blackchpok_storage_lease::BlackChpokStorageLease::blackchpok_claim(&sealed_root.0).is_err(){break;}
+            if service.try_wait().unwrap().is_some()||std::time::Instant::now()>=deadline{
+                let _=service.kill();let _=service.wait();panic!("segmented service admission timeout");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let contender=sealed_call("segmented-head",&latest,None);
+        // Allow the verified startup to finish before delivering STOP.
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let signalled=std::process::Command::new("/bin/kill").arg("-TERM").arg(service.id().to_string()).status();
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(30);
+        let stopped=loop{
+            if let Some(status)=service.try_wait().unwrap(){break status;}
+            if std::time::Instant::now()>=deadline{
+                let _=service.kill();let _=service.wait();panic!("segmented service stop timeout");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        assert!(signalled.unwrap().success()&&stopped.success());
+        blackchpok_failure(contender,6);
+        let exact=sealed_call("segmented-head",&latest,None);
+        assert!(exact.status.success());assert_eq!(exact.stdout,committed.stdout);
+    }
     // Lost acknowledgement: retained successor already exists. Recovery
     // checks the exact target without appending another anchor record.
     let sealed_path=sealed_root.0.join("blackchpok_review_0000000000000001.bin");

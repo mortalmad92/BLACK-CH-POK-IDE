@@ -26,6 +26,29 @@ impl<'a> BlackChpokServiceControl<'a>{
 }
 type BlackChpokServiceWork=Box<dyn for<'a> FnOnce(BlackChpokServiceControl<'a>)->io::Result<()>+Send+'static>;
 
+/// Retain an already admitted, read-only role. No implicit recovery, work
+/// selection or restart. The caller owns all authority leases until return.
+/// Check once before readiness, periodically while idle, and on clean stop.
+pub fn blackchpok_serve_retained_idle(mut control:BlackChpokServiceControl<'_>,
+    poll:std::time::Duration,mut check:impl FnMut()->io::Result<()>)->io::Result<()>{
+    use std::time::{Duration,Instant};
+    if !(Duration::from_millis(250)..=Duration::from_secs(60)).contains(&poll){
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    check()?;
+    if control.blackchpok_stop_requested(){return Ok(());}
+    control.blackchpok_ready()?;
+    while !control.blackchpok_stop_requested(){
+        let deadline=Instant::now()+poll;
+        while !control.blackchpok_stop_requested(){
+            let Some(remaining)=deadline.checked_duration_since(Instant::now())else{break;};
+            std::thread::park_timeout(remaining.min(Duration::from_millis(250)));
+        }
+        if !control.blackchpok_stop_requested(){check()?;}
+    }
+    check()
+}
+
 /// Called once, at the entrypoint of a dedicated explicitly provisioned
 /// service host, before opening identities or archives and spawning work.
 /// The supplied closure owns admission, exact pin retention and the
@@ -303,6 +326,21 @@ mod blackchpok_tests{
             assert_eq!(error.raw_os_error(),Some(1063));
         }
         println!("BLACKCHPOK_NATIVE_CONTROL_CHILD_OK");
+    }
+    #[test]
+    fn blackchpok_retained_idle_checks_before_ready_and_stop(){
+        use std::{cell::Cell,time::Duration};
+        let stop=AtomicBool::new(false);
+        let checked=Cell::new(0);
+        let mut ready=0;
+        blackchpok_serve_retained_idle(BlackChpokServiceControl::blackchpok_from_host(&stop,&mut ||{
+            assert_eq!(checked.get(),1);ready+=1;stop.store(true,Ordering::Release);Ok(())
+        }),Duration::from_millis(250),||{checked.set(checked.get()+1);Ok(())}).unwrap();
+        assert_eq!((ready,checked.get()),(1,2));
+        stop.store(false,Ordering::Release);
+        assert!(blackchpok_serve_retained_idle(BlackChpokServiceControl::blackchpok_from_host(&stop,
+            &mut ||panic!("invalid retained state cannot announce readiness")),Duration::from_secs(1),
+            ||Err(io::ErrorKind::InvalidData.into())).is_err());
     }
     #[test]
     fn blackchpok_native_control_process_boundary(){

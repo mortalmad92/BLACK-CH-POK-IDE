@@ -637,6 +637,22 @@ impl BlackChpokVerifiedSegmentSource<'_>{
         }
         Ok(identity)
     }
+    /// Bound idle health checks to the last sealed segment and the
+    /// independent anchor. The whole prefix was verified at admission.
+    pub fn blackchpok_verify_retained_tail(&self)->Result<(),E>{
+        let identity=self.blackchpok_identity()?;
+        let head=self.archive.blackchpok_head()?;
+        self.archive.archive.blackchpok_validate_append_base(head)?;
+        self.archive.anchor.blackchpok_verify_retained_tail(&self.archive.scope).map_err(|_|E::Retention)?;
+        let successor=self.archive.archive.lease.root.join(format!("blackchpok_review_{:016x}.bin",head.revision+1));
+        match std::fs::symlink_metadata(successor){
+            Err(e) if e.kind()==io::ErrorKind::NotFound=>(),
+            Err(e)=>return Err(E::Io(e.kind())),
+            Ok(_)=>return Err(E::Conflict),
+        }
+        if self.blackchpok_identity()?!=identity{return Err(E::Conflict);}
+        Ok(())
+    }
     pub fn blackchpok_floor_at(&self,height:u64)->Result<BlackChpokPhaseArchiveFloor,E>{
         self.blackchpok_identity()?;
         self.history.get(usize::try_from(height).map_err(|_|E::Scope)?).copied()

@@ -685,7 +685,22 @@ impl<'a> BlackChpokRetainedRole<'a>{
         if retention.blackchpok_receipt(self.config).map_err(|_|io::ErrorKind::PermissionDenied)?!=receipt{
             return Err(io::ErrorKind::PermissionDenied.into());
         }
+        if let Some(direct)=&self.direct{
+            if direct.retention.blackchpok_receipt(self.config).map_err(|_|io::ErrorKind::PermissionDenied)?!=receipt
+                ||direct.observer.blackchpok_identity().map_err(|_|io::ErrorKind::InvalidData)?!=identity{
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+        }
         Ok((receipt,identity))
+    }
+    fn blackchpok_verify_live_tail(&self,retention:&BlackChpokHistoryRetention)->io::Result<()>{
+        let (_,identity)=self.blackchpok_match(retention)?;
+        retention.blackchpok_verify_retained_tail(self.config).map_err(|_|io::ErrorKind::PermissionDenied)?;
+        if let Some(direct)=&self.direct{
+            direct.retention.blackchpok_verify_retained_tail(self.config).map_err(|_|io::ErrorKind::PermissionDenied)?;
+            if identity.head.height>0{direct.observer.blackchpok_export_latest().map_err(|_|io::ErrorKind::InvalidData)?;}
+        }
+        Ok(())
     }
     fn blackchpok_spawn_at(&self,receipt:BlackChpokHistoryReceipt,recover:Option<BlackChpokPhaseArchiveFloor>,resume:bool)
         ->io::Result<BlackChpokRoleProcess>{
@@ -960,6 +975,8 @@ impl<'a> BlackChpokRetainedRole<'a>{
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         let outcome=(||->io::Result<()>{
+            self.blackchpok_verify_live_tail(retention)?;
+            let mut next_check=Instant::now()+Duration::from_secs(30);
             if !stop.load(Ordering::Acquire){
                 // Republish the retained view once after restart, even if
                 // the previous process stopped after commit but before view
@@ -972,6 +989,10 @@ impl<'a> BlackChpokRetainedRole<'a>{
                 let (receipt,identity)=self.blackchpok_match(retention)?;
                 if sync.blackchpok_retained()!=Some(receipt.floor){
                     return Err(io::ErrorKind::PermissionDenied.into());
+                }
+                if Instant::now()>=next_check{
+                    self.blackchpok_verify_live_tail(retention)?;
+                    next_check=Instant::now()+Duration::from_secs(30);
                 }
                 if let Some(plan)=select(receipt,identity)?{
                     // Existing bounded plan validates the entire identity
@@ -987,6 +1008,7 @@ impl<'a> BlackChpokRetainedRole<'a>{
                     std::thread::park_timeout(remaining.min(Duration::from_millis(250)));
                 }
             }
+            self.blackchpok_verify_live_tail(retention)?;
             Ok(())
         })();
         match outcome{
@@ -997,8 +1019,9 @@ impl<'a> BlackChpokRetainedRole<'a>{
                 // acknowledged clean stop instead of killing the child.
                 // A pending/uncertain commit must never issue STOP with
                 // a guessed receipt. Drop fences that owned process.
-                let stable=self.blackchpok_match(retention).ok().is_some_and(|(receipt,_)|
-                    sync.blackchpok_retained()==Some(receipt.floor));
+                let stable=self.blackchpok_verify_live_tail(retention).is_ok()
+                    &&self.blackchpok_match(retention).ok().is_some_and(|(receipt,_)|
+                        sync.blackchpok_retained()==Some(receipt.floor));
                 if stable&&(self.process.is_some()||self.direct.is_some()){
                     self.blackchpok_stop(retention).map_err(|stop_error|io::Error::new(
                         stop_error.kind(),"retained service failed and clean stop was not acknowledged"))?;

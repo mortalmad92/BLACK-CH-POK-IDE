@@ -48,6 +48,7 @@ pub struct BlackChpokRecoveryAnchorStore {
     scope: [u8;48],
     head: BlackChpokRecoveryJournalHead,
     sync: BlackChpokCheckpointSync,
+    tail_digest: [u8;48],
     poisoned: bool,
 }
 
@@ -117,7 +118,8 @@ impl BlackChpokRecoveryAnchorStore {
         // File 1 is the permanent scope-bound provisioning record.
         let record = blackchpok_anchor_record(scope, initial, initial);
         let sync = blackchpok_store_candidate(&lease.root, 1, &record).map_err(E::Storage)?;
-        Ok(Self { lease, scope, head: initial, sync, poisoned: false })
+        let tail_digest=digest(&SHA384,&record).as_ref().try_into().expect("SHA-384 width");
+        Ok(Self { lease, scope, head: initial, sync, tail_digest, poisoned: false })
     }
 
     /// Recover the trusted anchor's own append-only records. At least the
@@ -161,7 +163,8 @@ impl BlackChpokRecoveryAnchorStore {
             last = record;
         }
         let sync = blackchpok_resync_candidate(&lease.root, count, &last).map_err(E::Storage)?;
-        Ok(Self { lease, scope, head, sync, poisoned: false })
+        let tail_digest=digest(&SHA384,&last).as_ref().try_into().expect("SHA-384 width");
+        Ok(Self { lease, scope, head, sync, tail_digest, poisoned: false })
     }
 
     pub(super) fn blackchpok_root(&self) -> &Path { &self.lease.root }
@@ -176,6 +179,22 @@ impl BlackChpokRecoveryAnchorStore {
         if self.poisoned { return Err(E::Poisoned); }
         if &self.scope != scope { return Err(E::Scope); }
         Ok(self.head)
+    }
+
+    /// Bounded read-only live check of the exact retained record, not
+    /// a complete history scan. Startup still validates the whole chain.
+    pub fn blackchpok_verify_retained_tail(&self,scope:&[u8;48])->Result<(),BlackChpokAnchorStoreError>{
+        use BlackChpokAnchorStoreError as E;
+        let head=self.blackchpok_head(scope)?;
+        let revision=head.revision.checked_add(1).ok_or(E::Layout)?;
+        let bytes=blackchpok_read_candidate_bounded(&self.lease.root,revision,BLACKCHPOK_ANCHOR_RECORD_BYTES).map_err(E::Storage)?;
+        if digest(&SHA384,&bytes).as_ref()!=self.tail_digest.as_slice(){return Err(E::FloorMismatch);}
+        let successor=self.lease.root.join(format!("blackchpok_review_{:016x}.bin",revision+1));
+        match std::fs::symlink_metadata(successor){
+            Err(e) if e.kind()==io::ErrorKind::NotFound=>Ok(()),
+            Err(e)=>Err(E::Io(e.kind())),
+            Ok(_)=>Err(E::FloorMismatch),
+        }
     }
 
     /// Local exclusive compare-and-set. The trusted caller is responsible
@@ -194,6 +213,7 @@ impl BlackChpokRecoveryAnchorStore {
         };
         self.head = next;
         self.sync = sync;
+        self.tail_digest=digest(&SHA384,&record).as_ref().try_into().expect("SHA-384 width");
         Ok(())
     }
 }
@@ -335,6 +355,10 @@ impl BlackChpokHistoryRetention{
         if self.anchor.blackchpok_head(&self.scope)?!=blackchpok_history_stable(receipt){return Err(E::FloorMismatch);}
         Ok(receipt)
     }
+    pub fn blackchpok_verify_retained_tail(&self,config:[u8;48])->Result<(),BlackChpokAnchorStoreError>{
+        self.blackchpok_receipt(config)?;
+        self.anchor.blackchpok_verify_retained_tail(&self.scope)
+    }
     /// Check the observer's exact predecessor and the actual retained
     /// intent BEFORE any local application, including an explicit resume.
     /// A caller-supplied pending flag alone is never authority.
@@ -342,6 +366,7 @@ impl BlackChpokHistoryRetention{
         target:BlackChpokPhaseArchiveFloor,resume:bool)->Result<(),BlackChpokAnchorStoreError>{
         use BlackChpokAnchorStoreError as E;
         if config!=self.config{return Err(E::Scope);}
+        self.anchor.blackchpok_verify_retained_tail(&self.scope)?;
         if resume{
             let (receipt,pinned)=self.pending.ok_or(E::Poisoned)?;
             if self.retained.is_some()||receipt.floor!=prior||pinned!=target{return Err(E::FloorMismatch);}
@@ -630,6 +655,13 @@ mod blackchpok_history_apply_integrity_tests{
         assert!(retention.blackchpok_check_apply(config,genesis,target,true).is_err());
         assert!(retention.blackchpok_check_apply(config,wrong,target,false).is_err());
         assert!(retention.blackchpok_check_apply(config,genesis,target,false).is_ok());
+        let path=root.0.join("blackchpok_review_0000000000000001.bin");
+        let exact=std::fs::read(&path).unwrap();
+        std::fs::write(&path,b"changed authority").unwrap();
+        assert!(retention.blackchpok_verify_retained_tail(config).is_err());
+        assert!(retention.blackchpok_check_apply(config,genesis,target,false).is_err());
+        std::fs::write(&path,exact).unwrap();
+        assert!(retention.blackchpok_verify_retained_tail(config).is_ok());
         retention.blackchpok_begin(config,target).unwrap();
         assert!(retention.blackchpok_check_apply(config,genesis,target,false).is_err());
         assert!(retention.blackchpok_check_apply(config,wrong,target,true).is_err());
