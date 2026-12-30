@@ -152,6 +152,9 @@ impl BlackChpokPublicResearch{
     /// Local source discovery within the independently admitted public
     /// corpus. Fetch the same fixed set irrespective of the private goal;
     /// rank already retrieved documents locally. No query leaves the host.
+    pub(crate) fn blackchpok_transport_unavailable(&self)->bool{
+        matches!(self.failure,Some(io::ErrorKind::TimedOut|io::ErrorKind::ConnectionRefused))
+    }
     pub(crate) fn blackchpok_search(&mut self,goal:&str,stop:&AtomicBool)->io::Result<Vec<BlackChpokResearchDocument>>{
         let documents=self.blackchpok_collect(stop)?;
         let mut terms=std::collections::BTreeSet::new();
@@ -169,6 +172,15 @@ impl BlackChpokPublicResearch{
         ranked.sort_by(|a,b|b.0.cmp(&a.0).then_with(||a.1.url.cmp(&b.1.url)));
         blackchpok_check_stop(stop)?;
         Ok(ranked.into_iter().map(|(_,doc)|doc.clone()).collect())
+    }
+    #[cfg(test)]
+    pub(crate) fn blackchpok_fixture_failure(counter:std::sync::Arc<std::sync::atomic::AtomicUsize>,kind:io::ErrorKind)->Self{
+        let source=BlackChpokResearchSource::blackchpok_new("docs.rust-lang.org","/reference",Ipv4Addr::new(1,1,1,1)).unwrap();
+        Self::blackchpok_new(vec![source],Box::new(move|_,stop|{
+            blackchpok_check_stop(stop)?;
+            counter.fetch_add(1,Ordering::Relaxed);
+            Err(kind.into())
+        })).unwrap()
     }
     #[cfg(test)]
     pub(crate) fn blackchpok_fixture(counter:std::sync::Arc<std::sync::atomic::AtomicUsize>)->Self{
@@ -279,8 +291,13 @@ fn blackchpok_curl(executable:&Path,pin:[u8;32],source:&BlackChpokResearchSource
     let deadline=Instant::now()+BLACKCHPOK_RESEARCH_TIMEOUT;
     let status=loop{
         if stop.load(Ordering::Acquire)||Instant::now()>=deadline{
-            let _=child.kill();let _=child.wait();
-            break Err(if stop.load(Ordering::Acquire){blackchpok_cancelled()}else{io::ErrorKind::TimedOut.into()});
+            // Only a confirmed process exit may be treated as an
+            // ordinary transport outage. A failed cleanup stays fenced.
+            let reaped=if child.kill().is_ok(){child.wait().is_ok()}
+                else{matches!(child.try_wait(),Ok(Some(_)))};
+            break Err(if !reaped{blackchpok_denied()}
+                else if stop.load(Ordering::Acquire){blackchpok_cancelled()}
+                else{io::ErrorKind::TimedOut.into()});
         }
         match child.try_wait(){
             Ok(Some(status))=>break Ok(status),
@@ -289,10 +306,20 @@ fn blackchpok_curl(executable:&Path,pin:[u8;32],source:&BlackChpokResearchSource
         }
     };
     let data=reader.join().map_err(|_|blackchpok_invalid())??;
-    if !status?.success(){return Err(blackchpok_invalid());}
-    blackchpok_check_stop(stop)?;
-    // Reject replacement even where OS handle sharing is not exclusive.
+    // Revalidate executable identity even for a confirmed transport
+    // failure. Never downgrade an identity or response-policy violation.
     blackchpok_curl_pin(executable,pin)?;
+    let status=status?;
+    blackchpok_check_stop(stop)?;
+    if !status.success(){
+        // curl 7: connection failure; 28: operation timed out.
+        // Other errors (including TLS and HTTP) are not offline grants.
+        return Err(match status.code(){
+            Some(7)=>io::ErrorKind::ConnectionRefused.into(),
+            Some(28)=>io::ErrorKind::TimedOut.into(),
+            _=>blackchpok_invalid(),
+        });
+    }
     blackchpok_parse_response(data,source.ip)
 }
 // Physical fixture preparation does not execute curl. All pins and
@@ -437,6 +464,21 @@ mod blackchpok_tests{
         }
     }
 
+    #[test]
+    fn blackchpok_only_confirmed_transport_outages_allow_local_fallback(){
+        use std::sync::{Arc,atomic::AtomicUsize};
+        for (kind,offline) in [(io::ErrorKind::TimedOut,true),(io::ErrorKind::ConnectionRefused,true),
+            (io::ErrorKind::PermissionDenied,false),(io::ErrorKind::InvalidData,false),(io::ErrorKind::Interrupted,false)]{
+            let calls=Arc::new(AtomicUsize::new(0));
+            let mut research=BlackChpokPublicResearch::blackchpok_fixture_failure(calls.clone(),kind);
+            let stop=AtomicBool::new(false);
+            assert_eq!(research.blackchpok_search("local goal",&stop).unwrap_err().kind(),kind);
+            assert_eq!(research.blackchpok_transport_unavailable(),offline);
+            assert!(research.cache.is_none());
+            assert_eq!(research.blackchpok_search("another goal",&stop).unwrap_err().kind(),kind);
+            assert_eq!(calls.load(Ordering::Relaxed),1);
+        }
+    }
     #[test]
     fn blackchpok_body_pin_mismatch_fences_session_and_catalog(){
         use std::sync::{Arc,atomic::AtomicUsize};

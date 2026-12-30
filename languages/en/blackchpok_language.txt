@@ -412,3 +412,4 @@ blackchpok_queue_history_missing=No task with this exact ID.
 blackchpok_model_ram_reserve=Protected host RAM reserve
 blackchpok_model_ram_budget=RAM budget after reserve
 blackchpok_queue_agent_ram_observed=Host available RAM at last sample
+blackchpok_queue_agent_research_offline=Public research unavailable; continuing local work without external evidence or retries.

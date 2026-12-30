@@ -26,6 +26,7 @@ pub enum BlackChpokAgentEvent {
     Retrieved { hits:Vec<crate::blackchpok_rag::BlackChpokHit> },
     PriorResult { task_id:String, goal:String, result:String },
     PublicResearch { url:String, sha256:[u8;32], text:String },
+    PublicResearchUnavailable,
     CompilerDiagnostic { path:String,state:crate::blackchpok_verification_compiler::BlackChpokCompilerState,codes:Vec<String>,locations:Vec<crate::blackchpok_verification_compiler::BlackChpokCompilerLocation>,candidate:String,repair:Option<String> },
 }
 
@@ -378,12 +379,24 @@ impl BlackChpokAgent {
         if self.phase!=BlackChpokAgentPhase::Running{return Err(BlackChpokAgentError::InvalidState);}
         self.blackchpok_ensure_live()?;
         let goal=&self.active.as_ref().ok_or(BlackChpokAgentError::InvalidState)?.goal;
-        let documents=research.blackchpok_search(goal,stop).map_err(|e|if e.kind()==std::io::ErrorKind::Interrupted{
-            BlackChpokAgentError::Cancelled
-        }else{BlackChpokAgentError::Tool(BlackChpokToolCode::Unavailable)})?;
+        let documents=match research.blackchpok_search(goal,stop){
+            Ok(documents)=>Some(documents),
+            Err(error) if error.kind()==std::io::ErrorKind::Interrupted||stop.load(Ordering::Acquire)=>
+                return Err(BlackChpokAgentError::Cancelled),
+            Err(error) if matches!(error.kind(),std::io::ErrorKind::TimedOut|std::io::ErrorKind::ConnectionRefused)
+                &&research.blackchpok_transport_unavailable()=>None,
+            Err(_)=>return Err(BlackChpokAgentError::Tool(BlackChpokToolCode::Unavailable)),
+        };
         self.blackchpok_ensure_live()?;
         let active=self.active.as_mut().ok_or(BlackChpokAgentError::InvalidState)?;
-        active.events.retain(|e|!matches!(e,BlackChpokAgentEvent::PublicResearch{..}));
+        active.events.retain(|e|!matches!(e,BlackChpokAgentEvent::PublicResearch{..}|BlackChpokAgentEvent::PublicResearchUnavailable));
+        let Some(documents)=documents else{
+            // No partial document, retry, alternate provider or invented
+            // evidence. The model sees an explicit mandatory observation.
+            if active.events.len()>=127{return Err(BlackChpokAgentError::ContextFull);}
+            active.events.push(BlackChpokAgentEvent::PublicResearchUnavailable);
+            return Ok(0);
+        };
         let events=documents.iter().map(|d|BlackChpokAgentEvent::PublicResearch{
             url:d.url.clone(),sha256:d.sha256,text:d.text.clone()
         }).collect::<Vec<_>>();
@@ -986,7 +999,7 @@ fn blackchpok_event_bytes(event:&BlackChpokAgentEvent)->usize{
         BlackChpokAgentEvent::Read{path,text}=>path.len().saturating_add(text.len()),
         BlackChpokAgentEvent::Directory{path,entries}=>entries.iter().fold(path.len(),|n,(name,_)|n.saturating_add(name.len()+1)),
         BlackChpokAgentEvent::EditProposed{path}|BlackChpokAgentEvent::EditApplied{path}|BlackChpokAgentEvent::EditRejected{path}=>path.len(),
-        BlackChpokAgentEvent::ToolRejected(_)=>1,
+        BlackChpokAgentEvent::ToolRejected(_)|BlackChpokAgentEvent::PublicResearchUnavailable=>1,
         BlackChpokAgentEvent::CompilerDiagnostic{path,codes,locations,candidate,repair,..}=>path.len().saturating_add(candidate.len()).saturating_add(repair.as_ref().map_or(0,|s|s.len())).saturating_add(codes.len()*8+locations.len()*64),
         BlackChpokAgentEvent::PriorResult{task_id,goal,result}=>task_id.len().saturating_add(goal.len()).saturating_add(result.len()),
         BlackChpokAgentEvent::PublicResearch{url,text,..}=>url.len().saturating_add(text.len()).saturating_add(32),

@@ -31,6 +31,7 @@ pub(crate) struct BlackChpokWorkerMetrics{
     pub(crate) accepted_tasks:u64,
     pub(crate) review_count:u64,
     pub(crate) research_documents:usize,
+    pub(crate) research_offline:bool,
     pub(crate) model:Option<BlackChpokModelMetrics>,
     pub(crate) memory_pressure:BlackChpokMemoryPressure,
     pub(crate) memory:BlackChpokHostMemory,
@@ -481,7 +482,10 @@ impl BlackChpokAgentWorker{
                     let model=model.as_mut().ok_or(E::InvalidState)?;
                     if let Some(research)=research.as_mut(){
                         let count=agent.blackchpok_collect_public_research(research,&flag)?;
-                        if let Ok(mut stats)=measured.lock(){stats.research_documents=count;}
+                        if let Ok(mut stats)=measured.lock(){
+                            stats.research_documents=count;
+                            stats.research_offline=research.blackchpok_transport_unavailable();
+                        }
                     }
                     let requested=blackchpok_worker_reply_budget(model.blackchpok_context_window());
                     let mut ask=|agent:&mut BlackChpokAgent,kind:BlackChpokWorkerReviewKind,text:&str|->Result<Option<BlackChpokWorkerDecision>,E>{

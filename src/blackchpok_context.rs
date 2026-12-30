@@ -156,14 +156,14 @@ pub fn blackchpok_plan(request: BlackChpokBudgetRequest) -> Result<BlackChpokBud
 }
 
 /// Admit optional curated knowledge only from measured rendered token counts.
-    /// Limit added material to 1/32 of actual context, at most 128 tokens,
+    /// Limit added material to 1/32 of actual context, at most 1024 tokens,
     /// while retaining the same requested response room. This is a conservative
     /// optional-reference policy, not a limit on required source or tools.
 pub fn blackchpok_optional_reference_budget(window:u32,base:u32,requested:u32)->u32{
     if blackchpok_bounded_output_tokens(window,base,requested,None)!=Ok(requested)||requested==0{return 0;}
     let reserve=((f64::from(window)*0.10) as u32).max(128);
     window.saturating_sub(base).saturating_sub(reserve).saturating_sub(requested)
-        .min(128).min(window/32)
+        .min(1024).min(window/32)
 }
 pub fn blackchpok_optional_knowledge_fits(window:u32,base:u32,rich:u32,requested:u32)->bool{
     requested>0&&rich.saturating_sub(base)<=blackchpok_optional_reference_budget(window,base,requested)&&
@@ -430,6 +430,11 @@ fn blackchpok_optional_knowledge_uses_measured_delta_and_keeps_reply_room(){
     assert_eq!(blackchpok_optional_reference_budget(4096,2663,1024),0);
     assert_eq!(blackchpok_optional_reference_budget(4096,2653,1024),10);
     assert_eq!(blackchpok_optional_reference_budget(0,0,1024),0);
+    assert_eq!(blackchpok_optional_reference_budget(16384,1000,1024),512);
+    assert_eq!(blackchpok_optional_reference_budget(32768,1000,1024),1024);
+    assert_eq!(blackchpok_optional_reference_budget(131072,1000,1024),1024);
+    assert!(blackchpok_optional_knowledge_fits(32768,1000,2024,1024));
+    assert!(!blackchpok_optional_knowledge_fits(32768,1000,2025,1024));
 }
 
 // Compare the existing shared implementation, not a separately generated

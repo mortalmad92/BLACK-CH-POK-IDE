@@ -412,3 +412,4 @@ blackchpok_queue_history_missing=Завдання з таким точним ID 
 blackchpok_model_ram_reserve=Захищений резерв RAM системи
 blackchpok_model_ram_budget=Бюджет RAM після резерву
 blackchpok_queue_agent_ram_observed=Доступна RAM на момент останнього вимірювання
+blackchpok_queue_agent_research_offline=Публічне дослідження недоступне; локальна робота без зовнішніх доказів і повторних запитів.

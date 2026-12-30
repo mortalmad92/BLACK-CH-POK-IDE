@@ -6,6 +6,18 @@ All notable product changes in BlackChpok IDE, BlackChpok Chain and BlackChpok L
 
 Documentation consolidated without a product version increment; see the current handoff and immutable reference archive.
 
+## [0.1.0-dev.13] - 2026-12-30
+
+### Changed
+
+- Agent continues local work after a confirmed optional public research transport outage, with an explicit unavailable observation, no partial documents or automatic retry. Permission, integrity, response policy and cancellation failures remain fenced.
+- Native prompt preparation prioritizes accepted local history and admits up to two ranked references per category within one measured budget; optional context scales with actual window (1/32, at most 1024 tokens), preserving reply room and guarded source observations.
+- Agent UI reports the offline research state.
+
+### Verification
+
+- Authored transport/failure-fence and exact measured prompt regressions; candidate CI pending. Real native model, compiler and live role admission remain separate.
+
 ## [0.1.0-dev.12] - 2026-12-30
 
 ### Changed
