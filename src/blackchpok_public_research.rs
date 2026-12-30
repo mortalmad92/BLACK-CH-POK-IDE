@@ -17,6 +17,21 @@ const BLACKCHPOK_RESEARCH_TRAILER:&str="\nBLACKCHPOK_HTTP:";
 fn blackchpok_denied()->io::Error{io::ErrorKind::PermissionDenied.into()}
 fn blackchpok_invalid()->io::Error{io::ErrorKind::InvalidData.into()}
 fn blackchpok_cancelled()->io::Error{io::ErrorKind::Interrupted.into()}
+// Distinguish confirmed network outages from identically typed I/O
+// errors in executable verification, process supervision or body hashing.
+#[derive(Debug)]
+struct BlackChpokConfirmedTransportOutage;
+impl std::fmt::Display for BlackChpokConfirmedTransportOutage{
+    fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{f.write_str("confirmed public transport unavailable")}
+}
+impl std::error::Error for BlackChpokConfirmedTransportOutage{}
+fn blackchpok_transport_error(kind:io::ErrorKind)->io::Error{
+    io::Error::new(kind,BlackChpokConfirmedTransportOutage)
+}
+fn blackchpok_confirmed_outage(error:&io::Error)->bool{
+    matches!(error.kind(),io::ErrorKind::TimedOut|io::ErrorKind::ConnectionRefused)
+        &&error.get_ref().is_some_and(|source|source.is::<BlackChpokConfirmedTransportOutage>())
+}
 fn blackchpok_check_stop(stop:&AtomicBool)->io::Result<()>{
     if stop.load(Ordering::Acquire){Err(blackchpok_cancelled())}else{Ok(())}
 }
@@ -78,6 +93,7 @@ pub(crate) struct BlackChpokPublicResearch{
     // A failed or interrupted collection cannot retry under the same
     // admission. Discard partial results and require a new host session.
     failure:Option<io::ErrorKind>,
+    transport_unavailable:bool,
 }
 impl BlackChpokPublicResearch{
     fn blackchpok_new(sources:Vec<BlackChpokResearchSource>,fetch:BlackChpokFetch)->io::Result<Self>{
@@ -85,7 +101,7 @@ impl BlackChpokPublicResearch{
             ||sources.iter().enumerate().any(|(i,s)|sources[..i].iter().any(|old|old.blackchpok_url()==s.blackchpok_url())){
             return Err(blackchpok_invalid());
         }
-        Ok(Self{sources,catalog:None,fetch,cache:None,failure:None})
+        Ok(Self{sources,catalog:None,fetch,cache:None,failure:None,transport_unavailable:false})
     }
     fn blackchpok_new_catalog(catalog:BlackChpokResearchSource,sources:Vec<BlackChpokResearchSource>,
         fetch:BlackChpokFetch)->io::Result<Self>{
@@ -94,7 +110,7 @@ impl BlackChpokPublicResearch{
                 ||sources[..i].iter().any(|old|old.blackchpok_url()==s.blackchpok_url())){
             return Err(blackchpok_invalid());
         }
-        Ok(Self{sources,catalog:Some(catalog),fetch,cache:None,failure:None})
+        Ok(Self{sources,catalog:Some(catalog),fetch,cache:None,failure:None,transport_unavailable:false})
     }
     /// Trusted-host integration point, not a model or UI grant. An
     /// independently reviewed existing OS curl executable, its exact
@@ -123,6 +139,7 @@ impl BlackChpokPublicResearch{
             // Install the fence before the first potential network effect.
             // Publish only a complete collection, never partial documents.
             self.failure=Some(io::ErrorKind::Other);
+            self.transport_unavailable=false;
             let attempt=(||->io::Result<Vec<BlackChpokResearchDocument>>{
             let selected=if let Some(catalog)=&self.catalog{
                 let manifest=(self.fetch)(catalog,stop)?;
@@ -143,7 +160,11 @@ impl BlackChpokPublicResearch{
             })();
             match attempt{
                 Ok(documents)=>{self.cache=Some(documents);self.failure=None;}
-                Err(error)=>{self.failure=Some(error.kind());return Err(error);}
+                Err(error)=>{
+                    self.transport_unavailable=blackchpok_confirmed_outage(&error);
+                    self.failure=Some(error.kind());
+                    return Err(error);
+                }
             }
         }
         blackchpok_check_stop(stop)?;
@@ -153,7 +174,7 @@ impl BlackChpokPublicResearch{
     /// corpus. Fetch the same fixed set irrespective of the private goal;
     /// rank already retrieved documents locally. No query leaves the host.
     pub(crate) fn blackchpok_transport_unavailable(&self)->bool{
-        matches!(self.failure,Some(io::ErrorKind::TimedOut|io::ErrorKind::ConnectionRefused))
+        self.transport_unavailable
     }
     pub(crate) fn blackchpok_search(&mut self,goal:&str,stop:&AtomicBool)->io::Result<Vec<BlackChpokResearchDocument>>{
         let documents=self.blackchpok_collect(stop)?;
@@ -174,12 +195,12 @@ impl BlackChpokPublicResearch{
         Ok(ranked.into_iter().map(|(_,doc)|doc.clone()).collect())
     }
     #[cfg(test)]
-    pub(crate) fn blackchpok_fixture_failure(counter:std::sync::Arc<std::sync::atomic::AtomicUsize>,kind:io::ErrorKind)->Self{
+    pub(crate) fn blackchpok_fixture_failure(counter:std::sync::Arc<std::sync::atomic::AtomicUsize>,kind:io::ErrorKind,confirmed:bool)->Self{
         let source=BlackChpokResearchSource::blackchpok_new("docs.rust-lang.org","/reference",Ipv4Addr::new(1,1,1,1)).unwrap();
         Self::blackchpok_new(vec![source],Box::new(move|_,stop|{
             blackchpok_check_stop(stop)?;
             counter.fetch_add(1,Ordering::Relaxed);
-            Err(kind.into())
+            Err(if confirmed{blackchpok_transport_error(kind)}else{kind.into()})
         })).unwrap()
     }
     #[cfg(test)]
@@ -297,7 +318,7 @@ fn blackchpok_curl(executable:&Path,pin:[u8;32],source:&BlackChpokResearchSource
                 else{matches!(child.try_wait(),Ok(Some(_)))};
             break Err(if !reaped{blackchpok_denied()}
                 else if stop.load(Ordering::Acquire){blackchpok_cancelled()}
-                else{io::ErrorKind::TimedOut.into()});
+                else{blackchpok_transport_error(io::ErrorKind::TimedOut)});
         }
         match child.try_wait(){
             Ok(Some(status))=>break Ok(status),
@@ -315,8 +336,8 @@ fn blackchpok_curl(executable:&Path,pin:[u8;32],source:&BlackChpokResearchSource
         // curl 7: connection failure; 28: operation timed out.
         // Other errors (including TLS and HTTP) are not offline grants.
         return Err(match status.code(){
-            Some(7)=>io::ErrorKind::ConnectionRefused.into(),
-            Some(28)=>io::ErrorKind::TimedOut.into(),
+            Some(7)=>blackchpok_transport_error(io::ErrorKind::ConnectionRefused),
+            Some(28)=>blackchpok_transport_error(io::ErrorKind::TimedOut),
             _=>blackchpok_invalid(),
         });
     }
@@ -467,10 +488,13 @@ mod blackchpok_tests{
     #[test]
     fn blackchpok_only_confirmed_transport_outages_allow_local_fallback(){
         use std::sync::{Arc,atomic::AtomicUsize};
-        for (kind,offline) in [(io::ErrorKind::TimedOut,true),(io::ErrorKind::ConnectionRefused,true),
-            (io::ErrorKind::PermissionDenied,false),(io::ErrorKind::InvalidData,false),(io::ErrorKind::Interrupted,false)]{
+        for (kind,confirmed,offline) in [
+            (io::ErrorKind::TimedOut,true,true),(io::ErrorKind::ConnectionRefused,true,true),
+            (io::ErrorKind::TimedOut,false,false),(io::ErrorKind::ConnectionRefused,false,false),
+            (io::ErrorKind::PermissionDenied,false,false),(io::ErrorKind::InvalidData,false,false),
+            (io::ErrorKind::Interrupted,false,false)]{
             let calls=Arc::new(AtomicUsize::new(0));
-            let mut research=BlackChpokPublicResearch::blackchpok_fixture_failure(calls.clone(),kind);
+            let mut research=BlackChpokPublicResearch::blackchpok_fixture_failure(calls.clone(),kind,confirmed);
             let stop=AtomicBool::new(false);
             assert_eq!(research.blackchpok_search("local goal",&stop).unwrap_err().kind(),kind);
             assert_eq!(research.blackchpok_transport_unavailable(),offline);

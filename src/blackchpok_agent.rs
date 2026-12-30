@@ -1138,6 +1138,33 @@ mod blackchpok_tests {
         assert!(blackchpok_better_failed_seed(&events,"a.rs","latest",&codes,&locations).is_none());
     }
     #[test]
+    fn blackchpok_agent_offline_research_preserves_local_task_and_authority(){
+        use std::{io::ErrorKind,sync::{Arc,atomic::AtomicUsize}};
+        use crate::blackchpok_public_research::BlackChpokPublicResearch;
+        let (_p,w,mut agent)=blackchpok_setup(BlackChpokPermissionMode::ReadOnly);
+        let stop=AtomicBool::new(false);
+        let calls=Arc::new(AtomicUsize::new(0));
+        let mut research=BlackChpokPublicResearch::blackchpok_fixture_failure(calls.clone(),ErrorKind::TimedOut,true);
+        for _ in 0..2{
+            assert_eq!(agent.blackchpok_collect_public_research(&mut research,&stop),Ok(0));
+            assert!(matches!(agent.blackchpok_events(),[BlackChpokAgentEvent::PublicResearchUnavailable]));
+        }
+        assert_eq!(calls.load(Ordering::Relaxed),1);
+        let mut model=BlackChpokScript::blackchpok_new(vec![BlackChpokAgentAction::Final{text:"local result; no external evidence".into()}]);
+        assert_eq!(agent.blackchpok_run_to_review(&mut model,100,8,&stop),Ok(BlackChpokAgentStep::ResultReview));
+        agent.blackchpok_review_result_cancellable(true,&stop).unwrap();
+        assert_eq!(agent.blackchpok_tasks()[0].status,BlackChpokTaskStatus::Done);
+        assert_eq!(fs::read(w.0.join("a.rs")).unwrap(),b"one\r\ntwo\r\n");
+        let (_p2,_w2,mut denied)=blackchpok_setup(BlackChpokPermissionMode::ReadOnly);
+        for kind in [ErrorKind::TimedOut,ErrorKind::PermissionDenied,ErrorKind::InvalidData]{
+            let mut research=BlackChpokPublicResearch::blackchpok_fixture_failure(Arc::new(AtomicUsize::new(0)),kind,false);
+            assert_eq!(denied.blackchpok_collect_public_research(&mut research,&stop),
+                Err(BlackChpokAgentError::Tool(BlackChpokToolCode::Unavailable)));
+            assert!(denied.blackchpok_events().is_empty());
+        }
+        denied.blackchpok_stop().unwrap();
+    }
+    #[test]
     fn blackchpok_history_survives_reopen_without_cross_chat_or_effect_authority(){
         let (p,w,mut agent)=blackchpok_setup(BlackChpokPermissionMode::ReadOnly);
         let stop=AtomicBool::new(false);

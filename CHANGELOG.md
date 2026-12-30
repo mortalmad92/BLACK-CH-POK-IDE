@@ -6,6 +6,17 @@ All notable product changes in BlackChpok IDE, BlackChpok Chain and BlackChpok L
 
 Documentation consolidated without a product version increment; see the current handoff and immutable reference archive.
 
+## [0.1.0-dev.14] - 2026-12-30
+
+### Fixed
+
+- Distinguish confirmed transport outages from identically typed local I/O failures. Only the explicit transport failure provenance permits local-only continuation; compiler, body and executable verification failures retain the existing fence.
+- Add a real agent-core regression for local result review and settlement after a confirmed outage, no refetch, unchanged workspace, and rejection of unconfirmed failures.
+
+### Verification
+
+- Candidate CI pending. Independent runtime and operational gates unchanged.
+
 ## [0.1.0-dev.13] - 2026-12-30
 
 ### Changed
