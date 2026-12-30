@@ -226,10 +226,17 @@ impl BlackChpokQueuePanel{
                 else if worker.blackchpok_idle(){"blackchpok_queue_agent_idle"}
                 else{"blackchpok_queue_agent_running"}));
             if let Some(stats)=worker.blackchpok_metrics(){
+                use crate::blackchpok_host_memory::BlackChpokMemoryPressure as P;
+                if !worker.blackchpok_idle()&&!worker.blackchpok_stopping()&&stats.memory_pressure==P::Hold{
+                    ui.label(tr("blackchpok_queue_agent_memory_hold"));
+                }
                 ui.collapsing(tr("blackchpok_queue_agent_metrics"),|ui|{
                     ui.label(format!("{}: {}",tr("blackchpok_queue_agent_loads"),stats.model_loads));
                     ui.label(format!("{}: {}",tr("blackchpok_queue_agent_completed"),stats.accepted_tasks));
                     ui.label(format!("{}: {}",tr("blackchpok_queue_agent_reviews"),stats.review_count));
+                    ui.label(format!("{}: {}",tr("blackchpok_queue_agent_cpu_observed"),
+                        stats.cpu_busy_percent.map_or_else(||"?".into(),|n|format!("{n}%"))));
+                    if stats.cpu_paced{ui.label(tr("blackchpok_queue_agent_cpu_paced"));}
                     if let Some(model)=stats.model{
                         ui.label(format!("{}: {}",tr("blackchpok_queue_agent_prompt_tokens"),model.prompt_tokens));
                         ui.label(format!("{}: {}",tr("blackchpok_queue_agent_generated_tokens"),model.generated_tokens));

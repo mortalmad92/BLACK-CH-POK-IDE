@@ -12,6 +12,12 @@ use crate::{blackchpok_agent::{BlackChpokAgent,BlackChpokAgentError as E,BlackCh
 use std::{io,path::PathBuf,sync::{Arc,Mutex,atomic::{AtomicBool,Ordering},
     mpsc::{self,Receiver,SyncSender}},thread::{self,JoinHandle},time::{Duration,Instant}};
 
+use crate::blackchpok_host_memory::{BlackChpokHostMemory,BlackChpokMemoryGovernor,
+    BlackChpokMemoryPressure,BlackChpokCpuTimes,BlackChpokCpuPacer};
+use crate::blackchpok_autonomous_policy::BlackChpokTaskStatus;
+
+const BLACKCHPOK_RESOURCE_POLL:Duration=Duration::from_secs(1);
+const BLACKCHPOK_CPU_PACE:Duration=Duration::from_millis(250);
 const BLACKCHPOK_REVIEW_TIMEOUT:Duration=Duration::from_secs(600);
 const BLACKCHPOK_REVIEW_POLL:Duration=Duration::from_millis(50);
 const BLACKCHPOK_HOT_GOAL_BYTES:usize=8192;
@@ -22,11 +28,46 @@ pub(crate) struct BlackChpokWorkerMetrics{
     pub(crate) review_count:u64,
     pub(crate) research_documents:usize,
     pub(crate) model:Option<BlackChpokModelMetrics>,
+    pub(crate) memory_pressure:BlackChpokMemoryPressure,
+    pub(crate) cpu_busy_percent:Option<u8>,
+    pub(crate) cpu_paced:bool,
 }
 // Reserve a useful structured answer budget from the actual admitted
 // model window; the exact tokenizer guard still controls generation.
 fn blackchpok_worker_reply_budget(window:u32)->u32{
     (window/8).clamp(128,1024)
+}
+// Historical counters and hysteresis, sampled only when a new
+// task is pending. At least 250ms between CPU counter deltas.
+#[derive(Default)]
+struct BlackChpokDispatchPacer{
+    memory:BlackChpokMemoryGovernor,
+    cpu:BlackChpokCpuPacer,
+    previous:Option<(Instant,BlackChpokCpuTimes)>,
+    busy:Option<u8>,
+    paced:bool,
+}
+impl BlackChpokDispatchPacer{
+    fn blackchpok_observe(&mut self,now:Instant,memory:BlackChpokHostMemory,cpu:Option<BlackChpokCpuTimes>)
+        ->(BlackChpokMemoryPressure,Option<u8>,bool){
+        match (self.previous,cpu){
+            (Some((before,prior)),Some(current)) if now.saturating_duration_since(before)>=BLACKCHPOK_CPU_PACE=>{
+                self.busy=current.blackchpok_busy_percent(prior);
+                self.paced=self.cpu.blackchpok_observe(self.busy);
+                self.previous=Some((now,current));
+            }
+            (None,Some(current))=>{
+                self.previous=Some((now,current));self.busy=None;
+                self.paced=self.cpu.blackchpok_observe(None);
+            }
+            (_,None)=>{
+                self.previous=None;self.busy=None;
+                self.paced=self.cpu.blackchpok_observe(None);
+            }
+            _=>(),
+        }
+        (self.memory.blackchpok_observe(memory),self.busy,self.paced)
+    }
 }
 fn blackchpok_idle_backoff(current:Duration)->Duration{
     current.saturating_mul(2).min(Duration::from_millis(500))
@@ -228,6 +269,7 @@ impl BlackChpokAgentWorker{
                 let mut sequence=0u64;
                 let mut factory=Some(factory);
                 let mut model=None;
+                let mut pacing=BlackChpokDispatchPacer::default();
                 // Only this worker writes the queue. The UI receives a
                 // success acknowledgment *after* the durable commit.
                 let persist=|agent:&mut BlackChpokAgent,goal:String|->Result<(),E>{
@@ -236,11 +278,48 @@ impl BlackChpokAgentWorker{
                     if goal_ack_tx.try_send(result).is_err(){return Err(E::Storage);}
                     result
                 };
+                // Receive hot goals during a protective wait, but do not
+                // reserve another task, open a model or publish an effect.
+                let wait=|agent:&mut BlackChpokAgent,delay:Duration|->Result<bool,E>{
+                    let deadline=Instant::now()+delay;
+                    loop{
+                        if flag.load(Ordering::Acquire){return Ok(false);}
+                        let Some(remaining)=deadline.checked_duration_since(Instant::now())else{return Ok(true);};
+                        match goal_rx.recv_timeout(remaining.min(BLACKCHPOK_REVIEW_POLL)){
+                            Ok(goal)=>persist(agent,goal)?,
+                            Err(mpsc::RecvTimeoutError::Timeout)=>(),
+                            Err(mpsc::RecvTimeoutError::Disconnected)=>return Ok(false),
+                        }
+                    }
+                };
                 loop{
                     if flag.load(Ordering::Acquire){return Ok(BlackChpokWorkerStatus::Stopped);}
                     if continuous{
                         if let Ok(goal)=goal_rx.try_recv(){persist(&mut agent,goal)?;}
                     }
+                    // Check only at a new task boundary, before the
+                    // durable reservation. No polling in ordinary idle,
+                    // no interruption or replay of an in-flight effect.
+                    if continuous&&agent.blackchpok_tasks().iter().any(|task|
+                        task.spec.chat_id==chat&&task.status==BlackChpokTaskStatus::Pending){
+                        loop{
+                            let (pressure,busy,paced)=pacing.blackchpok_observe(Instant::now(),
+                                BlackChpokHostMemory::blackchpok_detect(),BlackChpokCpuTimes::blackchpok_detect());
+                            if let Ok(mut stats)=measured.lock(){
+                                stats.memory_pressure=pressure;stats.cpu_busy_percent=busy;stats.cpu_paced=paced;
+                            }
+                            if pressure!=BlackChpokMemoryPressure::Hold{
+                                if paced&&!wait(&mut agent,BLACKCHPOK_CPU_PACE)?{
+                                    return Ok(BlackChpokWorkerStatus::Stopped);
+                                }
+                                break;
+                            }
+                            if !wait(&mut agent,BLACKCHPOK_RESOURCE_POLL)?{
+                                return Ok(BlackChpokWorkerStatus::Stopped);
+                            }
+                        }
+                    }
+                    if flag.load(Ordering::Acquire){return Ok(BlackChpokWorkerStatus::Stopped);}
                     if !agent.blackchpok_start_next(&chat)?{
                         if !continuous{return Ok(BlackChpokWorkerStatus::NoTask);}
                         waiting.store(true,Ordering::Release);
@@ -403,6 +482,17 @@ impl Drop for BlackChpokAgentWorker{
 #[cfg(test)]
 mod blackchpok_worker_budget_tests{
     use super::*;
+    #[test]
+    fn blackchpok_dispatch_pacing_keeps_memory_hold_on_unknown(){
+        let now=Instant::now();
+        let gib=1024*1024*1024;
+        let m=|available|BlackChpokHostMemory{total_bytes:Some(64*gib),available_bytes:Some(available*gib)};
+        let mut p=BlackChpokDispatchPacer::default();
+        assert_eq!(p.blackchpok_observe(now,m(3),None).0,BlackChpokMemoryPressure::Hold);
+        assert_eq!(p.blackchpok_observe(now+Duration::from_secs(1),BlackChpokHostMemory::default(),None).0,BlackChpokMemoryPressure::Hold);
+        assert_eq!(p.blackchpok_observe(now+Duration::from_secs(2),m(5),None).0,BlackChpokMemoryPressure::Hold);
+        assert_eq!(p.blackchpok_observe(now+Duration::from_secs(3),m(6),None).0,BlackChpokMemoryPressure::Normal);
+    }
     #[test]
     fn blackchpok_reply_budget_is_bounded(){
         assert_eq!(blackchpok_worker_reply_budget(0),128);

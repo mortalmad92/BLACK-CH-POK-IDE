@@ -2,7 +2,7 @@
 //! BLACKCHPOK_AI: MODULE=BLACKCHPOK-HOST-MEMORY; STATE=IMPLEMENTED_UNVERIFIED
 //! Provenance: STABLE 40d155931fb66121775cc0b65c0cdcb255c8cdd8, rust/blackchpok_resources.rs.
 //! Read-only host observation, not cgroup/quota/allocator admission.
-//! Reuse the bounded parser and platform ABI; no polling, Python or process execution.
+//! Reuse bounded platform observations and historical pacing policy; no Python or process execution.
 #![deny(unsafe_op_in_unsafe_fn)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BlackChpokHostMemory {
@@ -56,9 +56,26 @@ mod blackchpok_windows {
         total_virtual: u64, avail_virtual: u64, avail_extended_virtual: u64,
     }
 
+    #[repr(C)]
+    struct BlackChpokFileTime{low:u32,high:u32}
+    impl BlackChpokFileTime{
+        fn blackchpok_ticks(&self)->u64{(u64::from(self.high)<<32)|u64::from(self.low)}
+    }
     #[link(name="kernel32")]
     extern "system" {
+        fn GetSystemTimes(idle:*mut BlackChpokFileTime,kernel:*mut BlackChpokFileTime,user:*mut BlackChpokFileTime)->i32;
         fn GlobalMemoryStatusEx(status: *mut BlackChpokMemoryStatusEx) -> i32;
+    }
+    pub(super) fn blackchpok_cpu_times()->Option<super::BlackChpokCpuTimes>{
+        let zero=||BlackChpokFileTime{low:0,high:0};
+        let (mut idle,mut kernel,mut user)=(zero(),zero(),zero());
+        // SAFETY: documented FILETIME ABI; three distinct initialized
+        // writable stack outputs; kernel includes idle time.
+        if unsafe{GetSystemTimes(&mut idle,&mut kernel,&mut user)}==0{return None;}
+        let total=kernel.blackchpok_ticks().checked_add(user.blackchpok_ticks())?;
+        let idle=idle.blackchpok_ticks();
+        if idle>total{return None;}
+        Some(super::BlackChpokCpuTimes{total,idle})
     }
     pub(super) fn blackchpok_memory() -> super::BlackChpokHostMemory {
         let mut s = BlackChpokMemoryStatusEx {
@@ -96,6 +113,127 @@ fn blackchpok_platform_memory() -> BlackChpokHostMemory {
 fn blackchpok_platform_memory() -> BlackChpokHostMemory { BlackChpokHostMemory::default() }
 
 
+/// Aggregate CPU counters. Do not treat a single sample as utilization.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct BlackChpokCpuTimes{total:u64,idle:u64}
+impl BlackChpokCpuTimes{
+    pub fn blackchpok_detect()->Option<Self>{
+        #[cfg(windows)]{blackchpok_windows::blackchpok_cpu_times()}
+        #[cfg(target_os="linux")]{
+            use std::io::Read;
+            let file=std::fs::File::open("/proc/stat").ok()?;
+            let mut line=String::new();
+            let mut reader=std::io::BufReader::new(file).take(4096);
+            use std::io::BufRead;
+            reader.read_line(&mut line).ok()?;
+            if !line.ends_with('\n'){return None;}
+            blackchpok_linux_cpu_times(&line)
+        }
+        #[cfg(not(any(windows,target_os="linux")))]{None}
+    }
+    /// Counter reset, zero elapsed time or malformed samples are unknown.
+    pub fn blackchpok_busy_percent(self,previous:Self)->Option<u8>{
+        let total=self.total.checked_sub(previous.total)?;
+        let idle=self.idle.checked_sub(previous.idle)?;
+        if total==0||idle>total{return None;}
+        Some(((u128::from(total-idle)*100)/u128::from(total)) as u8)
+    }
+}
+#[cfg(any(target_os="linux",test))]
+fn blackchpok_linux_cpu_times(line:&str)->Option<BlackChpokCpuTimes>{
+    let mut words=line.split_whitespace();
+    if words.next()? != "cpu"{return None;}
+    // user nice system idle iowait irq softirq steal; guest and guest_nice
+    // are already included in user/nice and must not be counted twice.
+    let mut counters=[0u64;8];
+    for n in &mut counters{*n=words.next()?.parse().ok()?;}
+    let total=counters.iter().try_fold(0u64,|sum,n|sum.checked_add(*n))?;
+    let idle=counters[3].checked_add(counters[4])?;
+    if idle>total{return None;}
+    Some(BlackChpokCpuTimes{total,idle})
+}
+/// Three consecutive samples before switching. Unknown is not a low-load
+/// sample and cannot remove an already active protective pacing state.
+#[derive(Clone,Copy,Debug,Default)]
+pub struct BlackChpokCpuPacer{high:bool,streak:u8}
+impl BlackChpokCpuPacer{
+    pub fn blackchpok_observe(&mut self,busy:Option<u8>)->bool{
+        let Some(busy)=busy.filter(|n|*n<=100)else{self.streak=0;return self.high;};
+        let qualifies=if self.high{busy<=80}else{busy>=95};
+        self.streak=if qualifies{self.streak.saturating_add(1)}else{0};
+        if self.streak>=3{self.high=!self.high;self.streak=0;}
+        self.high
+    }
+}
+#[cfg(test)]
+mod blackchpok_cpu_pressure_tests{
+    use super::*;
+    #[test]
+    fn blackchpok_counters_and_hysteresis(){
+        let a=blackchpok_linux_cpu_times("cpu 100 0 20 100 0 0 0 0 10 0").unwrap();
+        let b=blackchpok_linux_cpu_times("cpu 180 0 20 120 0 0 0 0 20 0").unwrap();
+        assert_eq!(b.blackchpok_busy_percent(a),Some(80));
+        assert_eq!(a.blackchpok_busy_percent(b),None);
+        assert_eq!(a.blackchpok_busy_percent(a),None);
+        assert!(blackchpok_linux_cpu_times("cpu0 1 2 3 4 5 6 7 8").is_none());
+        let mut p=BlackChpokCpuPacer::default();
+        assert!(!p.blackchpok_observe(Some(99)));assert!(!p.blackchpok_observe(Some(99)));assert!(p.blackchpok_observe(Some(99)));
+        assert!(p.blackchpok_observe(None));assert!(p.blackchpok_observe(Some(70)));assert!(p.blackchpok_observe(Some(70)));
+        assert!(!p.blackchpok_observe(Some(70)));assert!(!p.blackchpok_observe(Some(90)));
+    }
+}
+
+/// Host RAM pressure with hysteresis. The reserve scales with detected
+/// capacity, keeping 4–6 GiB free on the owner's 64 GiB machine.
+/// Unknown measurements never invent a safe capacity or clear a prior hold.
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+pub enum BlackChpokMemoryPressure{#[default] Unknown,Normal,Hold}
+#[derive(Clone,Copy,Debug,Default)]
+pub struct BlackChpokMemoryGovernor{held:bool}
+impl BlackChpokMemoryGovernor{
+    pub fn blackchpok_observe(&mut self,m:BlackChpokHostMemory)->BlackChpokMemoryPressure{
+        const GIB:u64=1024*1024*1024;
+        let (Some(total),Some(available))=(m.total_bytes,m.available_bytes)else{
+            return if self.held{BlackChpokMemoryPressure::Hold}else{BlackChpokMemoryPressure::Unknown};
+        };
+        if total==0||available>total{return if self.held{BlackChpokMemoryPressure::Hold}else{BlackChpokMemoryPressure::Unknown};}
+        let low=(total/16).clamp(256*1024*1024,4*GIB).min(total/4);
+        let high=low.saturating_add(low/2).min(total);
+        self.held=if self.held{available<high}else{available<low};
+        if self.held{BlackChpokMemoryPressure::Hold}else{BlackChpokMemoryPressure::Normal}
+    }
+}
+#[cfg(test)]
+mod blackchpok_pressure_tests{
+    use super::*;
+    #[test]
+    fn blackchpok_pressure_hysteresis_and_unknown_cannot_clear_hold(){
+        let mut g=BlackChpokMemoryGovernor::default();
+        let gib=1024*1024*1024;
+        let m=|n|BlackChpokHostMemory{total_bytes:Some(64*gib),available_bytes:Some(n*gib)};
+        assert_eq!(g.blackchpok_observe(BlackChpokHostMemory::default()),BlackChpokMemoryPressure::Unknown);
+        assert_eq!(g.blackchpok_observe(m(12)),BlackChpokMemoryPressure::Normal);
+        assert_eq!(g.blackchpok_observe(m(3)),BlackChpokMemoryPressure::Hold);
+        assert_eq!(g.blackchpok_observe(m(5)),BlackChpokMemoryPressure::Hold);
+        assert_eq!(g.blackchpok_observe(BlackChpokHostMemory::default()),BlackChpokMemoryPressure::Hold);
+        assert_eq!(g.blackchpok_observe(m(6)),BlackChpokMemoryPressure::Normal);
+        assert_eq!(g.blackchpok_observe(m(5)),BlackChpokMemoryPressure::Normal);
+    }
+    #[test]
+    fn blackchpok_smaller_hosts_scale_reserve(){
+        let gib=1024*1024*1024;let mut g=BlackChpokMemoryGovernor::default();
+        assert_eq!(g.blackchpok_observe(BlackChpokHostMemory{total_bytes:Some(8*gib),available_bytes:Some(gib)}),BlackChpokMemoryPressure::Normal);
+        assert_eq!(g.blackchpok_observe(BlackChpokHostMemory{total_bytes:Some(8*gib),available_bytes:Some(gib/4)}),BlackChpokMemoryPressure::Hold);
+    }
+}
+
+// A stale or generous host estimate cannot expand a live RAM budget.
+// Missing or malformed live measurements never authorize loading.
+pub(crate) fn blackchpok_effective_admitted_ram(admitted:u64,live:BlackChpokHostMemory)->Option<u64>{
+    let (total,available)=(live.total_bytes?,live.available_bytes?);
+    if admitted==0||total==0||available>total{return None;}
+    Some(admitted.min(available))
+}
 #[cfg(test)]
 mod blackchpok_tests {
     use super::*;
@@ -112,6 +250,15 @@ mod blackchpok_tests {
         assert_eq!(blackchpok_linux_memory("MemTotal: 2 MB\n").total_bytes, None);
     }
 
+    #[test]
+    fn blackchpok_live_budget_never_expands_admitted_capacity(){
+        let m=|total,available|BlackChpokHostMemory{total_bytes:total,available_bytes:available};
+        assert_eq!(blackchpok_effective_admitted_ram(10,m(Some(100),Some(40))),Some(10));
+        assert_eq!(blackchpok_effective_admitted_ram(10,m(Some(100),Some(4))),Some(4));
+        assert_eq!(blackchpok_effective_admitted_ram(10,m(Some(100),None)),None);
+        assert_eq!(blackchpok_effective_admitted_ram(10,m(Some(100),Some(101))),None);
+        assert_eq!(blackchpok_effective_admitted_ram(0,m(Some(100),Some(40))),None);
+    }
     #[test]
     fn blackchpok_live_memory_observation_is_conservative(){
         let m=BlackChpokHostMemory::blackchpok_detect();

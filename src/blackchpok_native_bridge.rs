@@ -177,7 +177,14 @@ unsafe fn blackchpok_open_admitted_session(mut bundle:BlackChpokVerifiedBundle,
     // The Model Hub review uses this exact same conservative budget.
     // A budget match alone never authorizes a library or model.
     let budget=crate::blackchpok_native_profile::blackchpok_v5_cpu_budget(&layout,context)?;
-    if !budget.blackchpok_fits(available_ram,allow_embeddings){return Err(BlackChpokModelError::Unavailable);}
+    // A verified host budget can become stale during hashing or queue
+    // residence. Clamp it to a fresh OS observation; never increase it.
+    let blackchpok_live_fits=||{
+        use crate::blackchpok_host_memory::{BlackChpokHostMemory,blackchpok_effective_admitted_ram};
+        blackchpok_effective_admitted_ram(available_ram,BlackChpokHostMemory::blackchpok_detect())
+            .is_some_and(|available|budget.blackchpok_fits(available,allow_embeddings))
+    };
+    if !blackchpok_live_fits(){return Err(BlackChpokModelError::Unavailable);}
     let folder=blackchpok_cstr(bundle.blackchpok_root().to_str().ok_or(BlackChpokModelError::Unavailable)?)?;
     let model_name=blackchpok_cstr(model.blackchpok_path().to_str().ok_or(BlackChpokModelError::Unavailable)?)?;
     blackchpok_check(stop)?;
@@ -186,6 +193,7 @@ unsafe fn blackchpok_open_admitted_session(mut bundle:BlackChpokVerifiedBundle,
     // Binding may have taken time. Do not begin another blocking model
     // load if cancellation was requested while the library was opening.
     blackchpok_check(stop)?;
+    if !blackchpok_live_fits(){return Err(BlackChpokModelError::Unavailable);}
     let handle=unsafe{(api.open)(folder.as_ptr(),model_name.as_ptr(),context,0,0,0,1,false,0,false,0)};
     if handle.is_null(){return Err(BlackChpokModelError::Unavailable);}
     let window=unsafe{(api.context)(handle)};

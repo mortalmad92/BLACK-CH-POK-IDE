@@ -37,9 +37,32 @@ fn blackchpok_editor_text(bytes:Vec<u8>)->Result<String,BlackChpokToolCode>{
     String::from_utf8(bytes).map_err(|_|BlackChpokToolCode::InvalidArguments)
 }
 
+// Reused from STABLE rust/native_menu/src/blackchpok_workspace.rs.
+// Exact changed range, not a minimal edit script or approval receipt.
+fn blackchpok_changed_range<'a>(old: &'a str, new: &'a str) -> (usize, Vec<&'a str>, Vec<&'a str>) {
+    let a: Vec<_> = old.split_inclusive('\n').collect();
+    let b: Vec<_> = new.split_inclusive('\n').collect();
+    let prefix = a.iter().zip(&b).take_while(|(x,y)| x == y).count();
+    let suffix = a[prefix..].iter().rev().zip(b[prefix..].iter().rev())
+        .take_while(|(x,y)| x == y).count();
+    (prefix+1, a[prefix..a.len()-suffix].to_vec(), b[prefix..b.len()-suffix].to_vec())
+}
+struct BlackChpokEditorDelta{
+    line:usize,removed:usize,added:usize,before:String,after:String,
+}
+impl BlackChpokEditorDelta{
+    fn blackchpok_new(old:&str,new:&str)->Self{
+        let (line,removed,added)=blackchpok_changed_range(old,new);
+        // Render control characters and line endings explicitly. Keep the
+        // original full before/after views unchanged for context.
+        Self{line,removed:removed.len(),added:added.len(),
+            before:format!("{:?}",removed.concat()),after:format!("{:?}",added.concat())}
+    }
+}
 struct BlackChpokEditorResult{
     snapshot:Arc<BlackChpokEditorSnapshot>,
     proposed:Option<String>,
+    delta:Option<BlackChpokEditorDelta>,
 }
 #[derive(Default)]
 pub(crate) struct BlackChpokEditor{
@@ -91,7 +114,7 @@ impl BlackChpokEditor {
         if ui.add_enabled(!busy&&root.is_absolute()&&!self.path.is_empty(),egui::Button::new(tr("blackchpok_editor_read"))).clicked(){
             let path=self.path.clone();self.old.clear();self.new.clear();
             self.blackchpok_start(ui.ctx(),move||Ok(BlackChpokEditorResult{
-                snapshot:Arc::new(BlackChpokEditorSnapshot::blackchpok_read(root,path)?),proposed:None}));
+                snapshot:Arc::new(BlackChpokEditorSnapshot::blackchpok_read(root,path)?),proposed:None,delta:None}));
         }
         if busy{ui.label(tr("blackchpok_editor_busy"));}
         if let Some(error)=self.error{
@@ -110,18 +133,31 @@ impl BlackChpokEditor {
             ui.label(tr("blackchpok_editor_new"));
             let changed_new=ui.add_enabled(!busy,egui::TextEdit::multiline(&mut self.new).char_limit(8192)
                 .desired_rows(3).desired_width(f32::INFINITY)).changed();
-            if changed_old||changed_new{if let Some(view)=&mut self.view{view.proposed=None;}}
+            if changed_old||changed_new{if let Some(view)=&mut self.view{view.proposed=None;view.delta=None;}}
             if ui.add_enabled(!busy&&!self.old.is_empty(),egui::Button::new(tr("blackchpok_editor_preview"))).clicked(){
                 if let Some(view)=&self.view{
                     let snapshot=Arc::clone(&view.snapshot);let old=self.old.clone();let new=self.new.clone();
                     self.blackchpok_start(ui.ctx(),move||{
                         let proposed=snapshot.blackchpok_preview(&old,&new)?;
-                        Ok(BlackChpokEditorResult{snapshot,proposed:Some(proposed)})
+                        let delta=BlackChpokEditorDelta::blackchpok_new(&snapshot.before,&proposed);
+                        Ok(BlackChpokEditorResult{snapshot,proposed:Some(proposed),delta:Some(delta)})
                     });
                 }
             }
         }
         if let Some(view)=&self.view{
+            if let Some(delta)=&view.delta{
+                ui.label(format!("{} {} · -{} / +{}",tr("blackchpok_editor_changed_range"),delta.line,delta.removed,delta.added));
+                ui.weak(tr("blackchpok_editor_range_notice"));
+                ui.collapsing(tr("blackchpok_editor_exact_delta"),|ui|{
+                    egui::ScrollArea::both().id_salt("blackchpok_editor_delta").max_height(160.).show(ui,|ui|{
+                        ui.label(tr("blackchpok_editor_before"));
+                        ui.add(egui::Label::new(egui::RichText::new(&delta.before).monospace()).selectable(true));
+                        ui.label(tr("blackchpok_editor_after"));
+                        ui.add(egui::Label::new(egui::RichText::new(&delta.after).monospace()).selectable(true));
+                    });
+                });
+            }
             ui.label(format!("{} — {} B",tr("blackchpok_editor_before"),view.snapshot.before.len()));
             egui::ScrollArea::both().id_salt("blackchpok_editor_before").max_height(240.).show(ui,|ui|{
                 let mut text=view.snapshot.before.as_str();
@@ -143,6 +179,21 @@ impl BlackChpokEditor {
 #[cfg(test)]
 mod blackchpok_tests{
     use super::*;
+    #[test]
+    fn blackchpok_changed_range_handles_insert_delete_and_final_newline() {
+        assert_eq!(blackchpok_changed_range("a\nb\nc\n", "a\nx\nc\n"), (2, vec!["b\n"], vec!["x\n"]));
+        assert_eq!(blackchpok_changed_range("a\n", "a\nb"), (2, vec![], vec!["b"]));
+        assert_eq!(blackchpok_changed_range("a\n", "a"), (1, vec!["a\n"], vec!["a"]));
+        assert_eq!(blackchpok_changed_range("a\nb", "a\n"), (2, vec!["b"], vec![]));
+        assert_eq!(blackchpok_changed_range("same", "same"), (2, vec![], vec![]));
+    }
+    #[test]
+    fn blackchpok_editor_delta_preserves_crlf_and_control_bytes(){
+        let d=BlackChpokEditorDelta::blackchpok_new("one\r\ntwo\r\n","one\r\nthree\t\r\n");
+        assert_eq!((d.line,d.removed,d.added),(2,1,1));
+        assert_eq!(d.before,format!("{:?}","two\r\n"));
+        assert_eq!(d.after,format!("{:?}","three\t\r\n"));
+    }
     #[test]
     fn blackchpok_editor_bounded_utf8(){
         assert_eq!(blackchpok_editor_text("рядок\r\n".as_bytes().to_vec()).unwrap(),"рядок\r\n");
