@@ -325,7 +325,9 @@ blackchpok_queue_agent_model_resident=Модель залишається в п�
 blackchpok_queue_resume_scope_notice=Збережено область попереднього сеансу. Для продовження потрібен новий незалежний допуск із тією ж робочою областю, чатом і режимом дозволів.
 blackchpok_queue_resume_scope_discard=Скинути область сеансу (зберегти всі задачі)
 blackchpok_queue_resume_unsaved_notice=Остання оперативна задача не отримала підтвердження. Перевірте її перед повторним додаванням; не вважайте її втраченою.
-blackchpok_queue_resume_unsaved_copy=Скопіювати непідтверджену задачу в чернетку
+blackchpok_queue_resume_unsaved_copy=Перенести непідтверджену задачу в чернетку
+blackchpok_queue_draft_discard=Відкинути збережену чернетку оперативної задачі
+blackchpok_model_show=Відкрити BlackChpok Model Hub
 
 blackchpok_model_pair_identity=Відбитки перевіреної пари (лише огляд)
 blackchpok_model_cancel_inspection=Скасувати перевірку

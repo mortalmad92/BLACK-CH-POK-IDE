@@ -269,6 +269,7 @@ impl eframe::App for BlackChpokVisualFoundation {
             ui.horizontal_wrapped(|ui|{
                 ui.label(tr("blackchpok_status_foundation"));
                 if self.queue_panel.blackchpok_show_global_status(ui,&locale){self.preferences.visible[4]=true;}
+                if self.model_hub.blackchpok_show_global_status(ui,&locale){self.preferences.visible[3]=true;}
             });
             if self.save_failed { ui.label(tr("blackchpok_preferences_error")); }
             if self.languages.blackchpok_rejected() > 0 {

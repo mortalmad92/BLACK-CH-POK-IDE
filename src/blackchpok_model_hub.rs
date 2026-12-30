@@ -85,6 +85,30 @@ impl BlackChpokModelHub{
     fn blackchpok_stop_inspection(&self){
         if let Some(stop)=&self.inspection_stop{stop.store(true,Ordering::Release);}
     }
+    fn blackchpok_activity_key(&self)->Option<&'static str>{
+        if self.inspection_stop.as_ref().is_some_and(|stop|stop.load(Ordering::Acquire)){
+            Some("blackchpok_model_cancelling")
+        }else if self.bundle_worker.is_some(){
+            Some("blackchpok_model_bundle_busy")
+        }else if self.worker.is_some()||self.pair_worker.is_some()||self.catalog_worker.is_some(){
+            Some("blackchpok_model_inspecting")
+        }else{None}
+    }
+    // Keep the controls accessible even when the Agent panel is hidden.
+    // Inspection still grants no execution or model admission authority.
+    pub(crate) fn blackchpok_show_global_status(&self,ui:&mut egui::Ui,language:&BlackChpokLanguage)->bool{
+        let Some(key)=self.blackchpok_activity_key()else{return false;};
+        let tr=|key:&str|language.blackchpok_text(key);
+        ui.label(tr(key));
+        let show=ui.button(tr("blackchpok_model_show")).clicked();
+        if let Some(stop)=&self.inspection_stop{
+            if ui.add_enabled(!stop.load(Ordering::Acquire),
+                egui::Button::new(tr("blackchpok_model_cancel_inspection"))).clicked(){
+                self.blackchpok_stop_inspection();
+            }
+        }
+        show
+    }
     pub(crate) fn blackchpok_review_observation(&self)->Option<crate::blackchpok_runtime_bundle::BlackChpokV5PairReview>{
         if self.worker.is_some()||self.bundle_worker.is_some()||self.pair_worker.is_some()||self.catalog_worker.is_some(){return None;}
         self.pair_result.as_ref()?.as_ref().ok().copied()
@@ -440,10 +464,13 @@ fn blackchpok_cancelled_inspection_discards_late_success(){
     let stop=hub.blackchpok_inspection_flag();
     let (tx,rx)=mpsc::sync_channel(1);
     hub.bundle_worker=Some(rx);
+    assert_eq!(hub.blackchpok_activity_key(),Some("blackchpok_model_bundle_busy"));
     tx.send(Ok(2)).unwrap();
     hub.blackchpok_stop_inspection();
     assert!(stop.load(Ordering::Acquire));
+    assert_eq!(hub.blackchpok_activity_key(),Some("blackchpok_model_cancelling"));
     hub.blackchpok_tick();
+    assert_eq!(hub.blackchpok_activity_key(),None);
     assert!(hub.inspection_stop.is_none());
     assert!(hub.bundle_worker.is_none());
     assert_eq!(hub.bundle_result.as_ref().unwrap().as_ref().unwrap_err().kind(),io::ErrorKind::Interrupted);

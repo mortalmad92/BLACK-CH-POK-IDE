@@ -107,6 +107,17 @@ struct BlackChpokHistoryView{ticket:BlackChpokTicket,result:Option<String>,recei
 enum BlackChpokHistoryRequest{Result,Journal,Spec}
 type BlackChpokQueueReply=(Option<BlackChpokNativeQueue>,io::Result<()>,Option<BlackChpokQueueInspection>,Option<BlackChpokStagedReview>,Option<BlackChpokHistoryView>,Option<Vec<BlackChpokDisplayRow>>);
 const BLACKCHPOK_RECEIPTS_PER_PAGE:usize=32;
+fn blackchpok_worker_status_key(status:BlackChpokWorkerStatus)->&'static str{
+    match status{
+        BlackChpokWorkerStatus::Accepted=>"blackchpok_queue_agent_accepted",
+        BlackChpokWorkerStatus::Stopped=>"blackchpok_queue_agent_stopped",
+        BlackChpokWorkerStatus::NoTask=>"blackchpok_queue_agent_no_task",
+        BlackChpokWorkerStatus::ResourceReleased=>"blackchpok_queue_agent_resource_released",
+    }
+}
+fn blackchpok_draft_allows_start(goal:&str,has_resume:bool)->bool{
+    has_resume||goal.trim().is_empty()
+}
 // The caller retains its exact owned input until the worker exists.
 // A failed launch or disconnected handoff cannot drop the queue lease.
 fn blackchpok_spawn_io<I:Send+'static>(
@@ -219,6 +230,10 @@ impl BlackChpokQueuePanel{
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         if self.agent_resume.is_some()&&!continuous{return Err(io::ErrorKind::PermissionDenied.into());}
+        // A fresh session must not silently inherit an unacknowledged draft.
+        if !blackchpok_draft_allows_start(&self.agent_goal,self.agent_resume.is_some()){
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
         // The worker receives the queue only after the OS thread exists.
         // Preserve the previous scope and UI evidence on launch failure.
         let started=BlackChpokAgentWorker::blackchpok_start_owned(&mut self.queue,workspace,chat,factory,
@@ -303,13 +318,15 @@ impl BlackChpokQueuePanel{
     pub(crate) fn blackchpok_show_global_status(&mut self,ui:&mut egui::Ui,language:&BlackChpokLanguage)->bool{
         let tr=|key:&str|language.blackchpok_text(key);
         let Some(worker)=&mut self.agent_worker else{
-            if self.agent_resume.is_some(){
-                ui.label(tr(if self.agent_status==Some(BlackChpokWorkerStatus::ResourceReleased){
-                    "blackchpok_queue_agent_resource_released"
-                }else{"blackchpok_queue_resume_scope_notice"}));
-                return ui.button(tr("blackchpok_queue_show")).clicked();
-            }
-            return false;
+            let status=self.agent_status.map(blackchpok_worker_status_key);
+            let draft=!self.agent_goal.trim().is_empty();
+            if let Some(key)=status{ui.label(tr(key));}
+            if self.error{ui.label(tr("blackchpok_queue_error"));}
+            if draft{ui.label(tr("blackchpok_queue_resume_unsaved_notice"));}
+            if self.agent_resume.is_some()&&status.is_none(){ui.label(tr("blackchpok_queue_resume_scope_notice"));}
+            if self.worker.is_some(){ui.label(tr("blackchpok_queue_busy"));}
+            return (status.is_some()||self.error||draft||self.agent_resume.is_some()||self.worker.is_some())
+                &&ui.button(tr("blackchpok_queue_show")).clicked();
         };
         ui.label(tr(if worker.blackchpok_stopping(){"blackchpok_queue_agent_stopping"}
             else if worker.blackchpok_review().is_some(){"blackchpok_queue_agent_review"}
@@ -411,13 +428,20 @@ impl BlackChpokQueuePanel{
             }
             return;
         }
-        if let Some(status)=self.agent_status{
-            ui.label(tr(match status{
-                BlackChpokWorkerStatus::Accepted=>"blackchpok_queue_agent_accepted",
-                BlackChpokWorkerStatus::Stopped=>"blackchpok_queue_agent_stopped",
-                BlackChpokWorkerStatus::NoTask=>"blackchpok_queue_agent_no_task",
-                BlackChpokWorkerStatus::ResourceReleased=>"blackchpok_queue_agent_resource_released",
-            }));
+        if let Some(status)=self.agent_status{ui.label(tr(blackchpok_worker_status_key(status)));}
+        // A worker can exit without a queue or a resumable scope.
+        // Keep text visible, never retry or enqueue it automatically.
+        if !self.agent_goal.trim().is_empty(){
+            ui.weak(tr("blackchpok_queue_resume_unsaved_notice"));
+            ui.add(egui::Label::new(self.agent_goal.as_str()).selectable(true));
+            if self.agent_resume.is_some()&&self.queue.is_some()&&self.goal.is_empty()
+                &&ui.button(tr("blackchpok_queue_resume_unsaved_copy")).clicked(){
+                self.goal=std::mem::take(&mut self.agent_goal);
+                self.agent_goal_notice=None;
+            }
+            if !self.agent_goal.is_empty()&&ui.button(tr("blackchpok_queue_draft_discard")).clicked(){
+                self.agent_goal.clear();self.agent_goal_notice=None;
+            }
         }
         let busy=self.worker.is_some();
         ui.label(tr("blackchpok_queue_notice"));
@@ -480,7 +504,7 @@ impl BlackChpokQueuePanel{
         let mut pause=false;let mut close=false;
         ui.horizontal_wrapped(|ui|{
             pause=ui.add_enabled(!fault&&!recovery,egui::Button::new(tr(if paused{"blackchpok_queue_resume"}else{"blackchpok_queue_pause"}))).clicked();
-            close=ui.button(tr("blackchpok_queue_close")).clicked();
+            close=ui.add_enabled(self.agent_goal.trim().is_empty(),egui::Button::new(tr("blackchpok_queue_close"))).clicked();
         });
         if close{self.queue=None;self.agent_status=None;self.agent_resume=None;self.agent_goal.clear();self.agent_goal_notice=None;self.inspection=None;self.history_view=None;self.inspection_pages.clear();self.display_rows=None;self.task_page=0;self.goal.clear();self.workspace.clear();self.chat.clear();return;}
         if pause{
@@ -500,12 +524,6 @@ impl BlackChpokQueuePanel{
                 ui.collapsing(tr("blackchpok_queue_resume_compiler_profile"),|ui|{
                     ui.add(egui::Label::new(profile).selectable(true));
                 });
-            }
-            if !self.agent_goal.is_empty()&&self.agent_goal_notice!=Some(true){
-                ui.weak(tr("blackchpok_queue_resume_unsaved_notice"));
-                if self.goal.is_empty()&&ui.button(tr("blackchpok_queue_resume_unsaved_copy")).clicked(){
-                    self.goal=self.agent_goal.clone();
-                }
             }
             if ui.button(tr("blackchpok_queue_resume_scope_discard")).clicked(){
                 self.agent_resume=None;self.agent_status=None;
@@ -1061,6 +1079,17 @@ mod blackchpok_tests{
         assert_eq!(queue.blackchpok_tasks()[0].result,"finished");
         assert_eq!(queue.blackchpok_tasks()[1].result,"resumed guardian");
         assert_eq!(fs::read(&path).unwrap(),b"pub fn f()->u32{2}");
+    }
+    #[test]
+    fn blackchpok_retained_draft_requires_explicit_resolution_before_fresh_start(){
+        assert!(!blackchpok_draft_allows_start("unacknowledged",false));
+        assert!(blackchpok_draft_allows_start("unacknowledged",true));
+        assert!(blackchpok_draft_allows_start("",false));
+        assert!(blackchpok_draft_allows_start("  ",false));
+        assert_eq!(blackchpok_worker_status_key(BlackChpokWorkerStatus::Accepted),"blackchpok_queue_agent_accepted");
+        assert_eq!(blackchpok_worker_status_key(BlackChpokWorkerStatus::Stopped),"blackchpok_queue_agent_stopped");
+        assert_eq!(blackchpok_worker_status_key(BlackChpokWorkerStatus::NoTask),"blackchpok_queue_agent_no_task");
+        assert_eq!(blackchpok_worker_status_key(BlackChpokWorkerStatus::ResourceReleased),"blackchpok_queue_agent_resource_released");
     }
     #[test]
     fn blackchpok_continuous_agent_retains_model_and_prioritizes_hot_goals(){

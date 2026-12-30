@@ -256,6 +256,8 @@ impl BlackChpokAgent {
             ||self.queue.blackchpok_active_tasks().iter().any(|t|t.recovery_required){
             return Err(BlackChpokAgentError::InvalidState);
         }
+        // Revalidate the retained root before deduplication or durable input.
+        self.tools.blackchpok_verify_root().map_err(BlackChpokAgentError::Tool)?;
         let workspace=self.tools.blackchpok_workspace().to_str().ok_or(BlackChpokAgentError::InvalidState)?;
         if self.queue.blackchpok_scope_conflict(chat,workspace){
             return Err(BlackChpokAgentError::Tool(BlackChpokToolCode::PermissionDenied));
@@ -999,6 +1001,24 @@ mod blackchpok_tests {
     }
     fn blackchpok_read()->BlackChpokAgentAction {BlackChpokAgentAction::Read{path:"a.rs".into()}}
     fn blackchpok_edit()->BlackChpokAgentAction {BlackChpokAgentAction::EditLines{path:"a.rs".into(),start:2,end:2,replacement:"three".into()}}
+    #[cfg(unix)]
+    #[test]
+    fn blackchpok_hot_goal_rejects_replaced_workspace_before_dedup_or_commit(){
+        let (_p,w,mut agent)=blackchpok_setup(BlackChpokPermissionMode::ReadOnly);
+        let backup=BlackChpokTemp::blackchpok_new();
+        let moved=backup.0.join("original");
+        fs::rename(&w.0,&moved).unwrap();
+        fs::create_dir(&w.0).unwrap();
+        for goal in ["edit second line","new priority"]{
+            assert_eq!(agent.blackchpok_enqueue_hot_goal("chat",goal.into()),
+                Err(BlackChpokAgentError::Tool(BlackChpokToolCode::StaleRevision)));
+        }
+        assert_eq!(agent.blackchpok_tasks().len(),1);
+        fs::remove_dir(&w.0).unwrap();
+        fs::rename(&moved,&w.0).unwrap();
+        agent.blackchpok_enqueue_hot_goal("chat","new priority".into()).unwrap();
+        assert_eq!(agent.blackchpok_tasks().len(),2);
+    }
     #[test]
     fn blackchpok_failed_seed_only_uses_strict_same_read_diagnostic_subset(){
         use crate::blackchpok_verification_compiler::{BlackChpokCompilerLocation,BlackChpokCompilerState};

@@ -325,7 +325,9 @@ blackchpok_queue_agent_model_resident=Model retained in this session
 blackchpok_queue_resume_scope_notice=Previous session scope retained. Resume requires fresh independent admission with the same workspace, chat and permission mode.
 blackchpok_queue_resume_scope_discard=Discard session scope (keep all tasks)
 blackchpok_queue_resume_unsaved_notice=Last hot goal was not acknowledged. Review it before adding it again; do not assume it was lost.
-blackchpok_queue_resume_unsaved_copy=Copy unacknowledged goal to draft
+blackchpok_queue_resume_unsaved_copy=Move unacknowledged goal to draft
+blackchpok_queue_draft_discard=Discard retained hot-goal draft
+blackchpok_model_show=Open Model Hub
 
 blackchpok_model_pair_identity=Verified pair fingerprints (review only)
 blackchpok_model_cancel_inspection=Cancel verification
