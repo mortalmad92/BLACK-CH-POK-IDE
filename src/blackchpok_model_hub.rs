@@ -9,15 +9,21 @@ use crate::{blackchpok_context::{blackchpok_estimate_kv,BlackChpokKvFormat},
     blackchpok_gguf::{blackchpok_inspect_layout,BlackChpokTensorLayout},
     blackchpok_language::BlackChpokLanguage};
 use crate::blackchpok_host_memory::BlackChpokHostMemory;
+use crate::blackchpok_runtime_profile::BlackChpokHostCpu;
+use crate::blackchpok_verification::{BlackChpokWorkspaceTools,BlackChpokRequest,BlackChpokObservation,BlackChpokEntryKind,BlackChpokToolCode};
+type BlackChpokModelInspection=(BlackChpokTensorLayout,bool,BlackChpokHostMemory,BlackChpokHostCpu);
 use eframe::egui;
 use std::{io,path::{Path,PathBuf},sync::mpsc::{self,Receiver}};
 
 #[derive(Default)]
 pub(crate) struct BlackChpokModelHub{
     path:String,
+    catalog_root:String,
+    catalog_worker:Option<Receiver<Result<Vec<PathBuf>,BlackChpokToolCode>>>,
+    catalog_result:Option<Result<Vec<PathBuf>,BlackChpokToolCode>>,
     model_pin:String,
-    worker:Option<Receiver<io::Result<(BlackChpokTensorLayout,bool,BlackChpokHostMemory)>>>,
-    result:Option<io::Result<(BlackChpokTensorLayout,bool,BlackChpokHostMemory)>>,
+    worker:Option<Receiver<io::Result<BlackChpokModelInspection>>>,
+    result:Option<io::Result<BlackChpokModelInspection>>,
     bundle_path:String,
     bundle_pin:String,
     bundle_worker:Option<Receiver<io::Result<usize>>>,
@@ -45,9 +51,36 @@ fn blackchpok_model_path(path:&Path)->bool{
     !parts.contains(&"projector")&&!parts.windows(2).any(|p|p[0]=="vision"&&p[1]=="proj")
         &&!parts.contains(&"visionproj")
 }
+// Reuse the historical local model listing, but use current Guardian
+// scope and bounds. Names are observations, never verified model identity.
+fn blackchpok_model_catalog(root:&Path)->Result<Vec<PathBuf>,BlackChpokToolCode>{
+    if !blackchpok_model_path(&root.join("blackchpok_probe.gguf")){
+        return Err(BlackChpokToolCode::PermissionDenied);
+    }
+    let tools=BlackChpokWorkspaceTools::blackchpok_new(root)?;
+    let BlackChpokObservation::Directory{entries}=tools.blackchpok_execute(BlackChpokRequest::ListDir{path:"."})?
+        else{return Err(BlackChpokToolCode::Unavailable);};
+    Ok(entries.into_iter().filter(|e|e.kind==BlackChpokEntryKind::File)
+        .map(|e|tools.blackchpok_workspace().join(e.name))
+        .filter(|path|blackchpok_model_path(path)&&path.to_str().is_some_and(|p|p.len()<=4096))
+        .collect())
+}
 impl BlackChpokModelHub{
+    fn blackchpok_select_catalog_path(&mut self,path:String){
+        if self.path!=path{
+            self.path=path;self.model_pin.clear();self.result=None;self.profile=None;self.pair_result=None;
+            self.profile_context=0;
+        }
+    }
     pub(crate) fn blackchpok_show(&mut self,ui:&mut egui::Ui,language:&BlackChpokLanguage){
         let tr=|key:&str|language.blackchpok_text(key);
+        if let Some(worker)=&self.catalog_worker{
+            match worker.try_recv(){
+                Ok(result)=>{self.catalog_result=Some(result);self.catalog_worker=None;}
+                Err(mpsc::TryRecvError::Disconnected)=>{self.catalog_result=Some(Err(BlackChpokToolCode::Unavailable));self.catalog_worker=None;}
+                Err(mpsc::TryRecvError::Empty)=>{}
+            }
+        }
         if let Some(worker)=&self.worker{
             match worker.try_recv(){
                 Ok(result)=>{self.result=Some(result);self.worker=None;}
@@ -76,7 +109,7 @@ impl BlackChpokModelHub{
         ui.separator();
         ui.heading(tr("blackchpok_model_bundle"));
         ui.label(tr("blackchpok_model_bundle_notice"));
-        let busy=self.worker.is_some()||self.bundle_worker.is_some()||self.pair_worker.is_some();
+        let busy=self.worker.is_some()||self.bundle_worker.is_some()||self.pair_worker.is_some()||self.catalog_worker.is_some();
         let mut changed=false;
         changed|=ui.add_enabled(!busy,egui::TextEdit::singleline(&mut self.bundle_path).char_limit(4096)
             .hint_text(tr("blackchpok_model_bundle_path")).desired_width(f32::INFINITY)).changed();
@@ -107,9 +140,48 @@ impl BlackChpokModelHub{
         ui.separator();
         ui.heading(tr("blackchpok_model_local"));
         ui.label(tr("blackchpok_model_local_notice"));
-        let busy=self.worker.is_some()||self.bundle_worker.is_some()||self.pair_worker.is_some();
+        let busy=self.worker.is_some()||self.bundle_worker.is_some()||self.pair_worker.is_some()||self.catalog_worker.is_some();
+        ui.collapsing(tr("blackchpok_model_catalog_title"),|ui|{
+            ui.weak(tr("blackchpok_model_catalog_notice"));
+            if ui.add_enabled(!busy,egui::TextEdit::singleline(&mut self.catalog_root).char_limit(4096)
+                .hint_text(tr("blackchpok_model_catalog_root")).desired_width(f32::INFINITY)).changed(){self.catalog_result=None;}
+            if ui.add_enabled(!busy&&Path::new(&self.catalog_root).is_absolute(),
+                egui::Button::new(tr("blackchpok_model_catalog_scan"))).clicked(){
+                self.catalog_result=None;
+                let root=PathBuf::from(&self.catalog_root);
+                let (send,receive)=mpsc::sync_channel(1);let ctx=ui.ctx().clone();
+                match std::thread::Builder::new().name("blackchpok_model_catalog".into()).spawn(move||{
+                    let _=send.send(blackchpok_model_catalog(&root));ctx.request_repaint();
+                }){
+                    Ok(_)=>self.catalog_worker=Some(receive),
+                    Err(_)=>self.catalog_result=Some(Err(BlackChpokToolCode::Unavailable)),
+                }
+            }
+            if self.catalog_worker.is_some(){ui.label(tr("blackchpok_model_inspecting"));}
+            let mut selected=None;
+            match &self.catalog_result{
+                Some(Ok(paths))=>{
+                    ui.label(format!("{}: {}",tr("blackchpok_model_catalog_count"),paths.len()));
+                    egui::ScrollArea::vertical().id_salt("blackchpok_model_catalog").max_height(180.).show(ui,|ui|{
+                        for path in paths{
+                            if let Some(name)=path.file_name().and_then(|n|n.to_str()){
+                                if ui.add_enabled(!busy,egui::Button::new(format!("{name:?}"))).clicked(){
+                                    selected=path.to_str().map(str::to_owned);
+                                }
+                            }
+                        }
+                    });
+                }
+                Some(Err(_))=>{ui.label(tr("blackchpok_model_catalog_denied"));}
+                None=>{}
+            }
+            if let Some(path)=selected{self.blackchpok_select_catalog_path(path);}
+        });
+        let busy=busy||self.catalog_worker.is_some();
         if ui.add_enabled(!busy,egui::TextEdit::singleline(&mut self.path)
-            .hint_text(tr("blackchpok_model_path")).char_limit(4096)).changed(){self.result=None;self.profile=None;self.pair_result=None;}
+            .hint_text(tr("blackchpok_model_path")).char_limit(4096)).changed(){
+            self.model_pin.clear();self.result=None;self.profile=None;self.pair_result=None;self.profile_context=0;
+        }
         if ui.add_enabled(!busy,egui::TextEdit::singleline(&mut self.model_pin).char_limit(64)
             .hint_text(tr("blackchpok_model_optional_pin")).desired_width(f32::INFINITY)).changed(){self.result=None;self.profile=None;self.pair_result=None;}
         let path=PathBuf::from(&self.path);
@@ -121,14 +193,14 @@ impl BlackChpokModelHub{
             let (send,receive)=mpsc::sync_channel(1);
             let ctx=ui.ctx().clone();
             match std::thread::Builder::new().name("blackchpok_model_inspection".into()).spawn(move||{
-                let result=(||->io::Result<(BlackChpokTensorLayout,bool,BlackChpokHostMemory)>{
+                let result=(||->io::Result<BlackChpokModelInspection>{
                     let (layout,pinned)=if pin.is_empty(){(blackchpok_inspect_layout(&path)?,false)}else{
                         let mut selected=crate::blackchpok_runtime_bundle::blackchpok_verify_model(&path,&pin)?;
                         (selected.blackchpok_inspect_layout()?,true)
                     };
                     // Capture exactly one observation per explicit inspection.
                     // Do not poll the OS or modify preferences during repaint.
-                    Ok((layout,pinned,BlackChpokHostMemory::blackchpok_detect()))
+                    Ok((layout,pinned,BlackChpokHostMemory::blackchpok_detect(),BlackChpokHostCpu::blackchpok_detect()))
                 })();
                 let _=send.send(result);
                 ctx.request_repaint();
@@ -140,7 +212,7 @@ impl BlackChpokModelHub{
         ui.separator();
         ui.heading(tr("blackchpok_model_pair_title"));
         ui.label(tr("blackchpok_model_pair_notice"));
-        let pair_busy=self.worker.is_some()||self.bundle_worker.is_some()||self.pair_worker.is_some();
+        let pair_busy=self.worker.is_some()||self.bundle_worker.is_some()||self.pair_worker.is_some()||self.catalog_worker.is_some();
         if ui.add_enabled(!pair_busy&&blackchpok_model_path(Path::new(&self.path))&&Path::new(&self.bundle_path).is_absolute()
             &&crate::blackchpok_os_sha256::blackchpok_parse_sha256(&self.model_pin).is_some()
             &&crate::blackchpok_os_sha256::blackchpok_parse_sha256(&self.bundle_pin).is_some(),
@@ -174,7 +246,7 @@ impl BlackChpokModelHub{
         if let Some(result)=&self.result{
             match result{
                 Err(_)=>{ui.label(tr("blackchpok_model_invalid"));}
-                Ok((layout,pinned,memory))=>{
+                Ok((layout,pinned,memory,cpu))=>{
                     if *pinned{ui.label(tr("blackchpok_model_pin_match"));}
                     let meta=&layout.metadata;
                     ui.label(format!("{} {}",tr("blackchpok_model_architecture"),meta.architecture));
@@ -216,7 +288,6 @@ impl BlackChpokModelHub{
                         ui.label(format!("{}: {} · CPU/F16",tr("blackchpok_model_native_candidate"),profile.context));
                     }
                     use crate::blackchpok_runtime_profile::*;
-                    let cpu=BlackChpokHostCpu::blackchpok_detect();
                     ui.label(format!("{}: {} · {}{}{}",tr("blackchpok_model_cpu_threads"),cpu.threads.map_or("?".into(),|n|n.to_string()),
                         if cpu.avx2{"AVX2 "}else{""},if cpu.avx512f{"AVX512F "}else{""},if cpu.neon{"NEON"}else{""}));
                     ui.separator();
@@ -258,6 +329,29 @@ impl BlackChpokModelHub{
 #[cfg(test)]
 mod blackchpok_tests{
     use super::*;
+    #[test]
+    fn blackchpok_model_catalog_scoped_and_selection_invalidates_pin(){
+        let root=std::env::temp_dir().canonicalize().unwrap().join(format!("blackchpok_catalog_{}_{}",
+            std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir(&root).unwrap();
+        struct BlackChpokCatalogTemp(PathBuf);
+        impl Drop for BlackChpokCatalogTemp{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+        let temp=BlackChpokCatalogTemp(root);
+        for name in ["b.gguf","a.GGUF","mmproj-model.gguf","notes.txt"]{
+            std::fs::write(temp.0.join(name),b"not inspected").unwrap();
+        }
+        std::fs::create_dir(temp.0.join("folder.gguf")).unwrap();
+        #[cfg(unix)] std::os::unix::fs::symlink(temp.0.join("a.GGUF"),temp.0.join("link.gguf")).unwrap();
+        let files=blackchpok_model_catalog(&temp.0).unwrap();
+        assert_eq!(files.iter().map(|p|p.file_name().unwrap().to_str().unwrap()).collect::<Vec<_>>(),["a.GGUF","b.gguf"]);
+        assert!(blackchpok_model_catalog(Path::new("relative")).is_err());
+        let mut hub=BlackChpokModelHub::default();
+        hub.path=files[0].to_str().unwrap().into();hub.model_pin="a".repeat(64);hub.profile_context=8192;
+        hub.blackchpok_select_catalog_path(files[0].to_str().unwrap().into());
+        assert_eq!(hub.model_pin.len(),64);
+        hub.blackchpok_select_catalog_path(files[1].to_str().unwrap().into());
+        assert!(hub.model_pin.is_empty());assert_eq!(hub.profile_context,0);
+    }
     #[test]
     fn blackchpok_model_selection_never_confuses_projector_with_model(){
         let root=std::env::temp_dir().canonicalize().unwrap();

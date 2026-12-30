@@ -102,6 +102,19 @@ fn blackchpok_project_search(tools:&BlackChpokWorkspaceTools,query:&str,insensit
     Ok(result)
 }
 
+// Historical line_target adapted to a fresh Guardian snapshot. A prior
+// search hit is never evidence that the current line still matches.
+fn blackchpok_search_context(text:&str,line:usize,query:&str,insensitive:bool)->Option<Vec<(usize,String)>>{
+    let row=text.lines().nth(line.checked_sub(1)?)?;
+    if query.is_empty()||!(if insensitive{row.to_lowercase().contains(&query.to_lowercase())}else{row.contains(query)}){
+        return None;
+    }
+    let first=line.saturating_sub(3).max(1);
+    Some(text.lines().enumerate().skip(first-1).take(line-first+4)
+        .map(|(i,row)|(i+1,format!("{:?}",row))).collect())
+}
+struct BlackChpokSearchTarget{line:usize,query:String,insensitive:bool}
+
 struct BlackChpokEditorSnapshot {
     tools:BlackChpokWorkspaceTools,
     path:String,
@@ -167,6 +180,7 @@ pub(crate) struct BlackChpokEditor{
     search_worker:Option<Receiver<Result<BlackChpokSearchResult,BlackChpokToolCode>>>,
     search_result:Option<BlackChpokSearchResult>,
     search_error:Option<BlackChpokToolCode>,
+    search_target:Option<BlackChpokSearchTarget>,
 }
 impl BlackChpokEditor {
     fn blackchpok_start_search(&mut self,ctx:&egui::Context,root:PathBuf){
@@ -229,21 +243,25 @@ impl BlackChpokEditor {
                 egui::ScrollArea::vertical().id_salt("blackchpok_editor_search_hits").max_height(240.).show(ui,|ui|{
                     for hit in &result.hits{
                         if ui.add_enabled(!busy,egui::Button::new(format!("{:?}:{}",hit.path,hit.line))).clicked(){
-                            selected=Some(hit.path.clone());
+                            selected=Some((hit.path.clone(),hit.line));
                         }
                         ui.add(egui::Label::new(egui::RichText::new(format!("{:?}",hit.preview)).monospace()).selectable(true));
                     }
                 });
             }
-            if let Some(path)=selected{
-                self.path=path;self.view=None;self.error=None;self.old.clear();self.new.clear();
+            if let Some((path,line))=selected{
+                self.path=path.clone();self.view=None;self.error=None;self.old.clear();self.new.clear();
+                self.search_target=Some(BlackChpokSearchTarget{line,query:self.search_query.clone(),insensitive:self.search_insensitive});
+                let root=root.to_path_buf();
+                self.blackchpok_start(ui.ctx(),move||Ok(BlackChpokEditorResult{
+                    snapshot:Arc::new(BlackChpokEditorSnapshot::blackchpok_read(root,path)?),proposed:None,delta:None}));
             }
         });
     }
     fn blackchpok_start(&mut self,ctx:&egui::Context,
         work:impl FnOnce()->Result<BlackChpokEditorResult,BlackChpokToolCode>+Send+'static){
         if self.worker.is_some()||self.search_worker.is_some(){return;}
-        self.view=None;self.error=None;
+        self.error=None;
         let (send,receive)=mpsc::sync_channel(1);
         let ctx=ctx.clone();
         match std::thread::Builder::new().name("blackchpok_editor_preview".into()).spawn(move||{
@@ -277,11 +295,11 @@ impl BlackChpokEditor {
             .hint_text(tr("blackchpok_editor_root")).char_limit(4096).desired_width(f32::INFINITY)).changed();
         let path_changed=ui.add_enabled(!busy,egui::TextEdit::singleline(&mut self.path)
             .hint_text(tr("blackchpok_editor_path")).char_limit(4096).desired_width(f32::INFINITY)).changed();
-        if root_changed||path_changed{self.view=None;self.error=None;self.old.clear();self.new.clear();}
+        if root_changed||path_changed{self.view=None;self.error=None;self.old.clear();self.new.clear();self.search_target=None;}
         if root_changed{self.search_result=None;self.search_error=None;}
         let root=PathBuf::from(&self.root);
         if ui.add_enabled(!busy&&root.is_absolute()&&!self.path.is_empty(),egui::Button::new(tr("blackchpok_editor_read"))).clicked(){
-            let path=self.path.clone();let root=root.clone();self.old.clear();self.new.clear();
+            let path=self.path.clone();let root=root.clone();self.old.clear();self.new.clear();self.view=None;self.search_target=None;
             self.blackchpok_start(ui.ctx(),move||Ok(BlackChpokEditorResult{
                 snapshot:Arc::new(BlackChpokEditorSnapshot::blackchpok_read(root,path)?),proposed:None,delta:None}));
         }
@@ -306,6 +324,7 @@ impl BlackChpokEditor {
             if ui.add_enabled(!busy&&!self.old.is_empty(),egui::Button::new(tr("blackchpok_editor_preview"))).clicked(){
                 if let Some(view)=&self.view{
                     let snapshot=Arc::clone(&view.snapshot);let old=self.old.clone();let new=self.new.clone();
+                    if let Some(view)=&mut self.view{view.proposed=None;view.delta=None;}
                     self.blackchpok_start(ui.ctx(),move||{
                         let proposed=snapshot.blackchpok_preview(&old,&new)?;
                         let delta=BlackChpokEditorDelta::blackchpok_new(&snapshot.before,&proposed);
@@ -315,6 +334,17 @@ impl BlackChpokEditor {
             }
         }
         if let Some(view)=&self.view{
+            if let Some(target)=&self.search_target{
+                ui.label(format!("{} {}",tr("blackchpok_editor_search_line"),target.line));
+                if let Some(rows)=blackchpok_search_context(&view.snapshot.before,target.line,&target.query,target.insensitive){
+                    egui::ScrollArea::both().id_salt("blackchpok_search_context").max_height(140.).show(ui,|ui|{
+                        for (line,row) in rows{
+                            let text=egui::RichText::new(format!("{line}: {row}")).monospace();
+                            ui.add(egui::Label::new(if line==target.line{text.strong()}else{text}).selectable(true));
+                        }
+                    });
+                }else{ui.weak(tr("blackchpok_editor_search_line_changed"));}
+            }
             if let Some(delta)=&view.delta{
                 ui.label(format!("{} {} · -{} / +{}",tr("blackchpok_editor_changed_range"),delta.line,delta.removed,delta.added));
                 ui.weak(tr("blackchpok_editor_range_notice"));
@@ -341,7 +371,7 @@ impl BlackChpokEditor {
             }
         }
         if ui.add_enabled(!busy&&(self.view.is_some()||self.error.is_some()),egui::Button::new(tr("blackchpok_editor_clear"))).clicked(){
-            self.view=None;self.error=None;self.old.clear();self.new.clear();
+            self.view=None;self.error=None;self.old.clear();self.new.clear();self.search_target=None;
         }
         self.blackchpok_show_search(ui,language,&root);
     }
@@ -363,6 +393,17 @@ mod blackchpok_tests{
         assert_eq!((d.line,d.removed,d.added),(2,1,1));
         assert_eq!(d.before,format!("{:?}","two\r\n"));
         assert_eq!(d.after,format!("{:?}","three\t\r\n"));
+    }
+    #[test]
+    fn blackchpok_search_navigation_rechecks_fresh_unicode_line(){
+        let text="first\r\nПривіт\r\nlast\r\n";
+        let rows=blackchpok_search_context(text,2,"ПРИВІТ",true).unwrap();
+        assert_eq!(rows.len(),3);assert_eq!(rows[1],(2,format!("{:?}","Привіт")));
+        assert!(blackchpok_search_context(text,2,"ПРИВІТ",false).is_none());
+        assert!(blackchpok_search_context(text,1,"Привіт",true).is_none());
+        assert!(blackchpok_search_context(text,0,"first",false).is_none());
+        assert!(blackchpok_search_context(text,4,"last",false).is_none());
+        assert!(blackchpok_search_context(text,2,"",false).is_none());
     }
     #[test]
     fn blackchpok_editor_bounded_utf8(){
