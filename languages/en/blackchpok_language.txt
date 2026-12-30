@@ -269,7 +269,7 @@ blackchpok_queue_history_page=Task history page
 
 blackchpok_model_ram_observed=Available / total host RAM at inspection
 blackchpok_model_ram_required=Estimated CPU/F16 2048-context RAM with headroom
-blackchpok_model_ram_estimate_fits=Observed RAM meets the estimate; runtime admission still required.
+blackchpok_model_ram_estimate_fits=RAM after host reserve meets the estimate; runtime admission still required.
 blackchpok_model_ram_estimate_insufficient=Observed RAM is below the estimate.
 blackchpok_model_ram_estimate_unknown=Available RAM is unknown; no fit claim.
 blackchpok_queue_agent_memory_hold=Host RAM pressure: new task paused until memory recovers. Stop remains available.
@@ -409,3 +409,6 @@ blackchpok_queue_history_find=Find task
 blackchpok_queue_history_all=All history
 blackchpok_queue_history_exact=Exact task
 blackchpok_queue_history_missing=No task with this exact ID.
+blackchpok_model_ram_reserve=Protected host RAM reserve
+blackchpok_model_ram_budget=RAM budget after reserve
+blackchpok_queue_agent_ram_observed=Host available RAM at last sample

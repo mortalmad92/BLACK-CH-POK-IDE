@@ -243,8 +243,8 @@ pub(crate) fn blackchpok_review_v5_pair_cancellable(root:&Path,bundle_pin:&str,p
     // Same verified layout, one host observation after the expensive hash.
     // Do not reuse a previous inspection's RAM or treat this as admission.
     let memory=crate::blackchpok_host_memory::BlackChpokHostMemory::blackchpok_detect();
-    let generation_context=crate::blackchpok_native_profile::blackchpok_v5_context_estimate(&layout,memory.available_bytes,false);
-    let embedding_context=crate::blackchpok_native_profile::blackchpok_v5_context_estimate(&layout,memory.available_bytes,true);
+    let generation_context=crate::blackchpok_native_profile::blackchpok_v5_context_estimate(&layout,memory.blackchpok_model_ram_budget(),false);
+    let embedding_context=crate::blackchpok_native_profile::blackchpok_v5_context_estimate(&layout,memory.blackchpok_model_ram_budget(),true);
     blackchpok_hash_stop(stop)?;
     let (bridge_digest,bridge_bytes)=bundle.blackchpok_bridge_observation()?;
     model.blackchpok_check_revision()?;
@@ -313,8 +313,8 @@ mod blackchpok_tests{
         assert_eq!(checked_bundle.blackchpok_recheck_cancellable(&stop).unwrap_err().kind(),io::ErrorKind::Interrupted);
         assert_eq!(checked_model.blackchpok_recheck_cancellable(&stop).unwrap_err().kind(),io::ErrorKind::Interrupted);
         drop((checked_bundle,checked_model));
-        assert_eq!(result.generation_context,crate::blackchpok_native_profile::blackchpok_v5_context_estimate(&layout,result.memory.available_bytes,false));
-        assert_eq!(result.embedding_context,crate::blackchpok_native_profile::blackchpok_v5_context_estimate(&layout,result.memory.available_bytes,true));
+        assert_eq!(result.generation_context,crate::blackchpok_native_profile::blackchpok_v5_context_estimate(&layout,result.memory.blackchpok_model_ram_budget(),false));
+        assert_eq!(result.embedding_context,crate::blackchpok_native_profile::blackchpok_v5_context_estimate(&layout,result.memory.blackchpok_model_ram_budget(),true));
         assert_eq!(result.budget.context,2048);
         assert_eq!(result.budget.kv_bytes,402653184);
         assert_eq!(result.budget.generation_bytes,layout.tensor_data_bytes+402653184+2*1024*1024*1024);

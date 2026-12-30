@@ -194,6 +194,8 @@ impl BlackChpokModelHub{
         let mib=|bytes:Option<u64>|bytes.map_or_else(||"?".into(),|n|format!("{:.0}",n as f64/1048576.));
         ui.label(format!("{}: {} / {} MiB",tr("blackchpok_model_ram_observed"),
             mib(review.memory.available_bytes),mib(review.memory.total_bytes)));
+        ui.label(format!("{}: {} MiB",tr("blackchpok_model_ram_reserve"),mib(review.memory.blackchpok_model_ram_reserve())));
+        ui.label(format!("{}: {} MiB",tr("blackchpok_model_ram_budget"),mib(review.memory.blackchpok_model_ram_budget())));
         ui.label(format!("{}: {}",tr("blackchpok_model_auto_generation"),blackchpok_context_label(review.generation_context,language)));
         ui.label(format!("{}: {}",tr("blackchpok_model_auto_embedding"),blackchpok_context_label(review.embedding_context,language)));
         ui.collapsing(tr("blackchpok_model_pair_identity"),|ui|{
@@ -459,10 +461,12 @@ impl BlackChpokModelHub{
                     let mib=|bytes:Option<u64>|bytes.map_or_else(||"?".into(),|n|format!("{:.0}",n as f64/1048576.));
                     ui.label(format!("{}: {} / {} MiB",tr("blackchpok_model_ram_observed"),
                         mib(memory.available_bytes),mib(memory.total_bytes)));
+                    ui.label(format!("{}: {} MiB",tr("blackchpok_model_ram_reserve"),mib(memory.blackchpok_model_ram_reserve())));
+                    ui.label(format!("{}: {} MiB",tr("blackchpok_model_ram_budget"),mib(memory.blackchpok_model_ram_budget())));
                     if let Ok(budget)=crate::blackchpok_native_profile::blackchpok_v5_cpu_budget(
                         layout,crate::blackchpok_native_profile::BLACKCHPOK_V5_REVIEW_CONTEXT){
                         ui.label(format!("{}: {} MiB",tr("blackchpok_model_ram_required"),mib(Some(budget.generation_bytes))));
-                        ui.label(tr(match memory.available_bytes{
+                        ui.label(tr(match memory.blackchpok_model_ram_budget(){
                             Some(n) if budget.blackchpok_fits(n,false)=>"blackchpok_model_ram_estimate_fits",
                             Some(_)=>"blackchpok_model_ram_estimate_insufficient",
                             None=>"blackchpok_model_ram_estimate_unknown",

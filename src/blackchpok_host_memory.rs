@@ -183,6 +183,35 @@ mod blackchpok_cpu_pressure_tests{
     }
 }
 
+// Admission leaves the high watermark available to the OS, IDE and
+// independent roles. Resident monitoring keeps the existing lower
+// threshold and hysteresis.
+fn blackchpok_memory_watermarks(total:u64)->Option<(u64,u64)>{
+    const BLACKCHPOK_GIB:u64=1024*1024*1024;
+    if total==0{return None;}
+    let low=(total/16).clamp(256*1024*1024,4*BLACKCHPOK_GIB).min(total/4);
+    let high=low.saturating_add(low/2).min(total);
+    Some((low,high))
+}
+impl BlackChpokHostMemory{
+    pub(crate) fn blackchpok_model_ram_budget(self)->Option<u64>{
+        let (total,available)=(self.total_bytes?,self.available_bytes?);
+        if available>total{return None;}
+        let (_,reserve)=blackchpok_memory_watermarks(total)?;
+        Some(available.saturating_sub(reserve))
+    }
+    pub(crate) fn blackchpok_model_ram_reserve(self)->Option<u64>{
+        let total=self.total_bytes?;
+        if self.available_bytes?>total{return None;}
+        blackchpok_memory_watermarks(total).map(|(_,high)|high)
+    }
+    // Fresh observation after actual allocation; never treat total RAM
+    // or unknown availability as evidence of a successful safe load.
+    pub(crate) fn blackchpok_resident_headroom(self)->bool{
+        let (Some(total),Some(available))=(self.total_bytes,self.available_bytes)else{return false;};
+        available<=total&&blackchpok_memory_watermarks(total).is_some_and(|(low,_)|available>=low)
+    }
+}
 /// Host RAM pressure with hysteresis. The reserve scales with detected
 /// capacity, keeping 4–6 GiB free on the owner's 64 GiB machine.
 /// Unknown measurements never invent a safe capacity or clear a prior hold.
@@ -192,13 +221,11 @@ pub enum BlackChpokMemoryPressure{#[default] Unknown,Normal,Hold}
 pub struct BlackChpokMemoryGovernor{held:bool}
 impl BlackChpokMemoryGovernor{
     pub fn blackchpok_observe(&mut self,m:BlackChpokHostMemory)->BlackChpokMemoryPressure{
-        const GIB:u64=1024*1024*1024;
         let (Some(total),Some(available))=(m.total_bytes,m.available_bytes)else{
             return if self.held{BlackChpokMemoryPressure::Hold}else{BlackChpokMemoryPressure::Unknown};
         };
         if total==0||available>total{return if self.held{BlackChpokMemoryPressure::Hold}else{BlackChpokMemoryPressure::Unknown};}
-        let low=(total/16).clamp(256*1024*1024,4*GIB).min(total/4);
-        let high=low.saturating_add(low/2).min(total);
+        let Some((low,high))=blackchpok_memory_watermarks(total)else{return BlackChpokMemoryPressure::Unknown;};
         self.held=if self.held{available<high}else{available<low};
         if self.held{BlackChpokMemoryPressure::Hold}else{BlackChpokMemoryPressure::Normal}
     }
@@ -230,9 +257,8 @@ mod blackchpok_pressure_tests{
 // A stale or generous host estimate cannot expand a live RAM budget.
 // Missing or malformed live measurements never authorize loading.
 pub(crate) fn blackchpok_effective_admitted_ram(admitted:u64,live:BlackChpokHostMemory)->Option<u64>{
-    let (total,available)=(live.total_bytes?,live.available_bytes?);
-    if admitted==0||total==0||available>total{return None;}
-    Some(admitted.min(available))
+    if admitted==0{return None;}
+    Some(admitted.min(live.blackchpok_model_ram_budget()?))
 }
 #[cfg(test)]
 mod blackchpok_tests {
@@ -253,8 +279,19 @@ mod blackchpok_tests {
     #[test]
     fn blackchpok_live_budget_never_expands_admitted_capacity(){
         let m=|total,available|BlackChpokHostMemory{total_bytes:total,available_bytes:available};
-        assert_eq!(blackchpok_effective_admitted_ram(10,m(Some(100),Some(40))),Some(10));
-        assert_eq!(blackchpok_effective_admitted_ram(10,m(Some(100),Some(4))),Some(4));
+        let gib=1024*1024*1024;
+        let memory=|available|m(Some(64*gib),Some(available));
+        assert_eq!(memory(12*gib).blackchpok_model_ram_reserve(),Some(6*gib));
+        assert_eq!(memory(12*gib).blackchpok_model_ram_budget(),Some(6*gib));
+        assert_eq!(blackchpok_effective_admitted_ram(5*gib,memory(12*gib)),Some(5*gib));
+        assert_eq!(blackchpok_effective_admitted_ram(10*gib,memory(12*gib)),Some(6*gib));
+        assert_eq!(blackchpok_effective_admitted_ram(10*gib,memory(6*gib)),Some(0));
+        assert_eq!(blackchpok_effective_admitted_ram(10*gib,memory(4*gib)),Some(0));
+        assert!(memory(4*gib).blackchpok_resident_headroom());
+        assert!(!memory(4*gib-1).blackchpok_resident_headroom());
+        assert!(!BlackChpokHostMemory::default().blackchpok_resident_headroom());
+        assert_eq!(m(Some(8*gib),Some(2*gib)).blackchpok_model_ram_reserve(),Some(3*gib/4));
+        assert_eq!(m(Some(8*gib),Some(2*gib)).blackchpok_model_ram_budget(),Some(5*gib/4));
         assert_eq!(blackchpok_effective_admitted_ram(10,m(Some(100),None)),None);
         assert_eq!(blackchpok_effective_admitted_ram(10,m(Some(100),Some(101))),None);
         assert_eq!(blackchpok_effective_admitted_ram(0,m(Some(100),Some(40))),None);

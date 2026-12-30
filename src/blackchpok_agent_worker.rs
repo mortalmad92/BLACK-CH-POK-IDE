@@ -33,6 +33,7 @@ pub(crate) struct BlackChpokWorkerMetrics{
     pub(crate) research_documents:usize,
     pub(crate) model:Option<BlackChpokModelMetrics>,
     pub(crate) memory_pressure:BlackChpokMemoryPressure,
+    pub(crate) memory:BlackChpokHostMemory,
     pub(crate) cpu_busy_percent:Option<u8>,
     pub(crate) cpu_paced:bool,
 }
@@ -389,7 +390,7 @@ impl BlackChpokAgentWorker{
                             let now=Instant::now();let memory=BlackChpokHostMemory::blackchpok_detect();
                             let (pressure,busy,paced)=pacing.blackchpok_observe(now,memory,BlackChpokCpuTimes::blackchpok_detect());
                             if let Ok(mut stats)=measured.lock(){
-                                stats.memory_pressure=pressure;stats.cpu_busy_percent=busy;stats.cpu_paced=paced;
+                                stats.memory_pressure=pressure;stats.memory=memory;stats.cpu_busy_percent=busy;stats.cpu_paced=paced;
                             }
                             if model.is_some()&&resident_pressure.blackchpok_observe(now,memory,pressure){
                                 // No active ticket here. Drop model on its
@@ -425,7 +426,7 @@ impl BlackChpokAgentWorker{
                             if model.is_some()&&resident_pressure.blackchpok_due(now){
                                 let memory=BlackChpokHostMemory::blackchpok_detect();
                                 let pressure=pacing.memory.blackchpok_observe(memory);
-                                if let Ok(mut stats)=measured.lock(){stats.memory_pressure=pressure;}
+                                if let Ok(mut stats)=measured.lock(){stats.memory_pressure=pressure;stats.memory=memory;}
                                 if resident_pressure.blackchpok_observe(now,memory,pressure){
                                     return Ok(BlackChpokWorkerStatus::ResourceReleased);
                                 }
@@ -447,6 +448,7 @@ impl BlackChpokAgentWorker{
                             Ok(m)=>{
                                 if let Ok(mut stats)=measured.lock(){
                                     stats.model_loads=stats.model_loads.saturating_add(1);stats.model_resident=true;
+                                    stats.memory=BlackChpokHostMemory::blackchpok_detect();
                                 }
                                 model=Some(m);
                                 resident_pressure.blackchpok_reset();

@@ -6,6 +6,17 @@ All notable product changes in BlackChpok IDE, BlackChpok Chain and BlackChpok L
 
 Documentation consolidated without a product version increment; see the current handoff and immutable reference archive.
 
+## [0.1.0-dev.12] - 2026-12-30
+
+### Changed
+
+- Model Hub estimates and admitted Engine V5 CPU loads use the same protected host RAM reserve as the resident agent governor. Existing independent host budgets can only shrink, and the native loader rejects a post-allocation headroom violation before task reservation.
+- Agent metrics expose last sampled available RAM and the protected reserve; no additional idle sampling or persistence.
+
+### Verification
+
+- Candidate CI pending; native model admission and physical resource acceptance remain independent.
+
 ## [0.1.0-dev.11] - 2026-12-30
 
 ### Fixed

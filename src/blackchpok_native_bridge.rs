@@ -330,6 +330,12 @@ unsafe fn blackchpok_open_admitted_session(mut bundle:BlackChpokVerifiedBundle,
     session._bundle.blackchpok_check_inventory_revision(Some(stop)).map_err(blackchpok_hash_error)?;
     session._model.blackchpok_check_revision().map_err(blackchpok_hash_error)?;
     blackchpok_check(stop)?;
+    // The pre-load budget is an estimate, not measured allocation.
+    // Release the owned native handle before reserving any task if the
+    // actual allocation consumed the protected host headroom.
+    if !crate::blackchpok_host_memory::BlackChpokHostMemory::blackchpok_detect().blackchpok_resident_headroom(){
+        return Err(BlackChpokModelError::Unavailable);
+    }
     Ok(session)
 }
 impl BlackChpokNativeSession for BlackChpokBridgeSession{

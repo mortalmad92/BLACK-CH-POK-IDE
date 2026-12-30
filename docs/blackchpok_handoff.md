@@ -1,8 +1,10 @@
 # BlackChpok — current engineering handoff
 
-2026-12-30. Product version 0.1.0-dev.11. Last fully successful focused product commit `8044373ad4a9f25e4b404d5a23086ded28ac6661` (dev.8); read actual RUST HEAD before editing. dev.9 Platform failed; dev.10/11 CI pending.
+2026-12-30. Product version 0.1.0-dev.12. Last successful focused product commit `8ea03ebeb626f7c69f25b7cabf23de426dbd752c` (dev.11); read actual RUST HEAD before editing. dev.12 CI pending.
 
 ## Verified state
+
+- dev.11: [Platform 52833530452](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/52833530452) 2/2, [Chain 52833530443](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/52833530443) PASS, [TLS 52833530545](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/52833530545) 2/2; portability skipped. Fixed IDE E0506 and pinned native inspection accepted in focused CI, not physical/live admission.
 
 - dev.8: [Platform 52832185362](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/52832185362), [Chain 52832185368](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/52832185368), [TLS 52832185346](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/52832185346) successful; portability skipped. dev.9: Chain/TLS PASS; [Platform 52832600237](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/52832600237) both lanes failed at IDE E0506; corrected in dev.11, not yet verified.
 
@@ -14,7 +16,7 @@
 
 ## Working implementation
 
-IDE editor/Guardian retains directory identity across browser/search and queue draft transfer; draft navigation/scope changes fenced; explicit local queue profile and retained chat selection, indexed durable archive with direct exact-ID task lookup from the IDE. Model Hub unified local catalog, filename/folder filter and inspection; independently admitted host prepared Start/resume, cancellable native inference, exact model/bundle/compiler scope, durable queue and cooperative shutdown. Ordinary main still lacks independently admitted Engine launch; no physical V5 claim.
+IDE editor/Guardian retains directory identity across browser/search and queue draft transfer; draft navigation/scope changes fenced; explicit local queue profile and retained chat selection, indexed durable archive with direct exact-ID task lookup from the IDE. Model Hub unified local catalog, filename/folder filter and inspection; independently admitted host prepared Start/resume, cancellable native inference with common Model Hub/Engine/agent host RAM reserve, exact model/bundle/compiler scope, durable queue and cooperative shutdown. Ordinary main still lacks independently admitted Engine launch; no physical V5 claim.
 Chain/Light Node independent binaries, host leases, retained-only native services, two-block process recovery, independent anchors, noncreating reopen leases and direct pinned Explorer cache read while Light Node runs, plus dedicated pinned existing-archive inspection for both native roles. No live consensus/transport or real signing admission. TLS evaluation is isolated. Product versions synchronized and strict notice fingerprint equivalence gate verified.
 
 ## Critical path to STABLE
@@ -25,6 +27,6 @@ Chain/Light Node independent binaries, host leases, retained-only native service
 4. Complete other approved scope and acceptance gates from [domain index](blackchpok_reference.md); full exact matrix at milestone, independent security and real physical tests. No STABLE label/deploy before acceptance.
 5. Owner directed this cycle to product development only; leave the separate public site unchanged.
 
-## Last batch — 0.1.0-dev.11
+## Last batch — 0.1.0-dev.12
 
-Retain the dev.10 strict pinned Chain/Light Node inspection ([source checkpoint](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/14c14e5ee4170fdb6048306f2690edcec43fc99f/docs/blackchpok_handoff.md)). Fix actual dev.9 platform failure E0506 by moving the immutable inspection borrow after history refresh/invalidation. Reuse the existing serialized native process acceptance fixture, extend it with a pinned Chain binary, exact retained head read, forbidden balance, missing paths without creation and occupied role denial/reopen. No relaxation of binary pin or lease. Same historical Rust/Python reference scope as dev.9/10, no new authority. Authored regression coverage, successor CI pending. EN/UK unchanged from dev.10; synchronized version updated. No new dependencies, costs, website changes, live activation, migration or deployment.
+Historical STABLE `40d155931fb66121775cc0b65c0cdcb255c8cdd8`: read [Rust resource counters/hysteresis](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/40d155931fb66121775cc0b65c0cdcb255c8cdd8/rust/blackchpok_resources.rs#L1-L180) and [Python hardware reserve policy](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/40d155931fb66121775cc0b65c0cdcb255c8cdd8/blackchpok_ide/hardware.py#L1-L180). Reuse current low/high governor thresholds, not historical fixed GPU/CPU performance guesses. Model Hub estimates and actual admitted V5 CPU loading share available-minus-high-watermark budget; min with independently admitted RAM ceiling. Unknown observations deny load. Native post-open check requires observed low watermark before returning owned handle to agent; existing drop closes it on failure. Existing agent safe-boundary hysteresis unchanged; UI exposes last sampled RAM and reserve. Authored exact-boundary tests; no physical model loaded or independent authority granted. EN/UK, version and ledger updated. Prior product checkpoint: https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/8ea03ebeb626f7c69f25b7cabf23de426dbd752c/docs/blackchpok_handoff.md. No new dependencies, costs, site changes, live activation or deployment.

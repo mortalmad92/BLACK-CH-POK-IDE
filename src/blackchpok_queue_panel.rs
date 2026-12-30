@@ -678,6 +678,9 @@ impl BlackChpokQueuePanel{
                     ui.label(format!("{}: {}",tr("blackchpok_queue_agent_cpu_observed"),
                         stats.cpu_busy_percent.map_or_else(||"?".into(),|n|format!("{n}%"))));
                     if stats.cpu_paced{ui.label(tr("blackchpok_queue_agent_cpu_paced"));}
+                    let mib=|bytes:Option<u64>|bytes.map_or_else(||"?".into(),|n|format!("{}",n/1048576));
+                    ui.label(format!("{}: {} MiB",tr("blackchpok_queue_agent_ram_observed"),mib(stats.memory.available_bytes)));
+                    ui.label(format!("{}: {} MiB",tr("blackchpok_model_ram_reserve"),mib(stats.memory.blackchpok_model_ram_reserve())));
                     if let Some(model)=stats.model{
                         ui.label(format!("{}: {}",tr("blackchpok_queue_agent_prompt_tokens"),model.prompt_tokens));
                         ui.label(format!("{}: {}",tr("blackchpok_queue_agent_generated_tokens"),model.generated_tokens));

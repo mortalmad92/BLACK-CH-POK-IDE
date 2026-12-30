@@ -269,7 +269,7 @@ blackchpok_queue_history_page=Сторінка історії задач
 
 blackchpok_model_ram_observed=Доступна / загальна RAM на момент перевірки
 blackchpok_model_ram_required=Оцінка RAM для CPU/F16, контекст 2048 із запасом
-blackchpok_model_ram_estimate_fits=Спостережена RAM відповідає оцінці; допуск рушія ще необхідний.
+blackchpok_model_ram_estimate_fits=RAM після резерву відповідає оцінці; допуск рушія ще необхідний.
 blackchpok_model_ram_estimate_insufficient=Спостереженої RAM недостатньо за оцінкою.
 blackchpok_model_ram_estimate_unknown=Доступна RAM невідома; сумісність не підтверджено.
 blackchpok_queue_agent_memory_hold=Нестача RAM: нова задача призупинена до відновлення пам'яті. Зупинка доступна.
@@ -409,3 +409,6 @@ blackchpok_queue_history_find=Знайти завдання
 blackchpok_queue_history_all=Уся історія
 blackchpok_queue_history_exact=Точне завдання
 blackchpok_queue_history_missing=Завдання з таким точним ID не знайдено.
+blackchpok_model_ram_reserve=Захищений резерв RAM системи
+blackchpok_model_ram_budget=Бюджет RAM після резерву
+blackchpok_queue_agent_ram_observed=Доступна RAM на момент останнього вимірювання

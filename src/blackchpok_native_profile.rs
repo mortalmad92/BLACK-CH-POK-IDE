@@ -205,10 +205,12 @@ fn blackchpok_v5_context_estimate_uses_exact_shared_budget(){
         assert_eq!(blackchpok_v5_context_estimate(&layout,Some(min-1),embeddings),E::Insufficient);
         assert_eq!(blackchpok_v5_context_estimate(&layout,Some(min),embeddings),E::Fits(512));
         use crate::blackchpok_host_memory::BlackChpokHostMemory;
-        let memory=|available|BlackChpokHostMemory{total_bytes:Some(min*2),available_bytes:Some(available)};
-        assert!(budget.blackchpok_live_fits(min,memory(min),embeddings));
-        assert!(!budget.blackchpok_live_fits(min-1,memory(min),embeddings));
-        assert!(!budget.blackchpok_live_fits(min,memory(min-1),embeddings));
+        let memory=|available|BlackChpokHostMemory{total_bytes:Some(64*1024*1024*1024),available_bytes:Some(available)};
+        let reserve=memory(min).blackchpok_model_ram_reserve().unwrap();
+        assert!(budget.blackchpok_live_fits(min,memory(min+reserve),embeddings));
+        assert!(!budget.blackchpok_live_fits(min-1,memory(min+reserve),embeddings));
+        assert!(!budget.blackchpok_live_fits(min,memory(min+reserve-1),embeddings));
+        assert!(!budget.blackchpok_live_fits(min,memory(min),embeddings));
         assert!(!budget.blackchpok_live_fits(min,BlackChpokHostMemory::default(),embeddings));
         for tokens in [1024,2048,8192]{
             let budget=blackchpok_v5_cpu_budget(&layout,tokens).unwrap();
