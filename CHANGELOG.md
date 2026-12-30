@@ -6,6 +6,17 @@ All notable product changes in BlackChpok IDE, BlackChpok Chain and BlackChpok L
 
 Documentation consolidated without a product version increment; see the current handoff and immutable reference archive.
 
+## [0.1.0-dev.11] - 2026-12-30
+
+### Fixed
+
+- Acquire the history inspection borrow only after navigation and exact ID refresh have cleared stale state. Resolves the dev.9 E0506 compile error without retaining obsolete inspection data.
+
+### Verification
+
+- Extend the real native process acceptance fixture to use a pinned Chain installation through the actual IDE, deny balance and duplicate role, and reject missing archive paths without creation. Successor CI pending.
+- Dev.8 focused CI completed successfully. Dev.9 Chain and isolated TLS passed; Platform failed at the IDE borrow error.
+
 ## [0.1.0-dev.10] - 2026-12-30
 
 ### Added

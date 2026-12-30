@@ -859,7 +859,6 @@ impl BlackChpokQueuePanel{
             return;
         }
         let queue=self.queue.as_ref().unwrap();
-        let inspection=&self.inspection;
         let mut request=None;
         // Bounded rendering of the entire retained task history, not
         // just the most recent 100. No extra disk write on navigation.
@@ -912,6 +911,7 @@ impl BlackChpokQueuePanel{
         }
         let can_select=self.blackchpok_can_select_history_scope();
         let mut selected_scope=None;
+        let inspection=&self.inspection;
         let pages=&mut self.inspection_pages;
         let mut history_request=None;
         for row in self.display_rows.as_ref().unwrap(){

@@ -2127,6 +2127,31 @@ fn blackchpok_native_roles_scenario(protected: bool) {
         blackchpok_success(observed,&blackchpok_head(current));
         let extra=[OsString::from(format!("{}:0",blackchpok_hex(&[1;32]))),OsString::from(blackchpok_hex(&[1;32]))];
         blackchpok_success(pinned(&pin,&extra),&(blackchpok_head(current)+"BLACKCHPOK_REVIEW_BALANCE_V1 70 TEST 2 100 100 0 0\n"));
+        // The same pinned IDE boundary now reads the native Chain head.
+        // No balance or mutating command is admitted for that role.
+        let installed_chain=installation.0.join(chain.file_name().unwrap());
+        std::fs::copy(chain,&installed_chain).unwrap();
+        let chain_pin=blackchpok_hex(aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256,
+            &std::fs::read(&installed_chain).unwrap()).as_ref());
+        let pinned_chain=|archive:&Path,anchor:&Path,extra:&[OsString]|{
+            std::process::Command::new(&ide).args(["--review-pinned-query",chain_pin.as_str()])
+                .arg(&installed_chain).arg(&config).arg(&config_hash)
+                .arg(archive).arg(anchor)
+                .arg(current.head.height.to_string()).arg(blackchpok_hex(&current.head.block))
+                .arg(blackchpok_hex(&current.head.state)).arg(blackchpok_hex(&current.record_digest))
+                .args(extra).output().unwrap()
+        };
+        blackchpok_success(pinned_chain(&chain_archive.0,&chain_anchor.0,&[]),&blackchpok_head(current));
+        rejected(pinned_chain(&chain_archive.0,&chain_anchor.0,&extra),"Arguments");
+        let missing_archive=installation.0.join("missing_archive");
+        let missing_anchor=installation.0.join("missing_anchor");
+        let absent=pinned_chain(&missing_archive,&missing_anchor,&[]);
+        assert!(!absent.status.success()&&absent.stdout.is_empty());
+        assert!(!missing_archive.exists()&&!missing_anchor.exists());
+        let lease=BlackChpokHostLease::blackchpok_claim(BlackChpokHostRole::Chain).unwrap();
+        rejected(pinned_chain(&chain_archive.0,&chain_anchor.0,&[]),"Role(6)");
+        drop(lease);
+        blackchpok_success(pinned_chain(&chain_archive.0,&chain_anchor.0,&[]),&blackchpok_head(current));
         for (account, amount) in [([1;32], 70u128), ([2;32], 30u128)] {
             let args = [OsString::from(format!("{}:0", blackchpok_hex(&[1;32]))),
                 OsString::from(blackchpok_hex(&account))];
