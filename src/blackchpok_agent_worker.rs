@@ -196,10 +196,13 @@ fn blackchpok_execute_guardian_review(agent:&mut BlackChpokAgent,model:&mut impl
                 }
                 edits+=1;
                 match decision{
-                    Some(BlackChpokWorkerDecision::Accept)=>match agent.blackchpok_approve_worker_edit(stop){
-                        Ok(())=>(),
-                        Err(E::Cancelled)=>return Ok(BlackChpokWorkerStatus::Stopped),
-                        Err(e)=>return Err(e),
+                    Some(BlackChpokWorkerDecision::Accept)=>{
+                        agent.blackchpok_check_compiler_authority(compiler)?;
+                        match agent.blackchpok_approve_worker_edit(stop){
+                            Ok(())=>(),
+                            Err(E::Cancelled)=>return Ok(BlackChpokWorkerStatus::Stopped),
+                            Err(e)=>return Err(e),
+                        }
                     },
                     // Rejection returns exact typed feedback to the model.
                     // IDs are ignored on the non-effect branch. A fresh
@@ -300,7 +303,10 @@ impl BlackChpokAgentWorker{
             };
             // No reservation or model load on a pre-cancelled launch.
             if flag.load(Ordering::Acquire){return BlackChpokWorkerExit{queue:Some(queue),result:Ok(BlackChpokWorkerStatus::Stopped),resume};}
-            if compiler.as_ref().is_some_and(|backend|backend.blackchpok_check_workspace(&workspace).is_err()){
+            if resume.as_ref().is_some_and(|scope|!scope.blackchpok_check_compiler_profile(
+                compiler.as_ref().map(|backend|backend.profile.as_str())))
+                ||compiler.as_ref().is_some_and(|backend|backend.blackchpok_check_workspace(&workspace).is_err()
+                    ||backend.blackchpok_profile()!=backend.profile){
                 // Reject before reservation or model load; return the exact
                 // writer and previous continuation unchanged.
                 return BlackChpokWorkerExit{queue:Some(queue),result:Err(E::InvalidState),resume};

@@ -121,8 +121,14 @@ pub(crate) struct BlackChpokResumeScope{
     tools:BlackChpokWorkspaceTools,
     profile:std::path::PathBuf,
     chat:String,
+    compiler_profile:Option<String>,
 }
 impl BlackChpokResumeScope{
+    // Continuity evidence, not a grant. A new backend must still be
+    // independently admitted and bound to the same workspace.
+    pub(crate) fn blackchpok_check_compiler_profile(&self,profile:Option<&str>)->bool{
+        self.compiler_profile.as_deref()==profile
+    }
     pub(crate) fn blackchpok_workspace(&self)->&Path{self.tools.blackchpok_workspace()}
     pub(crate) fn blackchpok_chat(&self)->&str{&self.chat}
     fn blackchpok_validate(&self,queue:&BlackChpokNativeQueue,tools:&BlackChpokWorkspaceTools,chat:&str)
@@ -189,7 +195,7 @@ impl BlackChpokAgent {
         let phase = if queue.blackchpok_paused() || queue.blackchpok_active_tasks().iter().any(|t| t.recovery_required) {
             BlackChpokAgentPhase::Fenced
         } else { BlackChpokAgentPhase::Idle };
-        Ok(Self { queue, tools, phase, active: None, review: None, final_text: None,final_plan:None,compiler_profile:None,compiler_attempts:0,history_enabled:false })
+        Ok(Self { queue, tools, phase, active: None, review: None, final_text: None,final_plan:None,compiler_profile:resume.and_then(|scope|scope.compiler_profile.clone()),compiler_attempts:0,history_enabled:false })
     }
     pub(crate) fn blackchpok_resume_scope(&self,chat:&str)->Result<BlackChpokResumeScope,BlackChpokAgentError>{
         if self.phase!=BlackChpokAgentPhase::Idle||self.active.is_some()||self.review.is_some()
@@ -202,7 +208,8 @@ impl BlackChpokAgent {
         if chat.trim().is_empty()||self.queue.blackchpok_scope_conflict(chat,workspace){
             return Err(BlackChpokAgentError::InvalidState);
         }
-        Ok(BlackChpokResumeScope{tools:self.tools.clone(),profile:self.queue.blackchpok_evidence_root().to_path_buf(),chat:chat.to_owned()})
+        Ok(BlackChpokResumeScope{tools:self.tools.clone(),profile:self.queue.blackchpok_evidence_root().to_path_buf(),chat:chat.to_owned(),
+            compiler_profile:self.compiler_profile.clone()})
     }
     pub(crate) fn blackchpok_enable_history(&mut self)->Result<(),BlackChpokAgentError>{
         if self.phase!=BlackChpokAgentPhase::Idle{return Err(BlackChpokAgentError::InvalidState);}
@@ -390,10 +397,7 @@ impl BlackChpokAgent {
         if requested_tokens==0||!(1..=128).contains(&max_steps)||self.phase==BlackChpokAgentPhase::Fenced{
             return Err(BlackChpokAgentError::InvalidState);
         }
-        if self.compiler_profile.as_deref()!=Some(backend.blackchpok_profile())
-            ||backend.blackchpok_check_workspace(self.tools.blackchpok_workspace()).is_err(){
-            return self.blackchpok_fence_run_error(BlackChpokAgentError::Tool(BlackChpokToolCode::PermissionDenied));
-        }
+        self.blackchpok_check_compiler_authority(backend)?;
         self.blackchpok_drive_to_review(model,requested_tokens,max_steps,stop,|agent,stop|{
             // Never substitute a different compiler profile or silently
             // downgrade to manual approval after a backend failure.
@@ -627,10 +631,21 @@ impl BlackChpokAgent {
     /// Host sets the immutable task policy before dispatch. This does not
     /// approve or execute a backend. Manual review mode remains distinct.
     pub(crate) fn blackchpok_require_compiler(&mut self,profile:&str)->Result<(),BlackChpokAgentError>{
-        if self.phase!=BlackChpokAgentPhase::Idle||!crate::blackchpok_verification_compiler::blackchpok_valid_compiler_profile(profile){
+        if self.phase!=BlackChpokAgentPhase::Idle||!crate::blackchpok_verification_compiler::blackchpok_valid_compiler_profile(profile)
+            ||self.compiler_profile.as_deref().is_some_and(|existing|existing!=profile){
             return Err(BlackChpokAgentError::InvalidState);
         }
         self.compiler_profile=Some(profile.into());Ok(())
+    }
+    // Recheck the independently supplied backend at the effect boundary.
+    // A receipt remains exact source evidence, never a fresh host grant.
+    pub(crate) fn blackchpok_check_compiler_authority(&mut self,
+        backend:&impl crate::blackchpok_verification_compiler::BlackChpokCompilerBackend)->Result<(),BlackChpokAgentError>{
+        if self.compiler_profile.as_deref()!=Some(backend.blackchpok_profile())
+            ||backend.blackchpok_check_workspace(self.tools.blackchpok_workspace()).is_err(){
+            return self.blackchpok_fence_run_error(BlackChpokAgentError::Tool(BlackChpokToolCode::PermissionDenied));
+        }
+        Ok(())
     }
     /// Explicit foreground step against an independently admitted sandbox.
     /// Failed candidates return bounded typed diagnostics, not edit authority.

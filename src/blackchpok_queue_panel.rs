@@ -883,9 +883,44 @@ mod blackchpok_tests{
         assert_eq!(receipts.len(),1);
         assert_eq!(receipts[0].state,BlackChpokOperationState::ConfirmedEffect);
         assert!(receipts[0].evidence_sha256.is_some());
+        let scope=panel.agent_resume.as_ref().expect("clean Guardian Stop retains scope");
+        let profile=format!("sha256:{}","a".repeat(64));
+        assert!(scope.blackchpok_check_compiler_profile(Some(&profile)));
+        assert!(!scope.blackchpok_check_compiler_profile(None));
+        blackchpok_enqueue_goal(panel.queue.as_mut().unwrap(),&workspace,"chat".into(),"resume guardian".into()).unwrap();
+        let changed=format!("sha256:{}","b".repeat(64));
+        let foreign=BlackChpokWorkerCompiler::blackchpok_new(changed.clone(),BlackChpokTestCompiler{
+            profile:changed,failed:false,calls:0,uncertain:false}).unwrap();
+        let loads=std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls=loads.clone();
+        panel.blackchpok_start_guardian_agent(workspace.clone(),"chat".into(),move |_|{
+            calls.fetch_add(1,std::sync::atomic::Ordering::SeqCst);
+            Ok(blackchpok_fixture_sequence(&[r#"{"action":"final","text":"wrong profile"}"#]))
+        },foreign).unwrap();
+        blackchpok_wait(&mut panel,|p|p.agent_worker.is_none());
+        assert!(panel.error&&panel.agent_resume.is_some());
+        assert_eq!(loads.load(std::sync::atomic::Ordering::SeqCst),0);
+        let pending=&panel.queue.as_ref().unwrap().blackchpok_tasks()[1];
+        assert_eq!(pending.status,BlackChpokTaskStatus::Pending);
+        assert_eq!(pending.attempt,0);
+        assert!(blackchpok_open_profile(&parent).is_err());
+        let compiler=BlackChpokWorkerCompiler::blackchpok_new(profile.clone(),BlackChpokTestCompiler{
+            profile,failed:false,calls:0,uncertain:false}).unwrap();
+        panel.blackchpok_start_guardian_agent(workspace.clone(),"chat".into(),move |_|{
+            Ok(blackchpok_fixture_sequence(&[r#"{"action":"final","text":"resumed guardian"}"#]))
+        },compiler).unwrap();
+        blackchpok_wait(&mut panel,review);
+        assert_eq!(panel.agent_worker.as_ref().unwrap().blackchpok_review(),Some("resumed guardian"));
+        assert!(panel.agent_worker.as_mut().unwrap().blackchpok_accept());
+        blackchpok_wait(&mut panel,|p|p.agent_worker.as_ref().is_some_and(|w|w.blackchpok_idle()));
+        panel.agent_worker.as_mut().unwrap().blackchpok_stop();
+        blackchpok_wait(&mut panel,|p|p.agent_worker.is_none());
+        assert!(panel.agent_resume.is_some());
         drop(panel);
         let queue=blackchpok_open_profile(&parent).unwrap();
         assert_eq!(queue.blackchpok_tasks()[0].result,"finished");
+        assert_eq!(queue.blackchpok_tasks()[1].result,"resumed guardian");
+        assert_eq!(fs::read(&path).unwrap(),b"pub fn f()->u32{2}");
     }
     #[test]
     fn blackchpok_continuous_agent_retains_model_and_prioritizes_hot_goals(){
