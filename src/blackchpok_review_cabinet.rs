@@ -86,7 +86,7 @@ struct BlackChpokCacheJob{
     worker:JoinHandle<Result<crate::blackchpok_retained_cache::BlackChpokCacheObservation,E>>,
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum BlackChpokServiceAction{Check,Start,Stop}
+enum BlackChpokServiceAction{Check,Register,Start,Stop}
 impl BlackChpokServiceAction{
     fn blackchpok_effect(self)->bool{self!=Self::Check}
 }
@@ -220,6 +220,7 @@ impl BlackChpokReviewCabinet {
             use crate::blackchpok_readonly_client as client;
             let result=match action{
                 BlackChpokServiceAction::Check=>client::blackchpok_service_check(&args,&flag),
+                BlackChpokServiceAction::Register=>client::blackchpok_register_offline_service(&args,&flag),
                 BlackChpokServiceAction::Start=>client::blackchpok_start_registered_service(&args,&flag),
                 BlackChpokServiceAction::Stop=>client::blackchpok_stop_registered_service(&args,&flag),
             };
@@ -249,6 +250,12 @@ impl BlackChpokReviewCabinet {
                 egui::Button::new(tr("blackchpok_service_check_run"))).clicked(){self.blackchpok_start_service_check(ui.ctx());}
             if cfg!(windows){
                 ui.weak(tr("blackchpok_service_start_notice"));
+                ui.weak(tr("blackchpok_service_register_notice"));
+                if ui.add_enabled(idle&&self.job.is_none()&&self.cache_job.is_none()
+                    &&!self.device.blackchpok_shutdown_busy()&&self.service_check_confirmed,
+                    egui::Button::new(tr("blackchpok_service_register_run"))).clicked(){
+                    self.blackchpok_service_action(ui.ctx(),BlackChpokServiceAction::Register);
+                }
                 ui.horizontal_wrapped(|ui|{
                     let enabled=idle&&self.job.is_none()&&self.cache_job.is_none()
                         &&!self.device.blackchpok_shutdown_busy()&&self.service_check_confirmed;
@@ -271,6 +278,8 @@ impl BlackChpokReviewCabinet {
                         "blackchpok_service_start_requested"
                     }else if bytes.starts_with(b"BLACKCHPOK_SERVICE_STOP_V1 "){
                         "blackchpok_service_stop_requested"
+                    }else if bytes.starts_with(b"BLACKCHPOK_SERVICE_REGISTER_V1 "){
+                        "blackchpok_service_register_done"
                     }else{"blackchpok_service_check_pass"}));
                     if let Ok(text)=std::str::from_utf8(bytes){ui.add(egui::Label::new(text.trim_end()).selectable(true));}
                 }

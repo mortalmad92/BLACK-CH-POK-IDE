@@ -1,7 +1,7 @@
 //! First-party material under BCCL-1.0; see LICENSE. Third-party rights are preserved.
 //! BLACKCHPOK_AI: MODULE=BLACKCHPOK-SERVICE-OBSERVATION; STATE=IMPLEMENTED_UNVERIFIED
 //! Local read-only service-manager snapshot, not role or execution admission.
-//! Explicit lifecycle control of a provisioned exact offline service; no registration, elevation, process termination or ledger access.
+//! Explicit lifecycle control and demand-start registration of exact offline roles; no elevation, process termination or ledger access.
 #![deny(unsafe_code)]
 use crate::blackchpok_language::BlackChpokLanguage;
 use eframe::egui;
@@ -127,6 +127,9 @@ mod blackchpok_scm{
         fn QueryServiceConfigW(service:*mut c_void,buffer:*mut BlackChpokScmConfig,size:u32,needed:*mut u32)->i32;
         fn StartServiceW(service:*mut c_void,count:u32,args:*const *const u16)->i32;
         fn ControlService(service:*mut c_void,control:u32,status:*mut BlackChpokScmControlStatus)->i32;
+        fn CreateServiceW(manager:*mut c_void,name:*const u16,display:*const u16,access:u32,
+            service_type:u32,start_type:u32,error_control:u32,binary:*const u16,group:*const u16,
+            tag:*mut u32,dependencies:*const u16,account:*const u16,password:*const u16)->*mut c_void;
     }
     struct BlackChpokScmHandle(*mut c_void);
     impl Drop for BlackChpokScmHandle{
@@ -229,6 +232,42 @@ mod blackchpok_scm{
         }
         Ok(())
     }
+    // Create only a new, fixed-name demand-start service. Never modify
+    // an existing registration, grant storage rights or elevate the caller.
+    // Provisioning requires an administrator-protected installation and
+    // independent review of the LocalService access boundary.
+    pub(super) fn blackchpok_register_exact(chain:bool,expected:&[u16],fence:impl FnOnce()->Result<(),crate::blackchpok_readonly_client::BlackChpokQueryError>)
+        ->Result<(),crate::blackchpok_readonly_client::BlackChpokQueryError>{
+        use crate::blackchpok_readonly_client::BlackChpokQueryError as E;
+        // SAFETY: local SCM, CONNECT | CREATE_SERVICE. The OS enforces
+        // the caller's existing privileges. No token manipulation.
+        let raw=unsafe{OpenSCManagerW(ptr::null(),ptr::null(),3)};
+        if raw.is_null(){return Err(E::Launch);}
+        let manager=BlackChpokScmHandle(raw);
+        let name=if chain{BLACKCHPOK_CHAIN_SERVICE_NAME}else{BLACKCHPOK_LIGHT_NODE_SERVICE_NAME};
+        if blackchpok_read(&manager,name)!=BlackChpokServiceObservation::Missing{return Err(E::Scope);}
+        let name:Vec<u16>=name.encode_utf16().chain(Some(0)).collect();
+        let display:Vec<u16>=(if chain{"BlackChpok Chain"}else{"BlackChpok Light Node"}).encode_utf16().chain(Some(0)).collect();
+        let account:Vec<u16>=r"NT AUTHORITY\LocalService".encode_utf16().chain(Some(0)).collect();
+        let binary:Vec<u16>=expected.iter().copied().chain(Some(0)).collect();
+        fence()?;
+        // SAFETY: fixed NUL-terminated strings retained throughout the
+        // call, QUERY_CONFIG | QUERY_STATUS, OWN_PROCESS, DEMAND_START,
+        // ERROR_NORMAL, no dependencies or password. CreateServiceW
+        // refuses duplicate service names atomically. No replacement.
+        let raw=unsafe{CreateServiceW(manager.0,name.as_ptr(),display.as_ptr(),0x5,
+            0x10,3,1,binary.as_ptr(),ptr::null(),ptr::null_mut(),ptr::null(),account.as_ptr(),ptr::null())};
+        if raw.is_null(){return Err(E::Launch);}
+        let service=BlackChpokScmHandle(raw);
+        // If verification fails, the registration may nevertheless exist.
+        // Never delete or retry an uncertain registration automatically.
+        if !blackchpok_exact_registration(&service,expected){return Err(E::Scope);}
+        let mut status=BlackChpokScmStatus::default();let mut needed=0;
+        // SAFETY: exact status buffer, owned QUERY_STATUS handle.
+        if unsafe{QueryServiceStatusEx(service.0,0,(&mut status as *mut BlackChpokScmStatus).cast(),36,&mut needed)}==0{return Err(E::Launch);}
+        if !blackchpok_control_allowed(true,status.service_type,status.state,status.accepted,status.process_id){return Err(E::Scope);}
+        Ok(())
+    }
     pub(super) fn blackchpok_observe()->[BlackChpokServiceObservation;2]{
         match blackchpok_manager(){
             Ok(manager)=>[blackchpok_read(&manager,BLACKCHPOK_CHAIN_SERVICE_NAME),
@@ -258,6 +297,14 @@ pub(crate) fn blackchpok_request_service_control(args:&[std::ffi::OsString],star
     crate::blackchpok_readonly_client::blackchpok_service_check_expected(args)?;
     let expected=blackchpok_registered_command(args).ok_or(E::Arguments)?;
     blackchpok_scm::blackchpok_control_exact(args.len()==14,&expected,start,fence)
+}
+#[cfg(windows)]
+pub(crate) fn blackchpok_register_service(args:&[std::ffi::OsString],fence:impl FnOnce()->Result<(),crate::blackchpok_readonly_client::BlackChpokQueryError>)
+    ->Result<(),crate::blackchpok_readonly_client::BlackChpokQueryError>{
+    use crate::blackchpok_readonly_client::BlackChpokQueryError as E;
+    crate::blackchpok_readonly_client::blackchpok_service_check_expected(args)?;
+    let expected=blackchpok_registered_command(args).ok_or(E::Arguments)?;
+    blackchpok_scm::blackchpok_register_exact(args.len()==14,&expected,fence)
 }
 pub(crate) fn blackchpok_observe_services()->[BlackChpokServiceObservation;2]{
     #[cfg(windows)]

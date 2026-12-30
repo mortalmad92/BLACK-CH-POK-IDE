@@ -418,6 +418,27 @@ pub(crate) fn blackchpok_start_registered_service(args:&[OsString],cancel:&Atomi
     }
 }
 
+// Register only after an actual retained-state preflight and executable
+// revision fence. Registration neither grants LocalService filesystem
+// rights nor starts the role. The administrator must provision those
+// rights independently; a caller-account preflight is not their proof.
+pub(crate) fn blackchpok_register_offline_service(args:&[OsString],cancel:&AtomicBool)->Result<Vec<u8>,BlackChpokQueryError>{
+    #[cfg(windows)]{
+        let expected=blackchpok_service_check_expected(args)?;
+        let exe=Path::new(&args[1]);
+        let pin=blackchpok_review_pin(blackchpok_text(&args[0])?)?;
+        let held=BlackChpokPinnedReviewExecutable::blackchpok_open(exe,pin,cancel)?;
+        blackchpok_service_check_held(args,cancel,&held,expected)?;
+        crate::blackchpok_service_observation::blackchpok_register_service(args,||held.blackchpok_verify(exe,cancel))?;
+        let name=if args.len()==14{"chain"}else{"light-node"};
+        Ok(format!("BLACKCHPOK_SERVICE_REGISTER_V1 {name} demand-start\n").into_bytes())
+    }
+    #[cfg(not(windows))]{
+        let _=(args,cancel);
+        Err(BlackChpokQueryError::Launch)
+    }
+}
+
 // A running service holds the role/store lease, so a check-only child
 // cannot be used to authorize Stop. Validate the same pinned installation
 // and exact stopped/started registration, then request cooperative SCM Stop.

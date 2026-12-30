@@ -429,3 +429,6 @@ blackchpok_service_stop_run=Request safe service stop
 blackchpok_service_stop_requested=Windows accepted the stop request. The service completes its own shutdown; status refresh is not proof of recovery.
 blackchpok_service_control_pending=Checking and submitting the service control request.
 blackchpok_service_control_uncertain=No successful control receipt. Check service status before another action; closing IDE cannot undo a submitted request.
+blackchpok_service_register_notice=Register a new stopped demand-start service only. Requires existing administrator rights and independently protected installation and LocalService storage access. No automatic elevation or permission changes.
+blackchpok_service_register_run=Register offline service
+blackchpok_service_register_done=New demand-start registration verified. Service is stopped; account access and runtime readiness are not yet established.

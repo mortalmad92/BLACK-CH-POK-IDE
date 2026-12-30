@@ -439,7 +439,8 @@ fn main() -> eframe::Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).take(18).collect();
     let service_start=args.first().is_some_and(|arg|arg=="--service-start");
     let service_stop=args.first().is_some_and(|arg|arg=="--service-stop");
-    let service_check=args.first().is_some_and(|arg|arg=="--service-preflight")||service_start||service_stop;
+    let service_register=args.first().is_some_and(|arg|arg=="--service-register");
+    let service_check=args.first().is_some_and(|arg|arg=="--service-preflight")||service_start||service_stop||service_register;
     let limit=if service_check{17}else{13};
     if args.len()>limit{eprintln!("BLACKCHPOK_IDE_REVIEW_QUERY_ERROR_V1 Arguments");std::process::exit(2);}
     // An inert metadata query does not start a GUI or acquire a role
@@ -492,6 +493,7 @@ fn main() -> eframe::Result<()> {
         use std::io::Write;
         let result=if service_start{blackchpok_readonly_client::blackchpok_start_registered_service(&args[1..],&std::sync::atomic::AtomicBool::new(false))}
             else if service_stop{blackchpok_readonly_client::blackchpok_stop_registered_service(&args[1..],&std::sync::atomic::AtomicBool::new(false))}
+            else if service_register{blackchpok_readonly_client::blackchpok_register_offline_service(&args[1..],&std::sync::atomic::AtomicBool::new(false))}
             else if service_check{blackchpok_readonly_client::blackchpok_service_check(&args[1..],&std::sync::atomic::AtomicBool::new(false))}
             else if discovery_query{blackchpok_readonly_client::blackchpok_discovery_query(&args[1..],&std::sync::atomic::AtomicBool::new(false))}
             else if pinned_query{blackchpok_readonly_client::blackchpok_pinned_query(&args[1..],&std::sync::atomic::AtomicBool::new(false))}

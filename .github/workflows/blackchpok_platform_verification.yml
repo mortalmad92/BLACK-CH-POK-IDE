@@ -227,3 +227,90 @@ jobs:
           cargo +1.88.0-${{ matrix.target }} test --target "${{ matrix.target }}" --locked --test blackchpok_ide_process blackchpok_ide_process_refuses_duplicate_and_invalid_review_query -- --exact --ignored --nocapture | tee "$log"
           grep -F 'test blackchpok_ide_process_refuses_duplicate_and_invalid_review_query ... ok' "$log"
           grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$log"
+  # A real optimized distribution layout, not another debug test replay.
+  # Build on the owner's representative Windows target, in parallel with
+  # the existing independent matrices. Never publish unaccepted binaries.
+  blackchpok_windows_release_layout:
+    if: github.ref == 'refs/heads/RUST' && github.event.repository.private == false && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[blackchpok-full-ci]'))
+    runs-on: windows-2025
+    timeout-minutes: 55
+    steps:
+      - name: Fetch exact public candidate
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ($env:RUNNER_ARCH -ne 'X64') { throw 'Wrong native architecture' }
+          git init .
+          git remote add origin "https://github.com/$env:GITHUB_REPOSITORY.git"
+          git fetch --no-tags --depth=1 origin $env:GITHUB_SHA
+          git checkout --detach FETCH_HEAD
+          if ((git rev-parse HEAD) -ne $env:GITHUB_SHA) { throw 'Wrong source revision' }
+          rustup toolchain install 1.88.0-x86_64-pc-windows-msvc --profile minimal
+          rustc +1.88.0-x86_64-pc-windows-msvc -vV
+      - name: Build and verify three native release executables
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $tool = '+1.88.0-x86_64-pc-windows-msvc'
+          $target = 'x86_64-pc-windows-msvc'
+          $build = Join-Path $env:RUNNER_TEMP 'blackchpok_release_build'
+          $layout = Join-Path $env:RUNNER_TEMP 'BlackChpok'
+          if ((Test-Path -LiteralPath $build) -or (Test-Path -LiteralPath $layout)) { throw 'Existing build path' }
+          # Extract the exact first-party version instead of accepting a
+          # stale executable or a mixed version across roles.
+          $versions = foreach ($manifest in @('Cargo.toml','chain/Cargo.toml','crypto/Cargo.toml')) {
+            $rows = @(Get-Content -LiteralPath $manifest | Where-Object { $_ -match '^version = "([0-9A-Za-z.+-]+)"$' })
+            if ($rows.Count -ne 1 -or $rows[0] -notmatch '^version = "([0-9A-Za-z.+-]+)"$') { throw 'Invalid package version' }
+            $Matches[1]
+          }
+          $version = $versions[0]
+          if (@($versions | Where-Object { $_ -cne $version }).Count) { throw 'Mixed product versions' }
+          cargo $tool build --locked --release --target $target --target-dir (Join-Path $build 'ide') --bin blackchpok
+          cargo $tool build --locked --release --target $target --target-dir (Join-Path $build 'crypto') --manifest-path crypto/Cargo.toml --features chain-admission --bin blackchpok_chain --bin blackchpok_light_node
+          New-Item -ItemType Directory -Path $layout | Out-Null
+          $roles = [ordered]@{'blackchpok.exe'='BlackChpok IDE'; 'blackchpok_chain.exe'='BlackChpok Chain'; 'blackchpok_light_node.exe'='BlackChpok Light Node'}
+          foreach ($role in $roles.GetEnumerator()) {
+            $kind = if ($role.Key -eq 'blackchpok.exe') { 'ide' } else { 'crypto' }
+            $source = Join-Path $build "$kind/$target/release/$($role.Key)"
+            Copy-Item -LiteralPath $source -Destination $layout
+            $exe = Join-Path $layout $role.Key
+            $actual = @(& $exe --version)
+            if ($actual.Count -ne 1 -or $actual[0] -cne "$($role.Value) $version") { throw "Unexpected version receipt: $($role.Key)" }
+          }
+          Copy-Item -LiteralPath languages -Destination $layout -Recurse
+          foreach ($file in @('LICENSE','COPYRIGHT.md','TRADEMARK_POLICY.md','README.md','CHANGELOG.md')) { Copy-Item -LiteralPath $file -Destination $layout }
+          foreach ($locale in @('en','uk')) { if (-not (Test-Path -LiteralPath (Join-Path $layout "languages/$locale/blackchpok_language.txt") -PathType Leaf)) { throw 'Missing language map' } }
+          $actualNames = @(Get-ChildItem -LiteralPath $layout -Recurse -File -Filter '*.exe' | ForEach-Object { $_.Name } | Sort-Object)
+          if (Compare-Object @($roles.Keys | Sort-Object) $actualNames) { throw 'Unexpected executable layout' }
+          $lines = foreach ($file in (Get-ChildItem -LiteralPath $layout -File -Recurse | Sort-Object FullName)) {
+            $relative = [IO.Path]::GetRelativePath($layout,$file.FullName).Replace('\','/')
+            "$((Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant())  $relative"
+          }
+          $lines | Set-Content -LiteralPath (Join-Path $layout 'blackchpok_release.sha256') -Encoding utf8NoBOM
+          Write-Output "BLACKCHPOK_RELEASE_LAYOUT_OK sha=$env:GITHUB_SHA version=$version roles=3"
+          # Collect full locked candidate legal notices, not a self-granted
+          # redistribution approval. Existing TLS baseline remains intact.
+          $collector = 'review/blackchpok_tls_probe/blackchpok_notice_inventory.py'
+          $notices = Join-Path $env:RUNNER_TEMP 'blackchpok_release_notices'
+          New-Item -ItemType Directory -Path $notices | Out-Null
+          foreach ($kind in @('ide','crypto')) {
+            $manifest = if ($kind -eq 'ide') { 'Cargo.toml' } else { 'crypto/Cargo.toml' }
+            $lock = if ($kind -eq 'ide') { 'Cargo.lock' } else { 'crypto/Cargo.lock' }
+            $metadata = Join-Path $notices "$kind.json"
+            $output = Join-Path $notices $kind
+            $feature = if ($kind -eq 'crypto') { @('--features','chain-admission') } else { @() }
+            cargo $tool metadata --locked --format-version 1 --manifest-path $manifest @feature | Set-Content -LiteralPath $metadata -Encoding utf8NoBOM
+            python $collector --lock $lock --metadata $metadata --output $output
+            python $collector --lock $lock --verify $output
+          }
+          Write-Output 'BLACKCHPOK_RELEASE_NOTICE_CANDIDATE_OK'
+      - name: Preserve dependency notice candidates for independent review
+        if: success()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: blackchpok-release-notices-${{ github.sha }}
+          path: ${{ runner.temp }}/blackchpok_release_notices/
+          if-no-files-found: error
+          retention-days: 14

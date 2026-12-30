@@ -1,3 +1,11 @@
+# BlackChpok integrated release candidate — dev.21
+
+2026-12-31. Parent `0043c812e6eff42b09a80cbeaa0762009301ad21`. Candidate is the exact commit containing this marker. Full native/portability matrices and optimized Windows x64 release layout, not STABLE or public binary publication.
+
+Scope: all accepted accumulated Rust changes, including native service registration/Start/Stop, exact offline retained preflight, continuous agent local recall, native model budget/cancellation and current Explorer/IDE integration. Run existing full native and portability checks on the exact candidate, plus the optimized layout and locked product notice candidate collection. The old focused dev.20 evidence remains exact to its SHA. No self-certified independent trust, skipped-gate credit, live network, real keys/funds, costs or production changes. Independent V5, Guardian, Rustls, legal, physical/operational acceptance and remaining product scope still mandatory. Weighted maturity remains 38.3/100 until its documented gates are satisfied.
+
+---
+
 # BlackChpok integrated acceptance candidate — native lifecycle milestone
 
 2026-12-30. Parent `0c2b5d4e849529ea56379f6705b4cbefb66dfb3d`. Candidate identity is the exact commit containing this marker and matching CI head SHA. No STABLE promotion, deployment or activation.

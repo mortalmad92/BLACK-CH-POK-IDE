@@ -77,7 +77,7 @@ def blackchpok_collect(lock_path, metadata_path, output):
         name, version, source = key
         package = metadata[key]
         if source is None:
-            if name not in {"blackchpok-chain-core", "blackchpok-crypto", "blackchpok-tls-probe"}:
+            if name not in {"blackchpok-ide", "blackchpok-chain-core", "blackchpok-crypto", "blackchpok-tls-probe"}:
                 raise ValueError(f"Unexpected local package: {name}")
             continue
         if source != BLACKCHPOK_REGISTRY:

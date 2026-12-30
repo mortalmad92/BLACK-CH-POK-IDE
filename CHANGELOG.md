@@ -6,6 +6,12 @@ All notable product changes in BlackChpok IDE, BlackChpok Chain and BlackChpok L
 
 Documentation consolidated without a product version increment; see the current handoff and immutable reference archive.
 
+## [0.1.0-dev.21] - 2026-12-31
+
+- Add explicit native Windows registration for a new fixed-name offline Chain or Light Node as LocalService demand-start, after the real pinned preflight. No overwrite, automatic elevation, ACL changes, startup or live activation. Verify the created registration and stopped state; ambiguous outcomes require observation, not retry.
+- Integrated release candidate gate: build the three optimized Windows x64 product executables from the same exact SHA, verify versions and distribution layout, inventory hashes and collect exact locked dependency notice candidates. No public binary redistribution before legal/security/physical acceptance.
+- Full existing cross-platform candidate matrices requested. Prior dev.20 focused CI passed.
+
 ## [0.1.0-dev.20] - 2026-12-31
 
 - Add cooperative Windows SCM Stop for the exact provisioned offline Chain/Light Node, with retained executable pin, exact registration, running state, STOP capability and stable PID observation. No process termination or automatic retry.
