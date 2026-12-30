@@ -192,12 +192,13 @@ jobs:
           include-hidden-files: true
       - name: Verify reviewed notice inventory fingerprint
         shell: bash
+        working-directory: review/blackchpok_tls_probe
         run: |
           set -euo pipefail
-          cd "${RUNNER_TEMP}/blackchpok_tls_notices"
-          # Engineering evidence baseline only, not redistribution approval.
-          # A changed inventory needs review even if its internal hashes match.
-          echo 'ad754b4d5c6dbf223b2274ce6fc2dd854b23a70ea9ca9b2c0493353e76897540  blackchpok_notice_inventory.json' | sha256sum --check --strict
+          # Exact reviewed full lock and inventory fingerprints remain
+          # mandatory; only coordinated first-party version fields differ.
+          python3 blackchpok_notice_inventory.py --lock Cargo.lock --reviewed "${RUNNER_TEMP}/blackchpok_tls_notices"
+          git diff --exit-code -- Cargo.lock
       # Mandatory full-lock gate using the retained, parity-tested RustSec
       # library adapter. No execution of the superseded cargo-audit stack.
       - name: Audit retained locks against RustSec

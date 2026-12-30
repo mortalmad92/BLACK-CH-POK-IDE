@@ -6,6 +6,21 @@ All notable product changes in BlackChpok IDE, BlackChpok Chain and BlackChpok L
 
 No additional changes recorded yet.
 
+## [0.1.0-dev.2] - 2026-12-30
+
+### Added
+
+- The three actual product executables report their synchronized version using `--version` without starting services or opening user data.
+
+### Fixed
+
+- Unknown IDE command-line arguments no longer silently open a graphical session.
+- The isolated TLS audit now compares the exact previously reviewed dependency and notice inventory after restoring only the two coordinated local package version fields. The current artifact and full RustSec audit still use the actual lock.
+
+### Verification
+
+- New candidate CI pending. Native provider and network admission remain open.
+
 ## [0.1.0-dev.1] - 2026-12-30
 
 Initial coordinated Rust development version. This entry summarizes the existing development baseline through `2bd0cf2`, not a newly released production product.
@@ -28,3 +43,5 @@ Initial coordinated Rust development version. This entry summarizes the existing
 - Parent `2bd0cf2`: [Platform CI 52807398167](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/52807398167) succeeded. Versioned successor requires its own CI.
 - Earlier integrated candidate `ab06c33`: 29/30 matrix jobs passed; macOS ARM64 TLS job was cancelled, not a confirmed test failure.
 - Independent native Engine V5, Guardian and Rustls admission, physical platform acceptance and operational authenticated network activation remain open. No production release or live issuance is implied. CHPOK maximum supply remains 777,000,000.
+
+Verification update for 0.1.0-dev.1: Chain and Platform plus isolated TLS probe passed (4 jobs); TLS advisory job rejected the changed notice fingerprint before RustSec execution. Fixed in the next development candidate, not retroactively marked accepted.

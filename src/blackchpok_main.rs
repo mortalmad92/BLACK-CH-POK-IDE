@@ -430,6 +430,12 @@ fn main() -> eframe::Result<()> {
     // Acquire before preferences, GUI, or future companion launches.
     let args: Vec<_> = std::env::args_os().skip(1).take(14).collect();
     if args.len()>13{eprintln!("BLACKCHPOK_IDE_REVIEW_QUERY_ERROR_V1 Arguments");std::process::exit(2);}
+    // An inert metadata query does not start a GUI or acquire a role
+    // lease. It cannot access project state or authorize another binary.
+    if args.len()==1&&args[0]=="--version"{
+        println!(concat!("BlackChpok IDE ",env!("CARGO_PKG_VERSION")));
+        return Ok(());
+    }
     let discovery_query=args.first().is_some_and(|arg|arg=="--discovery-proof");
     let device_setup = args.first().is_some_and(|arg| arg == "--device-setup");
     let device_view = args.first().is_some_and(|arg| arg == "--device-view");
@@ -438,6 +444,9 @@ fn main() -> eframe::Result<()> {
     let cache_query = args.first().is_some_and(|arg|arg=="--review-cache-query");
     let cache_view = args.first().is_some_and(|arg|arg=="--review-cache-view");
     let direct_cache_query=args.first().is_some_and(|arg|arg=="--retained-cache-query");
+    if !args.is_empty()&&!(discovery_query||device_setup||device_view||query||view||cache_query||cache_view||direct_cache_query){
+        eprintln!("BLACKCHPOK_IDE_REVIEW_QUERY_ERROR_V1 Arguments");std::process::exit(2);
+    }
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     let _host_lease = match blackchpok_host_lease::BlackChpokHostLease::blackchpok_claim(
         blackchpok_host_lease::BlackChpokHostRole::Ide,

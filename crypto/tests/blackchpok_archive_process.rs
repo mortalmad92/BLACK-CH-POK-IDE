@@ -1653,6 +1653,17 @@ fn blackchpok_native_roles_scenario(protected: bool) {
     // Run in the existing serialized native role gate; not a competing
     // test that could steal the host role lease. Dedicated public fixture.
     if !protected{
+        for (exe,name) in [(chain,"BlackChpok Chain"),(light,"BlackChpok Light Node")]{
+            let output=std::process::Command::new(exe).arg("--version").output().unwrap();
+            blackchpok_success(output,&format!("{name} {}\n",env!("CARGO_PKG_VERSION")));
+            blackchpok_failure(std::process::Command::new(exe).args(["--version","extra"]).output().unwrap(),2);
+        }
+        if let Some(ide)=std::env::var_os("BLACKCHPOK_TEST_IDE_QUERY_BIN"){
+            blackchpok_success(std::process::Command::new(&ide).arg("--version").output().unwrap(),
+                &format!("BlackChpok IDE {}\n",env!("CARGO_PKG_VERSION")));
+            let invalid=std::process::Command::new(&ide).args(["--version","extra"]).output().unwrap();
+            assert_eq!(invalid.status.code(),Some(2));assert!(invalid.stdout.is_empty());
+        }
         use blackchpok_crypto::blackchpok_discovery_hint::{blackchpok_discovery_message,BlackChpokDiscoveryRole as R};
         use aws_lc_rs::digest::SHA256;
         let key=blackchpok_key();

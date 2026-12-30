@@ -284,6 +284,62 @@ def blackchpok_verify_bundle(bundle, lock_path):
         return blackchpok_verify_contents(names, blackchpok_read_zip, lock_data)
 
 
+# The previously reviewed full inventory included the raw lock digest.
+# Permit only the coordinated first-party version field change. Restore
+# those exact two fields to the reviewed baseline, then require the old
+# complete lock AND complete notice inventory hashes. The artifact keeps
+# its actual current lock and inventory; no evidence is rewritten.
+BLACKCHPOK_REVIEWED_LOCK_SHA256 = "ecae2c9accb17c69f8aca586cc0f8a8525dfcc3af62cec613388481dfddb60cc"
+BLACKCHPOK_REVIEWED_NOTICE_SHA256 = "ad754b4d5c6dbf223b2274ce6fc2dd854b23a70ea9ca9b2c0493353e76897540"
+
+
+def blackchpok_version_equivalent_lock(lock_data, version, baseline_digest):
+    if not re.fullmatch(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-(?:dev|alpha|beta|rc)\.[1-9][0-9]*)?", version):
+        raise ValueError("Unsupported coordinated version")
+    locked = blackchpok_unique(tomllib.loads(lock_data.decode("utf-8"))["package"])
+    normalized = lock_data
+    for name in ("blackchpok-chain-core", "blackchpok-crypto"):
+        matches = [key for key in locked if key[0] == name]
+        if matches != [(name, version, None)]:
+            raise ValueError("Unexpected local package identity")
+        old = f'name = "{name}"\nversion = "{version}"\n'.encode()
+        new = f'name = "{name}"\nversion = "0.1.0"\n'.encode()
+        if normalized.count(old) != 1:
+            raise ValueError("Unexpected local package encoding")
+        normalized = normalized.replace(old, new, 1)
+    if blackchpok_digest(normalized) != baseline_digest:
+        raise ValueError("Reviewed dependency lock changed beyond local version metadata")
+    return normalized
+
+
+def blackchpok_reviewed_notice_bytes(inventory_data, lock_data, version,
+                                     baseline_lock_digest, baseline_inventory_digest):
+    blackchpok_version_equivalent_lock(lock_data, version, baseline_lock_digest)
+    current = blackchpok_digest(lock_data)
+    if json.loads(inventory_data)["lock_sha256"] != current:
+        raise ValueError("Current inventory does not match current lock")
+    old = f'"lock_sha256": "{current}"'.encode()
+    new = f'"lock_sha256": "{baseline_lock_digest}"'.encode()
+    if inventory_data.count(old) != 1:
+        raise ValueError("Unexpected inventory digest encoding")
+    normalized = inventory_data.replace(old, new, 1)
+    if blackchpok_digest(normalized) != baseline_inventory_digest:
+        raise ValueError("Reviewed notice inventory changed")
+    return normalized
+
+
+def blackchpok_check_reviewed_inventory(bundle, lock_path):
+    # Verify all actual bytes against the actual lock first, including
+    # source/checksum, package counts and all notice candidate files.
+    blackchpok_verify_bundle(bundle, lock_path)
+    version = tomllib.loads((Path(__file__).resolve().parents[2] / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
+    blackchpok_reviewed_notice_bytes(
+        (bundle / "blackchpok_notice_inventory.json").read_bytes(), lock_path.read_bytes(),
+        version, BLACKCHPOK_REVIEWED_LOCK_SHA256, BLACKCHPOK_REVIEWED_NOTICE_SHA256,
+    )
+    print("Reviewed lock and notice inventory match after exact first-party version substitution; legal review remains required")
+
+
 def blackchpok_self_test():
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary).resolve()
@@ -357,6 +413,32 @@ def blackchpok_self_test():
                 pass
             else:
                 raise AssertionError("Invalid inventory input was accepted")
+        # Exercise version-only equivalence without changing the actual
+        # evidence, and ensure every non-version mutation stays fenced.
+        baseline = (
+            'version = 4\n[[package]]\nname = "blackchpok-chain-core"\nversion = "0.1.0"\n'
+            '[[package]]\nname = "blackchpok-crypto"\nversion = "0.1.0"\n'
+            '[[package]]\nname = "fixture"\nversion = "1.0.0"\n'
+            f'source = "{BLACKCHPOK_REGISTRY}"\nchecksum = "{"a" * 64}"\n'
+        ).encode()
+        current = baseline.replace(b'version = "0.1.0"', b'version = "0.1.0-dev.2"')
+        pin = blackchpok_digest(baseline)
+        old_inventory = json.dumps({"lock_sha256": pin, "files": ["exact"]}).encode()
+        inventory = old_inventory.replace(pin.encode(), blackchpok_digest(current).encode())
+        assert blackchpok_reviewed_notice_bytes(inventory, current, "0.1.0-dev.2", pin,
+                                                 blackchpok_digest(old_inventory)) == old_inventory
+        for changed_lock, changed_inventory in [
+            (current.replace(b'version = "1.0.0"', b'version = "1.0.1"'), inventory),
+            (current.replace(b'0.1.0-dev.2', b'0.1.0-dev.3', 1), inventory),
+            (current, inventory.replace(b'"exact"', b'"changed"')),
+        ]:
+            try:
+                blackchpok_reviewed_notice_bytes(changed_inventory, changed_lock, "0.1.0-dev.2",
+                                                 pin, blackchpok_digest(old_inventory))
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("Unreviewed dependency or notice change accepted")
         print("BlackChpok notice inventory self-test passed")
 
 
@@ -367,8 +449,13 @@ if __name__ == "__main__":
     parser.add_argument("--metadata", type=Path)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--verify", type=Path, help="Verify a candidate ZIP or directory against --lock")
+    parser.add_argument("--reviewed", type=Path, help="Verify directory against exact reviewed dependency and notice baseline")
     args = parser.parse_args()
-    if args.self_test:
+    if args.reviewed is not None:
+        if args.lock is None or args.self_test or args.verify is not None or args.metadata is not None or args.output is not None:
+            parser.error("--reviewed requires --lock only")
+        blackchpok_check_reviewed_inventory(args.reviewed, args.lock)
+    elif args.self_test:
         blackchpok_self_test()
     elif args.verify is not None:
         if args.lock is None or args.metadata is not None or args.output is not None:

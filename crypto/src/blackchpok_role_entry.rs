@@ -28,6 +28,17 @@ pub(crate) fn blackchpok_entry(role: BlackChpokArchiveRole) -> std::process::Exi
         eprintln!("BLACKCHPOK_REVIEW_ERROR_V1 2");
         return ExitCode::from(2);
     }
+    // Compile-time product metadata only. Never acquire a service lease,
+    // touch storage, start another role or treat this text as admission.
+    if args.len()==1&&args[0]=="--version"{
+        let name=match role{
+            BlackChpokArchiveRole::Chain=>"BlackChpok Chain",
+            BlackChpokArchiveRole::LightNode=>"BlackChpok Light Node",
+            BlackChpokArchiveRole::Review=>return ExitCode::from(2),
+        };
+        println!("{name} {}",env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
     // Explicit service admission runs inside native SCM/Unix control,
     // taking the real role lease inside that entrypoint, not spawning a
     // second Light Node or pretending that review IPC is a network.
