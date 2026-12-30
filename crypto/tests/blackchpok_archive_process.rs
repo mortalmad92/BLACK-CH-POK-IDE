@@ -2087,6 +2087,21 @@ fn blackchpok_native_roles_scenario(protected: bool) {
             assert_eq!(output.stderr, format!("BLACKCHPOK_IDE_REVIEW_QUERY_ERROR_V1 {error}\n").as_bytes());
         };
         blackchpok_success(query(current, &[]), &blackchpok_head(current));
+        // Exercise the actual IDE binary and the same pinned owned
+        // session as the cabinet using disposable fixture authority.
+        let pin=blackchpok_hex(aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256,&std::fs::read(light).unwrap()).as_ref());
+        let pinned=|pin:&str,extra:&[OsString]|{
+            let mut cmd=std::process::Command::new(&ide);
+            cmd.args(["--review-pinned-query",pin]).arg(light).arg(&config).arg(&config_hash)
+                .arg(&light_archive.0).arg(&light_anchor.0)
+                .arg(current.head.height.to_string()).arg(blackchpok_hex(&current.head.block))
+                .arg(blackchpok_hex(&current.head.state)).arg(blackchpok_hex(&current.record_digest)).args(extra);
+            cmd.output().unwrap()
+        };
+        rejected(pinned(&"ff".repeat(32),&[]),"Scope");
+        blackchpok_success(pinned(&pin,&[]),&blackchpok_head(current));
+        let extra=[OsString::from(format!("{}:0",blackchpok_hex(&[1;32]))),OsString::from(blackchpok_hex(&[1;32]))];
+        blackchpok_success(pinned(&pin,&extra),&(blackchpok_head(current)+"BLACKCHPOK_REVIEW_BALANCE_V1 70 TEST 2 100 100 0 0\n"));
         for (account, amount) in [([1;32], 70u128), ([2;32], 30u128)] {
             let args = [OsString::from(format!("{}:0", blackchpok_hex(&[1;32]))),
                 OsString::from(blackchpok_hex(&account))];

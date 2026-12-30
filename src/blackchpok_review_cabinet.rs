@@ -8,7 +8,7 @@
 use std::{ffi::OsString, sync::{Arc, atomic::{AtomicBool, Ordering}, mpsc}, thread::JoinHandle};
 use eframe::egui;
 use crate::{blackchpok_language::BlackChpokLanguage, blackchpok_readonly_client::{
-    BlackChpokQueryError as E, blackchpok_validate_query, BlackChpokReadonlySession,
+    BlackChpokQueryError as E, blackchpok_validate_query, blackchpok_review_pin, BlackChpokReadonlySession,
 }};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -57,10 +57,13 @@ struct BlackChpokJob {
     busy: bool,
     closing: bool,
 }
-fn blackchpok_session_worker(args: &[OsString], cancel: &AtomicBool,
+fn blackchpok_session_worker(args: &[OsString],pin:Option<[u8;32]>, cancel: &AtomicBool,
     commands: mpsc::Receiver<BlackChpokSessionCommand>, replies: mpsc::Sender<(BlackChpokSnapshot, bool)>)
     -> Result<(), E> {
-    let mut session = BlackChpokReadonlySession::blackchpok_open(args, cancel)?;
+    let mut session = match pin{
+        Some(pin)=>BlackChpokReadonlySession::blackchpok_open_pinned(args,pin,cancel)?,
+        None=>BlackChpokReadonlySession::blackchpok_open(args,cancel)?,
+    };
     loop {
         let snapshot = BlackChpokSnapshot::blackchpok_parse(&session.blackchpok_read(cancel)?)?;
         let exhausted = session.blackchpok_exhausted();
@@ -85,6 +88,11 @@ struct BlackChpokCacheJob{
 #[derive(Default)]
 pub(crate) struct BlackChpokReviewCabinet {
     args: Option<Vec<OsString>>,
+    session_pin:Option<[u8;32]>,
+    session_draft:[String;11],
+    session_pin_draft:String,
+    session_confirmed:bool,
+    session_draft_error:bool,
     result: Option<Result<BlackChpokSnapshot, E>>,
     job: Option<BlackChpokJob>,
     cache_args:Option<Vec<OsString>>,
@@ -106,6 +114,17 @@ impl BlackChpokReviewCabinet {
         cabinet.args = args;
         Ok(cabinet)
     }
+    fn blackchpok_configure_pinned_session(&mut self)->bool{
+        if !self.session_confirmed||self.args.is_some()||self.job.is_some()
+            ||self.cache_args.is_some()||self.direct_cache_args.is_some()||self.cache_job.is_some(){return false;}
+        let Ok(pin)=blackchpok_review_pin(&self.session_pin_draft)else{return false;};
+        let balance=self.session_draft[9..].iter().any(|s|!s.is_empty());
+        let count=if balance{11}else{9};
+        let args:Vec<OsString>=self.session_draft[..count].iter().map(|s|OsString::from(s.as_str())).collect();
+        if blackchpok_validate_query(&args).is_err(){return false;}
+        self.args=Some(args);self.session_pin=Some(pin);self.result=None;
+        self.session_confirmed=false;true
+    }
     fn blackchpok_start(&mut self, ctx: &egui::Context) {
         if let Some(job) = &mut self.job {
             if !job.busy && job.commands.try_send(BlackChpokSessionCommand::Read).is_ok() {
@@ -116,13 +135,14 @@ impl BlackChpokReviewCabinet {
             return;
         }
         let Some(args) = self.args.clone() else { return; };
+        let pin=self.session_pin;
         self.result = None;
         let cancel = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&cancel);
         let (commands, receive) = mpsc::sync_channel(1);
         let (send, replies) = mpsc::channel();
         match std::thread::Builder::new().name("blackchpok_review_session".into())
-            .spawn(move || blackchpok_session_worker(&args, &flag, receive, send)) {
+            .spawn(move || blackchpok_session_worker(&args,pin, &flag, receive, send)) {
             Ok(worker) => self.job = Some(BlackChpokJob { cancel, commands, replies, worker, busy: true, closing: false }),
             Err(_) => self.result = Some(Err(E::Launch)),
         }
@@ -298,6 +318,32 @@ impl BlackChpokReviewCabinet {
                 if !self.cache_draft_error{self.blackchpok_start_cache(ui.ctx());}
             }
             if self.cache_draft_error{ui.label(tr("blackchpok_review_refused"));}
+            if self.direct_cache_args.is_some(){return;}
+            ui.separator();
+            ui.collapsing(tr("blackchpok_review_local_session_setup"),|ui|{
+                ui.label(tr("blackchpok_review_local_session_notice"));
+                let keys=["blackchpok_review_local_exe","blackchpok_review_local_config","blackchpok_explorer_genesis",
+                    "blackchpok_review_local_archive","blackchpok_review_local_anchor","blackchpok_review_height",
+                    "blackchpok_review_block","blackchpok_review_state","blackchpok_review_record",
+                    "blackchpok_review_local_asset","blackchpok_review_local_account"];
+                let limits=[4096,4096,96,4096,4096,20,96,96,96,86,64];
+                for (i,key) in keys.into_iter().enumerate(){
+                    ui.label(tr(key));
+                    if ui.add(egui::TextEdit::singleline(&mut self.session_draft[i]).char_limit(limits[i]).desired_width(f32::INFINITY)).changed(){
+                        self.session_confirmed=false;self.session_draft_error=false;
+                    }
+                }
+                ui.label(tr("blackchpok_review_local_exe_pin"));
+                if ui.add(egui::TextEdit::singleline(&mut self.session_pin_draft).char_limit(64).desired_width(f32::INFINITY)).changed(){
+                    self.session_confirmed=false;self.session_draft_error=false;
+                }
+                ui.checkbox(&mut self.session_confirmed,tr("blackchpok_review_local_confirm"));
+                if ui.add_enabled(self.session_confirmed,egui::Button::new(tr("blackchpok_review_refresh"))).clicked(){
+                    self.session_draft_error=!self.blackchpok_configure_pinned_session();
+                    if !self.session_draft_error{self.blackchpok_start(ui.ctx());}
+                }
+                if self.session_draft_error{ui.label(tr("blackchpok_review_invalid"));}
+            });
             return;
         }
         if self.cache_args.is_some()||self.direct_cache_args.is_some(){
@@ -362,6 +408,20 @@ impl BlackChpokReviewCabinet {
             return;
         }
         if self.args.is_none() { ui.label(tr("blackchpok_review_unconfigured")); return; }
+        if self.session_pin.is_some(){
+            ui.label(tr("blackchpok_review_local_session_notice"));
+            if let Some(args)=&self.args{
+                for (key,value) in ["blackchpok_review_local_exe","blackchpok_review_local_config","blackchpok_explorer_genesis",
+                    "blackchpok_review_local_archive","blackchpok_review_local_anchor","blackchpok_review_height",
+                    "blackchpok_review_block","blackchpok_review_state","blackchpok_review_record",
+                    "blackchpok_review_local_asset","blackchpok_review_local_account"].into_iter().zip(args){
+                    ui.label(tr(key));ui.add(egui::Label::new(value.to_string_lossy().into_owned()).selectable(true));
+                }
+            }
+            if ui.add_enabled(self.job.is_none(),egui::Button::new(tr("blackchpok_review_change_cache"))).clicked(){
+                self.args=None;self.session_pin=None;self.result=None;self.session_confirmed=false;return;
+            }
+        }
         ui.horizontal_wrapped(|ui| {
             if ui.add_enabled(self.job.as_ref().is_none_or(|job| !job.busy), egui::Button::new(tr("blackchpok_review_refresh"))).clicked() {
                 self.blackchpok_start(ui.ctx());
@@ -492,6 +552,26 @@ mod blackchpok_tests {
         cabinet.blackchpok_poll(&ctx);
         assert!(cabinet.job.is_none());
         assert!(matches!(&cabinet.result, Some(Err(E::Cancelled))));
+    }
+    #[test]
+    fn blackchpok_cabinet_requires_explicit_pinned_session_configuration(){
+        let root=std::env::temp_dir().canonicalize().unwrap();
+        let mut cabinet=BlackChpokReviewCabinet::default();
+        cabinet.session_draft=[
+            root.join(if cfg!(windows){"blackchpok_light_node.exe"}else{"blackchpok_light_node"}).display().to_string(),
+            root.join("config").display().to_string(),"11".repeat(48),root.join("archive").display().to_string(),
+            root.join("anchor").display().to_string(),"0".into(),"22".repeat(48),"33".repeat(48),"44".repeat(48),
+            String::new(),String::new()];
+        cabinet.session_pin_draft="55".repeat(32);
+        assert!(!cabinet.blackchpok_configure_pinned_session());
+        cabinet.session_confirmed=true;cabinet.session_draft[9]="native".into();
+        assert!(!cabinet.blackchpok_configure_pinned_session());
+        cabinet.session_draft[10]="01".repeat(32);
+        assert!(cabinet.blackchpok_configure_pinned_session());
+        assert_eq!(cabinet.args.as_ref().unwrap().len(),11);
+        assert_eq!(cabinet.session_pin,Some([0x55;32]));
+        assert!(!cabinet.session_confirmed&&cabinet.job.is_none());
+        assert!(!cabinet.blackchpok_configure_pinned_session());
     }
     #[test]
     fn blackchpok_cabinet_unconfigured_never_launches() {

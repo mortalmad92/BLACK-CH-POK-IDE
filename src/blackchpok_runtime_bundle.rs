@@ -52,7 +52,7 @@ fn blackchpok_inventory(root:&Path)->io::Result<BTreeSet<String>>{
     }
     Ok(names)
 }
-fn blackchpok_open_exact(path:&Path,max:u64)->io::Result<File>{
+pub(crate) fn blackchpok_open_exact(path:&Path,max:u64)->io::Result<File>{
     let before=fs::symlink_metadata(path)?;
     if !before.is_file()||blackchpok_linked(&before)||before.len()==0||before.len()>max{
         return Err(blackchpok_denied());
@@ -63,7 +63,7 @@ fn blackchpok_open_exact(path:&Path,max:u64)->io::Result<File>{
     }
     Ok(file)
 }
-fn blackchpok_check_digest(file:&mut File,path:&Path,expected:[u8;32],stop:Option<&AtomicBool>)->io::Result<()>{
+pub(crate) fn blackchpok_check_digest(file:&mut File,path:&Path,expected:[u8;32],stop:Option<&AtomicBool>)->io::Result<()>{
     let before=file.metadata()?;
     let actual=match stop{Some(stop)=>blackchpok_sha256_cancellable(file,stop)?,None=>blackchpok_sha256(file)?};
     if actual!=expected{return Err(blackchpok_invalid());}

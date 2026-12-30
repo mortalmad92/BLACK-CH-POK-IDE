@@ -6,6 +6,17 @@ All notable product changes in BlackChpok IDE, BlackChpok Chain and BlackChpok L
 
 Documentation consolidated without a product version increment; see the current handoff and immutable reference archive.
 
+## [0.1.0-dev.5] - 2026-12-30
+
+### Added
+
+- Advanced local Light Node offline review in the existing IDE cabinet: explicit independent trust confirmation, exact executable SHA-256 and retained receipt, optional public asset/account balance, owned read/stop session. No service registration, live network, signing or wallet authority.
+- Same pinned session available through the native IDE command-line query, which requires acknowledged Stop before returning.
+
+### Verification
+
+- Candidate CI pending. No physical or operational network acceptance.
+
 ## [0.1.0-dev.4] - 2026-12-30
 
 ### Fixed

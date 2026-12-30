@@ -372,3 +372,14 @@ blackchpok_queue_wait_model_inspection=Finish or cancel the existing Model Hub i
 blackchpok_editor_draft_navigation=Discard the unsaved preview draft explicitly before switching files or workspaces.
 blackchpok_editor_discard_draft=Discard preview draft
 blackchpok_queue_draft_scope_locked=The task draft is bound to this workspace and conversation. Save or discard it before changing scope.
+
+blackchpok_review_local_session_setup=Advanced local Light Node review
+blackchpok_review_local_session_notice=Use an independently reviewed local installation and retained receipt. This opens only an owned offline review session, not a service or live network. A running Light Node may hold the role.
+blackchpok_review_local_exe=Trusted Light Node executable (absolute path)
+blackchpok_review_local_config=Genesis configuration (absolute path)
+blackchpok_review_local_archive=Archive directory (absolute path)
+blackchpok_review_local_anchor=Independent anchor directory (absolute path)
+blackchpok_review_local_asset=Asset (optional, native or creator:nonce)
+blackchpok_review_local_account=Public account ID (optional)
+blackchpok_review_local_exe_pin=Independently retained executable SHA-256
+blackchpok_review_local_confirm=I trust this independently reviewed local installation and exact receipt

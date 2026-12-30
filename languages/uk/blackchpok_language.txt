@@ -372,3 +372,14 @@ blackchpok_queue_wait_model_inspection=Завершіть або скасуйт�
 blackchpok_editor_draft_navigation=Явно відхиліть незбережену чернетку попереднього перегляду перед зміною файлу чи робочої папки.
 blackchpok_editor_discard_draft=Відхилити чернетку перегляду
 blackchpok_queue_draft_scope_locked=Чернетка завдання прив’язана до цієї папки й розмови. Збережіть або відхиліть її перед зміною області.
+
+blackchpok_review_local_session_setup=Розширена локальна перевірка Light Node
+blackchpok_review_local_session_notice=Використовуйте незалежно перевірену локальну інсталяцію та збережений запис. Відкривається лише власна офлайн-сесія перевірки, не служба й не жива мережа. Активний Light Node може утримувати роль.
+blackchpok_review_local_exe=Довірений файл Light Node (абсолютний шлях)
+blackchpok_review_local_config=Конфігурація генезису (абсолютний шлях)
+blackchpok_review_local_archive=Папка архіву (абсолютний шлях)
+blackchpok_review_local_anchor=Папка незалежного якоря (абсолютний шлях)
+blackchpok_review_local_asset=Актив (необов’язково, native або creator:nonce)
+blackchpok_review_local_account=Публічний ідентифікатор рахунку (необов’язково)
+blackchpok_review_local_exe_pin=Незалежно збережений SHA-256 виконуваного файлу
+blackchpok_review_local_confirm=Я довіряю цій незалежно перевіреній локальній інсталяції та точному запису

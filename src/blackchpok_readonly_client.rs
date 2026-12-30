@@ -274,6 +274,63 @@ pub(crate) fn blackchpok_query_cancellable(args: &[OsString], cancel: &AtomicBoo
 }
 
 
+// A host-supplied pin verifies an already independently trusted
+// installation. A filename or self-generated pin is never authority.
+// Retain the opened executable through the owned offline session.
+struct BlackChpokPinnedReviewExecutable{
+    path:std::path::PathBuf,
+    file:std::fs::File,
+    revision:std::fs::Metadata,
+}
+impl BlackChpokPinnedReviewExecutable{
+    fn blackchpok_open(path:&Path,pin:[u8;32],cancel:&AtomicBool)->Result<Self,BlackChpokQueryError>{
+        use BlackChpokQueryError as E;
+        use crate::blackchpok_verification::blackchpok_linked;
+        if cancel.load(Ordering::Acquire){return Err(E::Cancelled);}
+        let resolved=path.canonicalize().map_err(|_|E::Launch)?;
+        if resolved.file_name()!=path.file_name()||blackchpok_linked(&std::fs::symlink_metadata(path).map_err(|_|E::Launch)?){
+            return Err(E::Scope);
+        }
+        let mut file=crate::blackchpok_runtime_bundle::blackchpok_open_exact(&resolved,512*1024*1024).map_err(|_|E::Scope)?;
+        let revision=file.metadata().map_err(|_|E::Scope)?;
+        let checked=crate::blackchpok_runtime_bundle::blackchpok_check_digest(&mut file,&resolved,pin,Some(cancel));
+        if cancel.load(Ordering::Acquire){return Err(E::Cancelled);}
+        checked.map_err(|_|E::Scope)?;
+        let held=Self{path:resolved,file,revision};
+        held.blackchpok_verify(path,cancel)?;
+        Ok(held)
+    }
+    fn blackchpok_verify(&self,original:&Path,cancel:&AtomicBool)->Result<(),BlackChpokQueryError>{
+        use BlackChpokQueryError as E;
+        use crate::blackchpok_verification::{blackchpok_linked,blackchpok_same_revision,blackchpok_single_link};
+        if cancel.load(Ordering::Acquire){return Err(E::Cancelled);}
+        let current=std::fs::symlink_metadata(&self.path).map_err(|_|E::Scope)?;
+        if original.canonicalize().map_err(|_|E::Scope)?!=self.path
+            ||blackchpok_linked(&std::fs::symlink_metadata(original).map_err(|_|E::Scope)?)
+            ||blackchpok_linked(&current)||!blackchpok_single_link(&self.file).map_err(|_|E::Scope)?
+            ||!blackchpok_same_revision(&self.revision,&current)
+            ||!blackchpok_same_revision(&self.revision,&self.file.metadata().map_err(|_|E::Scope)?){
+            return Err(E::Scope);
+        }
+        if cancel.load(Ordering::Acquire){return Err(E::Cancelled);}
+        Ok(())
+    }
+}
+pub(crate) fn blackchpok_review_pin(value:&str)->Result<[u8;32],BlackChpokQueryError>{
+    crate::blackchpok_os_sha256::blackchpok_parse_sha256(value).filter(|pin|*pin!=[0;32])
+        .ok_or(BlackChpokQueryError::Arguments)
+}
+/// Same pinned owned session used by the IDE cabinet. A successful
+/// response requires acknowledged Stop before returning.
+pub(crate) fn blackchpok_pinned_query(args:&[OsString],cancel:&AtomicBool)->Result<Vec<u8>,BlackChpokQueryError>{
+    let (pin,args)=args.split_first().ok_or(BlackChpokQueryError::Arguments)?;
+    let pin=blackchpok_review_pin(blackchpok_text(pin)?)?;
+    let mut session=BlackChpokReadonlySession::blackchpok_open_pinned(args,pin,cancel)?;
+    let bytes=session.blackchpok_read(cancel)?;
+    session.blackchpok_stop(cancel)?;
+    Ok(bytes)
+}
+
 // A session is owned by exactly one worker, never attached by PID or name.
 // It exposes only head/balance/stop. The child holds the host and store leases.
 // Small requests are sent one at a time after acknowledgment; the trusted
@@ -286,15 +343,28 @@ pub(crate) struct BlackChpokReadonlySession<'a> {
     reader: Option<std::thread::JoinHandle<()>>,
     errors: Option<std::thread::JoinHandle<Result<Vec<u8>, BlackChpokQueryError>>>,
     reads: usize,
+    pinned:Option<BlackChpokPinnedReviewExecutable>,
 }
 
 impl<'a> BlackChpokReadonlySession<'a> {
     pub(crate) fn blackchpok_open(args: &'a [OsString], cancel: &AtomicBool) -> Result<Self, BlackChpokQueryError> {
+        Self::blackchpok_open_inner(args,None,cancel)
+    }
+    pub(crate) fn blackchpok_open_pinned(args:&'a[OsString],pin:[u8;32],cancel:&AtomicBool)->Result<Self,BlackChpokQueryError>{
+        Self::blackchpok_open_inner(args,Some(pin),cancel)
+    }
+    fn blackchpok_open_inner(args:&'a[OsString],pin:Option<[u8;32]>,cancel:&AtomicBool)->Result<Self,BlackChpokQueryError>{
         use BlackChpokQueryError as E;
         let query = BlackChpokQuery::blackchpok_parse(args)?;
         if cancel.load(Ordering::Acquire) { return Err(E::Cancelled); }
+        let pinned=pin.map(|pin|BlackChpokPinnedReviewExecutable::blackchpok_open(query.executable,pin,cancel)).transpose()?;
         let exe = query.executable.canonicalize().map_err(|_| E::Launch)?;
         if !exe.is_file() || exe.file_name() != query.executable.file_name() { return Err(E::Launch); }
+        if let Some(held)=&pinned{
+            held.blackchpok_verify(query.executable,cancel)?;
+            if exe!=held.path{return Err(E::Scope);}
+        }
+        if cancel.load(Ordering::Acquire){return Err(E::Cancelled);}
         let mut child = Command::new(exe).args(["review", "session"])
             .arg(query.config).arg(query.hash).arg(query.archive).arg(query.anchor)
             .arg(query.height).arg(query.record)
@@ -305,7 +375,7 @@ impl<'a> BlackChpokReadonlySession<'a> {
         let stderr = child.stderr.take().expect("owned stderr");
         let (send, responses) = std::sync::mpsc::sync_channel(1);
         let mut session = Self { query, child, input: Some(input), responses: Some(responses),
-            reader: None, errors: None, reads: 0 };
+            reader: None, errors: None, reads: 0,pinned };
         session.reader = Some(std::thread::Builder::new().name("blackchpok_session_reader".into()).spawn(move || {
             loop {
                 let result = blackchpok_read_frame_bounded(&mut output, BLACKCHPOK_RESPONSE_MAX).map_err(|_| E::Output);
@@ -317,7 +387,12 @@ impl<'a> BlackChpokReadonlySession<'a> {
             .spawn(move || blackchpok_read_bounded(stderr)).map_err(|_| E::Launch)?);
         let bytes = session.blackchpok_response(cancel)?;
         if bytes != session.query.head.as_bytes() { return Err(E::Scope); }
+        session.blackchpok_verify_pin(cancel)?;
         Ok(session)
+    }
+    fn blackchpok_verify_pin(&self,cancel:&AtomicBool)->Result<(),BlackChpokQueryError>{
+        if let Some(pinned)=&self.pinned{pinned.blackchpok_verify(self.query.executable,cancel)?;}
+        Ok(())
     }
 
     fn blackchpok_receive(&self, deadline: Instant, cancel: &AtomicBool) -> Result<Option<Vec<u8>>, BlackChpokQueryError> {
@@ -380,8 +455,9 @@ impl<'a> BlackChpokReadonlySession<'a> {
             Some((asset, account)) => (BLACKCHPOK_ROLE_BALANCE, format!("{asset} {account}")),
             None => (BLACKCHPOK_ROLE_HEAD, String::new()),
         };
-        let result = self.blackchpok_send(opcode, payload.as_bytes(), cancel)
-            .and_then(|bytes| { self.query.blackchpok_validate(&bytes)?; Ok(bytes) });
+        let result = self.blackchpok_verify_pin(cancel)
+            .and_then(|()|self.blackchpok_send(opcode,payload.as_bytes(),cancel))
+            .and_then(|bytes| { self.query.blackchpok_validate(&bytes)?;self.blackchpok_verify_pin(cancel)?; Ok(bytes) });
         match result {
             Ok(bytes) => { self.reads += 1; Ok(bytes) }
             Err(error) => {
@@ -413,7 +489,8 @@ impl<'a> BlackChpokReadonlySession<'a> {
         self.input.take();
         let deadline = Instant::now() + BLACKCHPOK_QUERY_TIMEOUT;
         if self.blackchpok_receive(deadline, cancel)?.is_some() { return Err(E::Output); }
-        self.blackchpok_exit(deadline, cancel)
+        self.blackchpok_exit(deadline, cancel)?;
+        self.blackchpok_verify_pin(cancel)
     }
 }
 
@@ -456,6 +533,30 @@ mod blackchpok_tests {
         args[4]="ide".into();args[1]="00".repeat(32).into();assert!(blackchpok_discovery_expected(&args).is_err());
     }
 
+    #[test]
+    fn blackchpok_pinned_review_refuses_wrong_digest_before_spawn(){
+        let root=std::env::temp_dir().canonicalize().unwrap().join(format!("blackchpok_review_pin_{}_{}",
+            std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir(&root).unwrap();
+        struct BlackChpokTemp(std::path::PathBuf);
+        impl Drop for BlackChpokTemp{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+        let root=BlackChpokTemp(root);
+        let mut args=blackchpok_args(false);
+        let exe=root.0.join(Path::new(&args[0]).file_name().unwrap());
+        std::fs::write(&exe,b"non executable fixture").unwrap();args[0]=exe.clone().into_os_string();
+        let cancel=AtomicBool::new(false);
+        assert!(matches!(BlackChpokReadonlySession::blackchpok_open_pinned(&args,[1;32],&cancel),Err(BlackChpokQueryError::Scope)));
+        assert!(blackchpok_review_pin(&"00".repeat(32)).is_err());
+        let pin=crate::blackchpok_os_sha256::blackchpok_sha256_bytes(b"non executable fixture").unwrap();
+        let held=BlackChpokPinnedReviewExecutable::blackchpok_open(&exe,pin,&cancel).unwrap();
+        held.blackchpok_verify(&exe,&cancel).unwrap();
+        #[cfg(unix)]{
+            std::fs::write(&exe,b"changed").unwrap();
+            assert!(held.blackchpok_verify(&exe,&cancel).is_err());
+        }
+        cancel.store(true,Ordering::Release);
+        assert!(matches!(BlackChpokReadonlySession::blackchpok_open_pinned(&args,pin,&cancel),Err(BlackChpokQueryError::Cancelled)));
+    }
     #[test]
     fn blackchpok_cancelled_query_never_launches() {
         let args = blackchpok_args(false);
