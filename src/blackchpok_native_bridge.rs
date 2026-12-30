@@ -323,6 +323,12 @@ unsafe fn blackchpok_open_admitted_session(mut bundle:BlackChpokVerifiedBundle,
     let session=BlackChpokBridgeSession{api,handle,sampler:std::ptr::null_mut(),window,scope,embedding_identity,embedding_allowed:allow_embeddings,
         _library:library,_bundle:bundle,_model:model,_lease:lease};
     if window<512||window>context{return Err(BlackChpokModelError::Unavailable);}
+    // Native model allocation is another potentially long call. The
+    // session owns the model, bundle, DLL and process lease before these
+    // checks, so any failure closes the native handle on the same thread.
+    blackchpok_check(stop)?;
+    session._bundle.blackchpok_check_inventory_revision(Some(stop)).map_err(blackchpok_hash_error)?;
+    session._model.blackchpok_check_revision().map_err(blackchpok_hash_error)?;
     blackchpok_check(stop)?;
     Ok(session)
 }

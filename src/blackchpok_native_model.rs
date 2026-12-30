@@ -266,6 +266,62 @@ pub(crate) mod blackchpok_tests{
             Ok(vec![1.,0.])
         }
     }
+    // A separate minimal fixture makes the order of native calls
+    // observable without changing the accepted scripted-model fixtures.
+    struct BlackChpokStopBoundary{
+        position:usize,stop:std::sync::Arc<AtomicBool>,trigger:&'static str,
+        calls:std::sync::Arc<std::sync::Mutex<Vec<&'static str>>>,
+    }
+    impl BlackChpokStopBoundary{
+        fn blackchpok_call(&self,name:&'static str){
+            self.calls.lock().unwrap().push(name);
+            if self.trigger==name{self.stop.store(true,Ordering::Release);}
+        }
+    }
+    impl BlackChpokNativeSession for BlackChpokStopBoundary{
+        fn blackchpok_window(&self)->u32{2048}
+        fn blackchpok_cache_scope(&self)->[u8;48]{[1;48]}
+        fn blackchpok_tokenize(&mut self,_:&str,_:&str,_:&AtomicBool)->BlackChpokResult<Vec<u32>>{
+            if self.trigger=="tokenize-drift"{self.position=1;}
+            self.blackchpok_call("tokenize");Ok(vec![1,2,3])
+        }
+        fn blackchpok_position(&self)->BlackChpokResult<usize>{self.blackchpok_call("position");Ok(self.position)}
+        fn blackchpok_clear(&mut self)->BlackChpokResult<()>{self.blackchpok_call("clear");self.position=0;Ok(())}
+        fn blackchpok_trim(&mut self,keep:usize)->BlackChpokResult<()>{self.blackchpok_call("trim");self.position=keep;Ok(())}
+        fn blackchpok_decode(&mut self,ids:&[u32],position:usize,_:bool,_:&AtomicBool)->BlackChpokResult<()>{
+            assert_eq!(position,self.position);self.position+=ids.len();
+            self.blackchpok_call("decode");Ok(())
+        }
+        fn blackchpok_begin_sampling(&mut self)->BlackChpokResult<()>{self.blackchpok_call("begin");Ok(())}
+        fn blackchpok_sample(&mut self)->BlackChpokResult<Option<u32>>{self.blackchpok_call("sample");Ok(Some(9))}
+        fn blackchpok_piece(&mut self,_:u32)->BlackChpokResult<Vec<u8>>{self.blackchpok_call("piece");Ok(b"x".to_vec())}
+        fn blackchpok_end_sampling(&mut self){self.blackchpok_call("end");}
+    }
+    #[test]
+    fn blackchpok_native_stop_prevents_subsequent_inference_calls(){
+        use std::sync::{Arc,Mutex};
+        for (trigger,tail) in [("clear",vec!["clear"]),("position",vec!["position"]),("decode",vec!["decode"]),("begin",vec!["begin","end"]),
+            ("sample",vec!["sample","end"]),("piece",vec!["piece","end"])]{
+            let stop=Arc::new(AtomicBool::new(false));
+            let calls=Arc::new(Mutex::new(Vec::new()));
+            let mut engine=BlackChpokNativeEngine::blackchpok_new(BlackChpokStopBoundary{
+                position:0,stop:stop.clone(),trigger,calls:calls.clone()}).unwrap();
+            assert_eq!(engine.blackchpok_generate(&[1,2,3],8,&stop),Err(BlackChpokModelError::Cancelled));
+            let calls=calls.lock().unwrap();
+            assert!(calls.ends_with(&tail),"{trigger}: {calls:?}");
+            assert_eq!(calls.iter().filter(|&&call|call=="sample").count(),usize::from(matches!(trigger,"sample"|"piece")));
+        }
+    }
+    #[test]
+    fn blackchpok_native_tokenization_rejects_changed_decoding_position(){
+        use std::sync::{Arc,Mutex};
+        let stop=Arc::new(AtomicBool::new(false));
+        let calls=Arc::new(Mutex::new(Vec::new()));
+        let mut engine=BlackChpokNativeEngine::blackchpok_new(BlackChpokStopBoundary{
+            position:0,stop:stop.clone(),trigger:"tokenize-drift",calls:calls.clone()}).unwrap();
+        assert_eq!(engine.blackchpok_prepare("system","user",&stop),Err(BlackChpokModelError::Unavailable));
+        assert_eq!(*calls.lock().unwrap(),vec!["position","tokenize","position"]);
+    }
     #[test]
     fn blackchpok_embedding_preserves_cache_or_invalidates_it(){
         let mut engine=BlackChpokNativeEngine::blackchpok_new(blackchpok_fixture()).unwrap();
