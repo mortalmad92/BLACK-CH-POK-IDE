@@ -171,7 +171,9 @@ unsafe fn blackchpok_open_admitted_session(mut bundle:BlackChpokVerifiedBundle,
     blackchpok_check(stop)?;
     let lease=BlackChpokSessionLease::blackchpok_claim()?;
     bundle.blackchpok_recheck().map_err(|_|BlackChpokModelError::Unavailable)?;
+    blackchpok_check(stop)?;
     model.blackchpok_recheck().map_err(|_|BlackChpokModelError::Unavailable)?;
+    blackchpok_check(stop)?;
     if model.blackchpok_path().starts_with(bundle.blackchpok_root()){return Err(BlackChpokModelError::Unavailable);}
     let layout=model.blackchpok_inspect_layout().map_err(|_|BlackChpokModelError::Unavailable)?;
     // The Model Hub review uses this exact same conservative budget.

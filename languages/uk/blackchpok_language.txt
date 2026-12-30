@@ -317,3 +317,7 @@ blackchpok_queue_model_review=Перевірена в Model Hub пара
 blackchpok_queue_model_review_blocked=Лише огляд, без прив'язки до задачі чи дозволу виконання. Потрібен незалежний допуск рушія та компілятора Guardian.
 blackchpok_queue_agent_generation_rate=Завершена генерація з prefill (токенів/с)
 blackchpok_queue_agent_research_documents=Документів публічного дослідження в останньому зборі
+
+blackchpok_queue_agent_resource_released=Модель вивантажено через тривалу нестачу RAM. Задачі й історію збережено; потрібен новий незалежно допущений сеанс.
+blackchpok_queue_agent_model_loading=Відкриття незалежно допущеної моделі
+blackchpok_queue_agent_model_resident=Модель залишається в пам'яті цього сеансу

@@ -317,3 +317,7 @@ blackchpok_queue_model_review=Selected Model Hub pair review
 blackchpok_queue_model_review_blocked=Review only, not bound to a task or an execution grant. Independent runtime and Guardian compiler admission are still required.
 blackchpok_queue_agent_generation_rate=Completed generation incl. prefill (tokens/s)
 blackchpok_queue_agent_research_documents=Public research documents in latest collection
+
+blackchpok_queue_agent_resource_released=Model released under sustained RAM pressure. Tasks and history retained; a fresh independently admitted session is required.
+blackchpok_queue_agent_model_loading=Opening independently admitted model
+blackchpok_queue_agent_model_resident=Model retained in this session

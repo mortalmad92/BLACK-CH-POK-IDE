@@ -18,12 +18,16 @@ use crate::blackchpok_autonomous_policy::BlackChpokTaskStatus;
 
 const BLACKCHPOK_RESOURCE_POLL:Duration=Duration::from_secs(1);
 const BLACKCHPOK_CPU_PACE:Duration=Duration::from_millis(250);
+const BLACKCHPOK_RESIDENT_PROBE:Duration=Duration::from_secs(5);
+const BLACKCHPOK_RESIDENT_HOLD_SAMPLES:u8=3;
 const BLACKCHPOK_REVIEW_TIMEOUT:Duration=Duration::from_secs(600);
 const BLACKCHPOK_REVIEW_POLL:Duration=Duration::from_millis(50);
 const BLACKCHPOK_HOT_GOAL_BYTES:usize=8192;
 #[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
 pub(crate) struct BlackChpokWorkerMetrics{
     pub(crate) model_loads:u64,
+    pub(crate) model_loading:bool,
+    pub(crate) model_resident:bool,
     pub(crate) accepted_tasks:u64,
     pub(crate) review_count:u64,
     pub(crate) research_documents:usize,
@@ -69,11 +73,33 @@ impl BlackChpokDispatchPacer{
         (self.memory.blackchpok_observe(memory),self.busy,self.paced)
     }
 }
+// At safe task boundaries only, extend the historical RAM hysteresis
+// with a bounded resident-session release policy. Unknown measurements
+// cannot clear a hold, but cannot manufacture evidence for a release.
+#[derive(Default)]
+struct BlackChpokResidentPressure{
+    last:Option<Instant>,held_samples:u8,
+}
+impl BlackChpokResidentPressure{
+    fn blackchpok_due(&self,now:Instant)->bool{
+        self.last.is_none_or(|last|now.saturating_duration_since(last)>=BLACKCHPOK_RESIDENT_PROBE)
+    }
+    fn blackchpok_observe(&mut self,now:Instant,memory:BlackChpokHostMemory,pressure:BlackChpokMemoryPressure)->bool{
+        if !self.blackchpok_due(now){return false;}
+        self.last=Some(now);
+        let valid=matches!((memory.total_bytes,memory.available_bytes),(Some(total),Some(available)) if total>0&&available<=total);
+        if valid&&pressure==BlackChpokMemoryPressure::Hold{
+            self.held_samples=self.held_samples.saturating_add(1);
+        }else{self.held_samples=0;}
+        self.held_samples>=BLACKCHPOK_RESIDENT_HOLD_SAMPLES
+    }
+    fn blackchpok_reset(&mut self){*self=Self::default();}
+}
 fn blackchpok_idle_backoff(current:Duration)->Duration{
     current.saturating_mul(2).min(Duration::from_millis(500))
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub(crate) enum BlackChpokWorkerStatus{Accepted,Stopped,NoTask}
+pub(crate) enum BlackChpokWorkerStatus{Accepted,Stopped,NoTask,ResourceReleased}
 pub(crate) struct BlackChpokWorkerExit{
     pub(crate) queue:Option<BlackChpokNativeQueue>,
     pub(crate) result:Result<BlackChpokWorkerStatus,E>,
@@ -270,6 +296,7 @@ impl BlackChpokAgentWorker{
                 let mut factory=Some(factory);
                 let mut model=None;
                 let mut pacing=BlackChpokDispatchPacer::default();
+                let mut resident_pressure=BlackChpokResidentPressure::default();
                 // Only this worker writes the queue. The UI receives a
                 // success acknowledgment *after* the durable commit.
                 let persist=|agent:&mut BlackChpokAgent,goal:String|->Result<(),E>{
@@ -298,15 +325,22 @@ impl BlackChpokAgentWorker{
                         if let Ok(goal)=goal_rx.try_recv(){persist(&mut agent,goal)?;}
                     }
                     // Check only at a new task boundary, before the
-                    // durable reservation. No polling in ordinary idle,
-                    // no interruption or replay of an in-flight effect.
+                    // durable reservation. No interruption or replay
+                    // of an in-flight effect. A retained model may be
+                    // released only between tasks, never during an effect.
                     if continuous&&agent.blackchpok_tasks().iter().any(|task|
                         task.spec.chat_id==chat&&task.status==BlackChpokTaskStatus::Pending){
                         loop{
-                            let (pressure,busy,paced)=pacing.blackchpok_observe(Instant::now(),
-                                BlackChpokHostMemory::blackchpok_detect(),BlackChpokCpuTimes::blackchpok_detect());
+                            let now=Instant::now();let memory=BlackChpokHostMemory::blackchpok_detect();
+                            let (pressure,busy,paced)=pacing.blackchpok_observe(now,memory,BlackChpokCpuTimes::blackchpok_detect());
                             if let Ok(mut stats)=measured.lock(){
                                 stats.memory_pressure=pressure;stats.cpu_busy_percent=busy;stats.cpu_paced=paced;
+                            }
+                            if model.is_some()&&resident_pressure.blackchpok_observe(now,memory,pressure){
+                                // No active ticket here. Drop model on its
+                                // owning thread; no automatic reload from a
+                                // consumed one-shot independent admission.
+                                return Ok(BlackChpokWorkerStatus::ResourceReleased);
                             }
                             if pressure!=BlackChpokMemoryPressure::Hold{
                                 if paced&&!wait(&mut agent,BLACKCHPOK_CPU_PACE)?{
@@ -323,11 +357,21 @@ impl BlackChpokAgentWorker{
                     if !agent.blackchpok_start_next(&chat)?{
                         if !continuous{return Ok(BlackChpokWorkerStatus::NoTask);}
                         waiting.store(true,Ordering::Release);
-                        // No repeated disk writes, scans or model calls while
-                        // idle; a fresh user goal wakes the retained session.
+                        // No repeated disk writes, workspace scans or model
+                        // calls while idle. Only a low-rate RAM probe while
+                        // weights are resident, or an explicit hot goal.
                         let mut delay=BLACKCHPOK_REVIEW_POLL;
                         loop{
                             if flag.load(Ordering::Acquire){return Ok(BlackChpokWorkerStatus::Stopped);}
+                            let now=Instant::now();
+                            if model.is_some()&&resident_pressure.blackchpok_due(now){
+                                let memory=BlackChpokHostMemory::blackchpok_detect();
+                                let pressure=pacing.memory.blackchpok_observe(memory);
+                                if let Ok(mut stats)=measured.lock(){stats.memory_pressure=pressure;}
+                                if resident_pressure.blackchpok_observe(now,memory,pressure){
+                                    return Ok(BlackChpokWorkerStatus::ResourceReleased);
+                                }
+                            }
                             match goal_rx.recv_timeout(delay){
                                 Ok(goal)=>{waiting.store(false,Ordering::Release);persist(&mut agent,goal)?;break;}
                                 Err(mpsc::RecvTimeoutError::Timeout)=>delay=blackchpok_idle_backoff(delay),
@@ -338,15 +382,24 @@ impl BlackChpokAgentWorker{
                     }
                     if flag.load(Ordering::Acquire){return Ok(BlackChpokWorkerStatus::Stopped);}
                     if model.is_none(){
-                        match factory.take().ok_or(E::InvalidState)?(&flag){
+                        if let Ok(mut stats)=measured.lock(){stats.model_loading=true;}
+                        let loaded=factory.take().ok_or(E::InvalidState)?(&flag);
+                        if let Ok(mut stats)=measured.lock(){stats.model_loading=false;}
+                        match loaded{
                             Ok(m)=>{
-                                if let Ok(mut stats)=measured.lock(){stats.model_loads=stats.model_loads.saturating_add(1);}
+                                if let Ok(mut stats)=measured.lock(){
+                                    stats.model_loads=stats.model_loads.saturating_add(1);stats.model_resident=true;
+                                }
                                 model=Some(m);
+                                resident_pressure.blackchpok_reset();
                             },
                             Err(BlackChpokModelError::Cancelled)=>return Ok(BlackChpokWorkerStatus::Stopped),
                             Err(e)=>return Err(E::Model(e)),
                         }
                     }
+                    // An in-flight task is never interrupted by the idle
+                    // release policy. Require fresh samples at next boundary.
+                    resident_pressure.blackchpok_reset();
                     let model=model.as_mut().ok_or(E::InvalidState)?;
                     if let Some(research)=research.as_mut(){
                         let count=agent.blackchpok_collect_public_research(research,&flag)?;
@@ -392,6 +445,9 @@ impl BlackChpokAgentWorker{
                     // Re-enter dispatch: ready user goals outrank agent goals.
                 }
             })();
+            // The closure owns and drops the model before handing back the
+            // queue lease, including the resource-release exit.
+            if let Ok(mut stats)=measured.lock(){stats.model_loading=false;stats.model_resident=false;}
             // Preserve the single lease; a failed durable fence takes
             // precedence over model/approval errors. Never reopen silently.
             match agent.blackchpok_release_queue(){
@@ -492,6 +548,23 @@ mod blackchpok_worker_budget_tests{
         assert_eq!(p.blackchpok_observe(now+Duration::from_secs(1),BlackChpokHostMemory::default(),None).0,BlackChpokMemoryPressure::Hold);
         assert_eq!(p.blackchpok_observe(now+Duration::from_secs(2),m(5),None).0,BlackChpokMemoryPressure::Hold);
         assert_eq!(p.blackchpok_observe(now+Duration::from_secs(3),m(6),None).0,BlackChpokMemoryPressure::Normal);
+    }
+    #[test]
+    fn blackchpok_resident_release_requires_three_spaced_valid_hold_samples(){
+        let start=Instant::now();let gib=1024*1024*1024;
+        let m=BlackChpokHostMemory{total_bytes:Some(64*gib),available_bytes:Some(3*gib)};
+        let mut policy=BlackChpokResidentPressure::default();
+        let hold=BlackChpokMemoryPressure::Hold;
+        assert!(!policy.blackchpok_observe(start,m,hold));
+        assert!(!policy.blackchpok_observe(start+Duration::from_secs(1),m,hold));
+        assert!(!policy.blackchpok_observe(start+Duration::from_secs(5),m,hold));
+        assert!(!policy.blackchpok_observe(start+Duration::from_secs(10),BlackChpokHostMemory::default(),hold));
+        for seconds in [15,20]{assert!(!policy.blackchpok_observe(start+Duration::from_secs(seconds),m,hold));}
+        assert!(policy.blackchpok_observe(start+Duration::from_secs(25),m,hold));
+        policy.blackchpok_reset();
+        assert!(!policy.blackchpok_observe(start+Duration::from_secs(30),m,hold));
+        assert!(!policy.blackchpok_observe(start+Duration::from_secs(35),m,BlackChpokMemoryPressure::Normal));
+        assert!(!policy.blackchpok_observe(start+Duration::from_secs(40),m,hold));
     }
     #[test]
     fn blackchpok_reply_budget_is_bounded(){

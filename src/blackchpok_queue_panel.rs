@@ -219,7 +219,13 @@ impl BlackChpokQueuePanel{
     }
     pub(crate) fn blackchpok_show_global_status(&mut self,ui:&mut egui::Ui,language:&BlackChpokLanguage)->bool{
         let tr=|key:&str|language.blackchpok_text(key);
-        let Some(worker)=&mut self.agent_worker else{return false;};
+        let Some(worker)=&mut self.agent_worker else{
+            if self.agent_status==Some(BlackChpokWorkerStatus::ResourceReleased){
+                ui.label(tr("blackchpok_queue_agent_resource_released"));
+                return ui.button(tr("blackchpok_queue_show")).clicked();
+            }
+            return false;
+        };
         ui.label(tr(if worker.blackchpok_stopping(){"blackchpok_queue_agent_stopping"}
             else if worker.blackchpok_review().is_some(){"blackchpok_queue_agent_review"}
             else if worker.blackchpok_idle(){"blackchpok_queue_agent_idle"}else{"blackchpok_queue_agent_running"}));
@@ -262,7 +268,9 @@ impl BlackChpokQueuePanel{
                 else{"blackchpok_queue_agent_running"}));
             if let Some(stats)=worker.blackchpok_metrics(){
                 use crate::blackchpok_host_memory::BlackChpokMemoryPressure as P;
-                if !worker.blackchpok_idle()&&!worker.blackchpok_stopping()&&stats.memory_pressure==P::Hold{
+                if stats.model_loading{ui.label(tr("blackchpok_queue_agent_model_loading"));}
+                else if stats.model_resident{ui.label(tr("blackchpok_queue_agent_model_resident"));}
+                if !worker.blackchpok_stopping()&&stats.memory_pressure==P::Hold{
                     ui.label(tr("blackchpok_queue_agent_memory_hold"));
                 }
                 ui.collapsing(tr("blackchpok_queue_agent_metrics"),|ui|{
@@ -318,6 +326,7 @@ impl BlackChpokQueuePanel{
                 BlackChpokWorkerStatus::Accepted=>"blackchpok_queue_agent_accepted",
                 BlackChpokWorkerStatus::Stopped=>"blackchpok_queue_agent_stopped",
                 BlackChpokWorkerStatus::NoTask=>"blackchpok_queue_agent_no_task",
+                BlackChpokWorkerStatus::ResourceReleased=>"blackchpok_queue_agent_resource_released",
             }));
         }
         let busy=self.worker.is_some();
@@ -821,6 +830,7 @@ mod blackchpok_tests{
         assert_eq!(count.load(Ordering::SeqCst),1);
         let stats=panel.agent_worker.as_ref().unwrap().blackchpok_metrics().unwrap();
         assert_eq!(stats.model_loads,1);
+        assert!(stats.model_resident&&!stats.model_loading);
         assert_eq!(stats.accepted_tasks,4);
         let native=stats.model.unwrap();
         assert_eq!(native.completions,4);
