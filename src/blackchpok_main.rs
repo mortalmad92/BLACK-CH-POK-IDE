@@ -207,6 +207,7 @@ impl eframe::App for BlackChpokVisualFoundation {
     }
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.review_cabinet.blackchpok_poll(ctx);
+        self.editor.blackchpok_tick();self.queue_panel.blackchpok_tick(ctx);
         let review_was_open = self.review_open;
         self.blackchpok_capture_window(ctx);
         let pointer_down = ctx.input(|input| input.pointer.primary_down());
@@ -265,7 +266,10 @@ impl eframe::App for BlackChpokVisualFoundation {
             });
         });
         egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
-            ui.label(tr("blackchpok_status_foundation"));
+            ui.horizontal_wrapped(|ui|{
+                ui.label(tr("blackchpok_status_foundation"));
+                if self.queue_panel.blackchpok_show_global_status(ui,&locale){self.preferences.visible[4]=true;}
+            });
             if self.save_failed { ui.label(tr("blackchpok_preferences_error")); }
             if self.languages.blackchpok_rejected() > 0 {
                 ui.label(format!("{} {}", tr("blackchpok_language_invalid"), self.languages.blackchpok_rejected()));
@@ -276,7 +280,10 @@ impl eframe::App for BlackChpokVisualFoundation {
             self.blackchpok_record_panel(2, response.response.rect.height());
         }
         if self.preferences.visible[4] {
-            let response = egui::TopBottomPanel::bottom("queue").resizable(true).default_height(self.preferences.panel_sizes[4] as f32).show(ctx, |ui| { ui.heading(labels[4]); egui::ScrollArea::vertical().id_salt("blackchpok_queue_panel").show(ui,|ui|self.queue_panel.blackchpok_show(ui,&locale)); });
+            let response = egui::TopBottomPanel::bottom("queue").resizable(true).default_height(self.preferences.panel_sizes[4] as f32).show(ctx, |ui| { ui.heading(labels[4]); egui::ScrollArea::vertical().id_salt("blackchpok_queue_panel").show(ui,|ui|{
+                self.queue_panel.blackchpok_offer_workspace(ui,&locale,self.editor.blackchpok_workspace_draft());
+                self.queue_panel.blackchpok_show(ui,&locale);
+            }); });
             self.blackchpok_record_panel(4, response.response.rect.height());
         }
         if self.preferences.visible[0] {
@@ -284,13 +291,19 @@ impl eframe::App for BlackChpokVisualFoundation {
             self.blackchpok_record_panel(0, response.response.rect.width());
         }
         if self.preferences.visible[1] {
-            let response = egui::SidePanel::left("files").resizable(true).default_width(self.preferences.panel_sizes[1] as f32).show(ctx, |ui| { ui.heading(labels[1]); });
+            let response = egui::SidePanel::left("files").resizable(true).default_width(self.preferences.panel_sizes[1] as f32).show(ctx, |ui| {
+                ui.heading(labels[1]);
+                if self.editor.blackchpok_show_files(ui,&locale){self.preferences.visible[5]=true;}
+            });
             self.blackchpok_record_panel(1, response.response.rect.width());
         }
         if self.preferences.visible[3] {
             let response = egui::SidePanel::right("agent").resizable(true).default_width(self.preferences.panel_sizes[3] as f32).show(ctx, |ui| {
                 ui.heading(labels[3]);
-                egui::ScrollArea::vertical().show(ui,|ui|self.model_hub.blackchpok_show(ui,&locale));
+                egui::ScrollArea::vertical().show(ui,|ui|{
+                    self.model_hub.blackchpok_offer_folder(ui,&locale,self.editor.blackchpok_model_folder_draft());
+                    self.model_hub.blackchpok_show(ui,&locale);
+                });
             });
             self.blackchpok_record_panel(3, response.response.rect.width());
         }

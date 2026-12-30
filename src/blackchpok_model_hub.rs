@@ -72,6 +72,14 @@ impl BlackChpokModelHub{
             self.profile_context=0;
         }
     }
+    pub(crate) fn blackchpok_offer_folder(&mut self,ui:&mut egui::Ui,language:&BlackChpokLanguage,folder:Option<PathBuf>){
+        if self.worker.is_some()||self.bundle_worker.is_some()||self.pair_worker.is_some()||self.catalog_worker.is_some(){return;}
+        let Some(folder)=folder else{return;};
+        let Some(folder)=folder.to_str() else{return;};
+        if self.catalog_root!=folder&&ui.button(language.blackchpok_text("blackchpok_model_use_folder")).clicked(){
+            self.catalog_root=folder.to_owned();self.catalog_result=None;
+        }
+    }
     pub(crate) fn blackchpok_show(&mut self,ui:&mut egui::Ui,language:&BlackChpokLanguage){
         let tr=|key:&str|language.blackchpok_text(key);
         if let Some(worker)=&self.catalog_worker{
@@ -121,7 +129,7 @@ impl BlackChpokModelHub{
             egui::Button::new(tr("blackchpok_model_bundle_check"))).clicked(){
             let path=PathBuf::from(&self.bundle_path);let pin=self.bundle_pin.clone();
             let (send,receive)=mpsc::sync_channel(1);let ctx=ui.ctx().clone();
-            self.bundle_result=None;
+            self.bundle_result=None;self.pair_result=None;
             match std::thread::Builder::new().name("blackchpok_bundle_verify".into()).spawn(move||{
                 let result=crate::blackchpok_runtime_bundle::blackchpok_verify_bundle(&path,&pin).map(|bundle|bundle.blackchpok_count());
                 let _=send.send(result);ctx.request_repaint();
@@ -188,7 +196,7 @@ impl BlackChpokModelHub{
         let pin_ok=self.model_pin.is_empty()||crate::blackchpok_os_sha256::blackchpok_parse_sha256(&self.model_pin).is_some();
         if ui.add_enabled(!busy&&pin_ok&&blackchpok_model_path(&path),
             egui::Button::new(tr("blackchpok_model_inspect"))).clicked(){
-            self.result=None;self.profile=None;
+            self.result=None;self.profile=None;self.pair_result=None;
             let pin=self.model_pin.clone();
             let (send,receive)=mpsc::sync_channel(1);
             let ctx=ui.ctx().clone();

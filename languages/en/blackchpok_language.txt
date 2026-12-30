@@ -298,3 +298,11 @@ blackchpok_model_catalog_root=Absolute model folder
 blackchpok_model_catalog_scan=List local models
 blackchpok_model_catalog_count=Model files
 blackchpok_model_catalog_denied=Folder unavailable, not permitted or above the listing limit.
+
+blackchpok_files_notice=Browse a local workspace through Guardian. Select a supported text file to read it. No file writes or model dispatch.
+blackchpok_files_refresh=Read folder
+blackchpok_files_parent=Parent folder
+blackchpok_files_busy=Reading folder…
+blackchpok_queue_show=Open task queue
+blackchpok_queue_use_workspace=Use browsed workspace for task draft
+blackchpok_model_use_folder=Use browsed folder for model catalog

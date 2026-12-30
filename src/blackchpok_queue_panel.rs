@@ -213,6 +213,31 @@ impl BlackChpokQueuePanel{
             Err(mpsc::TryRecvError::Empty)=>(),
         }
     }
+    pub(crate) fn blackchpok_tick(&mut self,ctx:&egui::Context){
+        self.blackchpok_poll();self.blackchpok_poll_agent();
+        if self.agent_worker.is_some(){ctx.request_repaint_after(std::time::Duration::from_millis(100));}
+    }
+    pub(crate) fn blackchpok_show_global_status(&mut self,ui:&mut egui::Ui,language:&BlackChpokLanguage)->bool{
+        let tr=|key:&str|language.blackchpok_text(key);
+        let Some(worker)=&mut self.agent_worker else{return false;};
+        ui.label(tr(if worker.blackchpok_stopping(){"blackchpok_queue_agent_stopping"}
+            else if worker.blackchpok_review().is_some(){"blackchpok_queue_agent_review"}
+            else if worker.blackchpok_idle(){"blackchpok_queue_agent_idle"}else{"blackchpok_queue_agent_running"}));
+        let show=ui.button(tr("blackchpok_queue_show")).clicked();
+        if ui.add_enabled(!worker.blackchpok_stopping(),egui::Button::new(tr("blackchpok_queue_agent_stop"))).clicked(){
+            worker.blackchpok_stop();
+        }
+        show
+    }
+    pub(crate) fn blackchpok_offer_workspace(&mut self,ui:&mut egui::Ui,language:&BlackChpokLanguage,root:Option<&str>){
+        if self.queue.is_none()||self.worker.is_some()||self.agent_worker.is_some()||self.staged.is_some(){return;}
+        let Some(root)=root else{return;};
+        if self.workspace!=root&&ui.button(language.blackchpok_text("blackchpok_queue_use_workspace")).clicked(){
+            // Draft only. Enqueue still validates scope and persists under
+            // the existing queue lease; this cannot start or admit a model.
+            self.workspace=root.to_owned();
+        }
+    }
     pub(crate) fn blackchpok_show(&mut self,ui:&mut egui::Ui,language:&BlackChpokLanguage){
         self.blackchpok_poll();
         self.blackchpok_poll_agent();

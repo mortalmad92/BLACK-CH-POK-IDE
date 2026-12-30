@@ -298,3 +298,11 @@ blackchpok_model_catalog_root=Абсолютний шлях до папки мо
 blackchpok_model_catalog_scan=Показати локальні моделі
 blackchpok_model_catalog_count=Файлів моделей
 blackchpok_model_catalog_denied=Папка недоступна, заборонена або перевищує межу списку.
+
+blackchpok_files_notice=Перегляд локальної робочої області через Guardian. Оберіть підтримуваний текстовий файл для читання. Без запису файлів чи запуску моделі.
+blackchpok_files_refresh=Прочитати папку
+blackchpok_files_parent=Батьківська папка
+blackchpok_files_busy=Читання папки…
+blackchpok_queue_show=Відкрити чергу задач
+blackchpok_queue_use_workspace=Використати відкриту робочу область для чернетки задачі
+blackchpok_model_use_folder=Використати відкриту папку для каталогу моделей
