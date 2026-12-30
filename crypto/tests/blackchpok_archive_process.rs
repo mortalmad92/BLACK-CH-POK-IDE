@@ -1961,26 +1961,31 @@ fn blackchpok_native_roles_scenario(protected: bool) {
         // but before their completion records. The first canonical block
         // is published by the existing native proof admission path.
         #[cfg(any(target_os="linux",target_os="macos"))]
-        if prior.height==0{
+        {
             use blackchpok_crypto::blackchpok_storage_lease::blackchpok_recovery_anchor_store::BlackChpokHistoryReceipt;
             for (root,profile) in [(&native.0,native_profile),(&host.0,host_profile)]{
                 let mut retention=BlackChpokHistoryRetention::blackchpok_claim(root,&light_archive.0,&light_anchor.0,
-                    scope,profile,initial_floor,BlackChpokHistoryReceipt{revision:0,floor:prior}).unwrap();
+                    scope,profile,initial_floor,BlackChpokHistoryReceipt{revision:prior.height*2,floor:prior}).unwrap();
                 retention.blackchpok_begin(scope,next).unwrap();
             }
         }
         blackchpok_success(call_light("ingest-stdin", Some(prior), &[], Some(&export.stdout)), &blackchpok_head(current));
         #[cfg(any(target_os="linux",target_os="macos"))]
-        if prior.height==0{
+        {
             use blackchpok_crypto::blackchpok_storage_lease::blackchpok_recovery_anchor_store::BlackChpokHistoryReceipt;
             let expected_snapshot=call_light("explorer-snapshot",Some(next),&[],None);
             assert!(expected_snapshot.status.success());
-            let mut command=service(light,&retained_cache.0);
+            let mut command=std::process::Command::new(light);
+            command.args(["service","retained-offline"]).arg(&config).arg(&config_hash)
+                .arg(&light_archive.0).arg(&light_anchor.0).arg(prior.height.to_string()).arg(blackchpok_hex(&prior.record_digest))
+                .arg(&native.0).arg(blackchpok_hex(&native_profile)).arg((prior.height*2).to_string())
+                .arg(&host.0).arg(blackchpok_hex(&host_profile)).arg(&retained_cache.0)
+                .arg("confirm-retained-offline");
             command.args(["recover-target",&next.height.to_string(),&blackchpok_hex(&next.record_digest)]);
             let mut child=command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::null()).spawn().unwrap();
             blackchpok_wait_service_ready(&mut child,"light-node");
-            let snapshot=retained_cache.0.join("blackchpok_review_0000000000000003.bin");
+            let snapshot=retained_cache.0.join(format!("blackchpok_review_{:016x}.bin",next.height+2));
             let deadline=std::time::Instant::now()+std::time::Duration::from_secs(30);
             while !snapshot.is_file(){
                 if child.try_wait().unwrap().is_some()||std::time::Instant::now()>=deadline{
@@ -2007,7 +2012,7 @@ fn blackchpok_native_roles_scenario(protected: bool) {
             };
             assert!(signal.unwrap().success()&&status.success());
             for (root,profile) in [(&native.0,native_profile),(&host.0,host_profile)]{
-                let expected=BlackChpokHistoryReceipt{revision:2,floor:next};
+                let expected=BlackChpokHistoryReceipt{revision:next.height*2,floor:next};
                 let retained=BlackChpokHistoryRetention::blackchpok_claim(root,&light_archive.0,&light_anchor.0,
                     scope,profile,initial_floor,expected).unwrap();
                 assert_eq!(retained.blackchpok_receipt(scope).unwrap(),expected);
@@ -2311,9 +2316,43 @@ fn blackchpok_native_roles_scenario(protected: bool) {
     #[cfg(any(target_os="linux",target_os="macos"))]
     {
         assert_eq!(chain_service(chain,&sealed_args).output().unwrap().status.code(),Some(7));
-        let mut service=chain_service(chain,&latest).stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().unwrap();
-        blackchpok_wait_service_ready(&mut service,"chain");
+        // Both distinct native roles retain the same verified final floor.
+        // Use the independent snapshot pin before either service starts.
+        let expected_snapshot=call_light("explorer-snapshot",Some(floor),&[],None);
+        assert!(expected_snapshot.status.success());
+        struct BlackChpokOwnedService(std::process::Child);
+        impl Drop for BlackChpokOwnedService{
+            fn drop(&mut self){
+                if self.0.try_wait().ok().flatten().is_none(){let _=self.0.kill();let _=self.0.wait();}
+            }
+        }
+        let mut chain_child=BlackChpokOwnedService(chain_service(chain,&latest).stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().unwrap());
+        let service=&mut chain_child.0;
+        blackchpok_wait_service_ready(service,"chain");
+        let mut light_command=std::process::Command::new(light);
+        light_command.args(["service","retained-offline"]).arg(&config).arg(&config_hash)
+            .arg(&light_archive.0).arg(&light_anchor.0).arg(floor.height.to_string()).arg(blackchpok_hex(&floor.record_digest))
+            .arg(&native.0).arg(blackchpok_hex(&native_profile)).arg((floor.height*2).to_string())
+            .arg(&host.0).arg(blackchpok_hex(&host_profile)).arg(&retained_cache.0)
+            .arg("confirm-retained-offline");
+        let mut light_child=BlackChpokOwnedService(light_command.stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().unwrap());
+        blackchpok_wait_service_ready(&mut light_child.0,"light-node");
+        cache_query(floor.height,&expected_snapshot.stdout);
+        assert!(service.try_wait().unwrap().is_none());
+        assert!(light_child.0.try_wait().unwrap().is_none());
+        blackchpok_failure(call_light("head",Some(floor),&[],None),6);
+        let signal=std::process::Command::new("/bin/kill").arg("-TERM").arg(light_child.0.id().to_string()).status().unwrap();
+        assert!(signal.success());
+        let stop_deadline=std::time::Instant::now()+std::time::Duration::from_secs(30);
+        loop{
+            if let Some(status)=light_child.0.try_wait().unwrap(){assert!(status.success());break;}
+            assert!(std::time::Instant::now()<stop_deadline,"joint Light Node stop timeout");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(service.try_wait().unwrap().is_none());
+        blackchpok_success(call_light("head",Some(floor),&[],None),&blackchpok_head(current));
         let deadline=std::time::Instant::now()+std::time::Duration::from_secs(30);
         // Wait for the actual segmented archive lease. No duplicate role.
         loop{

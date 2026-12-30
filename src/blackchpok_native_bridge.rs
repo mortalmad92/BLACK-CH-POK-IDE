@@ -221,6 +221,22 @@ pub(crate) unsafe fn blackchpok_prepare_admitted_guardian_agent(
     panel.blackchpok_stage_agent(workspace,chat,identity,factory,Some(compiler),research)
 }
 
+/// Stage a fresh independently admitted pair for the retained session.
+/// SAFETY: same independent ABI, provenance, host and resource gates as
+/// initial preparation. Neither the retained scope nor a matching hash
+/// authorizes execution. Optional compiler/research remain host-admitted.
+pub(crate) unsafe fn blackchpok_prepare_admitted_resume(
+    panel:&mut crate::blackchpok_queue_panel::BlackChpokQueuePanel,
+    bundle:BlackChpokVerifiedBundle,mut model:BlackChpokVerifiedModel,available_ram:u64,context:u32,allow_embeddings:bool,
+    compiler:Option<crate::blackchpok_agent_worker::BlackChpokWorkerCompiler>,
+    research:Option<crate::blackchpok_public_research::BlackChpokPublicResearch>)->std::io::Result<()>{
+    blackchpok_check_host_model_budget(&bundle,&mut model,available_ram,context,allow_embeddings)?;
+    let identity=crate::blackchpok_native_profile::BlackChpokV5SessionIdentity{
+        bundle_digest:bundle.blackchpok_digest(),model_digest:model.blackchpok_digest(),context,allow_embeddings};
+    let factory=unsafe{blackchpok_admitted_model_factory(bundle,model,available_ram,context,allow_embeddings)};
+    panel.blackchpok_stage_resume(identity,factory,compiler,research)
+}
+
 /// Unified trusted-host entry to the actual native model + continuous
 /// Guardian queue panel, optionally with independently admitted public
 /// research. It transfers verified file handles and existing compiler
@@ -654,8 +670,11 @@ mod blackchpok_acceptance_tests{
         let compiler=BlackChpokWorkerCompiler::blackchpok_new(profile,compiler).unwrap();
         // SAFETY: exact same independently reviewed physical runtime and
         // sandbox, freshly verified handles; no implicit re-admission.
-        unsafe{blackchpok_resume_admitted_guardian_agent(&mut panel,bundle,model,ram,
-            crate::blackchpok_native_profile::BLACKCHPOK_V5_REVIEW_CONTEXT,false,compiler,None)}.unwrap();
+        unsafe{blackchpok_prepare_admitted_resume(&mut panel,bundle,model,ram,
+            crate::blackchpok_native_profile::BLACKCHPOK_V5_REVIEW_CONTEXT,false,Some(compiler),None)}.unwrap();
+        assert!(panel.blackchpok_has_prepared_agent());
+        assert!(!BLACKCHPOK_SESSION_ACTIVE.load(Ordering::Acquire));
+        panel.blackchpok_start_prepared_agent().unwrap();
         let mut worker=panel.blackchpok_take_physical_fixture_worker();
         wait(&mut worker,|w|w.blackchpok_review().is_some());
         assert!(!worker.blackchpok_review_is_edit());
@@ -789,7 +808,10 @@ mod blackchpok_acceptance_tests{
             ram,crate::blackchpok_host_memory::BlackChpokHostMemory::blackchpok_detect()).unwrap();
         // SAFETY: the dedicated ignored fixture requires independent
         // exact native and host admission to remain valid for both opens.
-        unsafe{blackchpok_resume_admitted_readonly_agent(&mut panel,bundle,model,available,context,false)}.unwrap();
+        unsafe{blackchpok_prepare_admitted_resume(&mut panel,bundle,model,available,context,false,None,None)}.unwrap();
+        assert!(panel.blackchpok_has_prepared_agent());
+        assert!(!BLACKCHPOK_SESSION_ACTIVE.load(Ordering::Acquire));
+        panel.blackchpok_start_prepared_agent().unwrap();
         let mut worker=panel.blackchpok_take_physical_fixture_worker();
         blackchpok_wait(&mut worker,|w|w.blackchpok_review().is_some());
         assert!(!worker.blackchpok_review_is_edit());

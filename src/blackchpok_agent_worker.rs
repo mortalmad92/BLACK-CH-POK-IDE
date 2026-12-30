@@ -145,6 +145,12 @@ pub(crate) struct BlackChpokWorkerCompiler{
     backend:Box<dyn BlackChpokCompilerBackend+Send>,
 }
 impl BlackChpokWorkerCompiler{
+    pub(crate) fn blackchpok_check_admitted_workspace(&self,workspace:&std::path::Path)->io::Result<&str>{
+        if self.backend.blackchpok_profile()!=self.profile||self.backend.blackchpok_check_workspace(workspace).is_err(){
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        Ok(&self.profile)
+    }
     pub(crate) fn blackchpok_new(profile:String,backend:impl BlackChpokCompilerBackend+Send+'static)->io::Result<Self>{
         if !blackchpok_valid_compiler_profile(&profile)||backend.blackchpok_profile()!=profile{
             return Err(io::ErrorKind::PermissionDenied.into());
