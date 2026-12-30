@@ -90,7 +90,7 @@ The full prior source audit, line-level provenance, reuse/disposition decisions,
 
 ## Immutable pre-consolidation archive
 
-Exact commit: [9509432fc30f13de1d278b11c1bcd720cc69cef4](https://github.com/mortalmad92/BLACK-CH-POK-IDE/tree/9509432fc30f13de1d278b11c1bcd720cc69cef4). Exact original Markdown inventory: 63 files. Every original file is preserved in Git at this commit, including complete prior owner contract, obsolete README statements, historical progress and handoff evidence. No separate archive download is necessary. The old AGENTS requirements remain binding except the explicitly replaced documentation procedure. Git history is authoritative for historical evidence; use these exact links rather than moving branch URLs.
+Exact commit: [9509432fc30f13de1d278b11c1bcd720cc69cef4](https://github.com/mortalmad92/BLACK-CH-POK-IDE/tree/9509432fc30f13de1d278b11c1bcd720cc69cef4). Exact original Markdown inventory: 63 files. Every original file is preserved in Git at this commit, including complete prior owner contract, obsolete README statements, historical progress and handoff evidence. No separate archive download is necessary. The current root AGENTS.md is the sole active repository-wide engineering instruction. Historical development-process approval requirements and scope freezes are superseded by its standing autonomy policy; retained product, security, legal and acceptance invariants remain applicable. Git history is authoritative for historical evidence; use these exact links rather than moving branch URLs.
 
 | Original path | Git blob SHA |
 | --- | --- |
