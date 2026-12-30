@@ -207,7 +207,7 @@ impl eframe::App for BlackChpokVisualFoundation {
     }
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.review_cabinet.blackchpok_poll(ctx);
-        self.editor.blackchpok_tick();self.queue_panel.blackchpok_tick(ctx);
+        self.editor.blackchpok_tick();self.queue_panel.blackchpok_tick(ctx);self.model_hub.blackchpok_tick();
         let review_was_open = self.review_open;
         self.blackchpok_capture_window(ctx);
         let pointer_down = ctx.input(|input| input.pointer.primary_down());
@@ -282,6 +282,7 @@ impl eframe::App for BlackChpokVisualFoundation {
         if self.preferences.visible[4] {
             let response = egui::TopBottomPanel::bottom("queue").resizable(true).default_height(self.preferences.panel_sizes[4] as f32).show(ctx, |ui| { ui.heading(labels[4]); egui::ScrollArea::vertical().id_salt("blackchpok_queue_panel").show(ui,|ui|{
                 self.queue_panel.blackchpok_offer_workspace(ui,&locale,self.editor.blackchpok_workspace_draft());
+                self.queue_panel.blackchpok_show_model_review(ui,&locale,self.model_hub.blackchpok_review_observation());
                 self.queue_panel.blackchpok_show(ui,&locale);
             }); });
             self.blackchpok_record_panel(4, response.response.rect.height());

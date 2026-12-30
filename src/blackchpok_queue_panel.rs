@@ -229,6 +229,16 @@ impl BlackChpokQueuePanel{
         }
         show
     }
+    pub(crate) fn blackchpok_show_model_review(&self,ui:&mut egui::Ui,language:&BlackChpokLanguage,
+        review:Option<crate::blackchpok_runtime_bundle::BlackChpokV5PairReview>){
+        if self.queue.is_none()||self.agent_worker.is_some()||self.worker.is_some()||self.staged.is_some(){return;}
+        if let Some(review)=review{
+            ui.collapsing(language.blackchpok_text("blackchpok_queue_model_review"),|ui|{
+                crate::blackchpok_model_hub::BlackChpokModelHub::blackchpok_show_review_observation(ui,language,review);
+                ui.weak(language.blackchpok_text("blackchpok_queue_model_review_blocked"));
+            });
+        }
+    }
     pub(crate) fn blackchpok_offer_workspace(&mut self,ui:&mut egui::Ui,language:&BlackChpokLanguage,root:Option<&str>){
         if self.queue.is_none()||self.worker.is_some()||self.agent_worker.is_some()||self.staged.is_some(){return;}
         let Some(root)=root else{return;};
@@ -266,7 +276,10 @@ impl BlackChpokQueuePanel{
                         ui.label(format!("{}: {}",tr("blackchpok_queue_agent_prompt_tokens"),model.prompt_tokens));
                         ui.label(format!("{}: {}",tr("blackchpok_queue_agent_generated_tokens"),model.generated_tokens));
                         ui.label(format!("{}: {}",tr("blackchpok_queue_agent_cached_tokens"),model.cached_tokens));
+                        ui.label(format!("{}: {}",tr("blackchpok_queue_agent_generation_rate"),
+                            model.blackchpok_completed_tokens_per_second().map_or_else(||"?".into(),|n|format!("{n:.2}"))));
                     }
+                    ui.label(format!("{}: {}",tr("blackchpok_queue_agent_research_documents"),stats.research_documents));
                 });
             }
             if worker.blackchpok_continuous(){

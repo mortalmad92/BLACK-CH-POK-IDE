@@ -306,3 +306,14 @@ blackchpok_files_busy=Читання папки…
 blackchpok_queue_show=Відкрити чергу задач
 blackchpok_queue_use_workspace=Використати відкриту робочу область для чернетки задачі
 blackchpok_model_use_folder=Використати відкриту папку для каталогу моделей
+
+blackchpok_model_context_unknown=Доступна RAM невідома
+blackchpok_model_context_unsupported=Непідтримувана геометрія моделі
+blackchpok_model_context_insufficient=Недостатньо RAM для мінімального контексту
+blackchpok_model_auto_generation=Оцінка контексту CPU/F16 для генерації (токени)
+blackchpok_model_auto_embedding=Оцінка контексту CPU/F16 з embeddings (токени)
+blackchpok_model_auto_notice=Оцінка за одним вимірюванням хоста, до 32768 токенів. Не є резервуванням чи допуском рушія. Сумісність GPU не підтверджено.
+blackchpok_queue_model_review=Перевірена в Model Hub пара
+blackchpok_queue_model_review_blocked=Лише огляд, без прив'язки до задачі чи дозволу виконання. Потрібен незалежний допуск рушія та компілятора Guardian.
+blackchpok_queue_agent_generation_rate=Завершена генерація з prefill (токенів/с)
+blackchpok_queue_agent_research_documents=Документів публічного дослідження в останньому зборі

@@ -306,3 +306,14 @@ blackchpok_files_busy=Reading folder…
 blackchpok_queue_show=Open task queue
 blackchpok_queue_use_workspace=Use browsed workspace for task draft
 blackchpok_model_use_folder=Use browsed folder for model catalog
+
+blackchpok_model_context_unknown=Unknown available RAM
+blackchpok_model_context_unsupported=Unsupported model geometry
+blackchpok_model_context_insufficient=Insufficient RAM for minimum context
+blackchpok_model_auto_generation=Estimated CPU/F16 generation context (tokens)
+blackchpok_model_auto_embedding=Estimated CPU/F16 context with embeddings (tokens)
+blackchpok_model_auto_notice=Estimate from one host observation, up to 32768 tokens. Not an allocation or runtime admission. No GPU fit claim.
+blackchpok_queue_model_review=Selected Model Hub pair review
+blackchpok_queue_model_review_blocked=Review only, not bound to a task or an execution grant. Independent runtime and Guardian compiler admission are still required.
+blackchpok_queue_agent_generation_rate=Completed generation incl. prefill (tokens/s)
+blackchpok_queue_agent_research_documents=Public research documents in latest collection

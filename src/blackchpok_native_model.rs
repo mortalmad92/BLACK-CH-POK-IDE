@@ -210,7 +210,10 @@ impl<S:BlackChpokNativeSession> BlackChpokLocalModel for BlackChpokNativeModel<S
     fn blackchpok_generate(&mut self,prompt:&BlackChpokAgentPrompt<'_>,max:u32,stop:&AtomicBool)->BlackChpokResult<BlackChpokAgentAction>{
         let (identity,ids)=self.prepared.take().ok_or(BlackChpokModelError::ContextUnavailable)?;
         if identity!=blackchpok_identity(prompt){return Err(BlackChpokModelError::ContextUnavailable);}
+        let started=std::time::Instant::now();
         let result=self.engine.blackchpok_generate(&ids,max,stop)?;
+        let elapsed=u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        self.metrics.completed_generation_ns=self.metrics.completed_generation_ns.saturating_add(elapsed);
         // Native completions, including invalid JSON. Partial failed or
         // cancelled generation has no completion record.
         self.metrics.completions=self.metrics.completions.saturating_add(1);
@@ -644,7 +647,10 @@ pub(crate) mod blackchpok_tests{
         assert!(model.blackchpok_generate(&prompt,10,&stop).is_err());
         model.blackchpok_prompt_tokens(&prompt).unwrap();
         assert!(matches!(model.blackchpok_generate(&prompt,10,&stop),Ok(BlackChpokAgentAction::Final{..})));
+        let metrics=model.blackchpok_metrics().unwrap();
+        assert_eq!(metrics.completions,1);
         assert!(model.blackchpok_generate(&prompt,10,&stop).is_err());
+        assert_eq!(model.blackchpok_metrics().unwrap(),metrics);
     }
     #[test]
     fn blackchpok_native_prefix_and_budget_fence(){

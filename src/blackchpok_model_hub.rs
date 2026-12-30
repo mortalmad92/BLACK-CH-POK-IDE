@@ -65,7 +65,30 @@ fn blackchpok_model_catalog(root:&Path)->Result<Vec<PathBuf>,BlackChpokToolCode>
         .filter(|path|blackchpok_model_path(path)&&path.to_str().is_some_and(|p|p.len()<=4096))
         .collect())
 }
+fn blackchpok_context_label(estimate:crate::blackchpok_native_profile::BlackChpokV5ContextEstimate,language:&BlackChpokLanguage)->String{
+    use crate::blackchpok_native_profile::BlackChpokV5ContextEstimate as E;
+    match estimate{
+        E::Fits(tokens)=>format!("{tokens}"),
+        E::Unknown=>language.blackchpok_text("blackchpok_model_context_unknown").into(),
+        E::Unsupported=>language.blackchpok_text("blackchpok_model_context_unsupported").into(),
+        E::Insufficient=>language.blackchpok_text("blackchpok_model_context_insufficient").into(),
+    }
+}
 impl BlackChpokModelHub{
+    pub(crate) fn blackchpok_review_observation(&self)->Option<crate::blackchpok_runtime_bundle::BlackChpokV5PairReview>{
+        if self.worker.is_some()||self.bundle_worker.is_some()||self.pair_worker.is_some()||self.catalog_worker.is_some(){return None;}
+        self.pair_result.as_ref()?.as_ref().ok().copied()
+    }
+    pub(crate) fn blackchpok_show_review_observation(ui:&mut egui::Ui,language:&BlackChpokLanguage,
+        review:crate::blackchpok_runtime_bundle::BlackChpokV5PairReview){
+        let tr=|key:&str|language.blackchpok_text(key);
+        let mib=|bytes:Option<u64>|bytes.map_or_else(||"?".into(),|n|format!("{:.0}",n as f64/1048576.));
+        ui.label(format!("{}: {} / {} MiB",tr("blackchpok_model_ram_observed"),
+            mib(review.memory.available_bytes),mib(review.memory.total_bytes)));
+        ui.label(format!("{}: {}",tr("blackchpok_model_auto_generation"),blackchpok_context_label(review.generation_context,language)));
+        ui.label(format!("{}: {}",tr("blackchpok_model_auto_embedding"),blackchpok_context_label(review.embedding_context,language)));
+        ui.weak(tr("blackchpok_model_auto_notice"));
+    }
     fn blackchpok_select_catalog_path(&mut self,path:String){
         if self.path!=path{
             self.path=path;self.model_pin.clear();self.result=None;self.profile=None;self.pair_result=None;
@@ -80,8 +103,7 @@ impl BlackChpokModelHub{
             self.catalog_root=folder.to_owned();self.catalog_result=None;
         }
     }
-    pub(crate) fn blackchpok_show(&mut self,ui:&mut egui::Ui,language:&BlackChpokLanguage){
-        let tr=|key:&str|language.blackchpok_text(key);
+    pub(crate) fn blackchpok_tick(&mut self){
         if let Some(worker)=&self.catalog_worker{
             match worker.try_recv(){
                 Ok(result)=>{self.catalog_result=Some(result);self.catalog_worker=None;}
@@ -114,6 +136,10 @@ impl BlackChpokModelHub{
                 Err(mpsc::TryRecvError::Empty)=>{}
             }
         }
+    }
+    pub(crate) fn blackchpok_show(&mut self,ui:&mut egui::Ui,language:&BlackChpokLanguage){
+        self.blackchpok_tick();
+        let tr=|key:&str|language.blackchpok_text(key);
         ui.separator();
         ui.heading(tr("blackchpok_model_bundle"));
         ui.label(tr("blackchpok_model_bundle_notice"));
@@ -245,6 +271,7 @@ impl BlackChpokModelHub{
                     ui.label(format!("{}: {} · CPU/F16 · {}",tr("blackchpok_model_pair_match"),review.bundle_files,review.budget.context));
                     ui.label(format!("{}: {:.2} MiB",tr("blackchpok_model_pair_generation"),review.budget.generation_bytes as f64/1048576.));
                     ui.label(format!("{}: {:.2} MiB",tr("blackchpok_model_pair_embedding"),review.budget.embedding_bytes as f64/1048576.));
+                    Self::blackchpok_show_review_observation(ui,language,*review);
                     ui.label(tr("blackchpok_model_pair_blocked"));
                 }
                 Err(_)=>{ui.label(tr("blackchpok_model_pair_rejected"));}

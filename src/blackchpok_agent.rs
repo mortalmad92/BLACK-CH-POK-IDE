@@ -76,6 +76,24 @@ pub trait BlackChpokLocalModel {
 #[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
 pub struct BlackChpokModelMetrics{
     pub completions:u64,pub prompt_tokens:u64,pub generated_tokens:u64,pub cached_tokens:u64,
+    /// Wall time of completed native generation calls, including prefill.
+    /// No partial or cancelled call is included; zero means unobserved.
+    pub completed_generation_ns:u64,
+}
+impl BlackChpokModelMetrics{
+    pub(crate) fn blackchpok_completed_tokens_per_second(&self)->Option<f64>{
+        if self.completions==0||self.generated_tokens==0||self.completed_generation_ns==0{return None;}
+        Some(self.generated_tokens as f64*1_000_000_000.0/self.completed_generation_ns as f64)
+    }
+}
+#[test]
+fn blackchpok_completed_generation_rate_never_invents_timing(){
+    let mut stats=BlackChpokModelMetrics::default();
+    assert_eq!(stats.blackchpok_completed_tokens_per_second(),None);
+    stats.completions=1;stats.generated_tokens=40;
+    assert_eq!(stats.blackchpok_completed_tokens_per_second(),None);
+    stats.completed_generation_ns=2_000_000_000;
+    assert_eq!(stats.blackchpok_completed_tokens_per_second(),Some(20.0));
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BlackChpokModelError { Unavailable, InvalidResponse, Cancelled, ContextUnavailable }

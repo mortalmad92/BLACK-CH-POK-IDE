@@ -142,6 +142,64 @@ impl BlackChpokV5Budget{
         available>=if embeddings{self.embedding_bytes}else{self.generation_bytes}
     }
 }
+/// Review-only automatic sizing, adapted from the historical embedded
+/// runtime's 512-token context steps and 32768-token default ceiling.
+/// Never infer GPU fit, reserve memory, or admit a runtime from this value.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub(crate) enum BlackChpokV5ContextEstimate{
+    Unknown,Unsupported,Insufficient,Fits(u32),
+}
+pub(crate) fn blackchpok_v5_context_estimate(
+    layout:&crate::blackchpok_gguf::BlackChpokTensorLayout,available:Option<u64>,embeddings:bool)
+    ->BlackChpokV5ContextEstimate{
+    use BlackChpokV5ContextEstimate as E;
+    let Some(ceiling)=layout.metadata.context_length else{return E::Unsupported;};
+    let ceiling=ceiling.min(32768)/512;
+    let Ok(minimum)=blackchpok_v5_cpu_budget(layout,512) else{return E::Unsupported;};
+    let Some(available)=available else{return E::Unknown;};
+    if !minimum.blackchpok_fits(available,embeddings){return E::Insufficient;}
+    // The shared exact CPU/F16 budget increases monotonically with context.
+    // A checked arithmetic error is not a fit; binary search is bounded.
+    let(mut lo,mut hi)=(1,ceiling);
+    while lo<hi{
+        let mid=lo+(hi-lo+1)/2;
+        if blackchpok_v5_cpu_budget(layout,mid*512).is_ok_and(|b|b.blackchpok_fits(available,embeddings)){
+            lo=mid;
+        }else{hi=mid-1;}
+    }
+    E::Fits(lo*512)
+}
+#[test]
+fn blackchpok_v5_context_estimate_uses_exact_shared_budget(){
+    use BlackChpokV5ContextEstimate as E;
+    let root=std::env::temp_dir().canonicalize().unwrap().join(format!("blackchpok_context_estimate_{}_{}",
+        std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir(&root).unwrap();
+    struct BlackChpokContextTemp(std::path::PathBuf);
+    impl Drop for BlackChpokContextTemp{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+    let temp=BlackChpokContextTemp(root);
+    let file=temp.0.join("model.gguf");
+    std::fs::write(&file,crate::blackchpok_gguf::blackchpok_tests::blackchpok_review_fixture_bytes()).unwrap();
+    let mut layout=crate::blackchpok_gguf::blackchpok_inspect_layout(&file).unwrap();
+    assert_eq!(blackchpok_v5_context_estimate(&layout,None,false),E::Unknown);
+    for embeddings in [false,true]{
+        let budget=blackchpok_v5_cpu_budget(&layout,512).unwrap();
+        let min=if embeddings{budget.embedding_bytes}else{budget.generation_bytes};
+        assert_eq!(blackchpok_v5_context_estimate(&layout,Some(min-1),embeddings),E::Insufficient);
+        assert_eq!(blackchpok_v5_context_estimate(&layout,Some(min),embeddings),E::Fits(512));
+        for tokens in [1024,2048,8192]{
+            let budget=blackchpok_v5_cpu_budget(&layout,tokens).unwrap();
+            let bytes=if embeddings{budget.embedding_bytes}else{budget.generation_bytes};
+            assert_eq!(blackchpok_v5_context_estimate(&layout,Some(bytes),embeddings),E::Fits(tokens));
+            assert_eq!(blackchpok_v5_context_estimate(&layout,Some(bytes-1),embeddings),E::Fits(tokens-512));
+        }
+        assert_eq!(blackchpok_v5_context_estimate(&layout,Some(u64::MAX),embeddings),E::Fits(32768));
+    }
+    layout.metadata.context_length=Some(1234);
+    assert_eq!(blackchpok_v5_context_estimate(&layout,Some(u64::MAX),false),E::Fits(1024));
+    layout.metadata.split_count=Some(2);
+    assert_eq!(blackchpok_v5_context_estimate(&layout,Some(u64::MAX),false),E::Unsupported);
+}
 /// Report file storage types, not a promise of native kernel support.
 fn blackchpok_iq_counts(types:&std::collections::BTreeMap<u32,u64>)->(u64,u64){
     let sum=|ids:&[u32]|ids.iter().filter_map(|id|types.get(id)).fold(0u64,|a,b|a.saturating_add(*b));

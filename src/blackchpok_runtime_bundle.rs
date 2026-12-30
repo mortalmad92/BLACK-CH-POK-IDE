@@ -173,6 +173,9 @@ pub(crate) fn blackchpok_verify_model(path:&Path,pin:&str)->io::Result<BlackChpo
 pub(crate) struct BlackChpokV5PairReview{
     pub(crate) bundle_files:usize,
     pub(crate) budget:crate::blackchpok_native_profile::BlackChpokV5Budget,
+    pub(crate) memory:crate::blackchpok_host_memory::BlackChpokHostMemory,
+    pub(crate) generation_context:crate::blackchpok_native_profile::BlackChpokV5ContextEstimate,
+    pub(crate) embedding_context:crate::blackchpok_native_profile::BlackChpokV5ContextEstimate,
 }
 pub(crate) fn blackchpok_review_v5_pair(root:&Path,bundle_pin:&str,path:&Path,model_pin:&str)
     ->io::Result<BlackChpokV5PairReview>{
@@ -182,7 +185,12 @@ pub(crate) fn blackchpok_review_v5_pair(root:&Path,bundle_pin:&str,path:&Path,mo
     let layout=model.blackchpok_inspect_layout()?;
     let budget=crate::blackchpok_native_profile::blackchpok_v5_cpu_budget(&layout,
         crate::blackchpok_native_profile::BLACKCHPOK_V5_REVIEW_CONTEXT).map_err(|_|blackchpok_invalid())?;
-    Ok(BlackChpokV5PairReview{bundle_files:bundle.blackchpok_count(),budget})
+    // Same verified layout, one host observation after the expensive hash.
+    // Do not reuse a previous inspection's RAM or treat this as admission.
+    let memory=crate::blackchpok_host_memory::BlackChpokHostMemory::blackchpok_detect();
+    let generation_context=crate::blackchpok_native_profile::blackchpok_v5_context_estimate(&layout,memory.available_bytes,false);
+    let embedding_context=crate::blackchpok_native_profile::blackchpok_v5_context_estimate(&layout,memory.available_bytes,true);
+    Ok(BlackChpokV5PairReview{bundle_files:bundle.blackchpok_count(),budget,memory,generation_context,embedding_context})
 }
 #[cfg(test)]
 mod blackchpok_tests{
@@ -217,6 +225,8 @@ mod blackchpok_tests{
         let result=blackchpok_review_v5_pair(&root.0,&pin,&model,&model_pin).unwrap();
         let layout=crate::blackchpok_gguf::blackchpok_inspect_layout(&model).unwrap();
         assert_eq!(result.bundle_files,2);
+        assert_eq!(result.generation_context,crate::blackchpok_native_profile::blackchpok_v5_context_estimate(&layout,result.memory.available_bytes,false));
+        assert_eq!(result.embedding_context,crate::blackchpok_native_profile::blackchpok_v5_context_estimate(&layout,result.memory.available_bytes,true));
         assert_eq!(result.budget.context,2048);
         assert_eq!(result.budget.kv_bytes,402653184);
         assert_eq!(result.budget.generation_bytes,layout.tensor_data_bytes+402653184+2*1024*1024*1024);
