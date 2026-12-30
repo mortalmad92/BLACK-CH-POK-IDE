@@ -1,8 +1,10 @@
 # BlackChpok — current engineering handoff
 
-2026-12-31. Product version 0.1.0-dev.21. Last successful focused product commit `0043c812e6eff42b09a80cbeaa0762009301ad21` (dev.20). Full exact dev.21 integrated candidate and Windows optimized layout CI pending; do not claim STABLE.
+2026-12-31. Product version 0.1.0-dev.21. Last successful focused product commit `0043c812e6eff42b09a80cbeaa0762009301ad21` (dev.20). Dev.21 candidate correction in progress; original full candidate built the Windows release layout successfully, but Windows isolated TLS compilation failed. Targeted correction CI covers Windows x64/ARM64; do not claim STABLE.
 
 ## Verified state
+
+- Original dev.21 `a0a3e1ee21991fe373ff7c72bd621c9d0b25594c`: Windows optimized release layout job 163632016328 PASS; native bridge review 52857981277 PASS; portability 52857981284 PASS. Windows x64 and ARM64 TLS jobs 163632016414/163632016870 FAIL E0433 (shared read-only module referenced IDE-only SCM module); Linux TLS and advisory PASS; macOS jobs incomplete at inspection. Correction relocates mutating service APIs to the IDE-only module; shared probe retains read-only API and no GUI dependency. Exact successor remains unaccepted until checks finish.
 
 - dev.20: [Platform 52856614067](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/52856614067), [Chain 52856613985](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/52856613985), [TLS 52856614102](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/52856614102) PASS; portability skipped.
 
@@ -46,3 +48,7 @@ Chain/Light Node independent binaries, host leases, retained-only native service
 Reuse retained executable and actual service preflight, canonical registration format, fixed role identities and cabinet worker. Native CreateServiceW registers a new stopped LocalService demand-start service only, minimal manager and returned handle rights, existing administrator authorization required. Verify no existing service, exact post-registration config and stopped state. No replacement, ACL mutation, elevation, automatic startup, deletion after ambiguous effects, or live activation. CLI --service-register and EN/UK cabinet share the operation. Physical service account and protected installation acceptance are still required.
 
 Full integrated milestone: existing cross-platform gates plus a real optimized Windows x64 three-executable release layout and exact product-lock notice collection, using existing CI-only notice tooling. No new runtime dependency, no Python product code, no public executable distribution pending legal and independent operational acceptance. No changes to separate site, main/STABLE or funds. Real Engine V5 and Guardian independent admission remain blockers, not permission requests. Prior dev.20 focused CI passed at exact SHA.
+
+## dev.21 candidate correction (same unreleased version)
+
+Move Start/Stop/Register out of the shared read-only client into the IDE service module, retaining exact file/preflight checks. Restore isolated TLS compilation without adding GUI/SCM to the probe. Add explicit per-role SCM startup inspection and ChangeServiceConfigW automatic/demand-start switching, independently confirmed through the existing cabinet or CLI. Enabling requires actual retained preflight; disabling does not stop the running service. Retain protected installation/registration assumptions, exact account/command and no other configuration change. No automatic activation, privilege elevation, or real host changes by this commit. Target both failed Windows TLS lanes plus Windows x64/ARM64 IDE; preserve unrelated successful evidence at the original SHA. No new release version before candidate acceptance. Independent physical and security gates remain open.

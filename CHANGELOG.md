@@ -10,7 +10,8 @@ Documentation consolidated without a product version increment; see the current 
 
 - Add explicit native Windows registration for a new fixed-name offline Chain or Light Node as LocalService demand-start, after the real pinned preflight. No overwrite, automatic elevation, ACL changes, startup or live activation. Verify the created registration and stopped state; ambiguous outcomes require observation, not retry.
 - Integrated release candidate gate: build the three optimized Windows x64 product executables from the same exact SHA, verify versions and distribution layout, inventory hashes and collect exact locked dependency notice candidates. No public binary redistribution before legal/security/physical acceptance.
-- Full existing cross-platform candidate matrices requested. Prior dev.20 focused CI passed.
+- Full existing cross-platform candidate matrices requested. Prior dev.20 focused CI passed; original dev.21 Windows optimized layout, native bridge review and portability passed. Corrected Windows TLS test compilation boundary without adding GUI dependencies to the probe.
+- Added explicit per-role Windows automatic/demand-start configuration and inspection. Changes affect future boot only and require protected exact registration; enabling repeats real preflight.
 
 ## [0.1.0-dev.20] - 2026-12-31
 

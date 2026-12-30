@@ -5,6 +5,12 @@
 #![deny(unsafe_code)]
 use crate::blackchpok_language::BlackChpokLanguage;
 use eframe::egui;
+use std::{ffi::OsString,sync::atomic::AtomicBool};
+use crate::blackchpok_readonly_client::BlackChpokQueryError;
+#[cfg(windows)]
+use std::path::Path;
+#[cfg(windows)]
+use crate::blackchpok_readonly_client::{BlackChpokPinnedReviewExecutable,blackchpok_review_pin,blackchpok_service_check_expected,blackchpok_service_check_held};
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub(crate) enum BlackChpokServiceObservation{
@@ -127,6 +133,9 @@ mod blackchpok_scm{
         fn QueryServiceConfigW(service:*mut c_void,buffer:*mut BlackChpokScmConfig,size:u32,needed:*mut u32)->i32;
         fn StartServiceW(service:*mut c_void,count:u32,args:*const *const u16)->i32;
         fn ControlService(service:*mut c_void,control:u32,status:*mut BlackChpokScmControlStatus)->i32;
+        fn ChangeServiceConfigW(service:*mut c_void,service_type:u32,start_type:u32,error_control:u32,
+            binary:*const u16,group:*const u16,tag:*mut u32,dependencies:*const u16,
+            account:*const u16,password:*const u16,display:*const u16)->i32;
         fn CreateServiceW(manager:*mut c_void,name:*const u16,display:*const u16,access:u32,
             service_type:u32,start_type:u32,error_control:u32,binary:*const u16,group:*const u16,
             tag:*mut u32,dependencies:*const u16,account:*const u16,password:*const u16)->*mut c_void;
@@ -175,20 +184,24 @@ mod blackchpok_scm{
         }
         None
     }
-    fn blackchpok_exact_registration(service:&BlackChpokScmHandle,expected:&[u16])->bool{
+    fn blackchpok_exact_start_type(service:&BlackChpokScmHandle,expected:&[u16])->Option<u32>{
         let mut buffer=BlackChpokScmConfigBuffer([0;8192]);let mut needed=0;
         // SAFETY: documented max 8 KiB aligned buffer, initialized bytes,
         // handle with QUERY_CONFIG, and valid DWORD output.
-        if unsafe{QueryServiceConfigW(service.0,buffer.0.as_mut_ptr().cast(),8192,&mut needed)}==0{return false;}
+        if unsafe{QueryServiceConfigW(service.0,buffer.0.as_mut_ptr().cast(),8192,&mut needed)}==0{return None;}
         // SAFETY: successful API returned the repr(C) structure in
         // aligned owned storage. Raw pointers are validated before use.
         let config=unsafe{std::ptr::read(buffer.0.as_ptr().cast::<BlackChpokScmConfig>())};
-        if config.service_type!=0x10||config.start_type!=3||config.tag!=0{return false;}
+        if config.service_type!=0x10||!matches!(config.start_type,2|3)||config.tag!=0||config.error_control!=1{return None;}
         if blackchpok_config_text(&buffer,config.binary).as_deref()!=Some(expected)
             ||blackchpok_config_text(&buffer,config.group).as_deref()!=Some(&[])
-            ||blackchpok_config_text(&buffer,config.dependencies).as_deref()!=Some(&[]){return false;}
+            ||blackchpok_config_text(&buffer,config.dependencies).as_deref()!=Some(&[]){return None;}
         blackchpok_config_text(&buffer,config.account).and_then(|wide|String::from_utf16(&wide).ok())
-            .is_some_and(|name|name.eq_ignore_ascii_case(r"NT AUTHORITY\LocalService"))
+            .filter(|name|name.eq_ignore_ascii_case(r"NT AUTHORITY\LocalService"))
+            .map(|_|config.start_type)
+    }
+    fn blackchpok_exact_registration(service:&BlackChpokScmHandle,expected:&[u16])->bool{
+        blackchpok_exact_start_type(service,expected).is_some()
     }
     // Only the fixed service name, exact demand-start registration,
     // no additional service args or elevation. A trusted OS administrator
@@ -261,12 +274,38 @@ mod blackchpok_scm{
         let service=BlackChpokScmHandle(raw);
         // If verification fails, the registration may nevertheless exist.
         // Never delete or retry an uncertain registration automatically.
-        if !blackchpok_exact_registration(&service,expected){return Err(E::Scope);}
+        if blackchpok_exact_start_type(&service,expected)!=Some(3){return Err(E::Scope);}
         let mut status=BlackChpokScmStatus::default();let mut needed=0;
         // SAFETY: exact status buffer, owned QUERY_STATUS handle.
         if unsafe{QueryServiceStatusEx(service.0,0,(&mut status as *mut BlackChpokScmStatus).cast(),36,&mut needed)}==0{return Err(E::Launch);}
         if !blackchpok_control_allowed(true,status.service_type,status.state,status.accepted,status.process_id){return Err(E::Scope);}
         Ok(())
+    }
+    // Inspect or change only the startup type of an exact, provisioned
+    // offline service. No launch, stop, ACL change, recovery or key access.
+    pub(super) fn blackchpok_startup_exact(chain:bool,expected:&[u16],automatic:Option<bool>,
+        fence:impl FnOnce()->Result<(),BlackChpokQueryError>)->Result<u32,BlackChpokQueryError>{
+        use BlackChpokQueryError as E;
+        let manager=blackchpok_manager().map_err(|_|E::Launch)?;
+        let name=if chain{BLACKCHPOK_CHAIN_SERVICE_NAME}else{BLACKCHPOK_LIGHT_NODE_SERVICE_NAME};
+        let name:Vec<u16>=name.encode_utf16().chain(Some(0)).collect();
+        // SAFETY: fixed service identity, QUERY_CONFIG and only when
+        // explicitly requested CHANGE_CONFIG. No control rights.
+        let raw=unsafe{OpenServiceW(manager.0,name.as_ptr(),if automatic.is_some(){3}else{1})};
+        if raw.is_null(){return Err(E::Launch);}
+        let service=BlackChpokScmHandle(raw);
+        let before=blackchpok_exact_start_type(&service,expected).ok_or(E::Scope)?;
+        fence()?;
+        if blackchpok_exact_start_type(&service,expected)!=Some(before){return Err(E::Scope);}
+        let Some(automatic)=automatic else{return Ok(before);};
+        let target=if automatic{2}else{3};
+        if before==target{return Ok(target);}
+        // SAFETY: SERVICE_NO_CHANGE for all numeric fields except start
+        // type, null pointers leave other configuration unchanged.
+        if unsafe{ChangeServiceConfigW(service.0,u32::MAX,target,u32::MAX,
+            ptr::null(),ptr::null(),ptr::null_mut(),ptr::null(),ptr::null(),ptr::null(),ptr::null())}==0{return Err(E::Launch);}
+        if blackchpok_exact_start_type(&service,expected)!=Some(target){return Err(E::Scope);}
+        Ok(target)
     }
     pub(super) fn blackchpok_observe()->[BlackChpokServiceObservation;2]{
         match blackchpok_manager(){
@@ -305,6 +344,90 @@ pub(crate) fn blackchpok_register_service(args:&[std::ffi::OsString],fence:impl 
     crate::blackchpok_readonly_client::blackchpok_service_check_expected(args)?;
     let expected=blackchpok_registered_command(args).ok_or(E::Arguments)?;
     blackchpok_scm::blackchpok_register_exact(args.len()==14,&expected,fence)
+}
+// Explicit start of an independently provisioned, exact Windows
+// demand-start service. The local check is not service-account admission;
+// the native service performs its own retained-state verification.
+pub(crate) fn blackchpok_start_registered_service(args:&[OsString],cancel:&AtomicBool)->Result<Vec<u8>,BlackChpokQueryError>{
+    #[cfg(windows)]{
+        let expected=blackchpok_service_check_expected(args)?;
+        let exe=Path::new(&args[1]);
+        let pin=blackchpok_review_pin(args[0].to_str().ok_or(BlackChpokQueryError::Arguments)?)?;
+        let held=BlackChpokPinnedReviewExecutable::blackchpok_open(exe,pin,cancel)?;
+        blackchpok_service_check_held(args,cancel,&held,expected)?;
+        blackchpok_request_service_control(args,true,||held.blackchpok_verify(exe,cancel))?;
+        // No cancellation override after dispatch. The request may
+        // have succeeded even if readiness subsequently fails.
+        let name=if args.len()==14{"chain"}else{"light-node"};
+        Ok(format!("BLACKCHPOK_SERVICE_START_V1 {name} requested\n").into_bytes())
+    }
+    #[cfg(not(windows))]{
+        let _=(args,cancel);
+        Err(BlackChpokQueryError::Launch)
+    }
+}
+
+// Register only after an actual retained-state preflight and executable
+// revision fence. Registration neither grants LocalService filesystem
+// rights nor starts the role. The administrator must provision those
+// rights independently; a caller-account preflight is not their proof.
+pub(crate) fn blackchpok_register_offline_service(args:&[OsString],cancel:&AtomicBool)->Result<Vec<u8>,BlackChpokQueryError>{
+    #[cfg(windows)]{
+        let expected=blackchpok_service_check_expected(args)?;
+        let exe=Path::new(&args[1]);
+        let pin=blackchpok_review_pin(args[0].to_str().ok_or(BlackChpokQueryError::Arguments)?)?;
+        let held=BlackChpokPinnedReviewExecutable::blackchpok_open(exe,pin,cancel)?;
+        blackchpok_service_check_held(args,cancel,&held,expected)?;
+        blackchpok_register_service(args,||held.blackchpok_verify(exe,cancel))?;
+        let name=if args.len()==14{"chain"}else{"light-node"};
+        Ok(format!("BLACKCHPOK_SERVICE_REGISTER_V1 {name} demand-start\n").into_bytes())
+    }
+    #[cfg(not(windows))]{
+        let _=(args,cancel);
+        Err(BlackChpokQueryError::Launch)
+    }
+}
+
+// A running service holds the role/store lease, so a check-only child
+// cannot be used to authorize Stop. Validate the same pinned installation
+// and exact stopped/started registration, then request cooperative SCM Stop.
+pub(crate) fn blackchpok_stop_registered_service(args:&[OsString],cancel:&AtomicBool)->Result<Vec<u8>,BlackChpokQueryError>{
+    #[cfg(windows)]{
+        blackchpok_service_check_expected(args)?;
+        let exe=Path::new(&args[1]);
+        let pin=blackchpok_review_pin(args[0].to_str().ok_or(BlackChpokQueryError::Arguments)?)?;
+        let held=BlackChpokPinnedReviewExecutable::blackchpok_open(exe,pin,cancel)?;
+        blackchpok_request_service_control(args,false,||held.blackchpok_verify(exe,cancel))?;
+        let name=if args.len()==14{"chain"}else{"light-node"};
+        Ok(format!("BLACKCHPOK_SERVICE_STOP_V1 {name} requested\n").into_bytes())
+    }
+    #[cfg(not(windows))]{
+        let _=(args,cancel);
+        Err(BlackChpokQueryError::Launch)
+    }
+}
+
+/// Explicitly inspect or change future boot behavior, never start a role.
+pub(crate) fn blackchpok_service_startup(args:&[OsString],automatic:Option<bool>,cancel:&AtomicBool)->Result<Vec<u8>,BlackChpokQueryError>{
+    #[cfg(windows)]{
+        let check=blackchpok_service_check_expected(args)?;
+        let expected=blackchpok_registered_command(args).ok_or(BlackChpokQueryError::Arguments)?;
+        let exe=Path::new(&args[1]);
+        let pin=blackchpok_review_pin(args[0].to_str().ok_or(BlackChpokQueryError::Arguments)?)?;
+        let held=BlackChpokPinnedReviewExecutable::blackchpok_open(exe,pin,cancel)?;
+        // Enabling future execution requires the same real retained
+        // preflight as Start. It refuses a busy role; disabling and
+        // inspecting do not attempt to acquire its exclusive lease.
+        if automatic==Some(true){blackchpok_service_check_held(args,cancel,&held,check)?;}
+        let mode=blackchpok_scm::blackchpok_startup_exact(args.len()==14,&expected,automatic,||held.blackchpok_verify(exe,cancel))?;
+        let name=if args.len()==14{"chain"}else{"light-node"};
+        let mode=if mode==2{"automatic"}else{"demand-start"};
+        Ok(format!("BLACKCHPOK_SERVICE_STARTUP_V1 {name} {mode}\n").into_bytes())
+    }
+    #[cfg(not(windows))]{
+        let _=(args,automatic,cancel);
+        Err(BlackChpokQueryError::Launch)
+    }
 }
 pub(crate) fn blackchpok_observe_services()->[BlackChpokServiceObservation;2]{
     #[cfg(windows)]

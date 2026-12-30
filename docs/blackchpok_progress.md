@@ -17,6 +17,8 @@
 
 ## Exact CI ledger
 
+Original dev.21 `a0a3e1ee21991fe373ff7c72bd621c9d0b25594c`: optimized Windows layout job 163632016328 PASS; native bridge review 52857981277 PASS; portability 52857981284 PASS. Windows TLS x64 163632016414 and ARM64 163632016870 failed E0433; Linux TLS and advisory PASS. Remaining macOS work incomplete at inspection. No full acceptance or physical credit. Corrected shared-module boundary and targeted Windows checks on successor.
+
 Dev.5 partial evidence at exact commit `4a1e0ae9d7927c32ab703186f4a49a526472b0dd`: [Platform](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/52816088841) IDE PASS, Crypto native process failure (Scope); [Chain](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/52816088807) PASS; [TLS](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/52816088825) advisory PASS, isolated probe compile failure. Successor dev.6 passed all five executed jobs, confirming the native fixture hard-link mismatch.
 
 | Tested SHA | Evidence | Status |

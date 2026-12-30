@@ -86,9 +86,9 @@ struct BlackChpokCacheJob{
     worker:JoinHandle<Result<crate::blackchpok_retained_cache::BlackChpokCacheObservation,E>>,
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum BlackChpokServiceAction{Check,Register,Start,Stop}
+enum BlackChpokServiceAction{Check,Register,Start,Stop,StartupInspect,StartupEnable,StartupDisable}
 impl BlackChpokServiceAction{
-    fn blackchpok_effect(self)->bool{self!=Self::Check}
+    fn blackchpok_effect(self)->bool{!matches!(self,Self::Check|Self::StartupInspect)}
 }
 struct BlackChpokServiceCheckJob{
     action:BlackChpokServiceAction,
@@ -220,9 +220,12 @@ impl BlackChpokReviewCabinet {
             use crate::blackchpok_readonly_client as client;
             let result=match action{
                 BlackChpokServiceAction::Check=>client::blackchpok_service_check(&args,&flag),
-                BlackChpokServiceAction::Register=>client::blackchpok_register_offline_service(&args,&flag),
-                BlackChpokServiceAction::Start=>client::blackchpok_start_registered_service(&args,&flag),
-                BlackChpokServiceAction::Stop=>client::blackchpok_stop_registered_service(&args,&flag),
+                BlackChpokServiceAction::Register=>crate::blackchpok_service_observation::blackchpok_register_offline_service(&args,&flag),
+                BlackChpokServiceAction::Start=>crate::blackchpok_service_observation::blackchpok_start_registered_service(&args,&flag),
+                BlackChpokServiceAction::Stop=>crate::blackchpok_service_observation::blackchpok_stop_registered_service(&args,&flag),
+                BlackChpokServiceAction::StartupInspect=>crate::blackchpok_service_observation::blackchpok_service_startup(&args,None,&flag),
+                BlackChpokServiceAction::StartupEnable=>crate::blackchpok_service_observation::blackchpok_service_startup(&args,Some(true),&flag),
+                BlackChpokServiceAction::StartupDisable=>crate::blackchpok_service_observation::blackchpok_service_startup(&args,Some(false),&flag),
             };
             ctx.request_repaint();result
         }){
@@ -266,6 +269,18 @@ impl BlackChpokReviewCabinet {
                         self.blackchpok_service_action(ui.ctx(),BlackChpokServiceAction::Stop);
                     }
                 });
+                ui.weak(tr("blackchpok_service_startup_notice"));
+                ui.horizontal_wrapped(|ui|{
+                    for (action,key) in [
+                        (BlackChpokServiceAction::StartupInspect,"blackchpok_service_startup_inspect"),
+                        (BlackChpokServiceAction::StartupEnable,"blackchpok_service_startup_enable"),
+                        (BlackChpokServiceAction::StartupDisable,"blackchpok_service_startup_disable"),
+                    ]{
+                        if ui.add_enabled(self.service_check_job.is_none()&&self.job.is_none()&&self.cache_job.is_none()
+                            &&!self.device.blackchpok_shutdown_busy()&&self.service_check_confirmed,
+                            egui::Button::new(tr(key))).clicked(){self.blackchpok_service_action(ui.ctx(),action);}
+                    }
+                });
             }
             if let Some(job)=&self.service_check_job{
                 ui.spinner();
@@ -280,6 +295,8 @@ impl BlackChpokReviewCabinet {
                         "blackchpok_service_stop_requested"
                     }else if bytes.starts_with(b"BLACKCHPOK_SERVICE_REGISTER_V1 "){
                         "blackchpok_service_register_done"
+                    }else if bytes.starts_with(b"BLACKCHPOK_SERVICE_STARTUP_V1 "){
+                        if bytes.ends_with(b" automatic\n"){"blackchpok_service_startup_automatic"}else{"blackchpok_service_startup_manual"}
                     }else{"blackchpok_service_check_pass"}));
                     if let Ok(text)=std::str::from_utf8(bytes){ui.add(egui::Label::new(text.trim_end()).selectable(true));}
                 }

@@ -293,13 +293,13 @@ pub(crate) fn blackchpok_query_cancellable(args: &[OsString], cancel: &AtomicBoo
 // A host-supplied pin verifies an already independently trusted
 // installation. A filename or self-generated pin is never authority.
 // Retain the opened executable through the owned offline session.
-struct BlackChpokPinnedReviewExecutable{
+pub(crate) struct BlackChpokPinnedReviewExecutable{
     path:std::path::PathBuf,
     file:std::fs::File,
     revision:std::fs::Metadata,
 }
 impl BlackChpokPinnedReviewExecutable{
-    fn blackchpok_open(path:&Path,pin:[u8;32],cancel:&AtomicBool)->Result<Self,BlackChpokQueryError>{
+    pub(crate) fn blackchpok_open(path:&Path,pin:[u8;32],cancel:&AtomicBool)->Result<Self,BlackChpokQueryError>{
         use BlackChpokQueryError as E;
         use crate::blackchpok_file_verification::blackchpok_linked;
         if cancel.load(Ordering::Acquire){return Err(E::Cancelled);}
@@ -316,7 +316,7 @@ impl BlackChpokPinnedReviewExecutable{
         held.blackchpok_verify(path,cancel)?;
         Ok(held)
     }
-    fn blackchpok_verify(&self,original:&Path,cancel:&AtomicBool)->Result<(),BlackChpokQueryError>{
+    pub(crate) fn blackchpok_verify(&self,original:&Path,cancel:&AtomicBool)->Result<(),BlackChpokQueryError>{
         use BlackChpokQueryError as E;
         use crate::blackchpok_file_verification::{blackchpok_linked,blackchpok_same_revision,blackchpok_single_link};
         if cancel.load(Ordering::Acquire){return Err(E::Cancelled);}
@@ -375,14 +375,13 @@ pub(crate) fn blackchpok_service_check_expected(args:&[OsString])->Result<&'stat
     Ok(expected)
 }
 pub(crate) fn blackchpok_service_check(args:&[OsString],cancel:&AtomicBool)->Result<Vec<u8>,BlackChpokQueryError>{
-    use BlackChpokQueryError as E;
     let expected=blackchpok_service_check_expected(args)?;
     let pin=blackchpok_review_pin(blackchpok_text(&args[0])?)?;
     let exe=Path::new(&args[1]);
     let held=BlackChpokPinnedReviewExecutable::blackchpok_open(exe,pin,cancel)?;
     blackchpok_service_check_held(args,cancel,&held,expected)
 }
-fn blackchpok_service_check_held(args:&[OsString],cancel:&AtomicBool,held:&BlackChpokPinnedReviewExecutable,expected:&[u8])->Result<Vec<u8>,BlackChpokQueryError>{
+pub(crate) fn blackchpok_service_check_held(args:&[OsString],cancel:&AtomicBool,held:&BlackChpokPinnedReviewExecutable,expected:&[u8])->Result<Vec<u8>,BlackChpokQueryError>{
     use BlackChpokQueryError as E;
     let exe=Path::new(&args[1]);
     let mut command=Command::new(&held.path);
@@ -394,68 +393,6 @@ fn blackchpok_service_check_held(args:&[OsString],cancel:&AtomicBool,held:&Black
     let bytes=result?;
     if bytes!=expected{return Err(E::Scope);}
     Ok(bytes)
-}
-
-// Explicit start of an independently provisioned, exact Windows
-// demand-start service. The local check is not service-account admission;
-// the native service performs its own retained-state verification.
-pub(crate) fn blackchpok_start_registered_service(args:&[OsString],cancel:&AtomicBool)->Result<Vec<u8>,BlackChpokQueryError>{
-    #[cfg(windows)]{
-        let expected=blackchpok_service_check_expected(args)?;
-        let exe=Path::new(&args[1]);
-        let pin=blackchpok_review_pin(blackchpok_text(&args[0])?)?;
-        let held=BlackChpokPinnedReviewExecutable::blackchpok_open(exe,pin,cancel)?;
-        blackchpok_service_check_held(args,cancel,&held,expected)?;
-        crate::blackchpok_service_observation::blackchpok_request_service_control(args,true,||held.blackchpok_verify(exe,cancel))?;
-        // No cancellation override after dispatch. The request may
-        // have succeeded even if readiness subsequently fails.
-        let name=if args.len()==14{"chain"}else{"light-node"};
-        Ok(format!("BLACKCHPOK_SERVICE_START_V1 {name} requested\n").into_bytes())
-    }
-    #[cfg(not(windows))]{
-        let _=(args,cancel);
-        Err(BlackChpokQueryError::Launch)
-    }
-}
-
-// Register only after an actual retained-state preflight and executable
-// revision fence. Registration neither grants LocalService filesystem
-// rights nor starts the role. The administrator must provision those
-// rights independently; a caller-account preflight is not their proof.
-pub(crate) fn blackchpok_register_offline_service(args:&[OsString],cancel:&AtomicBool)->Result<Vec<u8>,BlackChpokQueryError>{
-    #[cfg(windows)]{
-        let expected=blackchpok_service_check_expected(args)?;
-        let exe=Path::new(&args[1]);
-        let pin=blackchpok_review_pin(blackchpok_text(&args[0])?)?;
-        let held=BlackChpokPinnedReviewExecutable::blackchpok_open(exe,pin,cancel)?;
-        blackchpok_service_check_held(args,cancel,&held,expected)?;
-        crate::blackchpok_service_observation::blackchpok_register_service(args,||held.blackchpok_verify(exe,cancel))?;
-        let name=if args.len()==14{"chain"}else{"light-node"};
-        Ok(format!("BLACKCHPOK_SERVICE_REGISTER_V1 {name} demand-start\n").into_bytes())
-    }
-    #[cfg(not(windows))]{
-        let _=(args,cancel);
-        Err(BlackChpokQueryError::Launch)
-    }
-}
-
-// A running service holds the role/store lease, so a check-only child
-// cannot be used to authorize Stop. Validate the same pinned installation
-// and exact stopped/started registration, then request cooperative SCM Stop.
-pub(crate) fn blackchpok_stop_registered_service(args:&[OsString],cancel:&AtomicBool)->Result<Vec<u8>,BlackChpokQueryError>{
-    #[cfg(windows)]{
-        blackchpok_service_check_expected(args)?;
-        let exe=Path::new(&args[1]);
-        let pin=blackchpok_review_pin(blackchpok_text(&args[0])?)?;
-        let held=BlackChpokPinnedReviewExecutable::blackchpok_open(exe,pin,cancel)?;
-        crate::blackchpok_service_observation::blackchpok_request_service_control(args,false,||held.blackchpok_verify(exe,cancel))?;
-        let name=if args.len()==14{"chain"}else{"light-node"};
-        Ok(format!("BLACKCHPOK_SERVICE_STOP_V1 {name} requested\n").into_bytes())
-    }
-    #[cfg(not(windows))]{
-        let _=(args,cancel);
-        Err(BlackChpokQueryError::Launch)
-    }
 }
 
 // A session is owned by exactly one worker, never attached by PID or name.

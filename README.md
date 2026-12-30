@@ -6,7 +6,7 @@ BlackChpok is a native Rust ecosystem combining a post-quantum blockchain, a lig
 
 | Product | Current development capability | Not yet accepted |
 | --- | --- | --- |
-| BlackChpok IDE | Native window, editor/browser/search, EN/UK, preferences, Model Hub inspection/unified searchable local catalog, durable queue/history with exact indexed task lookup, guarded agent preparation, retained Explorer and advanced pinned offline Chain and Light Node inspection and explicit Windows service registration/Start/Stop | Independent Engine/Guardian runtime admission, ordinary native model Start, final UI/hardware acceptance |
+| BlackChpok IDE | Native window, editor/browser/search, EN/UK, preferences, Model Hub inspection/unified searchable local catalog, durable queue/history with exact indexed task lookup, guarded agent preparation, retained Explorer and advanced pinned offline Chain and Light Node inspection and explicit Windows service registration/Start/Stop and startup controls | Independent Engine/Guardian runtime admission, ordinary native model Start, final UI/hardware acceptance |
 | BlackChpok Chain | Deterministic accounting, canonical multi-asset/replay and cryptographic review, retained archive/service, recovery fences | Live authenticated consensus network, external authority, operational/physical and economic activation |
 | BlackChpok Light Node | Native retained-only service, independent receipt recovery, pinned public cache/Explorer consumption | Live synchronized node, full discovery and service installation/operation |
 
