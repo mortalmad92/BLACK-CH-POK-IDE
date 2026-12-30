@@ -186,6 +186,23 @@ pub(crate) fn blackchpok_v5_context_estimate(
     }
     E::Fits(lo*512)
 }
+/// Resolve an initial trusted-host request once. Zero is automatic,
+/// never an exact continuation identity. Explicit requests are not reduced.
+pub(crate) fn blackchpok_v5_select_initial_context(layout:&crate::blackchpok_gguf::BlackChpokTensorLayout,
+    admitted:u64,live:crate::blackchpok_host_memory::BlackChpokHostMemory,requested:u32,embeddings:bool)->std::io::Result<u32>{
+    use std::io::ErrorKind as I;
+    if requested!=0{
+        let budget=blackchpok_v5_cpu_budget(layout,requested).map_err(|_|I::InvalidInput)?;
+        if !budget.blackchpok_live_fits(admitted,live,embeddings){return Err(I::WouldBlock.into());}
+        return Ok(requested);
+    }
+    let available=crate::blackchpok_host_memory::blackchpok_effective_admitted_ram(admitted,live);
+    match blackchpok_v5_context_estimate(layout,available,embeddings){
+        BlackChpokV5ContextEstimate::Fits(context)=>Ok(context),
+        BlackChpokV5ContextEstimate::Unsupported=>Err(I::InvalidInput.into()),
+        _=>Err(I::WouldBlock.into()),
+    }
+}
 #[test]
 fn blackchpok_v5_context_estimate_uses_exact_shared_budget(){
     use BlackChpokV5ContextEstimate as E;
@@ -212,6 +229,10 @@ fn blackchpok_v5_context_estimate_uses_exact_shared_budget(){
         assert!(!budget.blackchpok_live_fits(min,memory(min+reserve-1),embeddings));
         assert!(!budget.blackchpok_live_fits(min,memory(min),embeddings));
         assert!(!budget.blackchpok_live_fits(min,BlackChpokHostMemory::default(),embeddings));
+        assert_eq!(blackchpok_v5_select_initial_context(&layout,min,memory(min+reserve),0,embeddings).unwrap(),512);
+        assert_eq!(blackchpok_v5_select_initial_context(&layout,min,memory(min+reserve),1024,embeddings).unwrap_err().kind(),std::io::ErrorKind::WouldBlock);
+        assert!(blackchpok_v5_select_initial_context(&layout,min,BlackChpokHostMemory::default(),0,embeddings).is_err());
+        assert!(blackchpok_v5_select_initial_context(&layout,0,memory(min+reserve),0,embeddings).is_err());
         for tokens in [1024,2048,8192]{
             let budget=blackchpok_v5_cpu_budget(&layout,tokens).unwrap();
             let bytes=if embeddings{budget.embedding_bytes}else{budget.generation_bytes};

@@ -85,6 +85,19 @@ struct BlackChpokCacheJob{
     cancel:Arc<AtomicBool>,
     worker:JoinHandle<Result<crate::blackchpok_retained_cache::BlackChpokCacheObservation,E>>,
 }
+struct BlackChpokServiceCheckJob{
+    cancel:Arc<AtomicBool>,
+    worker:JoinHandle<Result<Vec<u8>,E>>,
+}
+// A structured argument list, not a shell command. Preserve spaces in
+// local paths and reject ambiguous/extra fields before any child starts.
+fn blackchpok_service_check_draft(text:&str)->Result<Vec<OsString>,E>{
+    if text.len()>65536||text.contains('\0'){return Err(E::Arguments);}
+    let args:Vec<OsString>=text.lines().map(OsString::from).collect();
+    if args.iter().any(|s|s.is_empty()||s.len()>4096){return Err(E::Arguments);}
+    crate::blackchpok_readonly_client::blackchpok_service_check_expected(&args)?;
+    Ok(args)
+}
 #[derive(Default)]
 pub(crate) struct BlackChpokReviewCabinet {
     args: Option<Vec<OsString>>,
@@ -94,6 +107,10 @@ pub(crate) struct BlackChpokReviewCabinet {
     session_confirmed:bool,
     session_draft_error:bool,
     service_overview:crate::blackchpok_service_observation::BlackChpokServiceOverview,
+    service_check_draft:String,
+    service_check_confirmed:bool,
+    service_check_job:Option<BlackChpokServiceCheckJob>,
+    service_check_result:Option<Result<Vec<u8>,E>>,
     result: Option<Result<BlackChpokSnapshot, E>>,
     job: Option<BlackChpokJob>,
     cache_args:Option<Vec<OsString>>,
@@ -127,6 +144,7 @@ impl BlackChpokReviewCabinet {
         self.session_confirmed=false;true
     }
     fn blackchpok_start(&mut self, ctx: &egui::Context) {
+        if self.service_check_job.is_some(){return;}
         if let Some(job) = &mut self.job {
             if !job.busy && job.commands.try_send(BlackChpokSessionCommand::Read).is_ok() {
                 job.busy = true;
@@ -160,7 +178,7 @@ impl BlackChpokReviewCabinet {
         self.direct_cache_args=Some(args);self.cache_result=None;true
     }
     fn blackchpok_start_cache(&mut self,ctx:&egui::Context){
-        if self.cache_job.is_some(){return;}
+        if self.cache_job.is_some()||self.service_check_job.is_some(){return;}
         let direct=self.direct_cache_args.is_some();
         let Some(args)=self.direct_cache_args.clone().or_else(||self.cache_args.clone())else{return;};
         self.cache_result=None;
@@ -177,8 +195,61 @@ impl BlackChpokReviewCabinet {
     pub(crate) fn blackchpok_configure_device(&mut self,args:Vec<OsString>)->bool{self.device.blackchpok_configure(args)}
     pub(crate) fn blackchpok_configure_device_setup(&mut self,args:Vec<OsString>)->bool{self.device.blackchpok_configure_setup(args)}
     pub(crate) fn blackchpok_cancel_device(&mut self){self.device.blackchpok_cancel();}
+    fn blackchpok_start_service_check(&mut self,ctx:&egui::Context){
+        if self.service_check_job.is_some()||self.job.is_some()||self.cache_job.is_some()
+            ||self.device.blackchpok_shutdown_busy()||!self.service_check_confirmed{return;}
+        self.service_check_confirmed=false;
+        self.service_check_result=None;
+        let args=match blackchpok_service_check_draft(&self.service_check_draft){
+            Ok(args)=>args,Err(e)=>{self.service_check_result=Some(Err(e));return;}
+        };
+        let cancel=Arc::new(AtomicBool::new(false));let flag=cancel.clone();let ctx=ctx.clone();
+        match std::thread::Builder::new().name("blackchpok_service_check".into()).spawn(move||{
+            let result=crate::blackchpok_readonly_client::blackchpok_service_check(&args,&flag);
+            ctx.request_repaint();result
+        }){
+            Ok(worker)=>self.service_check_job=Some(BlackChpokServiceCheckJob{cancel,worker}),
+            Err(_)=>self.service_check_result=Some(Err(E::Launch)),
+        }
+    }
+    fn blackchpok_show_service_check(&mut self,ui:&mut egui::Ui,language:&BlackChpokLanguage){
+        let tr=|key:&str|language.blackchpok_text(key);
+        ui.collapsing(tr("blackchpok_service_check_title"),|ui|{
+            ui.label(tr("blackchpok_service_check_notice"));
+            ui.collapsing(tr("blackchpok_service_check_format"),|ui|{
+                ui.monospace("SHA256\nEXE\nsegmented-offline\nCONFIG\nCONFIG_SHA384\nSEGMENT_ROOT\nANCHOR_ROOT\nBUDGET\nRESERVE\nREVISION\nHEIGHT\nFLOOR_SHA384\nSEGMENT_SHA384\nconfirm-segmented-offline");
+                ui.separator();
+                ui.monospace("SHA256\nEXE\nretained-offline\nCONFIG\nCONFIG_SHA384\nARCHIVE\nANCHOR\nHEIGHT\nFLOOR_SHA384\nNATIVE_ROOT\nNATIVE_PROFILE\nREVISION\nHOST_ROOT\nHOST_PROFILE\nCACHE\nconfirm-retained-offline");
+            });
+            let idle=self.service_check_job.is_none();
+            if ui.add_enabled(idle,egui::TextEdit::multiline(&mut self.service_check_draft)
+                .char_limit(65536).desired_rows(5).desired_width(f32::INFINITY)).changed(){
+                self.service_check_confirmed=false;self.service_check_result=None;
+            }
+            ui.add_enabled(idle,egui::Checkbox::new(&mut self.service_check_confirmed,tr("blackchpok_review_local_confirm")));
+            if ui.add_enabled(idle&&self.job.is_none()&&self.cache_job.is_none()
+                &&!self.device.blackchpok_shutdown_busy()&&self.service_check_confirmed,
+                egui::Button::new(tr("blackchpok_service_check_run"))).clicked(){self.blackchpok_start_service_check(ui.ctx());}
+            if let Some(job)=&self.service_check_job{
+                ui.spinner();
+                if ui.button(tr("blackchpok_review_cancel")).clicked(){job.cancel.store(true,Ordering::Release);}
+            }
+            match &self.service_check_result{
+                Some(Ok(bytes))=>{
+                    ui.label(tr("blackchpok_service_check_pass"));
+                    if let Ok(text)=std::str::from_utf8(bytes){ui.add(egui::Label::new(text.trim_end()).selectable(true));}
+                }
+                Some(Err(error))=>{
+                    let key=match error{E::Cancelled=>"blackchpok_review_cancelled",E::Timeout=>"blackchpok_service_check_timeout",
+                        E::Arguments=>"blackchpok_review_invalid",_=>"blackchpok_review_refused"};
+                    ui.label(tr(key));
+                }
+                None=>{}
+            }
+        });
+    }
     pub(crate) fn blackchpok_shutdown_busy(&self)->bool{
-        self.job.is_some()||self.cache_job.is_some()||self.device.blackchpok_shutdown_busy()
+        self.job.is_some()||self.cache_job.is_some()||self.service_check_job.is_some()||self.device.blackchpok_shutdown_busy()
     }
     pub(crate) fn blackchpok_begin_shutdown(&mut self){
         self.blackchpok_cancel_device();
@@ -190,6 +261,8 @@ impl BlackChpokReviewCabinet {
     // Idle sessions stop via the acknowledged protocol; active requests
     // are cancelled. An already closing worker is never restarted.
     pub(crate) fn blackchpok_close_review(&mut self) {
+        self.service_check_confirmed=false;
+        if let Some(job)=&self.service_check_job{job.cancel.store(true,Ordering::Release);}
         if let Some(job)=&self.cache_job{job.cancel.store(true,Ordering::Release);}
         if let Some(job) = &mut self.job {
             if job.closing { return; }
@@ -203,6 +276,11 @@ impl BlackChpokReviewCabinet {
     pub(crate) fn blackchpok_poll(&mut self, ctx: &egui::Context) {
         self.device.blackchpok_poll(ctx);
         self.service_overview.blackchpok_poll(ctx);
+        if self.service_check_job.as_ref().is_some_and(|job|job.worker.is_finished()){
+            let job=self.service_check_job.take().unwrap();
+            let result=job.worker.join().unwrap_or(Err(E::Output));
+            self.service_check_result=Some(if job.cancel.load(Ordering::Acquire){Err(E::Cancelled)}else{result});
+        }else if self.service_check_job.is_some(){ctx.request_repaint_after(std::time::Duration::from_millis(100));}
         if self.cache_job.as_ref().is_some_and(|job|job.worker.is_finished()){
             let job=self.cache_job.take().unwrap();
             let outcome=job.worker.join().unwrap_or(Err(E::Output));
@@ -243,6 +321,7 @@ impl BlackChpokReviewCabinet {
         let tr = |key: &str| language.blackchpok_text(key);
         ui.label(tr("blackchpok_review_notice"));
         self.service_overview.blackchpok_show(ui,language);
+        self.blackchpok_show_service_check(ui,language);
         ui.separator();
         ui.collapsing(tr("blackchpok_device_title"), |ui| {
             ui.label(tr("blackchpok_device_observation_only"));
@@ -505,6 +584,35 @@ mod blackchpok_tests {
         assert_eq!(unknown.balance, BlackChpokBalance::Unknown);
         let exact = BlackChpokSnapshot::blackchpok_parse((head + "BLACKCHPOK_REVIEW_BALANCE_V1 70 TEST 2 100 100 0 0\n").as_bytes()).unwrap();
         assert_eq!(exact.balance, BlackChpokBalance::Known("0.70".into(), "TEST".into()));
+    }
+    #[test]
+    fn blackchpok_service_check_draft_preserves_paths_and_rejects_commands(){
+        let root=std::env::temp_dir().canonicalize().unwrap();
+        let exe=root.join(if cfg!(windows){"blackchpok_chain.exe"}else{"blackchpok_chain"});
+        let text=format!("{}\n{}\nsegmented-offline\n{}\n{}\n{}\n{}\n100\n10\n0\n0\n{}\n{}\nconfirm-segmented-offline\n",
+            "11".repeat(32),exe.display(),root.join("config with spaces").display(),"22".repeat(48),
+            root.join("archive").display(),root.join("anchor").display(),"33".repeat(48),"44".repeat(48));
+        let args=blackchpok_service_check_draft(&text).unwrap();
+        assert_eq!(std::path::Path::new(&args[3]),root.join("config with spaces"));
+        assert!(blackchpok_service_check_draft(&(text.clone()+"recover-target\n")).is_err());
+        assert!(blackchpok_service_check_draft(&text.replace("segmented-offline","service")).is_err());
+        assert!(blackchpok_service_check_draft(&text.replace("100\n","100; echo unsafe\n")).is_err());
+        let mut cabinet=BlackChpokReviewCabinet::default();
+        cabinet.service_check_draft=text;
+        let ctx=egui::Context::default();
+        cabinet.blackchpok_start_service_check(&ctx);
+        assert!(cabinet.service_check_job.is_none());
+        let cancel=Arc::new(AtomicBool::new(false));
+        let worker=std::thread::spawn(||Ok(b"BLACKCHPOK_SERVICE_CHECK_V1 chain retained-only\n".to_vec()));
+        cabinet.service_check_job=Some(BlackChpokServiceCheckJob{cancel:cancel.clone(),worker});
+        cabinet.blackchpok_close_review();
+        assert!(cancel.load(Ordering::Acquire)&&cabinet.blackchpok_shutdown_busy());
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(5);
+        while cabinet.service_check_job.is_some(){
+            assert!(std::time::Instant::now()<deadline);
+            cabinet.blackchpok_poll(&ctx);std::thread::yield_now();
+        }
+        assert_eq!(cabinet.service_check_result,Some(Err(E::Cancelled)));
     }
     #[test]
     fn blackchpok_cabinet_close_fences_hidden_session() {

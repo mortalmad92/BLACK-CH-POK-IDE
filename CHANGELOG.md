@@ -6,6 +6,17 @@ All notable product changes in BlackChpok IDE, BlackChpok Chain and BlackChpok L
 
 Documentation consolidated without a product version increment; see the current handoff and immutable reference archive.
 
+## [0.1.0-dev.17] - 2026-12-31
+
+### Added
+
+- IDE cabinet runs the pinned native Chain or Light Node retained-service preflight in a cancellable background worker. Explicit structured inputs, no shell, no persistence or service start. Closing the cabinet fences late responses and shutdown waits for its owned worker.
+- Initial independently admitted V5 read-only and Guardian starts now support automatic CPU/F16 context selection within the exact model geometry, independently admitted RAM ceiling and current protected host reserve. The resolved context is frozen into the session identity; resume still requires an explicit unchanged identity.
+
+### Verification
+
+- Authored targeted admission and cabinet lifecycle regressions; candidate CI pending. Physical V5/Guardian and live network acceptance remain separate.
+
 ## [0.1.0-dev.16] - 2026-12-30
 
 ### Added

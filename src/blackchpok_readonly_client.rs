@@ -350,7 +350,7 @@ pub(crate) fn blackchpok_pinned_query(args:&[OsString],cancel:&AtomicBool)->Resu
 // Reuse the same independently trusted executable pin and bounded
 // owned-child supervisor for actual service admission checks. The
 // exact check-only argument set excludes recovery and service starts.
-fn blackchpok_service_check_expected(args:&[OsString])->Result<&'static [u8],BlackChpokQueryError>{
+pub(crate) fn blackchpok_service_check_expected(args:&[OsString])->Result<&'static [u8],BlackChpokQueryError>{
     use BlackChpokQueryError as E;
     if !matches!(args.len(),14|16){return Err(E::Arguments);}
     blackchpok_review_pin(blackchpok_text(&args[0])?)?;

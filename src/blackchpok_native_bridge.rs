@@ -160,6 +160,18 @@ fn blackchpok_check_host_model_budget(bundle:&BlackChpokVerifiedBundle,model:&mu
     }
     Ok(())
 }
+// Initial host preparation may request automatic context (0). Freeze
+// the resolved value into both the factory and exact session identity;
+// resume paths still require the previous explicit identity.
+fn blackchpok_select_initial_model_context(bundle:&BlackChpokVerifiedBundle,model:&mut BlackChpokVerifiedModel,
+    available_ram:u64,context:u32,allow_embeddings:bool)->std::io::Result<u32>{
+    if model.blackchpok_path().starts_with(bundle.blackchpok_root()){
+        return Err(std::io::ErrorKind::PermissionDenied.into());
+    }
+    let layout=model.blackchpok_inspect_layout()?;
+    crate::blackchpok_native_profile::blackchpok_v5_select_initial_context(&layout,available_ram,
+        crate::blackchpok_host_memory::BlackChpokHostMemory::blackchpok_detect(),context,allow_embeddings)
+}
 /// Read-only continuous native IDE entry, without a compiler or workspace
 /// effect grant. It uses the same verified pair, resource and worker gates.
 /// SAFETY: identical independent admission requirements as the admitted
@@ -168,7 +180,7 @@ pub(crate) unsafe fn blackchpok_start_admitted_readonly_agent(
     panel:&mut crate::blackchpok_queue_panel::BlackChpokQueuePanel,workspace:std::path::PathBuf,chat:String,
     bundle:BlackChpokVerifiedBundle,mut model:BlackChpokVerifiedModel,available_ram:u64,context:u32,allow_embeddings:bool)
     ->std::io::Result<()>{
-    blackchpok_check_host_model_budget(&bundle,&mut model,available_ram,context,allow_embeddings)?;
+    let context=blackchpok_select_initial_model_context(&bundle,&mut model,available_ram,context,allow_embeddings)?;
     let identity=crate::blackchpok_native_profile::BlackChpokV5SessionIdentity{
         bundle_digest:bundle.blackchpok_digest(),model_digest:model.blackchpok_digest(),context,allow_embeddings};
     let factory=unsafe{blackchpok_admitted_model_factory(bundle,model,available_ram,context,allow_embeddings)};
@@ -199,7 +211,7 @@ pub(crate) unsafe fn blackchpok_prepare_admitted_readonly_agent(
     panel:&mut crate::blackchpok_queue_panel::BlackChpokQueuePanel,workspace:std::path::PathBuf,chat:String,
     bundle:BlackChpokVerifiedBundle,mut model:BlackChpokVerifiedModel,available_ram:u64,context:u32,allow_embeddings:bool)
     ->std::io::Result<()>{
-    blackchpok_check_host_model_budget(&bundle,&mut model,available_ram,context,allow_embeddings)?;
+    let context=blackchpok_select_initial_model_context(&bundle,&mut model,available_ram,context,allow_embeddings)?;
     let identity=crate::blackchpok_native_profile::BlackChpokV5SessionIdentity{
         bundle_digest:bundle.blackchpok_digest(),model_digest:model.blackchpok_digest(),context,allow_embeddings};
     let factory=unsafe{blackchpok_admitted_model_factory(bundle,model,available_ram,context,allow_embeddings)};
@@ -214,7 +226,7 @@ pub(crate) unsafe fn blackchpok_prepare_admitted_guardian_agent(
     bundle:BlackChpokVerifiedBundle,mut model:BlackChpokVerifiedModel,available_ram:u64,context:u32,allow_embeddings:bool,
     compiler:crate::blackchpok_agent_worker::BlackChpokWorkerCompiler,
     research:Option<crate::blackchpok_public_research::BlackChpokPublicResearch>)->std::io::Result<()>{
-    blackchpok_check_host_model_budget(&bundle,&mut model,available_ram,context,allow_embeddings)?;
+    let context=blackchpok_select_initial_model_context(&bundle,&mut model,available_ram,context,allow_embeddings)?;
     let identity=crate::blackchpok_native_profile::BlackChpokV5SessionIdentity{
         bundle_digest:bundle.blackchpok_digest(),model_digest:model.blackchpok_digest(),context,allow_embeddings};
     let factory=unsafe{blackchpok_admitted_model_factory(bundle,model,available_ram,context,allow_embeddings)};
@@ -250,7 +262,7 @@ pub(crate) unsafe fn blackchpok_start_admitted_guardian_agent(
     bundle:BlackChpokVerifiedBundle,mut model:BlackChpokVerifiedModel,available_ram:u64,context:u32,allow_embeddings:bool,
     compiler:crate::blackchpok_agent_worker::BlackChpokWorkerCompiler,
     research:Option<crate::blackchpok_public_research::BlackChpokPublicResearch>)->std::io::Result<()>{
-    blackchpok_check_host_model_budget(&bundle,&mut model,available_ram,context,allow_embeddings)?;
+    let context=blackchpok_select_initial_model_context(&bundle,&mut model,available_ram,context,allow_embeddings)?;
     let identity=crate::blackchpok_native_profile::BlackChpokV5SessionIdentity{
         bundle_digest:bundle.blackchpok_digest(),model_digest:model.blackchpok_digest(),context,allow_embeddings};
     let factory=unsafe{blackchpok_admitted_model_factory(bundle,model,available_ram,context,allow_embeddings)};
