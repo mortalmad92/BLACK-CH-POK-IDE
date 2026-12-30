@@ -97,23 +97,46 @@ function blackchpok_check_cfg_cache([string]$path) {
         if ($record.Count -ne 1 -or $record[0] -notmatch '(?i)(?:^|[=\s])/guard:cf(?:\s|$)' -or $record[0] -match '(?i)/guard:cf-') { throw "Missing CFG compile flag: $language" }
     }
 }
+# Accept the precise old and new dumpbin labels, but also verify the
+# independent numeric PE flags, function table address and positive count.
+# Microsoft PE format: GUARD_CF = 0x4000, CF_INSTRUMENTED = 0x100,
+# CF_FUNCTION_TABLE_PRESENT = 0x400.
+function blackchpok_read_hex_field([string[]]$lines,[string]$field) {
+    $pattern = '^\s*([0-9A-Fa-f]{1,16})\s+' + [regex]::Escape($field) + '\s*$'
+    $records = @($lines | Where-Object { $_ -match $pattern })
+    if ($records.Count -ne 1 -or $records[0] -notmatch $pattern) { throw "Missing or duplicate PE field: $field" }
+    return [Convert]::ToUInt64($Matches[1],16)
+}
 function blackchpok_check_cfg_image([string[]]$headers,[string[]]$loadconfig) {
-    if (-not ($headers -match '^\s+Guard\s*$') -or
+    $characteristics = blackchpok_read_hex_field $headers 'DLL characteristics'
+    $guardFlags = blackchpok_read_hex_field $loadconfig 'Guard Flags'
+    $table = blackchpok_read_hex_field $loadconfig 'Guard CF function table'
+    $count = blackchpok_read_hex_field $loadconfig 'Guard CF function count'
+    if (($characteristics -band 0x4000) -ne 0x4000 -or ($guardFlags -band 0x500) -ne 0x500 -or $table -eq 0 -or $count -eq 0) { throw 'Missing numeric CFG evidence' }
+    if (-not ($headers -match '^\s+(?:Control Flow Guard|Guard)\s*$') -or
         -not ($loadconfig -match '^\s+CF instrumented\s*$') -or
         -not ($loadconfig -match '^\s+FID table present\s*$')) { throw 'Missing linked CFG evidence' }
-    $count = @($loadconfig | Where-Object { $_ -match '^\s*[0-9A-Fa-f]+\s+Guard CF function count\s*$' })
-    if ($count.Count -ne 1 -or $count[0] -notmatch '^\s*[0-9A-Fa-f]*[1-9A-Fa-f][0-9A-Fa-f]*\s+Guard CF function count\s*$') { throw 'Empty CFG target table' }
 }
-blackchpok_check_cfg_image @(' Guard') @(' CF instrumented',' FID table present',' 12 Guard CF function count')
+# Actual VS 18 / dumpbin 14.52 report from artifact 18246564686;
+# retain older exact label compatibility without accepting weaker flags.
+$cfgHeaders = @(' 4160 DLL characteristics',' Control Flow Guard')
+$cfgLoad = @(' 00000001803B3A30 Guard CF function table',' 60C Guard CF function count',' 10017500 Guard Flags',' CF instrumented',' FID table present')
+blackchpok_check_cfg_image $cfgHeaders $cfgLoad
+blackchpok_check_cfg_image @(' 4160 DLL characteristics',' Guard') $cfgLoad
 foreach ($bad in @(
-    @{headers=@(' Dynamic base');load=@(' CF instrumented',' FID table present',' 12 Guard CF function count')},
-    @{headers=@(' Guard');load=@(' CF instrumented',' 12 Guard CF function count')},
-    @{headers=@(' Guard');load=@(' CF instrumented',' FID table present',' 0 Guard CF function count')}
+    @{headers=@(' 0160 DLL characteristics',' Control Flow Guard');load=$cfgLoad},
+    @{headers=@(' 4160 DLL characteristics',' Dynamic base');load=$cfgLoad},
+    @{headers=$cfgHeaders;load=@(' 00000001803B3A30 Guard CF function table',' 60C Guard CF function count',' 10017100 Guard Flags',' CF instrumented',' FID table present')},
+    @{headers=$cfgHeaders;load=@(' 0 Guard CF function table',' 60C Guard CF function count',' 10017500 Guard Flags',' CF instrumented',' FID table present')},
+    @{headers=$cfgHeaders;load=@(' 00000001803B3A30 Guard CF function table',' 0 Guard CF function count',' 10017500 Guard Flags',' CF instrumented',' FID table present')},
+    @{headers=$cfgHeaders;load=@($cfgLoad | Where-Object { $_ -notmatch 'FID table present' })},
+    @{headers=$cfgHeaders;load=@($cfgLoad + ' 0 Guard CF function count')}
 )) {
     $rejected = $false
     try { blackchpok_check_cfg_image $bad.headers $bad.load } catch { $rejected = $true }
     if (-not $rejected) { throw 'CFG evidence validator accepted a negative fixture' }
 }
+Write-Output 'BLACKCHPOK_V5_CFG_REPORT_VALIDATOR_OK'
 $flags = @(
     '-DBUILD_SHARED_LIBS=OFF','-DGGML_BACKEND_DL=OFF','-DGGML_CPU=ON',
     '-DGGML_NATIVE=OFF','-DGGML_CPU_ALL_VARIANTS=OFF','-DGGML_STATIC=OFF',
