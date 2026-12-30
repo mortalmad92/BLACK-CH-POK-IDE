@@ -315,6 +315,9 @@ impl BlackChpokAgentWorker{
             let mut agent=match BlackChpokAgent::blackchpok_from_queue_checked(queue,&workspace,mode,Some(&chat),resume.as_ref()){
                 Ok(a)=>a,Err((queue,e))=>return BlackChpokWorkerExit{queue:Some(queue),result:Err(e),resume},
             };
+            // A factory failure before reservation is not an uncertain
+            // task effect. Preserve the continuation, not the factory.
+            let mut load_failed=false;
             let result=(||{
                 if let Some(compiler)=compiler.as_ref(){
                     if compiler.blackchpok_profile()!=compiler.profile{return Err(E::InvalidState);}
@@ -360,7 +363,7 @@ impl BlackChpokAgentWorker{
                     // Pending does not imply runnable: a failed dependency
                     // must not keep an otherwise idle session in resource wait.
                     // The same scheduler selects again for durable reservation.
-                    let ready=!continuous||agent.blackchpok_dispatch_ready(&chat)?;
+                    let ready=agent.blackchpok_dispatch_ready(&chat)?;
                     if continuous&&ready{
                         loop{
                             let now=Instant::now();let memory=BlackChpokHostMemory::blackchpok_detect();
@@ -389,7 +392,7 @@ impl BlackChpokAgentWorker{
                     if compiler.as_ref().is_some_and(|backend|backend.blackchpok_check_workspace(&workspace).is_err()){
                         return Err(E::InvalidState);
                     }
-                    if !ready||!agent.blackchpok_start_next(&chat)?{
+                    if !ready{
                         if !continuous{return Ok(BlackChpokWorkerStatus::NoTask);}
                         waiting.store(true,Ordering::Release);
                         // No repeated disk writes, workspace scans or model
@@ -429,9 +432,19 @@ impl BlackChpokAgentWorker{
                                 resident_pressure.blackchpok_reset();
                             },
                             Err(BlackChpokModelError::Cancelled)=>return Ok(BlackChpokWorkerStatus::Stopped),
-                            Err(e)=>return Err(E::Model(e)),
+                            Err(e)=>{load_failed=true;return Err(E::Model(e));},
                         }
                     }
+                    // Model opening can be slow, cancelled or rejected.
+                    // No task has been reserved yet. Recheck the live scope
+                    // and compiler, then reserve using the durable scheduler.
+                    if flag.load(Ordering::Acquire){return Ok(BlackChpokWorkerStatus::Stopped);}
+                    if compiler.as_ref().is_some_and(|backend|backend.blackchpok_check_workspace(&workspace).is_err()
+                        ||backend.blackchpok_profile()!=backend.profile){return Err(E::InvalidState);}
+                    if !agent.blackchpok_start_next(&chat)?{
+                        if continuous{continue;}else{return Ok(BlackChpokWorkerStatus::NoTask);}
+                    }
+                    if flag.load(Ordering::Acquire){return Ok(BlackChpokWorkerStatus::Stopped);}
                     // An in-flight task is never interrupted by the idle
                     // release policy. Require fresh samples at next boundary.
                     resident_pressure.blackchpok_reset();
@@ -489,9 +502,10 @@ impl BlackChpokAgentWorker{
                 match agent.blackchpok_resume_scope(&chat){
                     Ok(scope)=>(result,Some(scope)),Err(e)=>(Err(e),None),
                 }
-            }else if continuous&&result==Ok(BlackChpokWorkerStatus::Stopped){
-                // A clean Stop at a task boundary is resumable. Active
-                // cancellation still goes through the existing fence.
+            }else if continuous&&(result==Ok(BlackChpokWorkerStatus::Stopped)||load_failed){
+                // A clean Stop or rejected model load before reservation
+                // is resumable with fresh admission. Active cancellation
+                // still goes through the existing fence.
                 (result,agent.blackchpok_resume_scope(&chat).ok())
             }else{(result,None)};
             match agent.blackchpok_release_queue(){

@@ -387,6 +387,14 @@ impl BlackChpokModelHub{
     }
 }
 
+impl Drop for BlackChpokModelHub{
+    fn drop(&mut self){
+        // Cancel expensive hashing when the IDE is closing. Do not
+        // block the GUI waiting for an operating-system file read.
+        self.blackchpok_stop_inspection();
+    }
+}
+
 #[cfg(test)]
 mod blackchpok_tests{
     use super::*;
@@ -438,4 +446,13 @@ fn blackchpok_cancelled_inspection_discards_late_success(){
     assert!(hub.inspection_stop.is_none());
     assert!(hub.bundle_worker.is_none());
     assert_eq!(hub.bundle_result.as_ref().unwrap().as_ref().unwrap_err().kind(),io::ErrorKind::Interrupted);
+}
+
+#[test]
+fn blackchpok_model_hub_drop_cancels_inspection(){
+    let mut hub=BlackChpokModelHub::default();
+    let stop=hub.blackchpok_inspection_flag();
+    assert!(!stop.load(Ordering::Acquire));
+    drop(hub);
+    assert!(stop.load(Ordering::Acquire));
 }

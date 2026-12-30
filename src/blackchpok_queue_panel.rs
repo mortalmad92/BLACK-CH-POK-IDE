@@ -842,9 +842,63 @@ mod blackchpok_tests{
         }).unwrap();
         wait(&mut panel,false);
         assert!(panel.error);
-        assert!(panel.queue.as_ref().unwrap().blackchpok_tasks()[0].recovery_required);
+        let task=&panel.queue.as_ref().unwrap().blackchpok_tasks()[0];
+        assert_eq!(task.status,BlackChpokTaskStatus::Pending);
+        assert_eq!(task.attempt,0);assert!(!task.recovery_required);
+        assert!(blackchpok_open_profile(&failure_parent).is_err());
+        // Cancellation during actual preparation has the same no-ticket
+        // guarantee; cancellation after reservation remains fenced above.
+        panel.blackchpok_start_continuous_agent(workspace.clone(),"chat".into(),move |stop|{
+            let deadline=Instant::now()+Duration::from_secs(15);
+            while !stop.load(Ordering::Acquire){
+                assert!(Instant::now()<deadline);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err::<(),_>(BlackChpokModelError::Cancelled)
+                .map(|_|blackchpok_fixture_model(r#"{"action":"final","text":"wrong"}"#))
+        }).unwrap();
+        let deadline=Instant::now()+Duration::from_secs(15);
+        loop{
+            panel.blackchpok_poll_agent();
+            if panel.agent_worker.as_ref().and_then(|w|w.blackchpok_metrics()).is_some_and(|m|m.model_loading){break;}
+            assert!(Instant::now()<deadline,"model preparation timeout");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panel.agent_worker.as_mut().unwrap().blackchpok_stop();
+        wait(&mut panel,false);
+        assert_eq!(panel.agent_status,Some(BlackChpokWorkerStatus::Stopped));
+        assert!(panel.agent_resume.is_some());
+        let task=&panel.queue.as_ref().unwrap().blackchpok_tasks()[0];
+        assert_eq!(task.status,BlackChpokTaskStatus::Pending);
+        assert_eq!(task.attempt,0);assert!(!task.recovery_required);
+        panel.blackchpok_start_continuous_agent(workspace.clone(),"chat".into(),move |_|{
+            Err::<(),_>(BlackChpokModelError::Unavailable)
+                .map(|_|blackchpok_fixture_model(r#"{"action":"final","text":"wrong"}"#))
+        }).unwrap();
+        wait(&mut panel,false);
+        assert!(panel.error&&panel.agent_resume.is_some());
+        assert_eq!(panel.queue.as_ref().unwrap().blackchpok_tasks()[0].attempt,0);
+        panel.blackchpok_start_continuous_agent(workspace.clone(),"chat".into(),move |_|{
+            Ok(blackchpok_fixture_model(r#"{"action":"final","text":"fresh admission"}"#))
+        }).unwrap();
+        wait(&mut panel,true);
+        assert_eq!(panel.agent_worker.as_ref().unwrap().blackchpok_review(),Some("fresh admission"));
+        assert!(panel.agent_worker.as_mut().unwrap().blackchpok_accept());
+        let deadline=Instant::now()+Duration::from_secs(15);
+        loop{
+            panel.blackchpok_poll_agent();
+            if panel.agent_worker.as_ref().is_some_and(|w|w.blackchpok_idle()){break;}
+            assert!(Instant::now()<deadline,"model resume timeout");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panel.agent_worker.as_mut().unwrap().blackchpok_stop();
+        wait(&mut panel,false);
+        assert!(panel.agent_resume.is_some());
         drop(panel);
-        assert!(blackchpok_open_profile(&failure_parent).unwrap().blackchpok_tasks()[0].recovery_required);
+        let queue=blackchpok_open_profile(&failure_parent).unwrap();
+        assert_eq!(queue.blackchpok_task_count(),1);
+        assert_eq!(queue.blackchpok_tasks()[0].result,"fresh admission");
+        assert!(!queue.blackchpok_tasks()[0].recovery_required);
     }
     #[test]
     fn blackchpok_guardian_worker_requires_distinct_edit_and_result_approvals(){
