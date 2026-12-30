@@ -8,7 +8,7 @@
 use std::{ffi::OsString, sync::{Arc, atomic::{AtomicBool, Ordering}, mpsc}, thread::JoinHandle};
 use eframe::egui;
 use crate::{blackchpok_language::BlackChpokLanguage, blackchpok_readonly_client::{
-    BlackChpokQueryError as E, blackchpok_validate_query, blackchpok_review_pin, BlackChpokReadonlySession,
+    BlackChpokQueryError as E, blackchpok_validate_query, blackchpok_validate_pinned_query, blackchpok_review_pin, BlackChpokReadonlySession,
 }};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -122,7 +122,7 @@ impl BlackChpokReviewCabinet {
         let balance=self.session_draft[9..].iter().any(|s|!s.is_empty());
         let count=if balance{11}else{9};
         let args:Vec<OsString>=self.session_draft[..count].iter().map(|s|OsString::from(s.as_str())).collect();
-        if blackchpok_validate_query(&args).is_err(){return false;}
+        if blackchpok_validate_pinned_query(&args).is_err(){return false;}
         self.args=Some(args);self.session_pin=Some(pin);self.result=None;
         self.session_confirmed=false;true
     }
@@ -576,6 +576,15 @@ mod blackchpok_tests {
         assert_eq!(cabinet.session_pin,Some([0x55;32]));
         assert!(!cabinet.session_confirmed&&cabinet.job.is_none());
         assert!(!cabinet.blackchpok_configure_pinned_session());
+        let mut chain=BlackChpokReviewCabinet::default();
+        chain.session_draft=cabinet.session_draft.clone();
+        chain.session_draft[0]=root.join(if cfg!(windows){"blackchpok_chain.exe"}else{"blackchpok_chain"}).display().to_string();
+        chain.session_pin_draft=cabinet.session_pin_draft.clone();
+        chain.session_confirmed=true;
+        assert!(!chain.blackchpok_configure_pinned_session());
+        chain.session_draft[9].clear();chain.session_draft[10].clear();
+        assert!(chain.blackchpok_configure_pinned_session());
+        assert_eq!(chain.args.as_ref().unwrap().len(),9);
     }
     #[test]
     fn blackchpok_cabinet_unconfigured_never_launches() {

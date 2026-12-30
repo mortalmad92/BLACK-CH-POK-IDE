@@ -1014,12 +1014,19 @@ fn blackchpok_history_recovery(args:&[OsString],resume:bool)->Result<Vec<u8>,Bla
     Ok(blackchpok_history_receipt_line(receipt,identity))
 }
 
+// Pinned IDE inspection is a strict subset of the legacy review wire.
+// Never let an inspection supervisor submit certified ingest or export.
+fn blackchpok_inspection_opcode(role:BlackChpokArchiveRole,opcode:u8)->bool{
+    matches!(opcode,BLACKCHPOK_ROLE_HEAD|BLACKCHPOK_ROLE_STOP)
+        ||role==BlackChpokArchiveRole::LightNode&&opcode==BLACKCHPOK_ROLE_BALANCE
+}
 fn blackchpok_session(args: &[OsString], role: BlackChpokArchiveRole,
     input: &mut impl Read, output: &mut impl Write) -> Result<(), BlackChpokProcessError> {
     use BlackChpokProcessError as E;
     use blackchpok_crypto::blackchpok_storage_lease::{
         blackchpok_phase_block_store::BlackChpokPhaseBlockStore,
         blackchpok_recovery_anchor_store::{BlackChpokHistoryReceipt,BlackChpokHistoryRetention}};
+    let inspect=args[0]=="inspect-session";
     let resume=args[0]=="history-resume-session";
     let recovery=resume||args[0]=="history-recovery-session";
     let durable=recovery||args[0]=="history-retained-session";
@@ -1081,6 +1088,8 @@ fn blackchpok_session(args: &[OsString], role: BlackChpokArchiveRole,
                 BlackChpokPhaseArchiveFloor::blackchpok_from_identity(initial),prior).map_err(|_|E::Archive)?;
             (Some(retention),BlackChpokPublicObserver::blackchpok_claim_existing(archive,anchor,genesis,floor)?)
         }
+    }else if inspect{
+        (None,BlackChpokPublicObserver::blackchpok_claim_existing(archive,anchor,genesis,floor)?)
     }else{(None,BlackChpokPublicObserver::blackchpok_claim(archive,anchor,genesis,floor)?)};
     let identity=observer.blackchpok_identity()?;
     let head=if let Some((prior,target))=pending_resume{
@@ -1093,6 +1102,7 @@ fn blackchpok_session(args: &[OsString], role: BlackChpokArchiveRole,
         let Some(frame) = blackchpok_read_session_frame(input,history).map_err(|_| E::Input)? else { return Ok(()); };
         let header = 1 + BLACKCHPOK_ROLE_RECEIPT_BYTES;
         if frame.len() < header { return Err(E::Input); }
+        if inspect&&!blackchpok_inspection_opcode(role,frame[0]){return Err(E::Arguments);}
         let identity = observer.blackchpok_identity()?;
         if frame[1..header] != blackchpok_role_receipt(identity) { return Err(E::Archive); }
         let mut payload = &frame[header..];
@@ -1281,7 +1291,7 @@ pub(crate) fn blackchpok_native_retained_service(args:&[OsString],
 }
 
 pub(crate) fn blackchpok_main(args: &[OsString], role: BlackChpokArchiveRole) -> std::process::ExitCode {
-    let result = if args.first().is_some_and(|arg| arg == "session"||arg=="history-session"||arg=="history-retained-session"||arg=="history-recovery-session"||arg=="history-resume-session") {
+    let result = if args.first().is_some_and(|arg| arg == "session"||arg=="inspect-session"||arg=="history-session"||arg=="history-retained-session"||arg=="history-recovery-session"||arg=="history-resume-session") {
         blackchpok_session(args, role, &mut io::stdin().lock(), &mut io::stdout().lock())
     } else { blackchpok_run(args, role).and_then(|response| {
         // A failed response is not an undo of a completed archive operation.
@@ -1301,6 +1311,19 @@ pub(crate) fn blackchpok_main(args: &[OsString], role: BlackChpokArchiveRole) ->
             };
             let _ = writeln!(io::stderr().lock(), "BLACKCHPOK_REVIEW_ERROR_V1 {code}");
             std::process::ExitCode::from(code)
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn blackchpok_inspection_wire_denies_mutating_and_foreign_opcodes(){
+    for role in [BlackChpokArchiveRole::Chain,BlackChpokArchiveRole::LightNode]{
+        assert!(blackchpok_inspection_opcode(role,BLACKCHPOK_ROLE_HEAD));
+        assert!(blackchpok_inspection_opcode(role,BLACKCHPOK_ROLE_STOP));
+        assert_eq!(blackchpok_inspection_opcode(role,BLACKCHPOK_ROLE_BALANCE),role==BlackChpokArchiveRole::LightNode);
+        for opcode in [BLACKCHPOK_ROLE_INGEST,BLACKCHPOK_ROLE_EXPORT,BLACKCHPOK_ROLE_HISTORY,BLACKCHPOK_ROLE_EXPLORER,255]{
+            assert!(!blackchpok_inspection_opcode(role,opcode));
         }
     }
 }

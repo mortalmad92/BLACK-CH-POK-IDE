@@ -6,6 +6,17 @@ All notable product changes in BlackChpok IDE, BlackChpok Chain and BlackChpok L
 
 Documentation consolidated without a product version increment; see the current handoff and immutable reference archive.
 
+## [0.1.0-dev.10] - 2026-12-30
+
+### Added
+
+- The existing IDE cabinet and pinned query can inspect the exact retained head of either native Chain or Light Node. Public balance remains Light Node only.
+- The pinned client uses a dedicated inspection session on both binaries. The server requires existing storage and rejects ingest, export and other non-inspection commands before dispatch. Legacy review modes remain available to their existing callers.
+
+### Verification
+
+- Authored client, cabinet and native opcode regressions; candidate CI pending. Independent live network and operational acceptance remain open.
+
 ## [0.1.0-dev.9] - 2026-12-30
 
 ### Added

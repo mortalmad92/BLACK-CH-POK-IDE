@@ -373,9 +373,9 @@ blackchpok_editor_draft_navigation=Явно відхиліть незбереж�
 blackchpok_editor_discard_draft=Відхилити чернетку перегляду
 blackchpok_queue_draft_scope_locked=Чернетка завдання прив’язана до цієї папки й розмови. Збережіть або відхиліть її перед зміною області.
 
-blackchpok_review_local_session_setup=Розширена локальна перевірка Light Node
-blackchpok_review_local_session_notice=Використовуйте незалежно перевірену локальну інсталяцію та збережений запис. Відкривається лише власна офлайн-сесія перевірки, не служба й не жива мережа. Активний Light Node може утримувати роль.
-blackchpok_review_local_exe=Довірений файл Light Node (абсолютний шлях)
+blackchpok_review_local_session_setup=Розширена локальна перевірка Chain / Light Node
+blackchpok_review_local_session_notice=Використовуйте незалежно перевірену локальну інсталяцію та збережений запис. Лише наявний офлайн-архів: без запуску служби, приймання блоків або живої мережі. Chain показує вершину, Light Node — також публічний баланс. Активна роль може відмовити другій сесії.
+blackchpok_review_local_exe=Довірений файл Chain або Light Node (абсолютний шлях)
 blackchpok_review_local_config=Конфігурація генезису (абсолютний шлях)
 blackchpok_review_local_archive=Папка архіву (абсолютний шлях)
 blackchpok_review_local_anchor=Папка незалежного якоря (абсолютний шлях)

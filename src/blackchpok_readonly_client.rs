@@ -1,6 +1,6 @@
 //! First-party material under BCCL-1.0; see LICENSE. Third-party rights are preserved.
 //! BLACKCHPOK_AI: MODULE=BLACKCHPOK-READONLY-CLIENT; STATE=IMPLEMENTED_UNVERIFIED
-//! PURPOSE: bounded, exact-receipt read-only client of the trusted native Light Node.
+//! PURPOSE: bounded, exact-receipt read-only client of trusted native Chain and Light Node.
 //! INVARIANT: no shell, writes, wallet authority, signing, or implicit freshness.
 //! BOUNDARY: explicitly provisioned local executable and independently retained
 //! expected head; OS/process integrity is trusted. Not a remote proof verifier.
@@ -53,6 +53,9 @@ struct BlackChpokQuery<'a> {
 
 impl<'a> BlackChpokQuery<'a> {
     fn blackchpok_parse(args: &'a [OsString]) -> Result<Self, BlackChpokQueryError> {
+        Self::blackchpok_parse_inner(args,false)
+    }
+    fn blackchpok_parse_inner(args: &'a [OsString],pinned:bool) -> Result<Self, BlackChpokQueryError> {
         use BlackChpokQueryError as E;
         if !matches!(args.len(), 9 | 11) { return Err(E::Arguments); }
         let executable = Path::new(&args[0]);
@@ -64,9 +67,13 @@ impl<'a> BlackChpokQuery<'a> {
         let block = blackchpok_text(&args[6])?;
         let state = blackchpok_text(&args[7])?;
         let record = blackchpok_text(&args[8])?;
-        let filename = if cfg!(windows) { "blackchpok_light_node.exe" } else { "blackchpok_light_node" };
+        let light = if cfg!(windows) { "blackchpok_light_node.exe" } else { "blackchpok_light_node" };
+        let chain = if cfg!(windows) { "blackchpok_chain.exe" } else { "blackchpok_chain" };
+        let is_chain=executable.file_name()==Some(OsStr::new(chain));
+        // Chain head is admitted only via the independently pinned,
+        // non-mutating session. Legacy unpinned review remains Light Node only.
         if [executable, config, archive, anchor].iter().any(|path| !path.is_absolute())
-            || executable.file_name() != Some(OsStr::new(filename))
+            || !(executable.file_name()==Some(OsStr::new(light))||pinned&&is_chain&&args.len()==9)
             || ![hash, block, state, record].iter().all(|v| blackchpok_hex(v, 48))
             || !blackchpok_number(height).is_some_and(|v| v <= u64::MAX as u128) {
             return Err(E::Arguments);
@@ -269,6 +276,10 @@ pub(crate) fn blackchpok_validate_query(args: &[OsString]) -> Result<(), BlackCh
     BlackChpokQuery::blackchpok_parse(args).map(|_| ())
 }
 
+pub(crate) fn blackchpok_validate_pinned_query(args:&[OsString])->Result<(),BlackChpokQueryError>{
+    BlackChpokQuery::blackchpok_parse_inner(args,true).map(|_|())
+}
+
 pub(crate) fn blackchpok_query_cancellable(args: &[OsString], cancel: &AtomicBool) -> Result<Vec<u8>, BlackChpokQueryError> {
     BlackChpokQuery::blackchpok_parse(args)?.blackchpok_execute(Some(cancel))
 }
@@ -355,7 +366,7 @@ impl<'a> BlackChpokReadonlySession<'a> {
     }
     fn blackchpok_open_inner(args:&'a[OsString],pin:Option<[u8;32]>,cancel:&AtomicBool)->Result<Self,BlackChpokQueryError>{
         use BlackChpokQueryError as E;
-        let query = BlackChpokQuery::blackchpok_parse(args)?;
+        let query = BlackChpokQuery::blackchpok_parse_inner(args,pin.is_some())?;
         if cancel.load(Ordering::Acquire) { return Err(E::Cancelled); }
         let pinned=pin.map(|pin|BlackChpokPinnedReviewExecutable::blackchpok_open(query.executable,pin,cancel)).transpose()?;
         let exe = query.executable.canonicalize().map_err(|_| E::Launch)?;
@@ -365,7 +376,8 @@ impl<'a> BlackChpokReadonlySession<'a> {
             if exe!=held.path{return Err(E::Scope);}
         }
         if cancel.load(Ordering::Acquire){return Err(E::Cancelled);}
-        let mut child = Command::new(exe).args(["review", "session"])
+        let mode=if pinned.is_some(){"inspect-session"}else{"session"};
+        let mut child = Command::new(exe).args(["review", mode])
             .arg(query.config).arg(query.hash).arg(query.archive).arg(query.anchor)
             .arg(query.height).arg(query.record)
             .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
@@ -560,6 +572,20 @@ mod blackchpok_tests {
         }
         cancel.store(true,Ordering::Release);
         assert!(matches!(BlackChpokReadonlySession::blackchpok_open_pinned(&args,pin,&cancel),Err(BlackChpokQueryError::Cancelled)));
+    }
+    #[test]
+    fn blackchpok_pinned_chain_only_allows_head(){
+        let mut args=blackchpok_args(false);
+        let chain=if cfg!(windows){"blackchpok_chain.exe"}else{"blackchpok_chain"};
+        args[0]=Path::new(&args[0]).with_file_name(chain).into_os_string();
+        assert!(blackchpok_validate_query(&args).is_err());
+        assert!(blackchpok_validate_pinned_query(&args).is_ok());
+        assert!(matches!(BlackChpokReadonlySession::blackchpok_open_pinned(&args,[1;32],&AtomicBool::new(true)),Err(BlackChpokQueryError::Cancelled)));
+        args.extend([OsString::from("native"),OsString::from("01".repeat(32))]);
+        assert!(blackchpok_validate_pinned_query(&args).is_err());
+        args[0]=Path::new(&args[0]).with_file_name("other.exe").into_os_string();
+        assert!(blackchpok_validate_pinned_query(&args).is_err());
+        assert!(blackchpok_validate_pinned_query(&blackchpok_args(true)).is_ok());
     }
     #[test]
     fn blackchpok_cancelled_query_never_launches() {
