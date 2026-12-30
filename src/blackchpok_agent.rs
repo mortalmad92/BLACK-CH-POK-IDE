@@ -131,14 +131,21 @@ impl BlackChpokResumeScope{
     }
     pub(crate) fn blackchpok_workspace(&self)->&Path{self.tools.blackchpok_workspace()}
     pub(crate) fn blackchpok_chat(&self)->&str{&self.chat}
-    fn blackchpok_validate(&self,queue:&BlackChpokNativeQueue,tools:&BlackChpokWorkspaceTools,chat:&str)
+    pub(crate) fn blackchpok_compiler_profile(&self)->Option<&str>{self.compiler_profile.as_deref()}
+    pub(crate) fn blackchpok_check_queue_scope(&self,queue:&BlackChpokNativeQueue,workspace:&Path,chat:&str)
         ->Result<(),BlackChpokAgentError>{
         if self.chat!=chat||self.profile!=queue.blackchpok_evidence_root()
-            ||self.tools.blackchpok_workspace()!=tools.blackchpok_workspace()
-            ||self.tools.blackchpok_mode()!=tools.blackchpok_mode(){
+            ||self.tools.blackchpok_workspace()!=workspace{
             return Err(BlackChpokAgentError::Tool(BlackChpokToolCode::PermissionDenied));
         }
         self.tools.blackchpok_verify_root().map_err(BlackChpokAgentError::Tool)
+    }
+    fn blackchpok_validate(&self,queue:&BlackChpokNativeQueue,tools:&BlackChpokWorkspaceTools,chat:&str)
+        ->Result<(),BlackChpokAgentError>{
+        if self.tools.blackchpok_mode()!=tools.blackchpok_mode(){
+            return Err(BlackChpokAgentError::Tool(BlackChpokToolCode::PermissionDenied));
+        }
+        self.blackchpok_check_queue_scope(queue,tools.blackchpok_workspace(),chat)
     }
 }
 pub struct BlackChpokAgent {

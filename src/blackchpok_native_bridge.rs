@@ -144,6 +144,22 @@ pub(crate) unsafe fn blackchpok_admitted_model_factory(bundle:BlackChpokVerified
     }
 }
 
+// A cheap, read-only host preparation check before the queue is handed
+// to the worker. No native code executes here. The worker still rehashes
+// and rechecks live RAM before load; later failures retain existing fences.
+fn blackchpok_check_host_model_budget(bundle:&BlackChpokVerifiedBundle,model:&mut BlackChpokVerifiedModel,
+    available_ram:u64,context:u32,allow_embeddings:bool)->std::io::Result<()>{
+    if model.blackchpok_path().starts_with(bundle.blackchpok_root()){
+        return Err(std::io::ErrorKind::PermissionDenied.into());
+    }
+    let layout=model.blackchpok_inspect_layout()?;
+    let budget=crate::blackchpok_native_profile::blackchpok_v5_cpu_budget(&layout,context)
+        .map_err(|_|std::io::ErrorKind::InvalidInput)?;
+    if !budget.blackchpok_live_fits(available_ram,crate::blackchpok_host_memory::BlackChpokHostMemory::blackchpok_detect(),allow_embeddings){
+        return Err(std::io::ErrorKind::WouldBlock.into());
+    }
+    Ok(())
+}
 /// Unified trusted-host entry to the actual native model + continuous
 /// Guardian queue panel, optionally with independently admitted public
 /// research. It transfers verified file handles and existing compiler
@@ -154,13 +170,29 @@ pub(crate) unsafe fn blackchpok_admitted_model_factory(bundle:BlackChpokVerified
 /// workspace/session. This does not turn a matching digest into approval.
 pub(crate) unsafe fn blackchpok_start_admitted_guardian_agent(
     panel:&mut crate::blackchpok_queue_panel::BlackChpokQueuePanel,workspace:std::path::PathBuf,chat:String,
-    bundle:BlackChpokVerifiedBundle,model:BlackChpokVerifiedModel,available_ram:u64,context:u32,allow_embeddings:bool,
+    bundle:BlackChpokVerifiedBundle,mut model:BlackChpokVerifiedModel,available_ram:u64,context:u32,allow_embeddings:bool,
     compiler:crate::blackchpok_agent_worker::BlackChpokWorkerCompiler,
     research:Option<crate::blackchpok_public_research::BlackChpokPublicResearch>)->std::io::Result<()>{
+    blackchpok_check_host_model_budget(&bundle,&mut model,available_ram,context,allow_embeddings)?;
     let factory=unsafe{blackchpok_admitted_model_factory(bundle,model,available_ram,context,allow_embeddings)};
     if let Some(research)=research{
         panel.blackchpok_start_guardian_research_agent(workspace,chat,factory,compiler,research)
     }else{panel.blackchpok_start_guardian_agent(workspace,chat,factory,compiler)}
+}
+
+/// Trusted host resume with freshly independently admitted handles and
+/// compiler, no model, workspace or chat inferred from GUI text.
+/// SAFETY: identical independent admission requirements to the initial
+/// start; a retained scope and matching digests grant no authority.
+/// Call on a trusted preparation path, not the GUI render loop.
+pub(crate) unsafe fn blackchpok_resume_admitted_guardian_agent(
+    panel:&mut crate::blackchpok_queue_panel::BlackChpokQueuePanel,
+    bundle:BlackChpokVerifiedBundle,mut model:BlackChpokVerifiedModel,available_ram:u64,context:u32,allow_embeddings:bool,
+    compiler:crate::blackchpok_agent_worker::BlackChpokWorkerCompiler,
+    research:Option<crate::blackchpok_public_research::BlackChpokPublicResearch>)->std::io::Result<()>{
+    blackchpok_check_host_model_budget(&bundle,&mut model,available_ram,context,allow_embeddings)?;
+    let factory=unsafe{blackchpok_admitted_model_factory(bundle,model,available_ram,context,allow_embeddings)};
+    panel.blackchpok_resume_guardian_agent(factory,compiler,research)
 }
 
 // Same trusted-host gate and exclusive lease for the physical ABI rehearsal.
@@ -185,9 +217,7 @@ unsafe fn blackchpok_open_admitted_session(mut bundle:BlackChpokVerifiedBundle,
     // A verified host budget can become stale during hashing or queue
     // residence. Clamp it to a fresh OS observation; never increase it.
     let blackchpok_live_fits=||{
-        use crate::blackchpok_host_memory::{BlackChpokHostMemory,blackchpok_effective_admitted_ram};
-        blackchpok_effective_admitted_ram(available_ram,BlackChpokHostMemory::blackchpok_detect())
-            .is_some_and(|available|budget.blackchpok_fits(available,allow_embeddings))
+        budget.blackchpok_live_fits(available_ram,crate::blackchpok_host_memory::BlackChpokHostMemory::blackchpok_detect(),allow_embeddings)
     };
     if !blackchpok_live_fits(){return Err(BlackChpokModelError::Unavailable);}
     let folder=blackchpok_cstr(bundle.blackchpok_root().to_str().ok_or(BlackChpokModelError::Unavailable)?)?;
@@ -543,8 +573,48 @@ mod blackchpok_acceptance_tests{
             std::thread::sleep(Duration::from_millis(20));
         };
         assert_eq!(exit.result,Ok(BlackChpokWorkerStatus::Stopped));
+        assert!(!BLACKCHPOK_SESSION_ACTIVE.load(Ordering::Acquire));
+        panel.blackchpok_return_physical_fixture_exit(exit);
+        panel.blackchpok_physical_fixture_enqueue_resume(
+            "Return only a final action JSON object with text BLACKCHPOK_JOINT_RESUME_OK. Do not read or edit files.".into()).unwrap();
+        // Fresh exact pair and compiler admission under the same independent
+        // physical gate. No reuse of the consumed factory or HTTPS grant.
+        let (bundle,model)=crate::blackchpok_runtime_bundle::blackchpok_verify_v5_pair_cancellable(
+            &PathBuf::from(env("BLACKCHPOK_TEST_V5_BUNDLE")),&env("BLACKCHPOK_TEST_V5_BUNDLE_SHA256"),
+            &PathBuf::from(env("BLACKCHPOK_TEST_V5_MODEL")),&env("BLACKCHPOK_TEST_V5_MODEL_SHA256"),
+            &AtomicBool::new(false)).unwrap();
+        let profile=env("BLACKCHPOK_TEST_LPAC_PROFILE");
+        let compiler=unsafe{BlackChpokWindowsCompiler::blackchpok_open(&root,&workspace,&sysroot,&scratch,pin,&profile)}.unwrap();
+        let compiler=BlackChpokWorkerCompiler::blackchpok_new(profile,compiler).unwrap();
+        // SAFETY: exact same independently reviewed physical runtime and
+        // sandbox, freshly verified handles; no implicit re-admission.
+        unsafe{blackchpok_resume_admitted_guardian_agent(&mut panel,bundle,model,ram,
+            crate::blackchpok_native_profile::BLACKCHPOK_V5_REVIEW_CONTEXT,false,compiler,None)}.unwrap();
+        let mut worker=panel.blackchpok_take_physical_fixture_worker();
+        wait(&mut worker,|w|w.blackchpok_review().is_some());
+        assert!(!worker.blackchpok_review_is_edit());
+        assert_eq!(worker.blackchpok_review(),Some("BLACKCHPOK_JOINT_RESUME_OK"));
+        assert!(worker.blackchpok_accept());
+        wait(&mut worker,|w|w.blackchpok_idle());
+        let resumed=worker.blackchpok_metrics().unwrap();
+        assert_eq!((resumed.model_loads,resumed.accepted_tasks,resumed.research_documents),(1,1,0));
+        worker.blackchpok_stop();
+        let deadline=Instant::now()+Duration::from_secs(30);
+        let exit=loop{
+            if let Some(exit)=worker.blackchpok_poll(){break exit;}
+            assert!(Instant::now()<deadline,"Joint resumed fixture stop deadline");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(exit.result,Ok(BlackChpokWorkerStatus::Stopped));
+        assert!(exit.resume.is_some());
         drop(exit.queue.unwrap());
         let queue=BlackChpokNativeQueue::blackchpok_open(&queue_root).unwrap();
+        assert_eq!(queue.blackchpok_task_count(),2);
+        assert_eq!(queue.blackchpok_tasks()[1].result,"BLACKCHPOK_JOINT_RESUME_OK");
+        assert!(queue.blackchpok_tasks()[1].blackchpok_receipts().unwrap().is_empty());
+        assert!(queue.blackchpok_tasks().iter().all(|t|t.status==BlackChpokTaskStatus::Done&&!t.recovery_required));
+        assert_eq!(fs::read(&file).unwrap(),b"pub fn f()->u32{2}");
+        println!("BLACKCHPOK_V5_GUARDIAN_RESUME_PHYSICAL_OK sessions=2 tasks=2");
         let task=&queue.blackchpok_tasks()[0];
         assert_eq!(task.status,BlackChpokTaskStatus::Done);
         assert_eq!(task.result,"BLACKCHPOK_JOINT_OK");

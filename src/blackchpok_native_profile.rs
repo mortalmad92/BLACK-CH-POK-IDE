@@ -141,6 +141,10 @@ impl BlackChpokV5Budget{
     pub(crate) fn blackchpok_fits(&self,available:u64,embeddings:bool)->bool{
         available>=if embeddings{self.embedding_bytes}else{self.generation_bytes}
     }
+    pub(crate) fn blackchpok_live_fits(&self,admitted:u64,live:crate::blackchpok_host_memory::BlackChpokHostMemory,embeddings:bool)->bool{
+        crate::blackchpok_host_memory::blackchpok_effective_admitted_ram(admitted,live)
+            .is_some_and(|available|self.blackchpok_fits(available,embeddings))
+    }
 }
 /// Review-only automatic sizing, adapted from the historical embedded
 /// runtime's 512-token context steps and 32768-token default ceiling.
@@ -187,6 +191,12 @@ fn blackchpok_v5_context_estimate_uses_exact_shared_budget(){
         let min=if embeddings{budget.embedding_bytes}else{budget.generation_bytes};
         assert_eq!(blackchpok_v5_context_estimate(&layout,Some(min-1),embeddings),E::Insufficient);
         assert_eq!(blackchpok_v5_context_estimate(&layout,Some(min),embeddings),E::Fits(512));
+        use crate::blackchpok_host_memory::BlackChpokHostMemory;
+        let memory=|available|BlackChpokHostMemory{total_bytes:Some(min*2),available_bytes:Some(available)};
+        assert!(budget.blackchpok_live_fits(min,memory(min),embeddings));
+        assert!(!budget.blackchpok_live_fits(min-1,memory(min),embeddings));
+        assert!(!budget.blackchpok_live_fits(min,memory(min-1),embeddings));
+        assert!(!budget.blackchpok_live_fits(min,BlackChpokHostMemory::default(),embeddings));
         for tokens in [1024,2048,8192]{
             let budget=blackchpok_v5_cpu_budget(&layout,tokens).unwrap();
             let bytes=if embeddings{budget.embedding_bytes}else{budget.generation_bytes};

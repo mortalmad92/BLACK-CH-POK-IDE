@@ -80,6 +80,13 @@ fn blackchpok_enqueue_goal(queue:&mut BlackChpokNativeQueue,root:&Path,chat:Stri
     };
     queue.blackchpok_enqueue(BlackChpokNewTask{id,chat_id:chat,workspace,goal,from_user:true,dependencies:vec![]})
 }
+fn blackchpok_enqueue_scoped_goal(queue:&mut BlackChpokNativeQueue,root:&Path,chat:String,goal:String,
+    resume:Option<&BlackChpokResumeScope>)->io::Result<()>{
+    if let Some(scope)=resume{
+        scope.blackchpok_check_queue_scope(queue,root,&chat).map_err(|_|io::ErrorKind::PermissionDenied)?;
+    }
+    blackchpok_enqueue_goal(queue,root,chat,goal)
+}
 // Read-only host observation, never recovery/rollback authority. Bind
 // the exact persisted ticket and SHA-256 receipt before opening a workspace.
 pub(crate) fn blackchpok_inspect_task_edit(queue:&BlackChpokNativeQueue,ticket:&BlackChpokTicket,id:BlackChpokOperationId)
@@ -178,6 +185,19 @@ impl BlackChpokQueuePanel{
           F:FnOnce(&std::sync::atomic::AtomicBool)->Result<M,BlackChpokModelError>+Send+'static{
         self.blackchpok_start_agent(workspace,chat,factory,true,Some(compiler),Some(research))
     }
+    // Trusted host continuation: derive the exact prior coordinates rather
+    // than accepting new workspace/chat inputs. The worker rechecks scope
+    // and compiler identity; a fresh factory and backend are mandatory.
+    pub(crate) fn blackchpok_resume_guardian_agent<M,F>(&mut self,factory:F,compiler:BlackChpokWorkerCompiler,
+        research:Option<crate::blackchpok_public_research::BlackChpokPublicResearch>)->io::Result<()>
+    where M:BlackChpokLocalModel+'static,
+          F:FnOnce(&std::sync::atomic::AtomicBool)->Result<M,BlackChpokModelError>+Send+'static{
+        let scope=self.agent_resume.as_ref().ok_or(io::ErrorKind::NotFound)?;
+        if scope.blackchpok_compiler_profile().is_none(){return Err(io::ErrorKind::PermissionDenied.into());}
+        let workspace=scope.blackchpok_workspace().to_path_buf();
+        let chat=scope.blackchpok_chat().to_owned();
+        self.blackchpok_start_agent(workspace,chat,factory,true,Some(compiler),research)
+    }
     fn blackchpok_start_agent<M,F>(&mut self,workspace:PathBuf,chat:String,factory:F,continuous:bool,
         compiler:Option<BlackChpokWorkerCompiler>,research:Option<crate::blackchpok_public_research::BlackChpokPublicResearch>)->io::Result<()>
     where M:BlackChpokLocalModel+'static,
@@ -185,7 +205,8 @@ impl BlackChpokQueuePanel{
         if self.worker.is_some()||self.agent_worker.is_some()||self.staged.is_some()
             ||!workspace.is_absolute()||chat.trim().is_empty(){return Err(io::ErrorKind::PermissionDenied.into());}
         let queue=self.queue.as_ref().ok_or(io::ErrorKind::NotFound)?;
-        if queue.blackchpok_paused()||queue.blackchpok_active_tasks().iter().any(|t|t.recovery_required||t.status==BlackChpokTaskStatus::Active){
+        if queue.blackchpok_storage_fault()||queue.blackchpok_paused()
+            ||queue.blackchpok_active_tasks().iter().any(|t|t.recovery_required||t.status==BlackChpokTaskStatus::Active){
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         if self.agent_resume.is_some()&&!continuous{return Err(io::ErrorKind::PermissionDenied.into());}
@@ -207,7 +228,9 @@ impl BlackChpokQueuePanel{
             self.agent_goal_notice=Some(ack.is_ok());
             if ack.is_ok(){self.agent_goal.clear();}
         }
-        if let Some(exit)=exit{
+        if let Some(exit)=exit{self.blackchpok_accept_agent_exit(exit);}
+    }
+    fn blackchpok_accept_agent_exit(&mut self,exit:crate::blackchpok_agent_worker::BlackChpokWorkerExit){
             self.agent_worker=None;self.queue=exit.queue;
             self.agent_resume=exit.resume;
             if let Some(scope)=&self.agent_resume{
@@ -218,7 +241,16 @@ impl BlackChpokQueuePanel{
                 Ok(status)=>{self.agent_status=Some(status);self.error=false;}
                 Err(_)=>{self.agent_status=None;self.error=true;}
             }
-        }
+    }
+    #[cfg(all(test,windows,target_arch="x86_64"))]
+    pub(crate) fn blackchpok_return_physical_fixture_exit(&mut self,exit:crate::blackchpok_agent_worker::BlackChpokWorkerExit){
+        self.blackchpok_accept_agent_exit(exit);
+    }
+    #[cfg(all(test,windows,target_arch="x86_64"))]
+    pub(crate) fn blackchpok_physical_fixture_enqueue_resume(&mut self,goal:String)->io::Result<()>{
+        let scope=self.agent_resume.as_ref().ok_or(io::ErrorKind::NotFound)?;
+        let queue=self.queue.as_mut().ok_or(io::ErrorKind::NotFound)?;
+        blackchpok_enqueue_scoped_goal(queue,scope.blackchpok_workspace(),scope.blackchpok_chat().to_owned(),goal,Some(scope))
     }
     fn blackchpok_io_started(&mut self,rx:Receiver<BlackChpokQueueReply>){
         self.error=false;
@@ -441,8 +473,13 @@ impl BlackChpokQueuePanel{
             self.blackchpok_launch_queue(ui.ctx(),move|mut queue,_,_|{let result=queue.blackchpok_set_paused(!paused);(Some(queue),result,None,None,None,None)});
             return;
         }
-        if self.agent_resume.is_some(){
+        if let Some(scope)=&self.agent_resume{
             ui.weak(tr("blackchpok_queue_resume_scope_notice"));
+            if let Some(profile)=scope.blackchpok_compiler_profile(){
+                ui.collapsing(tr("blackchpok_queue_resume_compiler_profile"),|ui|{
+                    ui.add(egui::Label::new(profile).selectable(true));
+                });
+            }
             if !self.agent_goal.is_empty()&&self.agent_goal_notice!=Some(true){
                 ui.weak(tr("blackchpok_queue_resume_unsaved_notice"));
                 if self.goal.is_empty()&&ui.button(tr("blackchpok_queue_resume_unsaved_copy")).clicked(){
@@ -460,7 +497,11 @@ impl BlackChpokQueuePanel{
         if ui.add_enabled(!fault&&!recovery&&Path::new(&self.workspace).is_absolute()&&!self.chat.trim().is_empty()&&!self.goal.trim().is_empty(),
             egui::Button::new(tr("blackchpok_queue_add"))).clicked(){
             let root=PathBuf::from(&self.workspace);let chat=self.chat.trim().to_owned();let goal=self.goal.clone();
-            self.blackchpok_launch_queue(ui.ctx(),move|mut queue,_,_|{let result=blackchpok_enqueue_goal(&mut queue,&root,chat,goal);(Some(queue),result,None,None,None,None)});
+            let resume=self.agent_resume.clone();
+            self.blackchpok_launch_queue(ui.ctx(),move|mut queue,_,_|{
+                let result=blackchpok_enqueue_scoped_goal(&mut queue,&root,chat,goal,resume.as_ref());
+                (Some(queue),result,None,None,None,None)
+            });
             return;
         }
         let queue=self.queue.as_ref().unwrap();
@@ -887,7 +928,10 @@ mod blackchpok_tests{
         let profile=format!("sha256:{}","a".repeat(64));
         assert!(scope.blackchpok_check_compiler_profile(Some(&profile)));
         assert!(!scope.blackchpok_check_compiler_profile(None));
-        blackchpok_enqueue_goal(panel.queue.as_mut().unwrap(),&workspace,"chat".into(),"resume guardian".into()).unwrap();
+        let scope=panel.agent_resume.clone().unwrap();
+        assert!(blackchpok_enqueue_scoped_goal(panel.queue.as_mut().unwrap(),&workspace,"other".into(),"foreign chat".into(),Some(&scope)).is_err());
+        assert_eq!(panel.queue.as_ref().unwrap().blackchpok_task_count(),1);
+        blackchpok_enqueue_scoped_goal(panel.queue.as_mut().unwrap(),&workspace,"chat".into(),"resume guardian".into(),Some(&scope)).unwrap();
         let changed=format!("sha256:{}","b".repeat(64));
         let foreign=BlackChpokWorkerCompiler::blackchpok_new(changed.clone(),BlackChpokTestCompiler{
             profile:changed,failed:false,calls:0,uncertain:false}).unwrap();
@@ -906,9 +950,9 @@ mod blackchpok_tests{
         assert!(blackchpok_open_profile(&parent).is_err());
         let compiler=BlackChpokWorkerCompiler::blackchpok_new(profile.clone(),BlackChpokTestCompiler{
             profile,failed:false,calls:0,uncertain:false}).unwrap();
-        panel.blackchpok_start_guardian_agent(workspace.clone(),"chat".into(),move |_|{
+        panel.blackchpok_resume_guardian_agent(move |_|{
             Ok(blackchpok_fixture_sequence(&[r#"{"action":"final","text":"resumed guardian"}"#]))
-        },compiler).unwrap();
+        },compiler,None).unwrap();
         blackchpok_wait(&mut panel,review);
         assert_eq!(panel.agent_worker.as_ref().unwrap().blackchpok_review(),Some("resumed guardian"));
         assert!(panel.agent_worker.as_mut().unwrap().blackchpok_accept());

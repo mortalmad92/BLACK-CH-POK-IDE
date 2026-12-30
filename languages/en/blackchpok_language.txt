@@ -331,3 +331,5 @@ blackchpok_model_pair_identity=Verified pair fingerprints (review only)
 blackchpok_model_cancel_inspection=Cancel verification
 blackchpok_model_cancelling=Cancellation requested; waiting for the current operation to return
 blackchpok_model_cancelled=Verification cancelled; no new evidence accepted
+
+blackchpok_queue_resume_compiler_profile=Retained Guardian profile (fresh admission required)
