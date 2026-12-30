@@ -1,7 +1,7 @@
 //! First-party material under BCCL-1.0; see LICENSE. Third-party rights are preserved.
 //! BLACKCHPOK_AI: MODULE=BLACKCHPOK-SERVICE-OBSERVATION; STATE=IMPLEMENTED_UNVERIFIED
 //! Local read-only service-manager snapshot, not role or execution admission.
-//! No service control, registration, elevation, PID attachment or ledger access.
+//! Explicit start of a provisioned exact offline service; no registration, elevation, PID attachment or ledger access.
 #![deny(unsafe_code)]
 use crate::blackchpok_language::BlackChpokLanguage;
 use eframe::egui;
@@ -52,8 +52,40 @@ fn blackchpok_scm_error(code:Option<i32>,opening_service:bool)->BlackChpokServic
     }
 }
 
+// Strict canonical registration format: no expansion, shell syntax,
+// ambiguous quoting or extra arguments. The provisioner must use this
+// exact encoding. This is not an installer or a general command parser.
+#[cfg(any(windows,test))]
+fn blackchpok_registered_command(args:&[std::ffi::OsString])->Option<Vec<u16>>{
+    if !matches!(args.len(),14|16){return None;}
+    // Local drive paths only; no UNC, device namespace or alternate
+    // data stream in the executable or retained storage arguments.
+    let paths:&[usize]=if args.len()==14{&[1,3,5,6]}else{&[1,3,5,6,9,12,14]};
+    for &i in paths{
+        let path=args[i].to_str()?;
+        let b=path.as_bytes();
+        if b.len()<3||!b[0].is_ascii_alphabetic()||b[1]!=b':'||b[2]!=b'\\'
+            ||path[2..].contains(':')||path.contains('/')
+            ||path[3..].split('\\').any(|s|s=="."||s==".."){return None;}
+    }
+    let mut command=String::new();
+    for arg in std::iter::once(args[1].as_os_str()).chain(std::iter::once(std::ffi::OsStr::new("service"))).chain(args[2..].iter().map(|a|a.as_os_str())){
+        let s=arg.to_str()?;
+        if s.is_empty()||s.chars().any(|c|c.is_control()||matches!(c,'"'|'%')){return None;}
+        if !command.is_empty(){command.push(' ');}
+        command.push('"');
+        command.push_str(s);
+        // Windows CRT escaping: double trailing backslashes before a quote.
+        command.extend(std::iter::repeat_n('\\',s.bytes().rev().take_while(|&b|b==b'\\').count()));
+        command.push('"');
+        if command.len()>8192{return None;}
+    }
+    let wide=command.encode_utf16().collect::<Vec<_>>();
+    (wide.len()<4096).then_some(wide)
+}
+
 #[cfg(windows)]
-#[allow(unsafe_code)] // Narrow documented, local read-only Win32 calls.
+#[allow(unsafe_code)] // Narrow documented local Win32 service APIs.
 mod blackchpok_scm{
     use super::*;
     use std::{ffi::c_void,io,ptr};
@@ -68,12 +100,21 @@ mod blackchpok_scm{
         assert!(std::mem::size_of::<BlackChpokScmStatus>()==36);
         assert!(std::mem::offset_of!(BlackChpokScmStatus,process_id)==28);
     };
+    #[repr(C)]
+    struct BlackChpokScmConfig{
+        service_type:u32,start_type:u32,error_control:u32,binary:*const u16,
+        group:*const u16,tag:u32,dependencies:*const u16,account:*const u16,display:*const u16,
+    }
+    #[repr(align(8))]
+    struct BlackChpokScmConfigBuffer([u8;8192]);
     #[link(name="advapi32")]
     extern "system"{
         fn OpenSCManagerW(machine:*const u16,database:*const u16,access:u32)->*mut c_void;
         fn OpenServiceW(manager:*mut c_void,name:*const u16,access:u32)->*mut c_void;
         fn QueryServiceStatusEx(service:*mut c_void,level:i32,buffer:*mut u8,size:u32,needed:*mut u32)->i32;
         fn CloseServiceHandle(handle:*mut c_void)->i32;
+        fn QueryServiceConfigW(service:*mut c_void,buffer:*mut BlackChpokScmConfig,size:u32,needed:*mut u32)->i32;
+        fn StartServiceW(service:*mut c_void,count:u32,args:*const *const u16)->i32;
     }
     struct BlackChpokScmHandle(*mut c_void);
     impl Drop for BlackChpokScmHandle{
@@ -105,6 +146,65 @@ mod blackchpok_scm{
         }
         blackchpok_decode_scm(status.service_type,status.state,status.win32_exit)
     }
+    // Copy strings from the documented bounded QueryServiceConfigW
+    // result, validating all returned pointers against the owned buffer.
+    fn blackchpok_config_text(buffer:&BlackChpokScmConfigBuffer,p:*const u16)->Option<Vec<u16>>{
+        if p.is_null(){return Some(Vec::new());}
+        let start=(p as usize).checked_sub(buffer.0.as_ptr() as usize)?;
+        if start<std::mem::size_of::<BlackChpokScmConfig>()||start%2!=0||start>=buffer.0.len(){return None;}
+        let mut result=Vec::new();
+        for pair in buffer.0[start..].chunks_exact(2){
+            let value=u16::from_le_bytes([pair[0],pair[1]]);
+            if value==0{return Some(result);}
+            result.push(value);
+        }
+        None
+    }
+    fn blackchpok_exact_registration(service:&BlackChpokScmHandle,expected:&[u16])->bool{
+        let mut buffer=BlackChpokScmConfigBuffer([0;8192]);let mut needed=0;
+        // SAFETY: documented max 8 KiB aligned buffer, initialized bytes,
+        // handle with QUERY_CONFIG, and valid DWORD output.
+        if unsafe{QueryServiceConfigW(service.0,buffer.0.as_mut_ptr().cast(),8192,&mut needed)}==0{return false;}
+        // SAFETY: successful API returned the repr(C) structure in
+        // aligned owned storage. Raw pointers are validated before use.
+        let config=unsafe{std::ptr::read(buffer.0.as_ptr().cast::<BlackChpokScmConfig>())};
+        if config.service_type!=0x10||config.start_type!=3||config.tag!=0{return false;}
+        if blackchpok_config_text(&buffer,config.binary).as_deref()!=Some(expected)
+            ||blackchpok_config_text(&buffer,config.group).as_deref()!=Some(&[])
+            ||blackchpok_config_text(&buffer,config.dependencies).as_deref()!=Some(&[]){return false;}
+        blackchpok_config_text(&buffer,config.account).and_then(|wide|String::from_utf16(&wide).ok())
+            .is_some_and(|name|name.eq_ignore_ascii_case(r"NT AUTHORITY\LocalService"))
+    }
+    // Only the fixed service name, stopped exact demand-start registration,
+    // no additional service args or elevation. A trusted OS administrator
+    // must protect registration and installation ACLs from concurrent edits.
+    // An accepted StartServiceW request is not a RUNNING/readiness receipt.
+    pub(super) fn blackchpok_start_exact(chain:bool,expected:&[u16],fence:impl FnOnce()->Result<(),crate::blackchpok_readonly_client::BlackChpokQueryError>)
+        ->Result<(),crate::blackchpok_readonly_client::BlackChpokQueryError>{
+        use crate::blackchpok_readonly_client::BlackChpokQueryError as E;
+        let manager=blackchpok_manager().map_err(|_|E::Launch)?;
+        let name=if chain{BLACKCHPOK_CHAIN_SERVICE_NAME}else{BLACKCHPOK_LIGHT_NODE_SERVICE_NAME};
+        let name:Vec<u16>=name.encode_utf16().chain(Some(0)).collect();
+        // SAFETY: fixed local service, QUERY_CONFIG | QUERY_STATUS | START.
+        let raw=unsafe{OpenServiceW(manager.0,name.as_ptr(),0x15)};
+        if raw.is_null(){return Err(E::Launch);}
+        let service=BlackChpokScmHandle(raw);
+        let mut status=BlackChpokScmStatus::default();let mut needed=0;
+        // SAFETY: same exact status buffer as the read-only path.
+        if unsafe{QueryServiceStatusEx(service.0,0,(&mut status as *mut BlackChpokScmStatus).cast(),36,&mut needed)}==0{return Err(E::Launch);}
+        if status.service_type!=0x10||status.state!=1||!blackchpok_exact_registration(&service,expected){return Err(E::Scope);}
+        fence()?;
+        // Recheck after the retained-file fence. No retry, no PID kill,
+        // no claim that SCM configuration can be locked against admins.
+        if !blackchpok_exact_registration(&service,expected){return Err(E::Scope);}
+        // A competing launch may have occurred during the file check.
+        if unsafe{QueryServiceStatusEx(service.0,0,(&mut status as *mut BlackChpokScmStatus).cast(),36,&mut needed)}==0{return Err(E::Launch);}
+        if status.service_type!=0x10||status.state!=1{return Err(E::Scope);}
+        // SAFETY: exact owned handle with START; no extra arguments.
+        // Once entered, cancellation cannot undo the OS request.
+        if unsafe{StartServiceW(service.0,0,ptr::null())}==0{return Err(E::Launch);}
+        Ok(())
+    }
     pub(super) fn blackchpok_observe()->[BlackChpokServiceObservation;2]{
         match blackchpok_manager(){
             Ok(manager)=>[blackchpok_read(&manager,BLACKCHPOK_CHAIN_SERVICE_NAME),
@@ -126,6 +226,14 @@ mod blackchpok_scm{
             let _=blackchpok_observe();
         }
     }
+}
+#[cfg(windows)]
+pub(crate) fn blackchpok_request_service_start(args:&[std::ffi::OsString],fence:impl FnOnce()->Result<(),crate::blackchpok_readonly_client::BlackChpokQueryError>)
+    ->Result<(),crate::blackchpok_readonly_client::BlackChpokQueryError>{
+    use crate::blackchpok_readonly_client::BlackChpokQueryError as E;
+    crate::blackchpok_readonly_client::blackchpok_service_check_expected(args)?;
+    let expected=blackchpok_registered_command(args).ok_or(E::Arguments)?;
+    blackchpok_scm::blackchpok_start_exact(args.len()==14,&expected,fence)
 }
 pub(crate) fn blackchpok_observe_services()->[BlackChpokServiceObservation;2]{
     #[cfg(windows)]
@@ -184,6 +292,22 @@ impl BlackChpokServiceOverview{
 mod blackchpok_tests{
     use super::*;
     use BlackChpokServiceObservation as S;
+    #[test]
+    fn blackchpok_scm_command_rejects_ambiguous_registration(){
+        use std::ffi::OsString;
+        let mut args=vec![OsString::from("pin");14];
+        args[1]=OsString::from(r"C:\Program Files\BlackChpok\blackchpok_chain.exe");
+        args[2]=OsString::from("segmented-offline");
+        args[3]=OsString::from(r"C:\data folder\");
+        args[5]=OsString::from(r"C:\archive");args[6]=OsString::from(r"C:\anchor");
+        let wide=blackchpok_registered_command(&args).unwrap();
+        let text=String::from_utf16(&wide).unwrap();
+        assert!(text.starts_with(r#""C:\Program Files\BlackChpok\blackchpok_chain.exe" "service" "segmented-offline" "C:\data folder\\""#));
+        for bad in ["a\"b","%TEMP%","a\nb","",r"\\server\share",r"C:\data:stream",r"C:\data\..\other"]{
+            args[3]=bad.into();
+            assert!(blackchpok_registered_command(&args).is_none());
+        }
+    }
     #[test]
     fn blackchpok_scm_status_is_typed_not_authority(){
         let expected=[S::Stopped,S::Starting,S::Stopping,S::Running,S::Continuing,S::Pausing,S::Paused];

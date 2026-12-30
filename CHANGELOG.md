@@ -6,6 +6,17 @@ All notable product changes in BlackChpok IDE, BlackChpok Chain and BlackChpok L
 
 Documentation consolidated without a product version increment; see the current handoff and immutable reference archive.
 
+## [0.1.0-dev.19] - 2026-12-31
+
+### Added
+
+- IDE cabinet and explicit native CLI can request a Windows SCM start of an independently provisioned, exact offline Chain or Light Node service. Reuses retained executable pin and real local admission, checks stopped state, exact canonical local command, LocalService account and dependency-free demand-start registration, and sends no extra service arguments. A request receipt is not a readiness claim.
+- The worker distinguishes an accepted start request from a completed read-only check, does not retry an ambiguous effect, and does not cancel a submitted start on IDE closure. The service repeats its own admission under its account; no service registration, elevation, automatic startup, online activation or stop authority.
+
+### Verification
+
+- Authored canonical registration negative cases. Targeted Windows IDE CI pending; actual installed SCM start and independently reviewed registration/storage ACLs remain physical acceptance prerequisites.
+
 ## [0.1.0-dev.18] - 2026-12-31
 
 ### Added
