@@ -74,12 +74,22 @@ fn blackchpok_check_digest(file:&mut File,path:&Path,expected:[u8;32],stop:Optio
     Ok(())
 }
 pub(crate) struct BlackChpokVerifiedBundle{
-    root:PathBuf,digest:[u8;32],files:BTreeMap<String,([u8;32],File)>,manifest:File,
+    root:PathBuf,digest:[u8;32],files:BTreeMap<String,([u8;32],File,fs::Metadata)>,manifest:File,
 }
 impl BlackChpokVerifiedBundle{
     pub(crate) fn blackchpok_count(&self)->usize{self.files.len()}
     pub(crate) fn blackchpok_digest(&self)->[u8;32]{self.digest}
     pub(crate) fn blackchpok_bridge(&self)->PathBuf{self.root.join(BLACKCHPOK_BRIDGE)}
+    // Bind the displayed binary identity and size to the checked revision.
+    // Neither the manifest nor this observation grants execution authority.
+    fn blackchpok_bridge_observation(&self)->io::Result<([u8;32],u64)>{
+        let (digest,file,revision)=self.files.get(BLACKCHPOK_BRIDGE).ok_or_else(blackchpok_invalid)?;
+        if !blackchpok_single_link(file)?||!blackchpok_same_revision(revision,&file.metadata()?)
+            ||!blackchpok_same_revision(revision,&fs::symlink_metadata(self.blackchpok_bridge())?){
+            return Err(blackchpok_denied());
+        }
+        Ok((*digest,revision.len()))
+    }
     pub(crate) fn blackchpok_root(&self)->&Path{&self.root}
     // Recheck the entire inventory, not just the DLL, before entering
     // the separately approved native execution boundary.
@@ -91,8 +101,10 @@ impl BlackChpokVerifiedBundle{
         let expected=self.files.keys().cloned().chain(Some(BLACKCHPOK_MANIFEST.to_owned())).collect::<BTreeSet<_>>();
         if actual!=expected{return Err(blackchpok_invalid());}
         blackchpok_check_digest(&mut self.manifest,&self.root.join(BLACKCHPOK_MANIFEST),self.digest,stop)?;
-        for (name,(digest,file)) in &mut self.files{
+        for (name,(digest,file,revision)) in &mut self.files{
+            if !blackchpok_same_revision(revision,&file.metadata()?){return Err(blackchpok_denied());}
             blackchpok_check_digest(file,&self.root.join(name),*digest,stop)?;
+            if !blackchpok_same_revision(revision,&file.metadata()?){return Err(blackchpok_denied());}
         }
         if blackchpok_inventory(&self.root)?!=expected{return Err(blackchpok_invalid());}
         Ok(())
@@ -130,8 +142,10 @@ fn blackchpok_verify_bundle_inner(root:&Path,pin:&str,stop:Option<&AtomicBool>)-
         let path=root.join(&name);
         let max=if name==BLACKCHPOK_BRIDGE{1024*1024*1024}else{4*1024*1024};
         let mut file=blackchpok_open_exact(&path,max)?;
+        let revision=file.metadata()?;
         blackchpok_check_digest(&mut file,&path,digest,stop)?;
-        files.insert(name,(digest,file));
+        if !blackchpok_same_revision(&revision,&file.metadata()?){return Err(blackchpok_denied());}
+        files.insert(name,(digest,file,revision));
     }
     blackchpok_check_digest(&mut manifest,&root.join(BLACKCHPOK_MANIFEST),digest,stop)?;
     if blackchpok_inventory(&root)?!=expected{return Err(blackchpok_invalid());}
@@ -195,6 +209,9 @@ pub(crate) struct BlackChpokV5PairReview{
     pub(crate) bundle_files:usize,
     pub(crate) bundle_digest:[u8;32],
     pub(crate) model_digest:[u8;32],
+    pub(crate) bridge_digest:[u8;32],
+    pub(crate) bridge_bytes:u64,
+    pub(crate) model_bytes:u64,
     pub(crate) budget:crate::blackchpok_native_profile::BlackChpokV5Budget,
     pub(crate) memory:crate::blackchpok_host_memory::BlackChpokHostMemory,
     pub(crate) generation_context:crate::blackchpok_native_profile::BlackChpokV5ContextEstimate,
@@ -217,7 +234,11 @@ pub(crate) fn blackchpok_review_v5_pair_cancellable(root:&Path,bundle_pin:&str,p
     let generation_context=crate::blackchpok_native_profile::blackchpok_v5_context_estimate(&layout,memory.available_bytes,false);
     let embedding_context=crate::blackchpok_native_profile::blackchpok_v5_context_estimate(&layout,memory.available_bytes,true);
     blackchpok_hash_stop(stop)?;
-    Ok(BlackChpokV5PairReview{bundle_files:bundle.blackchpok_count(),bundle_digest:bundle.blackchpok_digest(),model_digest:model.blackchpok_digest(),budget,memory,generation_context,embedding_context})
+    let (bridge_digest,bridge_bytes)=bundle.blackchpok_bridge_observation()?;
+    model.blackchpok_check_revision()?;
+    blackchpok_hash_stop(stop)?;
+    Ok(BlackChpokV5PairReview{bundle_files:bundle.blackchpok_count(),bundle_digest:bundle.blackchpok_digest(),model_digest:model.blackchpok_digest(),
+        bridge_digest,bridge_bytes,model_bytes:model.revision.len(),budget,memory,generation_context,embedding_context})
 }
 /// Fresh pinned handles for review or independently authorized host
 /// admission. This function never confers native execution authority.
@@ -264,6 +285,10 @@ mod blackchpok_tests{
         assert_eq!(result.bundle_files,2);
         assert_eq!(blackchpok_hex_sha256(result.bundle_digest),pin);
         assert_eq!(blackchpok_hex_sha256(result.model_digest),model_pin);
+        assert_eq!(blackchpok_hex_sha256(result.bridge_digest),blackchpok_digest(&root.0.join(BLACKCHPOK_BRIDGE)));
+        assert_eq!(result.bridge_bytes,3);
+        assert_eq!(result.model_bytes,fs::metadata(&model).unwrap().len());
+        assert_ne!(result.bridge_digest,result.bundle_digest);
         let stop=AtomicBool::new(true);
         assert!(matches!(blackchpok_verify_v5_pair_cancellable(&root.0,&pin,&model,&model_pin,&stop),
             Err(e) if e.kind()==io::ErrorKind::Interrupted));
@@ -306,6 +331,16 @@ mod blackchpok_tests{
         fs::remove_file(root.0.join("extra.dll")).unwrap();
         fs::write(root.0.join("license.txt"),b"changed").unwrap();
         assert!(blackchpok_verify_bundle(&root.0,&pin).is_err());
+    }
+    #[cfg(unix)]
+    #[test]
+    fn blackchpok_bridge_review_rejects_changed_retained_revision(){
+        let (root,pin)=blackchpok_fixture();
+        let mut bundle=blackchpok_verify_bundle(&root.0,&pin).unwrap();
+        assert_eq!(bundle.blackchpok_bridge_observation().unwrap().1,3);
+        fs::write(root.0.join(BLACKCHPOK_BRIDGE),b"changed bridge").unwrap();
+        assert!(bundle.blackchpok_bridge_observation().is_err());
+        assert!(bundle.blackchpok_recheck().is_err());
     }
     #[test]
     fn blackchpok_alias_duplicate_missing_and_model_identity(){

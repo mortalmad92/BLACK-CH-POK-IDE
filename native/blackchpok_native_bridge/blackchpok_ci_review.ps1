@@ -87,6 +87,33 @@ foreach ($bad in @(
     if (-not $rejected) { throw 'CTest report validator accepted a negative fixture' }
 }
 Write-Output 'BLACKCHPOK_V5_REPORT_VALIDATOR_OK'
+# Enable CFG at both compilation and final linking, retaining the existing
+# release flags. A report alone is not independent runtime admission.
+$cfgCompile = @('-DCMAKE_C_FLAGS_INIT=/guard:cf','-DCMAKE_CXX_FLAGS_INIT=/guard:cf')
+function blackchpok_check_cfg_cache([string]$path) {
+    $lines = @(Get-Content -LiteralPath $path)
+    foreach ($language in @('C','CXX')) {
+        $record = @($lines | Where-Object { $_ -match "^CMAKE_${language}_FLAGS:STRING=" })
+        if ($record.Count -ne 1 -or $record[0] -notmatch '(?i)(?:^|[=\s])/guard:cf(?:\s|$)' -or $record[0] -match '(?i)/guard:cf-') { throw "Missing CFG compile flag: $language" }
+    }
+}
+function blackchpok_check_cfg_image([string[]]$headers,[string[]]$loadconfig) {
+    if (-not ($headers -match '^\s+Guard\s*$') -or
+        -not ($loadconfig -match '^\s+CF instrumented\s*$') -or
+        -not ($loadconfig -match '^\s+FID table present\s*$')) { throw 'Missing linked CFG evidence' }
+    $count = @($loadconfig | Where-Object { $_ -match '^\s*[0-9A-Fa-f]+\s+Guard CF function count\s*$' })
+    if ($count.Count -ne 1 -or $count[0] -notmatch '^\s*[0-9A-Fa-f]*[1-9A-Fa-f][0-9A-Fa-f]*\s+Guard CF function count\s*$') { throw 'Empty CFG target table' }
+}
+blackchpok_check_cfg_image @(' Guard') @(' CF instrumented',' FID table present',' 12 Guard CF function count')
+foreach ($bad in @(
+    @{headers=@(' Dynamic base');load=@(' CF instrumented',' FID table present',' 12 Guard CF function count')},
+    @{headers=@(' Guard');load=@(' CF instrumented',' 12 Guard CF function count')},
+    @{headers=@(' Guard');load=@(' CF instrumented',' FID table present',' 0 Guard CF function count')}
+)) {
+    $rejected = $false
+    try { blackchpok_check_cfg_image $bad.headers $bad.load } catch { $rejected = $true }
+    if (-not $rejected) { throw 'CFG evidence validator accepted a negative fixture' }
+}
 $flags = @(
     '-DBUILD_SHARED_LIBS=OFF','-DGGML_BACKEND_DL=OFF','-DGGML_CPU=ON',
     '-DGGML_NATIVE=OFF','-DGGML_CPU_ALL_VARIANTS=OFF','-DGGML_STATIC=OFF',
@@ -105,7 +132,8 @@ $flags = @(
     '-DLLAMA_CONNECT=OFF','-DLLAMA_OPENSSL=OFF','-DLLAMA_LLGUIDANCE=OFF','-DLLAMA_BUILD_MTMD=OFF',
     '-DFETCHCONTENT_FULLY_DISCONNECTED=ON'
 )
-cmake -S $source -B $build @generatorArgs @flags
+cmake -S $source -B $build @generatorArgs @cfgCompile @flags
+blackchpok_check_cfg_cache (Join-Path $build 'CMakeCache.txt')
 Copy-Item (Join-Path $build 'CMakeCache.txt') (Join-Path $evidence 'blackchpok_upstream_cache.txt')
 $cache = Get-Content -LiteralPath (Join-Path $build 'CMakeCache.txt')
 foreach ($required in @('BUILD_SHARED_LIBS:BOOL=OFF','GGML_BACKEND_DL:BOOL=OFF','GGML_CPU:BOOL=ON','GGML_AVX2:BOOL=ON','GGML_AVX512:BOOL=OFF','GGML_AVAILABLE_BACKENDS:INTERNAL=ggml-cpu')) {
@@ -115,7 +143,8 @@ cmake --build $build --config Release --target llama --parallel 2
 $archives = @('src/Release/llama.lib','ggml/src/Release/ggml.lib','ggml/src/Release/ggml-cpu.lib','ggml/src/Release/ggml-base.lib') | ForEach-Object { Join-Path $build $_ }
 foreach ($file in $archives) { if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing static archive: $file" } }
 $archiveArg = ($archives -join ';').Replace('\','/')
-cmake -S $bridge -B $bridgeBuild @generatorArgs "-DBLACKCHPOK_LLAMA_INCLUDE=$source/include" "-DBLACKCHPOK_GGML_INCLUDE=$source/ggml/include" "-DBLACKCHPOK_STATIC_ARCHIVES=$archiveArg" -DBLACKCHPOK_ENABLE_CPU_MOE=OFF -DBLACKCHPOK_BUILD_GATE_TESTS=ON -DCMAKE_SHARED_LINKER_FLAGS_INIT=/MAP
+cmake -S $bridge -B $bridgeBuild @generatorArgs @cfgCompile "-DBLACKCHPOK_LLAMA_INCLUDE=$source/include" "-DBLACKCHPOK_GGML_INCLUDE=$source/ggml/include" "-DBLACKCHPOK_STATIC_ARCHIVES=$archiveArg" -DBLACKCHPOK_ENABLE_CPU_MOE=OFF -DBLACKCHPOK_BUILD_GATE_TESTS=ON '-DCMAKE_SHARED_LINKER_FLAGS_INIT=/MAP /GUARD:CF /DYNAMICBASE /NXCOMPAT' '-DCMAKE_EXE_LINKER_FLAGS_INIT=/GUARD:CF /DYNAMICBASE /NXCOMPAT'
+blackchpok_check_cfg_cache (Join-Path $bridgeBuild 'CMakeCache.txt')
 Copy-Item (Join-Path $bridgeBuild 'CMakeCache.txt') (Join-Path $evidence 'blackchpok_bridge_cache.txt')
 cmake --build $bridgeBuild --config Release --target blackchpok_native_bridge blackchpok_native_bridge_gate_test --parallel 2
 $dll = Join-Path $bridgeBuild 'Release/blackchpok_native_bridge.dll'
@@ -145,7 +174,9 @@ foreach ($file in @($dll,$exe)) {
     $allow = @('kernel32.dll','advapi32.dll','msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll')
     if ($imports.Count -eq 0 -or @($imports | Where-Object { $_ -notin $allow -and $_ -notmatch '^api-ms-win-crt-(heap|runtime|stdio|convert|string|math|environment|utility|locale)-l1-1-0\.dll$' }).Count) { throw "Unexpected direct dependency: $name" }
     & $dumpbin /imports $file | Set-Content -Encoding utf8 (Join-Path $evidence "$name.imports.txt")
-    & $dumpbin /loadconfig $file | Set-Content -Encoding utf8 (Join-Path $evidence "$name.loadconfig.txt")
+    $loadconfig = @(& $dumpbin /loadconfig $file)
+    $loadconfig | Set-Content -Encoding utf8 (Join-Path $evidence "$name.loadconfig.txt")
+    blackchpok_check_cfg_image $pe $loadconfig
     $exports = @(& $dumpbin /exports $file)
     $exports | Set-Content -Encoding utf8 (Join-Path $evidence "$name.exports.txt")
     $names = @($exports | ForEach-Object { if ($_ -match '^\s+\d+\s+[0-9A-Fa-f]+\s+[0-9A-Fa-f]+\s+(bc_[a-z_]+)\s*$') { $Matches[1] } })
@@ -183,4 +214,5 @@ try {
     $report.Load($reader)
 } finally { $reader.Dispose() }
 blackchpok_check_gate_report $report
+Write-Output 'BLACKCHPOK_V5_CFG_IMAGE_REVIEW_OK'
 Write-Output 'BLACKCHPOK_V5_CI_REVIEW_ONLY_OK'

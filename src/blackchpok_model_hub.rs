@@ -99,7 +99,8 @@ impl BlackChpokModelHub{
         ui.label(format!("{}: {}",tr("blackchpok_model_auto_embedding"),blackchpok_context_label(review.embedding_context,language)));
         ui.collapsing(tr("blackchpok_model_pair_identity"),|ui|{
             ui.add(egui::Label::new(format!("Bundle SHA-256: {}",crate::blackchpok_os_sha256::blackchpok_hex_sha256(review.bundle_digest))).selectable(true));
-            ui.add(egui::Label::new(format!("GGUF SHA-256: {}",crate::blackchpok_os_sha256::blackchpok_hex_sha256(review.model_digest))).selectable(true));
+            ui.add(egui::Label::new(format!("Bridge SHA-256: {} ({} B)",crate::blackchpok_os_sha256::blackchpok_hex_sha256(review.bridge_digest),review.bridge_bytes)).selectable(true));
+            ui.add(egui::Label::new(format!("GGUF SHA-256: {} ({} B)",crate::blackchpok_os_sha256::blackchpok_hex_sha256(review.model_digest),review.model_bytes)).selectable(true));
         });
         ui.weak(tr("blackchpok_model_auto_notice"));
     }
