@@ -146,6 +146,15 @@ impl BlackChpokReviewCabinet {
     pub(crate) fn blackchpok_configure_device(&mut self,args:Vec<OsString>)->bool{self.device.blackchpok_configure(args)}
     pub(crate) fn blackchpok_configure_device_setup(&mut self,args:Vec<OsString>)->bool{self.device.blackchpok_configure_setup(args)}
     pub(crate) fn blackchpok_cancel_device(&mut self){self.device.blackchpok_cancel();}
+    pub(crate) fn blackchpok_shutdown_busy(&self)->bool{
+        self.job.is_some()||self.cache_job.is_some()||self.device.blackchpok_shutdown_busy()
+    }
+    pub(crate) fn blackchpok_begin_shutdown(&mut self){
+        self.blackchpok_cancel_device();
+        self.blackchpok_close_review();
+        // Read-only media scans have no authority; cease automatic scans.
+        self.media_watch=None;self.media_pending=false;
+    }
     // Closing the cabinet must not keep a hidden Light Node lease.
     // Idle sessions stop via the acknowledged protocol; active requests
     // are cancelled. An already closing worker is never restarted.

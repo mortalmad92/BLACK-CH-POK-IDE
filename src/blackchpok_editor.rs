@@ -211,7 +211,10 @@ pub(crate) struct BlackChpokEditor{
     browser_error:Option<BlackChpokToolCode>,
 }
 impl BlackChpokEditor {
-    fn blackchpok_busy(&self)->bool{
+    pub(crate) fn blackchpok_shutdown_has_draft(&self)->bool{
+        !self.old.is_empty()||!self.new.is_empty()
+    }
+    pub(crate) fn blackchpok_busy(&self)->bool{
         self.worker.is_some()||self.search_worker.is_some()||self.browser_worker.is_some()
     }
     fn blackchpok_reset_root(&mut self){

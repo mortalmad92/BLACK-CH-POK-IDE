@@ -109,6 +109,26 @@ impl BlackChpokTheme {
         })
     }
 }
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+enum BlackChpokCloseState{
+    #[default]
+    Open,
+    Draining,
+    Approved,
+}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+enum BlackChpokCloseAction{KeepOpen,Wait,ReviewDraft,Close}
+impl BlackChpokCloseState{
+    fn blackchpok_action(self,busy:bool,draft:bool)->BlackChpokCloseAction{
+        match self{
+            Self::Open=>BlackChpokCloseAction::KeepOpen,
+            Self::Approved=>BlackChpokCloseAction::Close,
+            Self::Draining if busy=>BlackChpokCloseAction::Wait,
+            Self::Draining if draft=>BlackChpokCloseAction::ReviewDraft,
+            Self::Draining=>BlackChpokCloseAction::Close,
+        }
+    }
+}
 struct BlackChpokVisualFoundation {
     preferences: BlackChpokPreferences,
     languages: BlackChpokLanguages,
@@ -123,6 +143,7 @@ struct BlackChpokVisualFoundation {
     editor: blackchpok_editor::BlackChpokEditor,
     queue_panel: blackchpok_queue_panel::BlackChpokQueuePanel,
     review_open: bool,
+    close_state:BlackChpokCloseState,
 }
 impl Default for BlackChpokVisualFoundation {
     fn default() -> Self {
@@ -132,11 +153,65 @@ impl Default for BlackChpokVisualFoundation {
             languages: BlackChpokLanguages::blackchpok_bundled(), preference_path: None,
             save_failed: false, window_observed: None, panel_gesture: false, panel_observed: [None; 6],
             review_cabinet: BlackChpokReviewCabinet::default(), review_open: false,
+            close_state:BlackChpokCloseState::Open,
             model_hub:Default::default(),editor:Default::default(),queue_panel:Default::default(),
         }
     }
 }
 impl BlackChpokVisualFoundation {
+    fn blackchpok_shutdown_busy(&self)->bool{
+        self.queue_panel.blackchpok_shutdown_busy()||self.model_hub.blackchpok_shutdown_busy()
+            ||self.editor.blackchpok_busy()||self.review_cabinet.blackchpok_shutdown_busy()
+    }
+    fn blackchpok_shutdown_has_draft(&self)->bool{
+        self.queue_panel.blackchpok_shutdown_has_draft()||self.editor.blackchpok_shutdown_has_draft()
+    }
+    fn blackchpok_begin_shutdown(&mut self){
+        self.queue_panel.blackchpok_begin_shutdown();
+        self.model_hub.blackchpok_stop_inspection();
+        self.review_cabinet.blackchpok_begin_shutdown();
+    }
+    // No new work may be dispatched while the window is draining.
+    // A close request is not approval to discard an unacknowledged draft.
+    fn blackchpok_show_shutdown(&mut self,ctx:&egui::Context)->bool{
+        let action=self.close_state.blackchpok_action(self.blackchpok_shutdown_busy(),self.blackchpok_shutdown_has_draft());
+        match action{
+            BlackChpokCloseAction::KeepOpen=>return false,
+            BlackChpokCloseAction::Close=>{
+                if self.close_state!=BlackChpokCloseState::Approved{
+                    self.close_state=BlackChpokCloseState::Approved;
+                    self.blackchpok_flush_preferences();
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                return true;
+            }
+            _=>{}
+        }
+        let locale=self.languages.blackchpok_current(&self.preferences.language);
+        let tr=|key:&str|locale.blackchpok_text(key);
+        let mut stay=false;let mut discard=false;
+        egui::CentralPanel::default().show(ctx,|ui|{
+            ui.heading(tr("blackchpok_shutdown_title"));
+            if action==BlackChpokCloseAction::Wait{
+                ui.spinner();
+                ui.label(tr("blackchpok_shutdown_wait"));
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            }else{
+                ui.label(tr("blackchpok_shutdown_draft"));
+                discard=ui.button(tr("blackchpok_shutdown_discard")).clicked();
+            }
+            stay=ui.button(tr("blackchpok_shutdown_stay")).clicked();
+        });
+        if stay{
+            self.close_state=BlackChpokCloseState::Open;
+            ctx.request_repaint();
+        }else if discard&&action==BlackChpokCloseAction::ReviewDraft{
+            self.close_state=BlackChpokCloseState::Approved;
+            self.blackchpok_flush_preferences();
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        true
+    }
     // BLACKCHPOK_AI: BOUNDARY=UI_PREFERENCES_ONLY; no wallet or chain authority.
     fn blackchpok_flush_preferences(&mut self) {
         self.save_policy.blackchpok_observe(&self.preferences, Instant::now());
@@ -206,8 +281,14 @@ impl eframe::App for BlackChpokVisualFoundation {
         egui::Rgba::from(egui::Color32::from_rgb(r, g, b)).to_array()
     }
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        if ctx.input(|input|input.viewport().close_requested())&&self.close_state!=BlackChpokCloseState::Approved{
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.close_state=BlackChpokCloseState::Draining;
+        }
+        if self.close_state==BlackChpokCloseState::Draining{self.blackchpok_begin_shutdown();}
         self.review_cabinet.blackchpok_poll(ctx);
         self.editor.blackchpok_tick();self.queue_panel.blackchpok_tick(ctx);self.model_hub.blackchpok_tick();
+        if self.blackchpok_show_shutdown(ctx){return;}
         let review_was_open = self.review_open;
         self.blackchpok_capture_window(ctx);
         let pointer_down = ctx.input(|input| input.pointer.primary_down());
@@ -441,6 +522,7 @@ fn blackchpok_run(review_cabinet: BlackChpokReviewCabinet, review_open: bool,
             languages, preference_path: path, save_failed: load_failed,
             window_observed: None, panel_gesture: false, panel_observed: [None; 6],
             review_cabinet, review_open,model_hub:Default::default(),editor:Default::default(),queue_panel,
+            close_state:BlackChpokCloseState::Open,
         };
         if app.queue_panel.blackchpok_has_prepared_agent(){app.preferences.visible[4]=true;}
         cc.egui_ctx.set_visuals(app.preferences.theme.blackchpok_visuals());
@@ -469,6 +551,17 @@ mod blackchpok_tests {
             assert_eq!(v.dark_mode,theme!=BlackChpokTheme::Light);
         }
         assert_eq!(BlackChpokTheme::Black.blackchpok_visuals().extreme_bg_color,egui::Color32::BLACK);
+    }
+    #[test]
+    fn blackchpok_close_requires_drained_workers_and_explicit_draft_discard(){
+        use BlackChpokCloseAction as A;
+        use BlackChpokCloseState as S;
+        assert_eq!(S::Open.blackchpok_action(true,true),A::KeepOpen);
+        assert_eq!(S::Draining.blackchpok_action(true,false),A::Wait);
+        assert_eq!(S::Draining.blackchpok_action(true,true),A::Wait);
+        assert_eq!(S::Draining.blackchpok_action(false,true),A::ReviewDraft);
+        assert_eq!(S::Draining.blackchpok_action(false,false),A::Close);
+        assert_eq!(S::Approved.blackchpok_action(false,true),A::Close);
     }
     #[test]
     fn blackchpok_cannot_hide_last_panel() {

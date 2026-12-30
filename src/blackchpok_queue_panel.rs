@@ -183,6 +183,17 @@ impl BlackChpokQueuePanel{
         Self{queue:Some(queue),..Self::default()}
     }
     pub(crate) fn blackchpok_has_prepared_agent(&self)->bool{self.prepared_agent.is_some()}
+    // Closing the window must not drop an owned queue writer while a
+    // worker is settling a task or an ordinary draft.
+    pub(crate) fn blackchpok_shutdown_busy(&self)->bool{
+        self.worker.is_some()||self.agent_worker.is_some()
+    }
+    pub(crate) fn blackchpok_shutdown_has_draft(&self)->bool{
+        !self.goal.trim().is_empty()||!self.agent_goal.trim().is_empty()||self.pending_goal.is_some()
+    }
+    pub(crate) fn blackchpok_begin_shutdown(&mut self){
+        if let Some(worker)=self.agent_worker.as_mut(){worker.blackchpok_stop();}
+    }
 
     pub(crate) fn blackchpok_stage_agent<M,F>(&mut self,workspace:PathBuf,chat:String,
         identity:BlackChpokV5SessionIdentity,factory:F,compiler:Option<BlackChpokWorkerCompiler>,
@@ -957,11 +968,13 @@ mod blackchpok_tests{
                     assert!(worker.blackchpok_accept());
                     assert!(!worker.blackchpok_accept());
                 }else{
-                    worker.blackchpok_stop();
-                    assert!(!worker.blackchpok_accept());
+                    panel.blackchpok_begin_shutdown();
+                    assert!(panel.blackchpok_shutdown_busy());
+                    assert!(!panel.agent_worker.as_mut().unwrap().blackchpok_accept());
                 }
             }
             wait(&mut panel,false);
+            assert!(!panel.blackchpok_shutdown_busy());
             let queue=panel.queue.as_ref().unwrap();
             assert!(blackchpok_open_profile(&parent).is_err());
             assert_eq!(queue.blackchpok_tasks()[0].result,"approved");

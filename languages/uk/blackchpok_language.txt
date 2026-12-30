@@ -348,3 +348,9 @@ blackchpok_queue_prepared_guardian=Робоча сесія Guardian
 blackchpok_queue_prepared_readonly=Сесія лише для читання
 blackchpok_queue_prepared_start=Запустити
 blackchpok_queue_prepared_discard=Відхилити підготовлену сесію
+
+blackchpok_shutdown_title=Закриття BlackChpok IDE
+blackchpok_shutdown_wait=Зупиняємо активну роботу й очікуємо збереження результатів. Нові завдання не запускаються.
+blackchpok_shutdown_draft=Залишилася незбережена чернетка. Поверніться до IDE або явно відхиліть її перед закриттям.
+blackchpok_shutdown_discard=Відхилити чернетку й закрити
+blackchpok_shutdown_stay=Повернутися до IDE (зупинена робота не поновлюється)

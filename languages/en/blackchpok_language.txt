@@ -348,3 +348,9 @@ blackchpok_queue_prepared_guardian=Guardian workspace session
 blackchpok_queue_prepared_readonly=Read-only session
 blackchpok_queue_prepared_start=Start
 blackchpok_queue_prepared_discard=Discard prepared session
+
+blackchpok_shutdown_title=Closing BlackChpok IDE
+blackchpok_shutdown_wait=Stopping active work and waiting for durable results. No new work will start.
+blackchpok_shutdown_draft=An unsaved draft remains. Return to the IDE or explicitly discard it before closing.
+blackchpok_shutdown_discard=Discard draft and close
+blackchpok_shutdown_stay=Return to IDE (stopped work is not restarted)

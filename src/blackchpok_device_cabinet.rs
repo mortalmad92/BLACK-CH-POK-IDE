@@ -310,6 +310,7 @@ impl BlackChpokDeviceCabinet{
             self.blackchpok_start_action(false,Some(BlackChpokReconnectAction::Tick),ctx);
         }
     }
+    pub(crate) fn blackchpok_shutdown_busy(&self)->bool{self.job.is_some()}
     pub(crate) fn blackchpok_cancel(&mut self){
         if let Some(job)=&self.job{job.cancel.store(true,Ordering::Release);}
         self.challenge=None;self.signature.clear();self.confirm=false;

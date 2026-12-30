@@ -83,7 +83,10 @@ impl BlackChpokModelHub{
     fn blackchpok_inspection_flag(&mut self)->Arc<AtomicBool>{
         let stop=Arc::new(AtomicBool::new(false));self.inspection_stop=Some(stop.clone());stop
     }
-    fn blackchpok_stop_inspection(&self){
+    pub(crate) fn blackchpok_shutdown_busy(&self)->bool{
+        self.worker.is_some()||self.bundle_worker.is_some()||self.pair_worker.is_some()||self.catalog_worker.is_some()
+    }
+    pub(crate) fn blackchpok_stop_inspection(&self){
         if let Some(stop)=&self.inspection_stop{stop.store(true,Ordering::Release);}
     }
     fn blackchpok_activity_key(&self)->Option<&'static str>{
