@@ -154,6 +154,9 @@ impl BlackChpokWorkerCompiler{
 }
 impl BlackChpokCompilerBackend for BlackChpokWorkerCompiler{
     fn blackchpok_profile(&self)->&str{self.backend.blackchpok_profile()}
+    fn blackchpok_check_workspace(&self,workspace:&std::path::Path)->Result<(),BlackChpokCompilerError>{
+        self.backend.blackchpok_check_workspace(workspace)
+    }
     fn blackchpok_check_metadata(&mut self,source:&str,stop:&AtomicBool)->Result<Vec<u8>,BlackChpokCompilerError>{
         self.backend.blackchpok_check_metadata(source,stop)
     }
@@ -298,6 +301,11 @@ impl BlackChpokAgentWorker{
             };
             // No reservation or model load on a pre-cancelled launch.
             if flag.load(Ordering::Acquire){return BlackChpokWorkerExit{queue:Some(queue),result:Ok(BlackChpokWorkerStatus::Stopped),resume};}
+            if compiler.as_ref().is_some_and(|backend|backend.blackchpok_check_workspace(&workspace).is_err()){
+                // Reject before reservation or model load; return the exact
+                // writer and previous continuation unchanged.
+                return BlackChpokWorkerExit{queue:Some(queue),result:Err(E::InvalidState),resume};
+            }
             let mode=if compiler.is_some(){BlackChpokPermissionMode::Workspace}else{BlackChpokPermissionMode::ReadOnly};
             let mut agent=match BlackChpokAgent::blackchpok_from_queue_checked(queue,&workspace,mode,Some(&chat),resume.as_ref()){
                 Ok(a)=>a,Err((queue,e))=>return BlackChpokWorkerExit{queue:Some(queue),result:Err(e),resume},
@@ -370,6 +378,9 @@ impl BlackChpokAgentWorker{
                         }
                     }
                     if flag.load(Ordering::Acquire){return Ok(BlackChpokWorkerStatus::Stopped);}
+                    if compiler.as_ref().is_some_and(|backend|backend.blackchpok_check_workspace(&workspace).is_err()){
+                        return Err(E::InvalidState);
+                    }
                     if !agent.blackchpok_start_next(&chat)?{
                         if !continuous{return Ok(BlackChpokWorkerStatus::NoTask);}
                         waiting.store(true,Ordering::Release);

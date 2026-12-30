@@ -385,13 +385,15 @@ impl BlackChpokAgent {
         if requested_tokens==0||!(1..=128).contains(&max_steps)||self.phase==BlackChpokAgentPhase::Fenced{
             return Err(BlackChpokAgentError::InvalidState);
         }
-        if self.compiler_profile.as_deref()!=Some(backend.blackchpok_profile()){
+        if self.compiler_profile.as_deref()!=Some(backend.blackchpok_profile())
+            ||backend.blackchpok_check_workspace(self.tools.blackchpok_workspace()).is_err(){
             return self.blackchpok_fence_run_error(BlackChpokAgentError::Tool(BlackChpokToolCode::PermissionDenied));
         }
         self.blackchpok_drive_to_review(model,requested_tokens,max_steps,stop,|agent,stop|{
             // Never substitute a different compiler profile or silently
             // downgrade to manual approval after a backend failure.
-            if agent.compiler_profile.as_deref()!=Some(backend.blackchpok_profile()){
+            if agent.compiler_profile.as_deref()!=Some(backend.blackchpok_profile())
+                ||backend.blackchpok_check_workspace(agent.tools.blackchpok_workspace()).is_err(){
                 return Err(BlackChpokAgentError::Storage);
             }
             let review=agent.review.as_ref().ok_or(BlackChpokAgentError::InvalidState)?;
@@ -643,6 +645,9 @@ impl BlackChpokAgent {
         // backend call. Unavailable or mismatched backend cannot leave a
         // stale successful proof authorizing publication.
         self.review.as_mut().ok_or(BlackChpokAgentError::InvalidState)?.blackchpok_clear_compiler_receipt();
+        if backend.blackchpok_check_workspace(self.tools.blackchpok_workspace()).is_err(){
+            return self.blackchpok_fence_run_error(BlackChpokAgentError::Tool(BlackChpokToolCode::PermissionDenied));
+        }
         self.compiler_attempts+=1;
         let result=blackchpok_verify_candidate(backend,&profile,&candidate,stop);
         let receipt=match result{

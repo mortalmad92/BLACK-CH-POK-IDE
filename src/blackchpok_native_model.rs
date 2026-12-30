@@ -408,6 +408,9 @@ pub(crate) mod blackchpok_tests{
         struct BlackChpokStopAfterCompile<'a,B>{backend:&'a mut B}
         impl<B:BlackChpokCompilerBackend> BlackChpokCompilerBackend for BlackChpokStopAfterCompile<'_,B>{
             fn blackchpok_profile(&self)->&str{self.backend.blackchpok_profile()}
+            fn blackchpok_check_workspace(&self,workspace:&std::path::Path)->Result<(),BlackChpokCompilerError>{
+                self.backend.blackchpok_check_workspace(workspace)
+            }
             fn blackchpok_check_metadata(&mut self,source:&str,stop:&AtomicBool)->Result<Vec<u8>,BlackChpokCompilerError>{
                 let result=self.backend.blackchpok_check_metadata(source,stop);
                 // Preserve real backend failures, never fake a compile.

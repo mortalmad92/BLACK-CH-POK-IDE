@@ -319,6 +319,7 @@ fn blackchpok_stop_child(process:BlackChpokHandle,job:BlackChpokHandle)->BlackCh
     if unsafe{WaitForSingleObject(process,5000)}!=0{return Err(BlackChpokCompilerError::Uncertain);}Ok(())
 }
 pub(crate) struct BlackChpokWindowsCompiler{
+    workspace_scope:crate::blackchpok_verification::BlackChpokWorkspaceTools,
     root:PathBuf,scratch:PathBuf,sysroot:PathBuf,rustc:PathBuf,pin:[u8;32],profile:String,_lease:BlackChpokWriterLease,
 }
 impl BlackChpokWindowsCompiler{
@@ -334,12 +335,14 @@ impl BlackChpokWindowsCompiler{
         let sysroot=blackchpok_directory(sysroot)?;let scratch=blackchpok_directory(scratch)?;
         let folders=[&root,&workspace,&sysroot,&scratch];
         for i in 0..folders.len(){for j in i+1..folders.len(){if !blackchpok_separate(folders[i],folders[j]){return Err(BlackChpokCompilerError::Approval);}}}
+        let workspace_scope=crate::blackchpok_verification::BlackChpokWorkspaceTools::blackchpok_new(&workspace)
+            .map_err(|_|BlackChpokCompilerError::Approval)?;
         let rustc=blackchpok_local_path(&sysroot.join("bin").join("rustc.exe"))?;
         if rustc!=sysroot.join("bin").join("rustc.exe"){return Err(BlackChpokCompilerError::Approval);}
         let lease=BlackChpokWriterLease::blackchpok_acquire_named(&root,"blackchpok_queue.compiler.writer").map_err(blackchpok_unavailable)?;
         if !blackchpok_absent(&root.join(BLACKCHPOK_FENCE))||!blackchpok_absent(&root.join(BLACKCHPOK_INPUT))||
             fs::read_dir(&scratch).map_err(blackchpok_unavailable)?.next().is_some(){return Err(BlackChpokCompilerError::Uncertain);}
-        let out=Self{root,scratch,sysroot,rustc,pin,profile:profile.into(),_lease:lease};
+        let out=Self{workspace_scope,root,scratch,sysroot,rustc,pin,profile:profile.into(),_lease:lease};
         out.blackchpok_pinned_file(None)?;Ok(out)
     }
     fn blackchpok_pinned_file(&self,stop:Option<&AtomicBool>)->BlackChpokResult<File>{
@@ -480,6 +483,9 @@ impl BlackChpokWindowsCompiler{
 }
 impl BlackChpokCompilerBackend for BlackChpokWindowsCompiler{
     fn blackchpok_profile(&self)->&str{&self.profile}
+    fn blackchpok_check_workspace(&self,workspace:&Path)->BlackChpokResult<()>{
+        crate::blackchpok_verification_compiler::blackchpok_check_compiler_workspace(&self.workspace_scope,workspace)
+    }
     fn blackchpok_check_metadata(&mut self,source:&str,stop:&AtomicBool)->BlackChpokResult<Vec<u8>>{
         let (exit,raw,compiled)=self.blackchpok_run(source,stop)?;
         blackchpok_native_receipt(&self.profile,source,Some(exit),&raw,compiled)
@@ -535,6 +541,8 @@ mod blackchpok_tests{
         // SAFETY: explicit ignored test, separate reviewed local fixture
         // roots and preprovisioned LPAC. This does not verify ACLs by itself.
         let mut compiler=unsafe{BlackChpokWindowsCompiler::blackchpok_open(&root,&workspace,&sysroot,&scratch,pin,&profile)}.unwrap();
+        assert!(compiler.blackchpok_check_workspace(&workspace).is_ok());
+        assert_eq!(compiler.blackchpok_check_workspace(&root),Err(BlackChpokCompilerError::Approval));
         let stop=AtomicBool::new(true);
         assert!(matches!(compiler.blackchpok_pinned_file(Some(&stop)),Err(BlackChpokCompilerError::Cancelled)));
         assert!(matches!(compiler.blackchpok_run("pub fn f() {}",&stop),Err(BlackChpokCompilerError::Cancelled)));

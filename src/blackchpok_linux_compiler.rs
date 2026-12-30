@@ -167,6 +167,7 @@ fn blackchpok_apply(rules:&[(File,u64)],filter:&[BlackChpokFilter],parent:i32)->
     }
 }
 pub(crate) struct BlackChpokLinuxCompiler{
+    workspace_scope:crate::blackchpok_verification::BlackChpokWorkspaceTools,
     root:PathBuf,sysroot:PathBuf,rustc:PathBuf,pin:[u8;32],profile:String,_lease:BlackChpokWriterLease,
 }
 impl BlackChpokLinuxCompiler{
@@ -183,6 +184,8 @@ impl BlackChpokLinuxCompiler{
             ||!blackchpok_separate(&sysroot,&workspace)||!blackchpok_separate(&sysroot,&root){
             return Err(BlackChpokCompilerError::Approval);
         }
+        let workspace_scope=crate::blackchpok_verification::BlackChpokWorkspaceTools::blackchpok_new(&workspace)
+            .map_err(|_|BlackChpokCompilerError::Approval)?;
         let rustc=sysroot.join("bin/rustc");
         if rustc.canonicalize().map_err(blackchpok_unavailable)?!=rustc||sysroot.join("lib").canonicalize().map_err(blackchpok_unavailable)?!=sysroot.join("lib"){
             return Err(BlackChpokCompilerError::Approval);
@@ -191,7 +194,7 @@ impl BlackChpokLinuxCompiler{
         if !blackchpok_absent(&root.join(BLACKCHPOK_FENCE))||!blackchpok_absent(&root.join(BLACKCHPOK_WORK)){
             return Err(BlackChpokCompilerError::Uncertain);
         }
-        let out=Self{root,sysroot,rustc,pin,profile:profile.into(),_lease};
+        let out=Self{workspace_scope,root,sysroot,rustc,pin,profile:profile.into(),_lease};
         out.blackchpok_check_pin(None)?;Ok(out)
     }
     fn blackchpok_check_pin(&self,stop:Option<&AtomicBool>)->BlackChpokResult<()>{
@@ -289,6 +292,9 @@ impl BlackChpokLinuxCompiler{
 }
 impl BlackChpokCompilerBackend for BlackChpokLinuxCompiler{
     fn blackchpok_profile(&self)->&str{&self.profile}
+    fn blackchpok_check_workspace(&self,workspace:&Path)->BlackChpokResult<()>{
+        crate::blackchpok_verification_compiler::blackchpok_check_compiler_workspace(&self.workspace_scope,workspace)
+    }
     fn blackchpok_check_metadata(&mut self,source:&str,stop:&AtomicBool)->BlackChpokResult<Vec<u8>>{
         let (status,raw,compiled)=self.blackchpok_run(source,stop)?;
         blackchpok_native_receipt(&self.profile,source,status.code(),&raw,compiled)
@@ -397,6 +403,8 @@ mod blackchpok_tests{
             assert_eq!(fs::read(&secret).unwrap(),b"pub const SECRET:u32=42;");
             fs::remove_dir_all(&work).unwrap();
         }
+        assert!(compiler.blackchpok_check_workspace(&workspace).is_ok());
+        assert_eq!(compiler.blackchpok_check_workspace(&profile_root),Err(BlackChpokCompilerError::Approval));
         let stop=AtomicBool::new(true);
         assert!(matches!(compiler.blackchpok_check_pin(Some(&stop)),Err(BlackChpokCompilerError::Cancelled)));
         assert!(matches!(compiler.blackchpok_run("pub fn f() {}",&stop),Err(BlackChpokCompilerError::Cancelled)));

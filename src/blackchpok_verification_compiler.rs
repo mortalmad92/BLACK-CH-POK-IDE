@@ -34,7 +34,21 @@ pub(crate) struct BlackChpokCompilerReceipt{
 /// Native adapters remain explicitly host-admitted; no product activation.
 pub(crate) trait BlackChpokCompilerBackend{
     fn blackchpok_profile(&self)->&str;
+    /// Runtime scope must be independently retained by a native backend.
+    /// Only unit-test doubles may omit the native workspace identity.
+    fn blackchpok_check_workspace(&self,_workspace:&std::path::Path)->Result<(),BlackChpokCompilerError>{
+        #[cfg(test)] {Ok(())}
+        #[cfg(not(test))] {Err(BlackChpokCompilerError::Approval)}
+    }
     fn blackchpok_check_metadata(&mut self,source:&str,stop:&AtomicBool)->Result<Vec<u8>,BlackChpokCompilerError>;
+}
+pub(crate) fn blackchpok_check_compiler_workspace(
+    scope:&crate::blackchpok_verification::BlackChpokWorkspaceTools,workspace:&std::path::Path)
+    ->Result<(),BlackChpokCompilerError>{
+    if !workspace.is_absolute()||workspace.canonicalize().map_err(|_|BlackChpokCompilerError::Approval)?!=scope.blackchpok_workspace(){
+        return Err(BlackChpokCompilerError::Approval);
+    }
+    scope.blackchpok_verify_root().map_err(|_|BlackChpokCompilerError::Approval)
 }
 fn blackchpok_source_digest(source:&[u8])->Result<String,BlackChpokCompilerError>{
     blackchpok_sha256_bytes(source).map(blackchpok_hex_sha256).map_err(|_|BlackChpokCompilerError::Unavailable)

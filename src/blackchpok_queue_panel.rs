@@ -704,6 +704,30 @@ mod blackchpok_tests{
         assert_eq!(invalid.queue.as_ref().unwrap().blackchpok_tasks()[0].attempt,0);
         assert!(blackchpok_open_profile(&invalid_parent).is_err());
         assert_eq!(count.load(Ordering::SeqCst),2);
+        // A compiler admitted for a different workspace must not consume
+        // a queued task, start inference or lose the writer.
+        struct BlackChpokForeignCompiler(String);
+        impl crate::blackchpok_verification_compiler::BlackChpokCompilerBackend for BlackChpokForeignCompiler{
+            fn blackchpok_profile(&self)->&str{&self.0}
+            fn blackchpok_check_workspace(&self,_:&Path)->Result<(),crate::blackchpok_verification_compiler::BlackChpokCompilerError>{
+                Err(crate::blackchpok_verification_compiler::BlackChpokCompilerError::Approval)
+            }
+            fn blackchpok_check_metadata(&mut self,_:&str,_:&std::sync::atomic::AtomicBool)->Result<Vec<u8>,crate::blackchpok_verification_compiler::BlackChpokCompilerError>{
+                panic!("foreign compiler executed")
+            }
+        }
+        let profile=format!("sha256:{}","a".repeat(64));
+        let compiler=BlackChpokWorkerCompiler::blackchpok_new(profile.clone(),BlackChpokForeignCompiler(profile)).unwrap();
+        let calls=count.clone();
+        invalid.blackchpok_start_guardian_agent(workspace.clone(),"chat".into(),move |_|{
+            calls.fetch_add(1,Ordering::SeqCst);Ok(blackchpok_fixture_model(r#"{"action":"final","text":"wrong"}"#))
+        },compiler).unwrap();
+        wait(&mut invalid,false);
+        assert!(invalid.error);
+        let task=&invalid.queue.as_ref().unwrap().blackchpok_tasks()[0];
+        assert_eq!(task.status,BlackChpokTaskStatus::Pending);assert_eq!(task.attempt,0);
+        assert!(blackchpok_open_profile(&invalid_parent).is_err());
+        assert_eq!(count.load(Ordering::SeqCst),2);
         let failure_parent=root.0.join("failure_profile");fs::create_dir(&failure_parent).unwrap();
         let mut panel=BlackChpokQueuePanel::default();
         let mut queue=blackchpok_open_profile(&failure_parent).unwrap();
