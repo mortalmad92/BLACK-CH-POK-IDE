@@ -75,6 +75,7 @@ fn blackchpok_check_digest(file:&mut File,path:&Path,expected:[u8;32],stop:Optio
 }
 pub(crate) struct BlackChpokVerifiedBundle{
     root:PathBuf,digest:[u8;32],files:BTreeMap<String,([u8;32],File,fs::Metadata)>,manifest:File,
+    manifest_revision:fs::Metadata,
 }
 impl BlackChpokVerifiedBundle{
     pub(crate) fn blackchpok_count(&self)->usize{self.files.len()}
@@ -91,23 +92,40 @@ impl BlackChpokVerifiedBundle{
         Ok((*digest,revision.len()))
     }
     pub(crate) fn blackchpok_root(&self)->&Path{&self.root}
+    // Cheap retained-revision check after a potentially long GGUF hash.
+    // Windows read handles fence cooperating writers; on Unix metadata
+    // checks are observational, not hostile-storage attestation.
+    fn blackchpok_check_inventory_revision(&self,stop:Option<&AtomicBool>)->io::Result<()>{
+        if let Some(stop)=stop{blackchpok_hash_stop(stop)?;}
+        let expected=self.files.keys().cloned().chain(Some(BLACKCHPOK_MANIFEST.to_owned())).collect::<BTreeSet<_>>();
+        if blackchpok_inventory(&self.root)?!=expected{return Err(blackchpok_invalid());}
+        let check=|name:&str,file:&File,revision:&fs::Metadata|->io::Result<()>{
+            if let Some(stop)=stop{blackchpok_hash_stop(stop)?;}
+            let path=fs::symlink_metadata(self.root.join(name))?;
+            if blackchpok_linked(&path)||!blackchpok_single_link(file)?
+                ||!blackchpok_same_revision(revision,&file.metadata()?)
+                ||!blackchpok_same_revision(revision,&path){return Err(blackchpok_denied());}
+            Ok(())
+        };
+        check(BLACKCHPOK_MANIFEST,&self.manifest,&self.manifest_revision)?;
+        for (name,(_,file,revision)) in &self.files{check(name,file,revision)?;}
+        if blackchpok_inventory(&self.root)?!=expected{return Err(blackchpok_invalid());}
+        if let Some(stop)=stop{blackchpok_hash_stop(stop)?;}
+        Ok(())
+    }
     // Recheck the entire inventory, not just the DLL, before entering
     // the separately approved native execution boundary.
     pub(crate) fn blackchpok_recheck(&mut self)->io::Result<()>{self.blackchpok_recheck_inner(None)}
     pub(crate) fn blackchpok_recheck_cancellable(&mut self,stop:&AtomicBool)->io::Result<()>{self.blackchpok_recheck_inner(Some(stop))}
     fn blackchpok_recheck_inner(&mut self,stop:Option<&AtomicBool>)->io::Result<()>{
-        if let Some(stop)=stop{blackchpok_hash_stop(stop)?;}
-        let actual=blackchpok_inventory(&self.root)?;
-        let expected=self.files.keys().cloned().chain(Some(BLACKCHPOK_MANIFEST.to_owned())).collect::<BTreeSet<_>>();
-        if actual!=expected{return Err(blackchpok_invalid());}
+        self.blackchpok_check_inventory_revision(stop)?;
         blackchpok_check_digest(&mut self.manifest,&self.root.join(BLACKCHPOK_MANIFEST),self.digest,stop)?;
         for (name,(digest,file,revision)) in &mut self.files{
             if !blackchpok_same_revision(revision,&file.metadata()?){return Err(blackchpok_denied());}
             blackchpok_check_digest(file,&self.root.join(name),*digest,stop)?;
             if !blackchpok_same_revision(revision,&file.metadata()?){return Err(blackchpok_denied());}
         }
-        if blackchpok_inventory(&self.root)?!=expected{return Err(blackchpok_invalid());}
-        Ok(())
+        self.blackchpok_check_inventory_revision(stop)
     }
 }
 /// The expected digest must originate outside the selected folder. A matching
@@ -129,6 +147,7 @@ fn blackchpok_verify_bundle_inner(root:&Path,pin:&str,stop:Option<&AtomicBool>)-
     if root.parent().is_none(){return Err(blackchpok_denied());}
     let path=root.join(BLACKCHPOK_MANIFEST);
     let mut manifest=blackchpok_open_exact(&path,BLACKCHPOK_MAX_MANIFEST)?;
+    let manifest_revision=manifest.metadata()?;
     blackchpok_check_digest(&mut manifest,&path,digest,stop)?;
     let mut text=String::new();
     (&mut manifest).take(BLACKCHPOK_MAX_MANIFEST+1).read_to_string(&mut text)?;
@@ -148,8 +167,9 @@ fn blackchpok_verify_bundle_inner(root:&Path,pin:&str,stop:Option<&AtomicBool>)-
         files.insert(name,(digest,file,revision));
     }
     blackchpok_check_digest(&mut manifest,&root.join(BLACKCHPOK_MANIFEST),digest,stop)?;
-    if blackchpok_inventory(&root)?!=expected{return Err(blackchpok_invalid());}
-    Ok(BlackChpokVerifiedBundle{root,digest,files,manifest})
+    let bundle=BlackChpokVerifiedBundle{root,digest,files,manifest,manifest_revision};
+    bundle.blackchpok_check_inventory_revision(stop)?;
+    Ok(bundle)
 }
 pub(crate) struct BlackChpokVerifiedModel{path:PathBuf,digest:[u8;32],file:File,revision:fs::Metadata}
 impl BlackChpokVerifiedModel{
@@ -236,6 +256,7 @@ pub(crate) fn blackchpok_review_v5_pair_cancellable(root:&Path,bundle_pin:&str,p
     blackchpok_hash_stop(stop)?;
     let (bridge_digest,bridge_bytes)=bundle.blackchpok_bridge_observation()?;
     model.blackchpok_check_revision()?;
+    bundle.blackchpok_check_inventory_revision(Some(stop))?;
     blackchpok_hash_stop(stop)?;
     Ok(BlackChpokV5PairReview{bundle_files:bundle.blackchpok_count(),bundle_digest:bundle.blackchpok_digest(),model_digest:model.blackchpok_digest(),
         bridge_digest,bridge_bytes,model_bytes:model.revision.len(),budget,memory,generation_context,embedding_context})
@@ -247,6 +268,8 @@ pub(crate) fn blackchpok_verify_v5_pair_cancellable(root:&Path,bundle_pin:&str,p
     let bundle=blackchpok_verify_bundle_cancellable(root,bundle_pin,stop)?;
     let model=blackchpok_verify_model_cancellable(path,model_pin,stop)?;
     if model.blackchpok_path().starts_with(bundle.blackchpok_root()){return Err(blackchpok_denied());}
+    bundle.blackchpok_check_inventory_revision(Some(stop))?;
+    model.blackchpok_check_revision()?;
     blackchpok_hash_stop(stop)?;
     Ok((bundle,model))
 }
@@ -331,6 +354,25 @@ mod blackchpok_tests{
         fs::remove_file(root.0.join("extra.dll")).unwrap();
         fs::write(root.0.join("license.txt"),b"changed").unwrap();
         assert!(blackchpok_verify_bundle(&root.0,&pin).is_err());
+    }
+    #[test]
+    fn blackchpok_pair_review_rejects_late_inventory_addition(){
+        let (root,pin)=blackchpok_fixture();
+        let bundle=blackchpok_verify_bundle(&root.0,&pin).unwrap();
+        bundle.blackchpok_check_inventory_revision(None).unwrap();
+        fs::write(root.0.join("notice_extra.txt"),b"not admitted").unwrap();
+        assert!(bundle.blackchpok_check_inventory_revision(None).is_err());
+    }
+    #[cfg(unix)]
+    #[test]
+    fn blackchpok_pair_review_rejects_late_notice_or_manifest_change(){
+        for name in ["license.txt",BLACKCHPOK_MANIFEST]{
+            let (root,pin)=blackchpok_fixture();
+            let mut bundle=blackchpok_verify_bundle(&root.0,&pin).unwrap();
+            fs::write(root.0.join(name),b"changed while hashing model").unwrap();
+            assert!(bundle.blackchpok_check_inventory_revision(None).is_err());
+            assert!(bundle.blackchpok_recheck().is_err());
+        }
     }
     #[cfg(unix)]
     #[test]

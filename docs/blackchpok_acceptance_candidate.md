@@ -1,3 +1,13 @@
+# BlackChpok integrated acceptance candidate — native lifecycle milestone
+
+2026-12-30. Parent `0c2b5d4e849529ea56379f6705b4cbefb66dfb3d`. Candidate identity is the exact commit containing this marker and matching CI head SHA. No STABLE promotion, deployment or activation.
+
+Scope: accumulated admitted-host IDE Start and continuation, verified pair, scoped agent/Guardian/queue and durable history, cooperative integrated shutdown; actual concurrent retained-only Chain and Light Node service lifecycle, independent receipt recovery and Explorer review. Include final retained inventory verification after long model hashing, and bounded cache lease contention before any cache operation. Previous focused CI does not substitute for native platform acceptance.
+
+Run the existing four full free public native/portability matrices on this exact candidate. Keep independently gated Windows native DLL, LPAC and Rustls reviews, native manager installation, physical hardware/display/device tests and operational authenticated network admission open until actual evidence. No private models, keys or owner data in CI. No new dependency, live network, real funds, cost, production, historical branch change or real migration. Readiness remains 38.3% until acceptance evidence changes it.
+
+---
+
 # BlackChpok integrated acceptance candidate — IDE / agent continuation
 
 2026-12-30. Development milestone on RUST, parent `a86fab5e81c0ac4864192246ae8c7f4119455a5e`. Candidate identity is the exact commit containing this marker and matching CI head SHA. Not STABLE or production approval.

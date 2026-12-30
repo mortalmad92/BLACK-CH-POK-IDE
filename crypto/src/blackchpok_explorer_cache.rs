@@ -100,7 +100,7 @@ pub fn blackchpok_publish(root: &Path, archive: &Path, anchor: &Path, config: &P
     }
     blackchpok_check_header(bytes, genesis, height)?;
     blackchpok_check_paths(root, archive, anchor, config)?;
-    let _lease = BlackChpokStorageLease::blackchpok_claim(root)?;
+    let _lease = blackchpok_claim_cache(root)?;
     blackchpok_scope(root, genesis, true)?;
     match blackchpok_store_candidate(root, revision, bytes) {
         Ok(_) => {}
@@ -126,7 +126,7 @@ pub fn blackchpok_read(root: &Path, genesis: [u8;48], height: u64, expected: [u8
     // A read of an unprovisioned cache must not create a lock marker.
     let marker = root.join("blackchpok_storage.lock");
     std::fs::symlink_metadata(marker)?;
-    let _lease = BlackChpokStorageLease::blackchpok_claim(root)?;
+    let _lease = blackchpok_claim_cache(root)?;
     blackchpok_scope(root, &genesis, false)?;
     let bytes = blackchpok_read_candidate_bounded(root, revision, BLACKCHPOK_EXPLORER_CACHE_MAX)
         .map_err(blackchpok_storage_error)?;
@@ -148,16 +148,27 @@ pub(crate) fn blackchpok_verify_published(root:&Path,genesis:[u8;48],height:u64,
     }
     let expected:[u8;48]=digest(&SHA384,bytes).as_ref().try_into()
         .map_err(|_|io::ErrorKind::InvalidData)?;
+    let actual=blackchpok_read(root,genesis,height,expected)?;
+    if actual!=bytes{return Err(io::ErrorKind::InvalidData.into());}
+    Ok(())
+}
+
+// Only retry acquisition of the cache lease, before any snapshot
+// read or write. In particular an uncertain publication or failed
+// validation is never converted into a retry. Consensus and archive
+// leases retain their original fail-fast behavior.
+fn blackchpok_claim_cache(root:&Path)->io::Result<BlackChpokStorageLease>{
+    blackchpok_retry_cache_claim(||BlackChpokStorageLease::blackchpok_claim(root),
+        ||std::thread::sleep(std::time::Duration::from_millis(25)))
+}
+fn blackchpok_retry_cache_claim<T>(mut claim:impl FnMut()->io::Result<T>,mut wait:impl FnMut())->io::Result<T>{
     for attempt in 0..=10{
-        match blackchpok_read(root,genesis,height,expected){
-            Ok(actual) if actual==bytes=>return Ok(()),
-            Ok(_)=>return Err(io::ErrorKind::InvalidData.into()),
-            Err(error) if attempt<10&&blackchpok_cache_contended(&error)=>
-                std::thread::sleep(std::time::Duration::from_millis(25)),
-            Err(error)=>return Err(error),
+        match claim(){
+            Err(error) if attempt<10&&blackchpok_cache_contended(&error)=>wait(),
+            result=>return result,
         }
     }
-    unreachable!("bounded cache verification")
+    unreachable!("bounded cache acquisition")
 }
 
 fn blackchpok_cache_contended(error:&io::Error)->bool{
@@ -167,4 +178,35 @@ fn blackchpok_cache_contended(error:&io::Error)->bool{
     #[cfg(windows)]
     if matches!(error.raw_os_error(),Some(32|33)){return true;}
     false
+}
+
+#[cfg(test)]
+mod blackchpok_tests{
+    use super::*;
+    use std::cell::Cell;
+    #[test]
+    fn blackchpok_cache_contention_retries_only_before_acquisition(){
+        let attempts=Cell::new(0);
+        let waits=Cell::new(0);
+        let result=blackchpok_retry_cache_claim(||{
+            attempts.set(attempts.get()+1);
+            if attempts.get()<3{Err(io::ErrorKind::WouldBlock.into())}else{Ok(7)}
+        },||waits.set(waits.get()+1)).unwrap();
+        assert_eq!((result,attempts.get(),waits.get()),(7,3,2));
+        attempts.set(0);waits.set(0);
+        let error=blackchpok_retry_cache_claim(||{
+            attempts.set(attempts.get()+1);
+            Err::<(),_>(io::ErrorKind::WouldBlock.into())
+        },||waits.set(waits.get()+1)).unwrap_err();
+        assert_eq!(error.kind(),io::ErrorKind::WouldBlock);
+        assert_eq!((attempts.get(),waits.get()),(11,10));
+        for kind in [io::ErrorKind::InvalidData,io::ErrorKind::PermissionDenied,io::ErrorKind::NotFound]{
+            attempts.set(0);waits.set(0);
+            let error=blackchpok_retry_cache_claim(||{
+                attempts.set(attempts.get()+1);Err::<(),_>(kind.into())
+            },||waits.set(waits.get()+1)).unwrap_err();
+            assert_eq!(error.kind(),kind);
+            assert_eq!((attempts.get(),waits.get()),(1,0));
+        }
+    }
 }
