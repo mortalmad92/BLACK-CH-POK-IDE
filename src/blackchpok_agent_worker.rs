@@ -7,7 +7,7 @@
 #![forbid(unsafe_code)]
 use crate::{blackchpok_agent::{BlackChpokAgent,BlackChpokAgentError as E,BlackChpokAgentStep,
     BlackChpokLocalModel,BlackChpokModelError,BlackChpokModelMetrics,BlackChpokResumeScope},blackchpok_queue::BlackChpokNativeQueue,
-    blackchpok_verification::BlackChpokPermissionMode,
+    blackchpok_verification::{BlackChpokPermissionMode,BlackChpokWorkspaceTools},
     blackchpok_verification_compiler::{BlackChpokCompilerBackend,BlackChpokCompilerError,blackchpok_valid_compiler_profile}};
 use std::{io,path::PathBuf,sync::{Arc,Mutex,atomic::{AtomicBool,Ordering},
     mpsc::{self,Receiver,SyncSender}},thread::{self,JoinHandle},time::{Duration,Instant}};
@@ -284,8 +284,17 @@ impl BlackChpokAgentWorker{
         Self::blackchpok_start_owned(&mut Some(queue),workspace,chat,factory,true,compiler,research,Some(resume),None)
     }
     pub(crate) fn blackchpok_start_owned<M,F>(queue:&mut Option<BlackChpokNativeQueue>,workspace:PathBuf,chat:String,factory:F,continuous:bool,
-        mut compiler:Option<BlackChpokWorkerCompiler>,mut research:Option<crate::blackchpok_public_research::BlackChpokPublicResearch>,
+        compiler:Option<BlackChpokWorkerCompiler>,research:Option<crate::blackchpok_public_research::BlackChpokPublicResearch>,
         resume:Option<BlackChpokResumeScope>,model_identity:Option<BlackChpokV5SessionIdentity>)
+        ->io::Result<Self>
+    where M:BlackChpokLocalModel+'static,
+          F:FnOnce(&AtomicBool)->Result<M,BlackChpokModelError>+Send+'static{
+        Self::blackchpok_start_owned_scoped(queue,workspace,chat,factory,continuous,compiler,research,resume,model_identity,None)
+    }
+
+    pub(crate) fn blackchpok_start_owned_scoped<M,F>(queue:&mut Option<BlackChpokNativeQueue>,workspace:PathBuf,chat:String,factory:F,continuous:bool,
+        mut compiler:Option<BlackChpokWorkerCompiler>,mut research:Option<crate::blackchpok_public_research::BlackChpokPublicResearch>,
+        resume:Option<BlackChpokResumeScope>,model_identity:Option<BlackChpokV5SessionIdentity>,tools:Option<BlackChpokWorkspaceTools>)
         ->io::Result<Self>
     where M:BlackChpokLocalModel+'static,
           F:FnOnce(&AtomicBool)->Result<M,BlackChpokModelError>+Send+'static{
@@ -317,7 +326,7 @@ impl BlackChpokAgentWorker{
                 return BlackChpokWorkerExit{queue:Some(queue),result:Err(E::InvalidState),resume};
             }
             let mode=if compiler.is_some(){BlackChpokPermissionMode::Workspace}else{BlackChpokPermissionMode::ReadOnly};
-            let mut agent=match BlackChpokAgent::blackchpok_from_queue_checked(queue,&workspace,mode,Some(&chat),resume.as_ref()){
+            let mut agent=match BlackChpokAgent::blackchpok_from_queue_prepared(queue,&workspace,mode,Some(&chat),resume.as_ref(),tools){
                 Ok(a)=>a,Err((queue,e))=>return BlackChpokWorkerExit{queue:Some(queue),result:Err(e),resume},
             };
             // A factory failure before reservation is not an uncertain

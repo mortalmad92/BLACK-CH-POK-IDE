@@ -410,10 +410,15 @@ fn main() -> eframe::Result<()> {
     if device_setup && !cabinet.blackchpok_configure_device_setup(args[1..].to_vec()) {
         eprintln!("BLACKCHPOK_IDE_DEVICE_PROFILE_ERROR_V1");std::process::exit(2);
     }
-    blackchpok_run(cabinet, view || cache_view || device_view || device_setup)
+    blackchpok_run(cabinet, view || cache_view || device_view || device_setup,Default::default())
 }
 
-fn blackchpok_run(review_cabinet: BlackChpokReviewCabinet, review_open: bool) -> eframe::Result<()> {
+// The trusted host may pass its already owned queue and prepared agent
+// into this very same native IDE window, not another application. It must
+// retain the host singleton lease for the complete window lifetime.
+// The ordinary main path has no independent native execution grant.
+fn blackchpok_run(review_cabinet: BlackChpokReviewCabinet, review_open: bool,
+    queue_panel:blackchpok_queue_panel::BlackChpokQueuePanel) -> eframe::Result<()> {
     let path = blackchpok_preferences_path();
     let loaded = path.as_ref().ok_or(std::io::Error::from(std::io::ErrorKind::NotFound))
         .and_then(|path| blackchpok_load_preferences(path));
@@ -431,12 +436,13 @@ fn blackchpok_run(review_cabinet: BlackChpokReviewCabinet, review_open: bool) ->
     };
     eframe::run_native("BlackChpok IDE", options, Box::new(move |cc| {
         let languages = BlackChpokLanguages::blackchpok_load();
-        let app = BlackChpokVisualFoundation {
+        let mut app = BlackChpokVisualFoundation {
             save_policy: BlackChpokSavePolicy::blackchpok_new(&preferences), preferences,
             languages, preference_path: path, save_failed: load_failed,
             window_observed: None, panel_gesture: false, panel_observed: [None; 6],
-            review_cabinet, review_open,model_hub:Default::default(),editor:Default::default(),queue_panel:Default::default(),
+            review_cabinet, review_open,model_hub:Default::default(),editor:Default::default(),queue_panel,
         };
+        if app.queue_panel.blackchpok_has_prepared_agent(){app.preferences.visible[4]=true;}
         cc.egui_ctx.set_visuals(app.preferences.theme.blackchpok_visuals());
         Ok(Box::new(app))
     }))

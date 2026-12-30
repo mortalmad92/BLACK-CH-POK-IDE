@@ -342,3 +342,9 @@ blackchpok_review_raw_snapshot=Raw retained snapshot (JSON)
 blackchpok_queue_draft_unsaved=Unsubmitted task draft; save or discard it explicitly.
 blackchpok_queue_draft_saved=Task saved to the durable queue.
 blackchpok_queue_draft_clear=Discard task draft
+
+blackchpok_queue_prepared=Independently admitted session prepared
+blackchpok_queue_prepared_guardian=Guardian workspace session
+blackchpok_queue_prepared_readonly=Read-only session
+blackchpok_queue_prepared_start=Start
+blackchpok_queue_prepared_discard=Discard prepared session

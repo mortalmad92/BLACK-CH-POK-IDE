@@ -190,6 +190,37 @@ pub(crate) unsafe fn blackchpok_resume_admitted_readonly_agent(
     panel.blackchpok_resume_readonly_agent(factory,identity)
 }
 
+/// Prepare an independently admitted native read-only session for the
+/// real IDE Start control. Budget/layout work runs on the trusted host
+/// preparation path; the worker opens the model only after Start.
+/// SAFETY: identical independent V5 admission requirements, valid through
+/// the entire staged lifetime, invocation and teardown. No UI-derived grant.
+pub(crate) unsafe fn blackchpok_prepare_admitted_readonly_agent(
+    panel:&mut crate::blackchpok_queue_panel::BlackChpokQueuePanel,workspace:std::path::PathBuf,chat:String,
+    bundle:BlackChpokVerifiedBundle,mut model:BlackChpokVerifiedModel,available_ram:u64,context:u32,allow_embeddings:bool)
+    ->std::io::Result<()>{
+    blackchpok_check_host_model_budget(&bundle,&mut model,available_ram,context,allow_embeddings)?;
+    let identity=crate::blackchpok_native_profile::BlackChpokV5SessionIdentity{
+        bundle_digest:bundle.blackchpok_digest(),model_digest:model.blackchpok_digest(),context,allow_embeddings};
+    let factory=unsafe{blackchpok_admitted_model_factory(bundle,model,available_ram,context,allow_embeddings)};
+    panel.blackchpok_stage_agent(workspace,chat,identity,factory,None,None)
+}
+
+/// Prepare the same independently admitted Guardian lane for Start.
+/// SAFETY: exact model, compiler and optional research admission must
+/// already exist and remain valid while staged. Nothing is loaded here.
+pub(crate) unsafe fn blackchpok_prepare_admitted_guardian_agent(
+    panel:&mut crate::blackchpok_queue_panel::BlackChpokQueuePanel,workspace:std::path::PathBuf,chat:String,
+    bundle:BlackChpokVerifiedBundle,mut model:BlackChpokVerifiedModel,available_ram:u64,context:u32,allow_embeddings:bool,
+    compiler:crate::blackchpok_agent_worker::BlackChpokWorkerCompiler,
+    research:Option<crate::blackchpok_public_research::BlackChpokPublicResearch>)->std::io::Result<()>{
+    blackchpok_check_host_model_budget(&bundle,&mut model,available_ram,context,allow_embeddings)?;
+    let identity=crate::blackchpok_native_profile::BlackChpokV5SessionIdentity{
+        bundle_digest:bundle.blackchpok_digest(),model_digest:model.blackchpok_digest(),context,allow_embeddings};
+    let factory=unsafe{blackchpok_admitted_model_factory(bundle,model,available_ram,context,allow_embeddings)};
+    panel.blackchpok_stage_agent(workspace,chat,identity,factory,Some(compiler),research)
+}
+
 /// Unified trusted-host entry to the actual native model + continuous
 /// Guardian queue panel, optionally with independently admitted public
 /// research. It transfers verified file handles and existing compiler
@@ -566,8 +597,11 @@ mod blackchpok_acceptance_tests{
         // SAFETY: exact independently admitted native pair and measured
         // budget, same dedicated host gate as the existing V5 rehearsal.
         let mut panel=crate::blackchpok_queue_panel::BlackChpokQueuePanel::blackchpok_physical_fixture(queue);
-        unsafe{blackchpok_start_admitted_guardian_agent(&mut panel,workspace.clone(),"joint-fixture".into(),
+        unsafe{blackchpok_prepare_admitted_guardian_agent(&mut panel,workspace.clone(),"joint-fixture".into(),
             bundle,model,ram,crate::blackchpok_native_profile::BLACKCHPOK_V5_REVIEW_CONTEXT,false,compiler,Some(research))}.unwrap();
+        assert!(panel.blackchpok_has_prepared_agent());
+        assert!(!BLACKCHPOK_SESSION_ACTIVE.load(Ordering::Acquire));
+        panel.blackchpok_start_prepared_agent().unwrap();
         let mut worker=panel.blackchpok_take_physical_fixture_worker();
         let wait=|worker:&mut BlackChpokAgentWorker,condition:fn(&BlackChpokAgentWorker)->bool|{
             let deadline=Instant::now()+Duration::from_secs(300);
@@ -700,8 +734,11 @@ mod blackchpok_acceptance_tests{
         let identity=crate::blackchpok_native_profile::BlackChpokV5SessionIdentity{
             bundle_digest:bundle.blackchpok_digest(),model_digest:model.blackchpok_digest(),context,allow_embeddings:false};
         let mut panel=crate::blackchpok_queue_panel::BlackChpokQueuePanel::blackchpok_physical_fixture(queue);
-        unsafe{blackchpok_start_admitted_readonly_agent(&mut panel,workspace.clone(),"native-worker".into(),
+        unsafe{blackchpok_prepare_admitted_readonly_agent(&mut panel,workspace.clone(),"native-worker".into(),
             bundle,model,ram,context,false)}.unwrap();
+        assert!(panel.blackchpok_has_prepared_agent());
+        assert!(!BLACKCHPOK_SESSION_ACTIVE.load(Ordering::Acquire));
+        panel.blackchpok_start_prepared_agent().unwrap();
         let mut worker=panel.blackchpok_take_physical_fixture_worker();
         fn blackchpok_wait(worker:&mut BlackChpokAgentWorker,condition:impl Fn(&BlackChpokAgentWorker)->bool){
             let deadline=Instant::now()+Duration::from_secs(300);

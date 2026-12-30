@@ -342,3 +342,9 @@ blackchpok_review_raw_snapshot=Сирий збережений знімок (JSO
 blackchpok_queue_draft_unsaved=Ненадіслана чернетка завдання; збережіть або явно відкиньте її.
 blackchpok_queue_draft_saved=Завдання записано до стійкої черги.
 blackchpok_queue_draft_clear=Відкинути чернетку завдання
+
+blackchpok_queue_prepared=Підготовлено незалежно допущену сесію
+blackchpok_queue_prepared_guardian=Робоча сесія Guardian
+blackchpok_queue_prepared_readonly=Сесія лише для читання
+blackchpok_queue_prepared_start=Запустити
+blackchpok_queue_prepared_discard=Відхилити підготовлену сесію

@@ -1210,6 +1210,9 @@ pub(crate) fn blackchpok_native_segmented_service(args:&[OsString],
     // Hold the shared maintenance slot only during admission/recovery,
     // not during idle retained service. The role and archive leases stay.
     let admission=BlackChpokHostStorageLease::blackchpok_claim()?;
+    // Cancellation remains cooperative. Do not begin a new recovery
+    // after STOP while admission was being prepared or the slot acquired.
+    if control.blackchpok_stop_requested(){return Ok(());}
     let archive=if args.len()==15{
         let target=BlackChpokPhaseArchiveFloor{height:number(13)?,record_digest:hash(14)?};
         BlackChpokChainAdaptiveArchive::blackchpok_canonical_recover(root,anchor,
@@ -1257,6 +1260,9 @@ pub(crate) fn blackchpok_native_retained_service(args:&[OsString],
     let bytes=blackchpok_read_file(config,BLACKCHPOK_BOOTSTRAP_MAX).map_err(|_|I::InvalidData)?;
     let genesis=blackchpok_role_genesis(&bytes,hash).map_err(|_|I::InvalidData)?;
     let initial=BlackChpokPhaseBlockStore::blackchpok_initial(&genesis).map_err(|_|I::InvalidData)?;
+    // Stop before opening authority stores or beginning explicit recovery.
+    // Once a recovery mutation starts, the existing completion fence owns it.
+    if control.blackchpok_stop_requested(){return Ok(());}
     let (role,mut sync,mut retention)=if args.len()==17{
         let target=BlackChpokPhaseArchiveFloor{
             height:blackchpok_number(text(15)?).map_err(|_|I::InvalidInput)?,

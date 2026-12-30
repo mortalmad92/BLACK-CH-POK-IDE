@@ -189,8 +189,21 @@ impl BlackChpokAgent {
     /// preflight the unchanged writer lease returns to its host.
     pub(crate) fn blackchpok_from_queue_checked(queue:BlackChpokNativeQueue,workspace:&Path,mode:BlackChpokPermissionMode,
         chat:Option<&str>,resume:Option<&BlackChpokResumeScope>)->Result<Self,(BlackChpokNativeQueue,BlackChpokAgentError)>{
+        Self::blackchpok_from_queue_prepared(queue,workspace,mode,chat,resume,None)
+    }
+    // Transfer the exact staged root identity instead of recapturing an
+    // arbitrary directory at the same path on the worker.
+    pub(crate) fn blackchpok_from_queue_prepared(queue:BlackChpokNativeQueue,workspace:&Path,mode:BlackChpokPermissionMode,
+        chat:Option<&str>,resume:Option<&BlackChpokResumeScope>,prepared:Option<BlackChpokWorkspaceTools>)
+        ->Result<Self,(BlackChpokNativeQueue,BlackChpokAgentError)>{
         let validated=(||{
-            let tools=BlackChpokWorkspaceTools::blackchpok_new_with_mode(workspace,mode).map_err(BlackChpokAgentError::Tool)?;
+            let tools=if let Some(tools)=prepared{
+                if tools.blackchpok_workspace()!=workspace||tools.blackchpok_mode()!=mode{
+                    return Err(BlackChpokAgentError::InvalidState);
+                }
+                tools.blackchpok_verify_root().map_err(BlackChpokAgentError::Tool)?;
+                tools
+            }else{BlackChpokWorkspaceTools::blackchpok_new_with_mode(workspace,mode).map_err(BlackChpokAgentError::Tool)?};
             let root=queue.blackchpok_evidence_root();
             if root.starts_with(tools.blackchpok_workspace())||tools.blackchpok_workspace().starts_with(root){
                 return Err(BlackChpokAgentError::Tool(BlackChpokToolCode::PermissionDenied));

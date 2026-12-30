@@ -100,7 +100,7 @@ mod blackchpok_platform{
         }
         Ok(())
     }
-    pub(super) fn blackchpok_run(_:BlackChpokSystemRole,work:BlackChpokServiceWork)->io::Result<()>{
+    pub(super) fn blackchpok_run(role:BlackChpokSystemRole,work:BlackChpokServiceWork)->io::Result<()>{
         BLACKCHPOK_ENTERED.set(()).map_err(|_|io::ErrorKind::AlreadyExists)?;
         blackchpok_install(BLACKCHPOK_SIGTERM)?;
         if let Err(error)=blackchpok_install(BLACKCHPOK_SIGINT){
@@ -113,8 +113,14 @@ mod blackchpok_platform{
         let result=work(BlackChpokServiceControl::blackchpok_from_host(&BLACKCHPOK_STOP,&mut ||{
             if announced{return Err(io::ErrorKind::AlreadyExists.into());}
             if BLACKCHPOK_STOP.load(Ordering::Acquire){return Err(io::ErrorKind::Interrupted.into());}
-            // Foreground process readiness only. systemd Type=notify
-            // and launchd installation policy are not implied by this.
+            // Foreground process readiness only. The owned stdout pipe
+            // can acknowledge actual admission to a trusted supervisor.
+            // This is not authentication, network readiness or sd_notify.
+            use std::io::Write;
+            let name=match role{BlackChpokSystemRole::Chain=>"chain",BlackChpokSystemRole::LightNode=>"light-node"};
+            let mut output=io::stdout().lock();
+            writeln!(output,"BLACKCHPOK_SERVICE_READY_V1 {name} retained-only")?;
+            output.flush()?;
             announced=true;
             Ok(())
         }));
@@ -348,6 +354,11 @@ mod blackchpok_tests{
             .args(["--exact","blackchpok_service_control::blackchpok_tests::blackchpok_native_control_child","--nocapture"])
             .env(BLACKCHPOK_TEST_MODE,"1").output().unwrap();
         assert!(output.status.success(),"{:?}",output);
-        assert!(String::from_utf8_lossy(&output.stdout).contains("BLACKCHPOK_NATIVE_CONTROL_CHILD_OK"));
+        let stdout=String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.contains("BLACKCHPOK_NATIVE_CONTROL_CHILD_OK"));
+        #[cfg(any(target_os="linux",target_os="macos"))]
+        assert_eq!(stdout.matches("BLACKCHPOK_SERVICE_READY_V1 light-node retained-only").count(),1);
+        #[cfg(windows)]
+        assert!(!stdout.contains("BLACKCHPOK_SERVICE_READY_V1"));
     }
 }

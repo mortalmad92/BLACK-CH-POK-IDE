@@ -55,6 +55,29 @@ impl Drop for BlackChpokProcessDir {
     fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
 }
 
+// Read the actual readiness acknowledgement from the owned child pipe,
+// not a sleep, file-existence observation or an unrelated process's PID.
+#[cfg(any(target_os="linux",target_os="macos"))]
+fn blackchpok_wait_service_ready(child:&mut std::process::Child,role:&str){
+    use std::io::Read;
+    let mut stdout=child.stdout.take().expect("piped service stdout");
+    let (tx,rx)=std::sync::mpsc::sync_channel(1);
+    let reader=std::thread::spawn(move||{
+        let mut line=Vec::new();
+        for _ in 0..128{
+            let mut byte=[0;1];
+            if stdout.read_exact(&mut byte).is_err(){break;}
+            line.push(byte[0]);
+            if byte[0]==b'\n'{break;}
+        }
+        let _=tx.send(line);
+    });
+    let expected=format!("BLACKCHPOK_SERVICE_READY_V1 {role} retained-only\n");
+    let ready=rx.recv_timeout(std::time::Duration::from_secs(30)).is_ok_and(|line|line==expected.as_bytes());
+    if !ready{let _=child.kill();let _=child.wait();}
+    reader.join().unwrap();
+    assert!(ready,"native service did not acknowledge verified readiness");
+}
 fn blackchpok_key() -> PqdsaKeyPair { PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap() }
 fn blackchpok_public(key: &PqdsaKeyPair) -> [u8; BLACKCHPOK_ML_DSA_PUBLIC_BYTES] {
     key.public_key().as_ref().try_into().unwrap()
@@ -1774,7 +1797,8 @@ fn blackchpok_native_roles_scenario(protected: bool) {
         let expected_snapshot=call_light("explorer-snapshot",Some(initial_floor),&[],None);
         assert!(expected_snapshot.status.success());
         let mut child=service(light,&retained_cache.0).stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
+            .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().unwrap();
+        blackchpok_wait_service_ready(&mut child,"light-node");
         let snapshot=retained_cache.0.join("blackchpok_review_0000000000000002.bin");
         let deadline=std::time::Instant::now()+std::time::Duration::from_secs(30);
         while !snapshot.is_file(){
@@ -1815,7 +1839,8 @@ fn blackchpok_native_roles_scenario(protected: bool) {
         // must not report a clean stop with a known damaged public view.
         let damaged=BlackChpokProcessDir::blackchpok_new();
         let mut child=service(light,&damaged.0).stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
+            .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().unwrap();
+        blackchpok_wait_service_ready(&mut child,"light-node");
         let snapshot=damaged.0.join("blackchpok_review_0000000000000002.bin");
         let deadline=std::time::Instant::now()+std::time::Duration::from_secs(30);
         let lease=loop{
@@ -1952,8 +1977,9 @@ fn blackchpok_native_roles_scenario(protected: bool) {
             assert!(expected_snapshot.status.success());
             let mut command=service(light,&retained_cache.0);
             command.args(["recover-target",&next.height.to_string(),&blackchpok_hex(&next.record_digest)]);
-            let mut child=command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null())
+            let mut child=command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::null()).spawn().unwrap();
+            blackchpok_wait_service_ready(&mut child,"light-node");
             let snapshot=retained_cache.0.join("blackchpok_review_0000000000000003.bin");
             let deadline=std::time::Instant::now()+std::time::Duration::from_secs(30);
             while !snapshot.is_file(){
@@ -2286,7 +2312,8 @@ fn blackchpok_native_roles_scenario(protected: bool) {
     {
         assert_eq!(chain_service(chain,&sealed_args).output().unwrap().status.code(),Some(7));
         let mut service=chain_service(chain,&latest).stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
+            .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().unwrap();
+        blackchpok_wait_service_ready(&mut service,"chain");
         let deadline=std::time::Instant::now()+std::time::Duration::from_secs(30);
         // Wait for the actual segmented archive lease. No duplicate role.
         loop{
@@ -2297,8 +2324,7 @@ fn blackchpok_native_roles_scenario(protected: bool) {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         let contender=sealed_call("segmented-head",&latest,None);
-        // Allow the verified startup to finish before delivering STOP.
-        std::thread::sleep(std::time::Duration::from_millis(100));
+        // The exact readiness acknowledgement already fenced startup.
         let signalled=std::process::Command::new("/bin/kill").arg("-TERM").arg(service.id().to_string()).status();
         let deadline=std::time::Instant::now()+std::time::Duration::from_secs(30);
         let stopped=loop{
