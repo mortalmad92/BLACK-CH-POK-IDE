@@ -113,6 +113,19 @@ impl BlackChpokNativeOptions{
         Ok(())
     }
 }
+/// Exact continuation identity of the independently admitted V5 CPU lane.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub(crate) struct BlackChpokV5SessionIdentity{
+    pub(crate) bundle_digest:[u8;32],
+    pub(crate) model_digest:[u8;32],
+    pub(crate) context:u32,
+    pub(crate) allow_embeddings:bool,
+}
+impl BlackChpokV5SessionIdentity{
+    pub(crate) fn blackchpok_matches_pair(&self,bundle:[u8;32],model:[u8;32])->bool{
+        self.bundle_digest==bundle&&self.model_digest==model
+    }
+}
 /// Shared conservative CPU/F16 requirements for the first V5 lane.
 pub(crate) const BLACKCHPOK_V5_REVIEW_CONTEXT:u32=2048;
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]

@@ -10,6 +10,7 @@ use crate::{blackchpok_autonomous_policy::BlackChpokTaskStatus,
     blackchpok_agent_worker::{BlackChpokAgentWorker,BlackChpokWorkerStatus,BlackChpokWorkerCompiler},
     blackchpok_queue::{BlackChpokNativeQueue,BlackChpokNewTask,BlackChpokTicket,BlackChpokOperationId,BlackChpokOperationState,BlackChpokOperationReceipt,BlackChpokStagedReview,BlackChpokDisplayRow},
     blackchpok_verification::{BlackChpokWorkspaceTools,BlackChpokEditObservation,BlackChpokToolCode,BlackChpokPermissionMode}};
+use crate::blackchpok_native_profile::BlackChpokV5SessionIdentity;
 use eframe::egui;
 use std::{collections::BTreeMap,fs,io,path::{Path,PathBuf},sync::mpsc::{self,Receiver}};
 
@@ -164,12 +165,12 @@ impl BlackChpokQueuePanel{
     pub(crate) fn blackchpok_start_readonly_agent<M,F>(&mut self,workspace:PathBuf,chat:String,factory:F)->io::Result<()>
     where M:BlackChpokLocalModel+'static,
           F:FnOnce(&std::sync::atomic::AtomicBool)->Result<M,BlackChpokModelError>+Send+'static{
-        self.blackchpok_start_agent(workspace,chat,factory,false,None,None)
+        self.blackchpok_start_agent(workspace,chat,factory,false,None,None,None)
     }
     pub(crate) fn blackchpok_start_continuous_agent<M,F>(&mut self,workspace:PathBuf,chat:String,factory:F)->io::Result<()>
     where M:BlackChpokLocalModel+'static,
           F:FnOnce(&std::sync::atomic::AtomicBool)->Result<M,BlackChpokModelError>+Send+'static{
-        self.blackchpok_start_agent(workspace,chat,factory,true,None,None)
+        self.blackchpok_start_agent(workspace,chat,factory,true,None,None,None)
     }
     /// Explicit trusted-host entry; model and isolated compiler admission
     /// are external prerequisites, not granted by the queue panel.
@@ -177,29 +178,37 @@ impl BlackChpokQueuePanel{
         compiler:BlackChpokWorkerCompiler)->io::Result<()>
     where M:BlackChpokLocalModel+'static,
           F:FnOnce(&std::sync::atomic::AtomicBool)->Result<M,BlackChpokModelError>+Send+'static{
-        self.blackchpok_start_agent(workspace,chat,factory,true,Some(compiler),None)
+        self.blackchpok_start_agent(workspace,chat,factory,true,Some(compiler),None,None)
     }
     pub(crate) fn blackchpok_start_guardian_research_agent<M,F>(&mut self,workspace:PathBuf,chat:String,factory:F,
         compiler:BlackChpokWorkerCompiler,research:crate::blackchpok_public_research::BlackChpokPublicResearch)->io::Result<()>
     where M:BlackChpokLocalModel+'static,
           F:FnOnce(&std::sync::atomic::AtomicBool)->Result<M,BlackChpokModelError>+Send+'static{
-        self.blackchpok_start_agent(workspace,chat,factory,true,Some(compiler),Some(research))
+        self.blackchpok_start_agent(workspace,chat,factory,true,Some(compiler),Some(research),None)
+    }
+    /// Host-supplied continuity metadata is not native admission.
+    pub(crate) fn blackchpok_start_guardian_identified<M,F>(&mut self,workspace:PathBuf,chat:String,factory:F,
+        compiler:BlackChpokWorkerCompiler,research:Option<crate::blackchpok_public_research::BlackChpokPublicResearch>,
+        identity:BlackChpokV5SessionIdentity)->io::Result<()>
+    where M:BlackChpokLocalModel+'static,
+          F:FnOnce(&std::sync::atomic::AtomicBool)->Result<M,BlackChpokModelError>+Send+'static{
+        self.blackchpok_start_agent(workspace,chat,factory,true,Some(compiler),research,Some(identity))
     }
     // Trusted host continuation: derive the exact prior coordinates rather
     // than accepting new workspace/chat inputs. The worker rechecks scope
     // and compiler identity; a fresh factory and backend are mandatory.
     pub(crate) fn blackchpok_resume_guardian_agent<M,F>(&mut self,factory:F,compiler:BlackChpokWorkerCompiler,
-        research:Option<crate::blackchpok_public_research::BlackChpokPublicResearch>)->io::Result<()>
+        research:Option<crate::blackchpok_public_research::BlackChpokPublicResearch>,identity:Option<BlackChpokV5SessionIdentity>)->io::Result<()>
     where M:BlackChpokLocalModel+'static,
           F:FnOnce(&std::sync::atomic::AtomicBool)->Result<M,BlackChpokModelError>+Send+'static{
         let scope=self.agent_resume.as_ref().ok_or(io::ErrorKind::NotFound)?;
         if scope.blackchpok_compiler_profile().is_none(){return Err(io::ErrorKind::PermissionDenied.into());}
         let workspace=scope.blackchpok_workspace().to_path_buf();
         let chat=scope.blackchpok_chat().to_owned();
-        self.blackchpok_start_agent(workspace,chat,factory,true,Some(compiler),research)
+        self.blackchpok_start_agent(workspace,chat,factory,true,Some(compiler),research,identity)
     }
     fn blackchpok_start_agent<M,F>(&mut self,workspace:PathBuf,chat:String,factory:F,continuous:bool,
-        compiler:Option<BlackChpokWorkerCompiler>,research:Option<crate::blackchpok_public_research::BlackChpokPublicResearch>)->io::Result<()>
+        compiler:Option<BlackChpokWorkerCompiler>,research:Option<crate::blackchpok_public_research::BlackChpokPublicResearch>,identity:Option<BlackChpokV5SessionIdentity>)->io::Result<()>
     where M:BlackChpokLocalModel+'static,
           F:FnOnce(&std::sync::atomic::AtomicBool)->Result<M,BlackChpokModelError>+Send+'static{
         if self.worker.is_some()||self.agent_worker.is_some()||self.staged.is_some()
@@ -213,7 +222,7 @@ impl BlackChpokQueuePanel{
         // The worker receives the queue only after the OS thread exists.
         // Preserve the previous scope and UI evidence on launch failure.
         let started=BlackChpokAgentWorker::blackchpok_start_owned(&mut self.queue,workspace,chat,factory,
-            continuous,compiler,research,self.agent_resume.clone());
+            continuous,compiler,research,self.agent_resume.clone(),identity);
         match started{
             Ok(worker)=>{
                 self.inspection=None;self.history_view=None;self.display_rows=None;self.error=false;self.agent_status=None;
@@ -317,6 +326,11 @@ impl BlackChpokQueuePanel{
         if let Some(review)=review{
             ui.collapsing(language.blackchpok_text("blackchpok_queue_model_review"),|ui|{
                 crate::blackchpok_model_hub::BlackChpokModelHub::blackchpok_show_review_observation(ui,language,review);
+                if let Some(identity)=self.agent_resume.as_ref().and_then(|scope|scope.blackchpok_model_identity()){
+                    if !identity.blackchpok_matches_pair(review.bundle_digest,review.model_digest){
+                        ui.weak(language.blackchpok_text("blackchpok_queue_resume_model_mismatch"));
+                    }
+                }
                 ui.weak(language.blackchpok_text("blackchpok_queue_model_review_blocked"));
             });
         }
@@ -475,6 +489,13 @@ impl BlackChpokQueuePanel{
         }
         if let Some(scope)=&self.agent_resume{
             ui.weak(tr("blackchpok_queue_resume_scope_notice"));
+            if let Some(identity)=scope.blackchpok_model_identity(){
+                ui.collapsing(tr("blackchpok_queue_resume_model_identity"),|ui|{
+                    ui.add(egui::Label::new(format!("Bundle SHA-256: {}",crate::blackchpok_os_sha256::blackchpok_hex_sha256(identity.bundle_digest))).selectable(true));
+                    ui.add(egui::Label::new(format!("GGUF SHA-256: {}",crate::blackchpok_os_sha256::blackchpok_hex_sha256(identity.model_digest))).selectable(true));
+                    ui.label(format!("{}: {}",tr("blackchpok_model_auto_generation"),identity.context));
+                });
+            }
             if let Some(profile)=scope.blackchpok_compiler_profile(){
                 ui.collapsing(tr("blackchpok_queue_resume_compiler_profile"),|ui|{
                     ui.add(egui::Label::new(profile).selectable(true));
@@ -925,7 +946,8 @@ mod blackchpok_tests{
             profile,failed:false,calls:0,uncertain:false}).unwrap();
         let research_calls=std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let research=crate::blackchpok_public_research::BlackChpokPublicResearch::blackchpok_fixture(research_calls.clone());
-        panel.blackchpok_start_guardian_research_agent(workspace.clone(),"chat".into(),move |_|{
+        let identity=BlackChpokV5SessionIdentity{bundle_digest:[1;32],model_digest:[2;32],context:2048,allow_embeddings:false};
+        panel.blackchpok_start_guardian_identified(workspace.clone(),"chat".into(),move |_|{
             Ok(blackchpok_fixture_sequence(&[
                 r#"{"action":"read","path":"sample.rs"}"#,
                 r#"{"action":"edit_exact","path":"sample.rs","old":"{1}","new":"{9}","replace_all":false}"#,
@@ -933,7 +955,7 @@ mod blackchpok_tests{
                 r#"{"action":"edit_exact","path":"sample.rs","old":"{1}","new":"{2}","replace_all":false}"#,
                 r#"{"action":"final","text":"finished"}"#,
             ]))
-        },compiler,research).unwrap();
+        },compiler,Some(research),identity).unwrap();
         fn blackchpok_wait(panel:&mut BlackChpokQueuePanel,condition:impl Fn(&BlackChpokQueuePanel)->bool){
             let deadline=Instant::now()+Duration::from_secs(15);
             loop{
@@ -982,6 +1004,7 @@ mod blackchpok_tests{
         let profile=format!("sha256:{}","a".repeat(64));
         assert!(scope.blackchpok_check_compiler_profile(Some(&profile)));
         assert!(!scope.blackchpok_check_compiler_profile(None));
+        assert_eq!(scope.blackchpok_model_identity(),Some(identity));
         let scope=panel.agent_resume.clone().unwrap();
         assert!(blackchpok_enqueue_scoped_goal(panel.queue.as_mut().unwrap(),&workspace,"other".into(),"foreign chat".into(),Some(&scope)).is_err());
         assert_eq!(panel.queue.as_ref().unwrap().blackchpok_task_count(),1);
@@ -991,10 +1014,10 @@ mod blackchpok_tests{
             profile:changed,failed:false,calls:0,uncertain:false}).unwrap();
         let loads=std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let calls=loads.clone();
-        panel.blackchpok_start_guardian_agent(workspace.clone(),"chat".into(),move |_|{
+        panel.blackchpok_start_guardian_identified(workspace.clone(),"chat".into(),move |_|{
             calls.fetch_add(1,std::sync::atomic::Ordering::SeqCst);
             Ok(blackchpok_fixture_sequence(&[r#"{"action":"final","text":"wrong profile"}"#]))
-        },foreign).unwrap();
+        },foreign,None,identity).unwrap();
         blackchpok_wait(&mut panel,|p|p.agent_worker.is_none());
         assert!(panel.error&&panel.agent_resume.is_some());
         assert_eq!(loads.load(std::sync::atomic::Ordering::SeqCst),0);
@@ -1002,11 +1025,30 @@ mod blackchpok_tests{
         assert_eq!(pending.status,BlackChpokTaskStatus::Pending);
         assert_eq!(pending.attempt,0);
         assert!(blackchpok_open_profile(&parent).is_err());
+        for mismatched in [None,
+            Some(BlackChpokV5SessionIdentity{model_digest:[3;32],..identity}),
+            Some(BlackChpokV5SessionIdentity{bundle_digest:[3;32],..identity}),
+            Some(BlackChpokV5SessionIdentity{context:4096,..identity}),
+            Some(BlackChpokV5SessionIdentity{allow_embeddings:true,..identity})]{
+            let compiler=BlackChpokWorkerCompiler::blackchpok_new(profile.clone(),BlackChpokTestCompiler{
+                profile:profile.clone(),failed:false,calls:0,uncertain:false}).unwrap();
+            let calls=loads.clone();
+            panel.blackchpok_resume_guardian_agent(move |_|{
+                calls.fetch_add(1,std::sync::atomic::Ordering::SeqCst);
+                Ok(blackchpok_fixture_sequence(&[r#"{"action":"final","text":"wrong model"}"#]))
+            },compiler,None,mismatched).unwrap();
+            blackchpok_wait(&mut panel,|p|p.agent_worker.is_none());
+            assert!(panel.error);
+            assert_eq!(panel.agent_resume.as_ref().unwrap().blackchpok_model_identity(),Some(identity));
+            assert_eq!(loads.load(std::sync::atomic::Ordering::SeqCst),0);
+            assert_eq!(panel.queue.as_ref().unwrap().blackchpok_tasks()[1].attempt,0);
+            assert!(blackchpok_open_profile(&parent).is_err());
+        }
         let compiler=BlackChpokWorkerCompiler::blackchpok_new(profile.clone(),BlackChpokTestCompiler{
             profile,failed:false,calls:0,uncertain:false}).unwrap();
         panel.blackchpok_resume_guardian_agent(move |_|{
             Ok(blackchpok_fixture_sequence(&[r#"{"action":"final","text":"resumed guardian"}"#]))
-        },compiler,None).unwrap();
+        },compiler,None,Some(identity)).unwrap();
         blackchpok_wait(&mut panel,review);
         assert_eq!(panel.agent_worker.as_ref().unwrap().blackchpok_review(),Some("resumed guardian"));
         assert!(panel.agent_worker.as_mut().unwrap().blackchpok_accept());

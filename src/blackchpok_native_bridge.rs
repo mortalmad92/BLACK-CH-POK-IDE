@@ -174,10 +174,10 @@ pub(crate) unsafe fn blackchpok_start_admitted_guardian_agent(
     compiler:crate::blackchpok_agent_worker::BlackChpokWorkerCompiler,
     research:Option<crate::blackchpok_public_research::BlackChpokPublicResearch>)->std::io::Result<()>{
     blackchpok_check_host_model_budget(&bundle,&mut model,available_ram,context,allow_embeddings)?;
+    let identity=crate::blackchpok_native_profile::BlackChpokV5SessionIdentity{
+        bundle_digest:bundle.blackchpok_digest(),model_digest:model.blackchpok_digest(),context,allow_embeddings};
     let factory=unsafe{blackchpok_admitted_model_factory(bundle,model,available_ram,context,allow_embeddings)};
-    if let Some(research)=research{
-        panel.blackchpok_start_guardian_research_agent(workspace,chat,factory,compiler,research)
-    }else{panel.blackchpok_start_guardian_agent(workspace,chat,factory,compiler)}
+    panel.blackchpok_start_guardian_identified(workspace,chat,factory,compiler,research,identity)
 }
 
 /// Trusted host resume with freshly independently admitted handles and
@@ -191,8 +191,10 @@ pub(crate) unsafe fn blackchpok_resume_admitted_guardian_agent(
     compiler:crate::blackchpok_agent_worker::BlackChpokWorkerCompiler,
     research:Option<crate::blackchpok_public_research::BlackChpokPublicResearch>)->std::io::Result<()>{
     blackchpok_check_host_model_budget(&bundle,&mut model,available_ram,context,allow_embeddings)?;
+    let identity=crate::blackchpok_native_profile::BlackChpokV5SessionIdentity{
+        bundle_digest:bundle.blackchpok_digest(),model_digest:model.blackchpok_digest(),context,allow_embeddings};
     let factory=unsafe{blackchpok_admitted_model_factory(bundle,model,available_ram,context,allow_embeddings)};
-    panel.blackchpok_resume_guardian_agent(factory,compiler,research)
+    panel.blackchpok_resume_guardian_agent(factory,compiler,research,Some(identity))
 }
 
 // Same trusted-host gate and exclusive lease for the physical ABI rehearsal.

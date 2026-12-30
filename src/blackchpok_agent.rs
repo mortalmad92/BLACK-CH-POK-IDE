@@ -122,8 +122,16 @@ pub(crate) struct BlackChpokResumeScope{
     profile:std::path::PathBuf,
     chat:String,
     compiler_profile:Option<String>,
+    model_identity:Option<crate::blackchpok_native_profile::BlackChpokV5SessionIdentity>,
 }
 impl BlackChpokResumeScope{
+    pub(crate) fn blackchpok_with_model_identity(mut self,
+        identity:Option<crate::blackchpok_native_profile::BlackChpokV5SessionIdentity>)->Self{
+        self.model_identity=identity;self
+    }
+    pub(crate) fn blackchpok_model_identity(&self)->Option<crate::blackchpok_native_profile::BlackChpokV5SessionIdentity>{
+        self.model_identity
+    }
     // Continuity evidence, not a grant. A new backend must still be
     // independently admitted and bound to the same workspace.
     pub(crate) fn blackchpok_check_compiler_profile(&self,profile:Option<&str>)->bool{
@@ -216,7 +224,7 @@ impl BlackChpokAgent {
             return Err(BlackChpokAgentError::InvalidState);
         }
         Ok(BlackChpokResumeScope{tools:self.tools.clone(),profile:self.queue.blackchpok_evidence_root().to_path_buf(),chat:chat.to_owned(),
-            compiler_profile:self.compiler_profile.clone()})
+            compiler_profile:self.compiler_profile.clone(),model_identity:None})
     }
     pub(crate) fn blackchpok_enable_history(&mut self)->Result<(),BlackChpokAgentError>{
         if self.phase!=BlackChpokAgentPhase::Idle{return Err(BlackChpokAgentError::InvalidState);}

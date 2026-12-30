@@ -12,6 +12,7 @@ use crate::{blackchpok_agent::{BlackChpokAgent,BlackChpokAgentError as E,BlackCh
 use std::{io,path::PathBuf,sync::{Arc,Mutex,atomic::{AtomicBool,Ordering},
     mpsc::{self,Receiver,SyncSender}},thread::{self,JoinHandle},time::{Duration,Instant}};
 
+use crate::blackchpok_native_profile::BlackChpokV5SessionIdentity;
 use crate::blackchpok_host_memory::{BlackChpokHostMemory,BlackChpokMemoryGovernor,
     BlackChpokMemoryPressure,BlackChpokCpuTimes,BlackChpokCpuPacer};
 
@@ -251,36 +252,36 @@ impl BlackChpokAgentWorker{
         ->io::Result<Self>
     where M:BlackChpokLocalModel+'static,
           F:FnOnce(&AtomicBool)->Result<M,BlackChpokModelError>+Send+'static{
-        Self::blackchpok_start_owned(&mut Some(queue),workspace,chat,factory,false,None,None,None)
+        Self::blackchpok_start_owned(&mut Some(queue),workspace,chat,factory,false,None,None,None,None)
     }
     pub(crate) fn blackchpok_start_continuous<M,F>(queue:BlackChpokNativeQueue,workspace:PathBuf,chat:String,factory:F)
         ->io::Result<Self>
     where M:BlackChpokLocalModel+'static,
           F:FnOnce(&AtomicBool)->Result<M,BlackChpokModelError>+Send+'static{
-        Self::blackchpok_start_owned(&mut Some(queue),workspace,chat,factory,true,None,None,None)
+        Self::blackchpok_start_owned(&mut Some(queue),workspace,chat,factory,true,None,None,None,None)
     }
     pub(crate) fn blackchpok_start_guardian<M,F>(queue:BlackChpokNativeQueue,workspace:PathBuf,chat:String,factory:F,
         compiler:BlackChpokWorkerCompiler)->io::Result<Self>
     where M:BlackChpokLocalModel+'static,
           F:FnOnce(&AtomicBool)->Result<M,BlackChpokModelError>+Send+'static{
-        Self::blackchpok_start_owned(&mut Some(queue),workspace,chat,factory,true,Some(compiler),None,None)
+        Self::blackchpok_start_owned(&mut Some(queue),workspace,chat,factory,true,Some(compiler),None,None,None)
     }
     pub(crate) fn blackchpok_start_guardian_research<M,F>(queue:BlackChpokNativeQueue,workspace:PathBuf,chat:String,factory:F,
         compiler:BlackChpokWorkerCompiler,research:crate::blackchpok_public_research::BlackChpokPublicResearch)->io::Result<Self>
     where M:BlackChpokLocalModel+'static,
           F:FnOnce(&AtomicBool)->Result<M,BlackChpokModelError>+Send+'static{
-        Self::blackchpok_start_owned(&mut Some(queue),workspace,chat,factory,true,Some(compiler),Some(research),None)
+        Self::blackchpok_start_owned(&mut Some(queue),workspace,chat,factory,true,Some(compiler),Some(research),None,None)
     }
     pub(crate) fn blackchpok_start_resumed<M,F>(queue:BlackChpokNativeQueue,workspace:PathBuf,chat:String,factory:F,
         compiler:Option<BlackChpokWorkerCompiler>,research:Option<crate::blackchpok_public_research::BlackChpokPublicResearch>,
         resume:BlackChpokResumeScope)->io::Result<Self>
     where M:BlackChpokLocalModel+'static,
           F:FnOnce(&AtomicBool)->Result<M,BlackChpokModelError>+Send+'static{
-        Self::blackchpok_start_owned(&mut Some(queue),workspace,chat,factory,true,compiler,research,Some(resume))
+        Self::blackchpok_start_owned(&mut Some(queue),workspace,chat,factory,true,compiler,research,Some(resume),None)
     }
     pub(crate) fn blackchpok_start_owned<M,F>(queue:&mut Option<BlackChpokNativeQueue>,workspace:PathBuf,chat:String,factory:F,continuous:bool,
         mut compiler:Option<BlackChpokWorkerCompiler>,mut research:Option<crate::blackchpok_public_research::BlackChpokPublicResearch>,
-        resume:Option<BlackChpokResumeScope>)
+        resume:Option<BlackChpokResumeScope>,model_identity:Option<BlackChpokV5SessionIdentity>)
         ->io::Result<Self>
     where M:BlackChpokLocalModel+'static,
           F:FnOnce(&AtomicBool)->Result<M,BlackChpokModelError>+Send+'static{
@@ -304,7 +305,7 @@ impl BlackChpokAgentWorker{
             // No reservation or model load on a pre-cancelled launch.
             if flag.load(Ordering::Acquire){return BlackChpokWorkerExit{queue:Some(queue),result:Ok(BlackChpokWorkerStatus::Stopped),resume};}
             if resume.as_ref().is_some_and(|scope|!scope.blackchpok_check_compiler_profile(
-                compiler.as_ref().map(|backend|backend.profile.as_str())))
+                compiler.as_ref().map(|backend|backend.profile.as_str()))||scope.blackchpok_model_identity()!=model_identity)
                 ||compiler.as_ref().is_some_and(|backend|backend.blackchpok_check_workspace(&workspace).is_err()
                     ||backend.blackchpok_profile()!=backend.profile){
                 // Reject before reservation or model load; return the exact
@@ -500,13 +501,13 @@ impl BlackChpokAgentWorker{
             // precedence over model/approval errors. Never reopen silently.
             let (result,resume)=if result==Ok(BlackChpokWorkerStatus::ResourceReleased){
                 match agent.blackchpok_resume_scope(&chat){
-                    Ok(scope)=>(result,Some(scope)),Err(e)=>(Err(e),None),
+                    Ok(scope)=>(result,Some(scope.blackchpok_with_model_identity(model_identity))),Err(e)=>(Err(e),None),
                 }
             }else if continuous&&(result==Ok(BlackChpokWorkerStatus::Stopped)||load_failed){
                 // A clean Stop or rejected model load before reservation
                 // is resumable with fresh admission. Active cancellation
                 // still goes through the existing fence.
-                (result,agent.blackchpok_resume_scope(&chat).ok())
+                (result,agent.blackchpok_resume_scope(&chat).ok().map(|scope|scope.blackchpok_with_model_identity(model_identity)))
             }else{(result,None)};
             match agent.blackchpok_release_queue(){
                 Ok(queue)=>BlackChpokWorkerExit{queue:Some(queue),result,resume},

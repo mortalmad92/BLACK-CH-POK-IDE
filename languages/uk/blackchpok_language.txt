@@ -333,3 +333,6 @@ blackchpok_model_cancelling=Запитано скасування; очікує�
 blackchpok_model_cancelled=Перевірку скасовано; нові докази не прийнято
 
 blackchpok_queue_resume_compiler_profile=Збережений профіль Guardian (потрібен новий допуск)
+
+blackchpok_queue_resume_model_identity=Збережена ідентичність V5 та моделі (потрібен новий допуск)
+blackchpok_queue_resume_model_mismatch=Вибрана пара відрізняється від збереженого сеансу. Для зміни моделі або рушія явно відкиньте дескриптор продовження.
