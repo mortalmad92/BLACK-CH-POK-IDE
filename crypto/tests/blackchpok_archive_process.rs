@@ -1813,6 +1813,29 @@ fn blackchpok_native_roles_scenario(protected: bool) {
     };
     blackchpok_success(check_light(light,&retained_cache.0).output().unwrap(),
         "BLACKCHPOK_SERVICE_CHECK_V1 light-node retained-only\n");
+    if let Some(ide)=std::env::var_os("BLACKCHPOK_TEST_IDE_QUERY_BIN"){
+        let installation=BlackChpokProcessDir::blackchpok_new();
+        let installed=installation.0.join(light.file_name().unwrap());
+        std::fs::copy(light,&installed).unwrap();
+        let pin=blackchpok_hex(aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256,
+            &std::fs::read(&installed).unwrap()).as_ref());
+        let query=|pin:&str,cache:&Path,extra:&[OsString]|{
+            let native=check_light(light,cache);
+            std::process::Command::new(&ide).args(["--service-preflight",pin]).arg(&installed)
+                .args(native.get_args().skip(1)).args(extra).output().unwrap()
+        };
+        blackchpok_success(query(&pin,&retained_cache.0,&[]),"BLACKCHPOK_SERVICE_CHECK_V1 light-node retained-only\n");
+        for (output,error) in [
+            (query(&"ff".repeat(32),&retained_cache.0,&[]),"Scope"),
+            (query(&pin,&retained_cache.0.join("missing"),&[]),"Role(7)"),
+            (query(&pin,&retained_cache.0,&["recover-target".into()]),"Arguments"),
+        ]{
+            assert_eq!(output.status.code(),Some(2),"{output:?}");
+            assert!(output.stdout.is_empty());
+            assert_eq!(output.stderr,format!("BLACKCHPOK_IDE_REVIEW_QUERY_ERROR_V1 {error}\n").as_bytes());
+        }
+        assert!(!retained_cache.0.join("missing").exists());
+    }
     assert!(std::fs::read_dir(&retained_cache.0).unwrap().next().is_none());
     assert_eq!(check_light(chain,&retained_cache.0).output().unwrap().status.code(),Some(2));
     let missing=retained_cache.0.join("absent");
@@ -2433,6 +2456,22 @@ fn blackchpok_native_roles_scenario(protected: bool) {
     };
     blackchpok_success(check_chain(chain,&latest).output().unwrap(),
         "BLACKCHPOK_SERVICE_CHECK_V1 chain retained-only\n");
+    if let Some(ide)=std::env::var_os("BLACKCHPOK_TEST_IDE_QUERY_BIN"){
+        let installation=BlackChpokProcessDir::blackchpok_new();
+        let installed=installation.0.join(chain.file_name().unwrap());
+        std::fs::copy(chain,&installed).unwrap();
+        let pin=blackchpok_hex(aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256,
+            &std::fs::read(&installed).unwrap()).as_ref());
+        let query=|extra:&[OsString]|{
+            let native=check_chain(chain,extra);
+            std::process::Command::new(&ide).args(["--service-preflight",pin.as_str()]).arg(&installed)
+                .args(native.get_args().skip(1)).output().unwrap()
+        };
+        blackchpok_success(query(&latest),"BLACKCHPOK_SERVICE_CHECK_V1 chain retained-only\n");
+        let denied=query(&sealed_args);
+        assert_eq!(denied.status.code(),Some(2));assert!(denied.stdout.is_empty());
+        assert_eq!(denied.stderr,b"BLACKCHPOK_IDE_REVIEW_QUERY_ERROR_V1 Role(7)\n");
+    }
     let denied=check_chain(chain,&sealed_args).output().unwrap();
     assert_eq!(denied.status.code(),Some(7));assert!(denied.stdout.is_empty());
     assert_eq!(check_chain(light,&latest).output().unwrap().status.code(),Some(2));

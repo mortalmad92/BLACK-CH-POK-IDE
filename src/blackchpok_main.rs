@@ -436,8 +436,10 @@ impl eframe::App for BlackChpokVisualFoundation {
 }
 fn main() -> eframe::Result<()> {
     // Acquire before preferences, GUI, or future companion launches.
-    let args: Vec<_> = std::env::args_os().skip(1).take(14).collect();
-    if args.len()>13{eprintln!("BLACKCHPOK_IDE_REVIEW_QUERY_ERROR_V1 Arguments");std::process::exit(2);}
+    let args: Vec<_> = std::env::args_os().skip(1).take(18).collect();
+    let service_check=args.first().is_some_and(|arg|arg=="--service-preflight");
+    let limit=if service_check{17}else{13};
+    if args.len()>limit{eprintln!("BLACKCHPOK_IDE_REVIEW_QUERY_ERROR_V1 Arguments");std::process::exit(2);}
     // An inert metadata query does not start a GUI or acquire a role
     // lease. It cannot access project state or authorize another binary.
     if args.len()==1&&args[0]=="--version"{
@@ -461,7 +463,7 @@ fn main() -> eframe::Result<()> {
     let cache_query = args.first().is_some_and(|arg|arg=="--review-cache-query");
     let cache_view = args.first().is_some_and(|arg|arg=="--review-cache-view");
     let direct_cache_query=args.first().is_some_and(|arg|arg=="--retained-cache-query");
-    if !args.is_empty()&&!(discovery_query||device_setup||device_view||query||pinned_query||view||cache_query||cache_view||direct_cache_query){
+    if !args.is_empty()&&!(service_check||discovery_query||device_setup||device_view||query||pinned_query||view||cache_query||cache_view||direct_cache_query){
         eprintln!("BLACKCHPOK_IDE_REVIEW_QUERY_ERROR_V1 Arguments");std::process::exit(2);
     }
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
@@ -471,7 +473,7 @@ fn main() -> eframe::Result<()> {
         Ok(lease) => lease,
         Err(error) if matches!(error.kind(), std::io::ErrorKind::AlreadyExists | std::io::ErrorKind::WouldBlock) => {
             eprintln!("BlackChpok IDE is already running.");
-            if query || pinned_query || view || cache_query || cache_view || direct_cache_query || device_view || device_setup || discovery_query { std::process::exit(6); }
+            if service_check || query || pinned_query || view || cache_query || cache_view || direct_cache_query || device_view || device_setup || discovery_query { std::process::exit(6); }
             return Ok(());
         }
         Err(error) => {
@@ -484,9 +486,10 @@ fn main() -> eframe::Result<()> {
         eprintln!("BlackChpok IDE host lease unavailable");
         std::process::exit(1);
     }
-    if query || pinned_query || cache_query || direct_cache_query || discovery_query {
+    if service_check || query || pinned_query || cache_query || direct_cache_query || discovery_query {
         use std::io::Write;
-        let result=if discovery_query{blackchpok_readonly_client::blackchpok_discovery_query(&args[1..],&std::sync::atomic::AtomicBool::new(false))}
+        let result=if service_check{blackchpok_readonly_client::blackchpok_service_check(&args[1..],&std::sync::atomic::AtomicBool::new(false))}
+            else if discovery_query{blackchpok_readonly_client::blackchpok_discovery_query(&args[1..],&std::sync::atomic::AtomicBool::new(false))}
             else if pinned_query{blackchpok_readonly_client::blackchpok_pinned_query(&args[1..],&std::sync::atomic::AtomicBool::new(false))}
             else if cache_query{blackchpok_retained_cache::blackchpok_cache_query(&args[1..],None)}
             else if direct_cache_query{blackchpok_retained_cache::blackchpok_direct_cache_observation(&args[1..],None).map(|v|v.bytes)}

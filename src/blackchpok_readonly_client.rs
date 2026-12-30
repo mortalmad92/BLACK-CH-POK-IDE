@@ -150,7 +150,10 @@ impl<'a> BlackChpokQuery<'a> {
 }
 
 /// Shared bounded one-shot supervisor for explicitly trusted review tools.
-pub(crate) fn blackchpok_run_review_command(mut command:Command,cancel:Option<&AtomicBool>)->Result<Vec<u8>,BlackChpokQueryError>{
+pub(crate) fn blackchpok_run_review_command(command:Command,cancel:Option<&AtomicBool>)->Result<Vec<u8>,BlackChpokQueryError>{
+    blackchpok_run_scoped_command(command,cancel,false)
+}
+fn blackchpok_run_scoped_command(mut command:Command,cancel:Option<&AtomicBool>,service_check:bool)->Result<Vec<u8>,BlackChpokQueryError>{
     use BlackChpokQueryError as E;
     if cancel.is_some_and(|flag|flag.load(Ordering::Acquire)){return Err(E::Cancelled);}
     let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())
@@ -186,8 +189,10 @@ pub(crate) fn blackchpok_run_review_command(mut command:Command,cancel:Option<&A
     let diagnostics = diagnostics??;
     if !status.success() {
         let code = status.code().ok_or(E::Output)?;
-        if !bytes.is_empty() || !(2..=7).contains(&code)
-            || diagnostics != format!("BLACKCHPOK_REVIEW_ERROR_V1 {code}\n").as_bytes() {
+        let (prefix,valid)=if service_check{("BLACKCHPOK_SERVICE_ERROR_V1",matches!(code,2|7))}
+            else{("BLACKCHPOK_REVIEW_ERROR_V1",(2..=7).contains(&code))};
+        if !bytes.is_empty() || !valid
+            || diagnostics != format!("{prefix} {code}\n").as_bytes() {
             return Err(E::Output);
         }
         return Err(E::Role(code));
@@ -339,6 +344,50 @@ pub(crate) fn blackchpok_pinned_query(args:&[OsString],cancel:&AtomicBool)->Resu
     let mut session=BlackChpokReadonlySession::blackchpok_open_pinned(args,pin,cancel)?;
     let bytes=session.blackchpok_read(cancel)?;
     session.blackchpok_stop(cancel)?;
+    Ok(bytes)
+}
+
+// Reuse the same independently trusted executable pin and bounded
+// owned-child supervisor for actual service admission checks. The
+// exact check-only argument set excludes recovery and service starts.
+fn blackchpok_service_check_expected(args:&[OsString])->Result<&'static [u8],BlackChpokQueryError>{
+    use BlackChpokQueryError as E;
+    if !matches!(args.len(),14|16){return Err(E::Arguments);}
+    blackchpok_review_pin(blackchpok_text(&args[0])?)?;
+    let exe=Path::new(&args[1]);
+    if !exe.is_absolute(){return Err(E::Arguments);}
+    let chain=if cfg!(windows){"blackchpok_chain.exe"}else{"blackchpok_chain"};
+    let light=if cfg!(windows){"blackchpok_light_node.exe"}else{"blackchpok_light_node"};
+    let tail=&args[2..];
+    let (paths,hashes,numbers,expected):(&[usize],&[usize],&[usize],&[u8])=
+        if exe.file_name()==Some(OsStr::new(chain))&&tail.len()==12
+            &&tail[0]=="segmented-offline"&&tail[11]=="confirm-segmented-offline"{
+            (&[1,3,4],&[2,9,10],&[5,6,7,8],b"BLACKCHPOK_SERVICE_CHECK_V1 chain retained-only\n")
+        }else if exe.file_name()==Some(OsStr::new(light))&&tail.len()==14
+            &&tail[0]=="retained-offline"&&tail[13]=="confirm-retained-offline"{
+            (&[1,3,4,7,10,12],&[2,6,8,11],&[5,9],b"BLACKCHPOK_SERVICE_CHECK_V1 light-node retained-only\n")
+        }else{return Err(E::Arguments);};
+    if paths.iter().any(|&i|!Path::new(&tail[i]).is_absolute())
+        ||hashes.iter().any(|&i|!tail[i].to_str().is_some_and(|s|blackchpok_hex(s,48)))
+        ||numbers.iter().any(|&i|!tail[i].to_str().and_then(blackchpok_number).is_some_and(|n|n<=u64::MAX as u128)){
+        return Err(E::Arguments);
+    }
+    Ok(expected)
+}
+pub(crate) fn blackchpok_service_check(args:&[OsString],cancel:&AtomicBool)->Result<Vec<u8>,BlackChpokQueryError>{
+    use BlackChpokQueryError as E;
+    let expected=blackchpok_service_check_expected(args)?;
+    let pin=blackchpok_review_pin(blackchpok_text(&args[0])?)?;
+    let exe=Path::new(&args[1]);
+    let held=BlackChpokPinnedReviewExecutable::blackchpok_open(exe,pin,cancel)?;
+    let mut command=Command::new(&held.path);
+    command.arg("service-check").args(&args[2..]);
+    held.blackchpok_verify(exe,cancel)?;
+    let result=blackchpok_run_scoped_command(command,Some(cancel),true);
+    // A child error must not conceal installation revision drift.
+    held.blackchpok_verify(exe,cancel)?;
+    let bytes=result?;
+    if bytes!=expected{return Err(E::Scope);}
     Ok(bytes)
 }
 

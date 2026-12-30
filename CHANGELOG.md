@@ -6,6 +6,17 @@ All notable product changes in BlackChpok IDE, BlackChpok Chain and BlackChpok L
 
 Documentation consolidated without a product version increment; see the current handoff and immutable reference archive.
 
+## [0.1.0-dev.16] - 2026-12-30
+
+### Added
+
+- IDE `--service-preflight` uses the real native retained service check for either role, with an independently supplied executable pin, strict role-specific argument validation, retained executable handle and bounded child supervision. No service start or recovery.
+- Extend actual IDE/native process regressions for successful checks, wrong executable digest, stale retained floor, missing cache root and forbidden extra arguments.
+
+### Verification
+
+- Candidate CI pending. No installed service registration, live transport or independently admitted Engine/Guardian runtime is claimed.
+
 ## [0.1.0-dev.15] - 2026-12-30
 
 ### Added
