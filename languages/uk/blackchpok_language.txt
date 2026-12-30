@@ -354,3 +354,9 @@ blackchpok_shutdown_wait=Зупиняємо активну роботу й оч�
 blackchpok_shutdown_draft=Залишилася незбережена чернетка. Поверніться до IDE або явно відхиліть її перед закриттям.
 blackchpok_shutdown_discard=Відхилити чернетку й закрити
 blackchpok_shutdown_stay=Повернутися до IDE (зупинена робота не поновлюється)
+
+blackchpok_review_direct_cache_title=Читання збереженого знімка Explorer
+blackchpok_review_direct_cache_notice=Збережений знімок лише для читання. Вкажіть незалежно збережені SHA-384 генезису та знімка. Це не актуальний стан мережі й не доступ до гаманця.
+blackchpok_review_cache_folder=Папка публічного кешу (абсолютний шлях)
+blackchpok_review_snapshot_pin=Незалежно збережений SHA-384 знімка
+blackchpok_review_change_cache=Змінити знімок

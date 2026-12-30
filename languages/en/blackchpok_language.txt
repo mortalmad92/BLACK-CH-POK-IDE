@@ -354,3 +354,9 @@ blackchpok_shutdown_wait=Stopping active work and waiting for durable results. N
 blackchpok_shutdown_draft=An unsaved draft remains. Return to the IDE or explicitly discard it before closing.
 blackchpok_shutdown_discard=Discard draft and close
 blackchpok_shutdown_stay=Return to IDE (stopped work is not restarted)
+
+blackchpok_review_direct_cache_title=Read retained Explorer snapshot
+blackchpok_review_direct_cache_notice=Read-only retained snapshot. Supply the independently retained genesis and snapshot SHA-384 digests. Not live data or wallet authority.
+blackchpok_review_cache_folder=Public cache folder (absolute path)
+blackchpok_review_snapshot_pin=Independently retained snapshot SHA-384
+blackchpok_review_change_cache=Change snapshot

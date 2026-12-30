@@ -435,6 +435,7 @@ fn main() -> eframe::Result<()> {
     let view = args.first().is_some_and(|arg| arg == "--review-view");
     let cache_query = args.first().is_some_and(|arg|arg=="--review-cache-query");
     let cache_view = args.first().is_some_and(|arg|arg=="--review-cache-view");
+    let direct_cache_query=args.first().is_some_and(|arg|arg=="--retained-cache-query");
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     let _host_lease = match blackchpok_host_lease::BlackChpokHostLease::blackchpok_claim(
         blackchpok_host_lease::BlackChpokHostRole::Ide,
@@ -442,7 +443,7 @@ fn main() -> eframe::Result<()> {
         Ok(lease) => lease,
         Err(error) if matches!(error.kind(), std::io::ErrorKind::AlreadyExists | std::io::ErrorKind::WouldBlock) => {
             eprintln!("BlackChpok IDE is already running.");
-            if query || view || cache_query || cache_view || device_view || device_setup || discovery_query { std::process::exit(6); }
+            if query || view || cache_query || cache_view || direct_cache_query || device_view || device_setup || discovery_query { std::process::exit(6); }
             return Ok(());
         }
         Err(error) => {
@@ -455,10 +456,11 @@ fn main() -> eframe::Result<()> {
         eprintln!("BlackChpok IDE host lease unavailable");
         std::process::exit(1);
     }
-    if query || cache_query || discovery_query {
+    if query || cache_query || direct_cache_query || discovery_query {
         use std::io::Write;
         let result=if discovery_query{blackchpok_readonly_client::blackchpok_discovery_query(&args[1..],&std::sync::atomic::AtomicBool::new(false))}
             else if cache_query{blackchpok_retained_cache::blackchpok_cache_query(&args[1..],None)}
+            else if direct_cache_query{blackchpok_retained_cache::blackchpok_direct_cache_observation(&args[1..],None).map(|v|v.bytes)}
             else{blackchpok_readonly_client::blackchpok_query(&args[1..])};
         match result {
             Ok(bytes) => {

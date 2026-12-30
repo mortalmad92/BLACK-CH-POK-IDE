@@ -1775,6 +1775,14 @@ fn blackchpok_native_roles_scenario(protected: bool) {
         assert_eq!(denied.status.code(),Some(2));
         assert!(denied.stdout.is_empty());
         assert_eq!(denied.stderr,b"BLACKCHPOK_IDE_REVIEW_QUERY_ERROR_V1 Role(4)\n");
+        // The same actual IDE executable now verifies the exact pinned
+        // public cache without executing an external archive reviewer.
+        let direct=|pin:&str|std::process::Command::new(&ide).arg("--retained-cache-query")
+            .arg(&retained_cache.0).arg(&config_hash).arg(&height).arg(pin).output().unwrap();
+        blackchpok_success(direct(&pin),std::str::from_utf8(expected).unwrap());
+        let denied=direct(&"ff".repeat(48));
+        assert_eq!(denied.status.code(),Some(2));assert!(denied.stdout.is_empty());
+        assert_eq!(denied.stderr,b"BLACKCHPOK_IDE_REVIEW_QUERY_ERROR_V1 Scope\n");
     };
     let service=|exe:&Path,cache:&Path|{
         let mut command=std::process::Command::new(exe);

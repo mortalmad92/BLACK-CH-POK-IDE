@@ -88,6 +88,9 @@ pub(crate) struct BlackChpokReviewCabinet {
     result: Option<Result<BlackChpokSnapshot, E>>,
     job: Option<BlackChpokJob>,
     cache_args:Option<Vec<OsString>>,
+    direct_cache_args:Option<Vec<OsString>>,
+    cache_draft:[String;4],
+    cache_draft_error:bool,
     cache_job:Option<BlackChpokCacheJob>,
     cache_result:Option<Result<crate::blackchpok_retained_cache::BlackChpokCacheObservation,E>>,
     media_scan: Option<mpsc::Receiver<std::io::Result<Vec<crate::blackchpok_native_media::BlackChpokNativeVolume>>>>,
@@ -126,17 +129,24 @@ impl BlackChpokReviewCabinet {
         ctx.request_repaint();
     }
     pub(crate) fn blackchpok_configure_cache(&mut self,args:Vec<OsString>)->bool{
-        if self.args.is_some()||self.job.is_some()||self.cache_job.is_some()
+        if self.args.is_some()||self.job.is_some()||self.cache_job.is_some()||self.direct_cache_args.is_some()
             ||crate::blackchpok_retained_cache::blackchpok_validate_cache_query(&args).is_err(){return false;}
         self.cache_args=Some(args);self.cache_result=None;true
     }
+    fn blackchpok_configure_direct_cache(&mut self,args:Vec<OsString>)->bool{
+        if self.args.is_some()||self.job.is_some()||self.cache_job.is_some()||self.cache_args.is_some()
+            ||crate::blackchpok_retained_cache::blackchpok_validate_direct_cache(&args).is_err(){return false;}
+        self.direct_cache_args=Some(args);self.cache_result=None;true
+    }
     fn blackchpok_start_cache(&mut self,ctx:&egui::Context){
         if self.cache_job.is_some(){return;}
-        let Some(args)=self.cache_args.clone()else{return;};
+        let direct=self.direct_cache_args.is_some();
+        let Some(args)=self.direct_cache_args.clone().or_else(||self.cache_args.clone())else{return;};
         self.cache_result=None;
         let cancel=Arc::new(AtomicBool::new(false));let flag=cancel.clone();let ctx=ctx.clone();
         match std::thread::Builder::new().name("blackchpok_cache_review".into()).spawn(move||{
-            let result=crate::blackchpok_retained_cache::blackchpok_cache_observation(&args,Some(&flag));
+            let result=if direct{crate::blackchpok_retained_cache::blackchpok_direct_cache_observation(&args,Some(&flag))}
+                else{crate::blackchpok_retained_cache::blackchpok_cache_observation(&args,Some(&flag))};
             ctx.request_repaint();result
         }){
             Ok(worker)=>self.cache_job=Some(BlackChpokCacheJob{cancel,worker}),
@@ -272,8 +282,36 @@ impl BlackChpokReviewCabinet {
         });
         self.device.blackchpok_show(ui,language);
         ui.separator();
-        if self.cache_args.is_some(){
-            ui.label(tr("blackchpok_review_cache_notice"));
+        if self.args.is_none()&&self.cache_args.is_none()&&self.direct_cache_args.is_none(){
+            ui.heading(tr("blackchpok_review_direct_cache_title"));
+            ui.label(tr("blackchpok_review_direct_cache_notice"));
+            for (i,key) in ["blackchpok_review_cache_folder","blackchpok_explorer_genesis","blackchpok_review_height","blackchpok_review_snapshot_pin"].into_iter().enumerate(){
+                ui.label(tr(key));
+                let limit=[4096,96,20,96][i];
+                if ui.add(egui::TextEdit::singleline(&mut self.cache_draft[i]).char_limit(limit).desired_width(f32::INFINITY)).changed(){
+                    self.cache_draft_error=false;
+                }
+            }
+            if ui.button(tr("blackchpok_review_refresh")).clicked(){
+                let args=self.cache_draft.iter().map(|s|OsString::from(s.as_str())).collect();
+                self.cache_draft_error=!self.blackchpok_configure_direct_cache(args);
+                if !self.cache_draft_error{self.blackchpok_start_cache(ui.ctx());}
+            }
+            if self.cache_draft_error{ui.label(tr("blackchpok_review_refused"));}
+            return;
+        }
+        if self.cache_args.is_some()||self.direct_cache_args.is_some(){
+            let direct=self.direct_cache_args.is_some();
+            ui.label(tr(if direct{"blackchpok_review_direct_cache_notice"}else{"blackchpok_review_cache_notice"}));
+            if direct{
+                for (key,value) in ["blackchpok_review_cache_folder","blackchpok_explorer_genesis","blackchpok_review_height","blackchpok_review_snapshot_pin"]
+                    .into_iter().zip(self.direct_cache_args.as_ref().unwrap()){
+                    ui.label(tr(key));ui.add(egui::Label::new(value.to_string_lossy().into_owned()).selectable(true));
+                }
+                if ui.add_enabled(self.cache_job.is_none(),egui::Button::new(tr("blackchpok_review_change_cache"))).clicked(){
+                    self.direct_cache_args=None;self.cache_result=None;self.cache_draft_error=false;return;
+                }
+            }
             if ui.add_enabled(self.cache_job.is_none(),egui::Button::new(tr("blackchpok_review_refresh"))).clicked(){
                 self.blackchpok_start_cache(ui.ctx());
             }
