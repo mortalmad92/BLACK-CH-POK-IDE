@@ -99,6 +99,31 @@ struct BlackChpokHistoryView{ticket:BlackChpokTicket,result:Option<String>,recei
 enum BlackChpokHistoryRequest{Result,Journal,Spec}
 type BlackChpokQueueReply=(Option<BlackChpokNativeQueue>,io::Result<()>,Option<BlackChpokQueueInspection>,Option<BlackChpokStagedReview>,Option<BlackChpokHistoryView>,Option<Vec<BlackChpokDisplayRow>>);
 const BLACKCHPOK_RECEIPTS_PER_PAGE:usize=32;
+// The caller retains its exact owned input until the worker exists.
+// A failed launch or disconnected handoff cannot drop the queue lease.
+fn blackchpok_spawn_io<I:Send+'static>(
+    input:&mut Option<I>,ctx:&egui::Context,
+    work:impl FnOnce(I)->BlackChpokQueueReply+Send+'static,
+    spawn:impl FnOnce(Box<dyn FnOnce()+Send>)->io::Result<()>,
+)->io::Result<Receiver<BlackChpokQueueReply>>{
+    if input.is_none(){return Err(io::ErrorKind::NotFound.into());}
+    let (input_tx,input_rx)=mpsc::sync_channel::<I>(1);
+    let (tx,rx)=mpsc::sync_channel(1);
+    let ctx=ctx.clone();
+    spawn(Box::new(move||{
+        if let Ok(input)=input_rx.recv(){
+            let _=tx.send(work(input));ctx.request_repaint();
+        }
+    }))?;
+    if let Err(error)=input_tx.send(input.take().expect("checked input slot")){
+        *input=Some(error.0);
+        return Err(io::ErrorKind::BrokenPipe.into());
+    }
+    Ok(rx)
+}
+fn blackchpok_spawn_queue_io(job:Box<dyn FnOnce()+Send>)->io::Result<()>{
+    std::thread::Builder::new().name("blackchpok_queue_io".into()).spawn(job).map(|_|())
+}
 #[derive(Default)]
 pub(crate) struct BlackChpokQueuePanel{
     parent:String,workspace:String,chat:String,goal:String,
@@ -195,19 +220,31 @@ impl BlackChpokQueuePanel{
             }
         }
     }
-    fn blackchpok_launch(&mut self,ctx:&egui::Context,work:impl FnOnce()->BlackChpokQueueReply+Send+'static){
-        let (tx,rx)=mpsc::sync_channel(1);let ctx=ctx.clone();
+    fn blackchpok_io_started(&mut self,rx:Receiver<BlackChpokQueueReply>){
         self.error=false;
         self.inspection=None;
         self.history_view=None;
         self.display_rows=None;
         self.staged=None;
         self.stage_confirmed=false;
-        match std::thread::Builder::new().name("blackchpok_queue_io".into()).spawn(move||{
-            let _=tx.send(work());ctx.request_repaint();
-        }){
-            Ok(_)=>self.worker=Some(rx),
-            Err(_)=>self.error=true,
+        self.worker=Some(rx);
+    }
+    fn blackchpok_launch(&mut self,ctx:&egui::Context,work:impl FnOnce()->BlackChpokQueueReply+Send+'static){
+        match blackchpok_spawn_io(&mut Some(()),ctx,move|()|work(),blackchpok_spawn_queue_io){
+            Ok(rx)=>self.blackchpok_io_started(rx),Err(_)=>self.error=true,
+        }
+    }
+    fn blackchpok_launch_queue(&mut self,ctx:&egui::Context,
+        work:impl FnOnce(BlackChpokNativeQueue,Option<BlackChpokHistoryView>,Option<Vec<BlackChpokDisplayRow>>)
+            ->BlackChpokQueueReply+Send+'static){
+        let Some(queue)=self.queue.take()else{self.error=true;return;};
+        let mut input=Some((queue,self.history_view.take(),self.display_rows.take()));
+        match blackchpok_spawn_io(&mut input,ctx,move|(queue,history,rows)|work(queue,history,rows),blackchpok_spawn_queue_io){
+            Ok(rx)=>self.blackchpok_io_started(rx),
+            Err(_)=>{
+                let (queue,history,rows)=input.expect("failed handoff retains input");
+                self.queue=Some(queue);self.history_view=history;self.display_rows=rows;self.error=true;
+            }
         }
     }
     fn blackchpok_poll(&mut self){
@@ -358,11 +395,12 @@ impl BlackChpokQueuePanel{
                 if cancel{
                     self.staged=None;self.stage_confirmed=false;
                 }else if apply{
-                    let review=self.staged.take().expect("reviewed stage");
-                    let confirmed=std::mem::take(&mut self.stage_confirmed);
-                    self.blackchpok_launch(ui.ctx(),move||match blackchpok_confirm_profile_stage(review,confirmed){
+                    let confirmed=self.stage_confirmed;
+                    match blackchpok_spawn_io(&mut self.staged,ui.ctx(),move|review|match blackchpok_confirm_profile_stage(review,confirmed){
                         Ok(queue)=>(Some(queue),Ok(()),None,None,None,None),Err(e)=>(None,Err(e),None,None,None,None),
-                    });
+                    },blackchpok_spawn_queue_io){
+                        Ok(rx)=>self.blackchpok_io_started(rx),Err(_)=>self.error=true,
+                    }
                 }
                 return;
             }
@@ -400,8 +438,7 @@ impl BlackChpokQueuePanel{
         });
         if close{self.queue=None;self.agent_status=None;self.agent_resume=None;self.agent_goal.clear();self.agent_goal_notice=None;self.inspection=None;self.history_view=None;self.inspection_pages.clear();self.display_rows=None;self.task_page=0;self.goal.clear();self.workspace.clear();self.chat.clear();return;}
         if pause{
-            let mut queue=self.queue.take().unwrap();
-            self.blackchpok_launch(ui.ctx(),move||{let result=queue.blackchpok_set_paused(!paused);(Some(queue),result,None,None,None,None)});
+            self.blackchpok_launch_queue(ui.ctx(),move|mut queue,_,_|{let result=queue.blackchpok_set_paused(!paused);(Some(queue),result,None,None,None,None)});
             return;
         }
         if self.agent_resume.is_some(){
@@ -422,9 +459,8 @@ impl BlackChpokQueuePanel{
         ui.add(egui::TextEdit::multiline(&mut self.goal).char_limit(8192).desired_rows(2).hint_text(tr("blackchpok_queue_goal")).desired_width(f32::INFINITY));
         if ui.add_enabled(!fault&&!recovery&&Path::new(&self.workspace).is_absolute()&&!self.chat.trim().is_empty()&&!self.goal.trim().is_empty(),
             egui::Button::new(tr("blackchpok_queue_add"))).clicked(){
-            let mut queue=self.queue.take().unwrap();
             let root=PathBuf::from(&self.workspace);let chat=self.chat.trim().to_owned();let goal=self.goal.clone();
-            self.blackchpok_launch(ui.ctx(),move||{let result=blackchpok_enqueue_goal(&mut queue,&root,chat,goal);(Some(queue),result,None,None,None,None)});
+            self.blackchpok_launch_queue(ui.ctx(),move|mut queue,_,_|{let result=blackchpok_enqueue_goal(&mut queue,&root,chat,goal);(Some(queue),result,None,None,None,None)});
             return;
         }
         let queue=self.queue.as_ref().unwrap();
@@ -443,9 +479,8 @@ impl BlackChpokQueuePanel{
         });
         if self.task_page!=previous_page{self.history_view=None;self.display_rows=None;self.inspection_pages.clear();}
         if self.display_rows.is_none(){
-            let queue=self.queue.take().unwrap();
             let page=self.task_page;
-            self.blackchpok_launch(ui.ctx(),move||{
+            self.blackchpok_launch_queue(ui.ctx(),move|queue,_,_|{
                 match queue.blackchpok_display_page(page){
                     Ok(rows)=>(Some(queue),Ok(()),None,None,None,Some(rows)),
                     Err(e)=>(Some(queue),Err(e),None,None,None,Some(Vec::new())),
@@ -572,11 +607,8 @@ impl BlackChpokQueuePanel{
             ui.separator();
         }
         if let Some((ticket,want))=history_request{
-            let queue=self.queue.take().unwrap();
-            let existing=self.history_view.take().filter(|v|v.ticket==ticket);
-            let rows=self.display_rows.take();
-            self.blackchpok_launch(ui.ctx(),move||{
-                let mut view=existing.unwrap_or_else(||BlackChpokHistoryView{ticket:ticket.clone(),result:None,receipts:None,dependencies:None,goal:None});
+            self.blackchpok_launch_queue(ui.ctx(),move|queue,history,rows|{
+                let mut view=history.filter(|v|v.ticket==ticket).unwrap_or_else(||BlackChpokHistoryView{ticket:ticket.clone(),result:None,receipts:None,dependencies:None,goal:None});
                 let result=match want{
                     BlackChpokHistoryRequest::Result=>queue.blackchpok_read_display_result(&ticket).map(|value|view.result=Some(value)),
                     BlackChpokHistoryRequest::Journal=>queue.blackchpok_read_display_receipts(&ticket).map(|value|view.receipts=Some(value)),
@@ -589,12 +621,9 @@ impl BlackChpokQueuePanel{
                 (Some(queue),result,None,None,view,rows)
             });
         }else if let Some((ticket,id))=request{
-            let queue=self.queue.take().unwrap();
-            let history=self.history_view.take().filter(|v|v.ticket==ticket);
-            let rows=self.display_rows.take();
-            self.blackchpok_launch(ui.ctx(),move||{
+            self.blackchpok_launch_queue(ui.ctx(),move|queue,history,rows|{
                 let observation=blackchpok_inspect_task_edit(&queue,&ticket,id);
-                let history=if observation.is_ok(){history}else{None};
+                let history=if observation.is_ok(){history.filter(|v|v.ticket==ticket)}else{None};
                 (Some(queue),Ok(()),Some(BlackChpokQueueInspection{ticket,id,observation}),None,history,rows)
             });
         }
@@ -603,6 +632,37 @@ impl BlackChpokQueuePanel{
 #[cfg(test)]
 mod blackchpok_tests{
     use super::*;
+    #[test]
+    fn blackchpok_io_handoff_keeps_queue_on_spawn_or_transfer_failure(){
+        let base=std::env::temp_dir().canonicalize().unwrap().join(format!("blackchpok_io_handoff_{}_{}",
+            std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&base).unwrap();
+        struct BlackChpokTemp(PathBuf);
+        impl Drop for BlackChpokTemp{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+        let root=BlackChpokTemp(base);
+        let parent=root.0.join("profile");let workspace=root.0.join("workspace");
+        fs::create_dir(&parent).unwrap();fs::create_dir(&workspace).unwrap();
+        let mut queue=blackchpok_open_profile(&parent).unwrap();
+        blackchpok_enqueue_goal(&mut queue,&workspace,"chat".into(),"retain".into()).unwrap();
+        let mut slot=Some(queue);let ctx=egui::Context::default();
+        let deny=|_:BlackChpokNativeQueue|->BlackChpokQueueReply{panic!("failed handoff executed")};
+        assert!(blackchpok_spawn_io(&mut slot,&ctx,deny,|_|Err(io::ErrorKind::Other.into())).is_err());
+        assert_eq!(slot.as_ref().unwrap().blackchpok_task_count(),1);
+        assert!(blackchpok_open_profile(&parent).is_err());
+        assert!(blackchpok_spawn_io(&mut slot,&ctx,deny,|job|{drop(job);Ok(())}).is_err());
+        assert_eq!(slot.as_ref().unwrap().blackchpok_tasks()[0].attempt,0);
+        assert!(blackchpok_open_profile(&parent).is_err());
+        let rx=blackchpok_spawn_io(&mut slot,&ctx,|queue|{
+            (Some(queue),Ok(()),None,None,None,None)
+        },blackchpok_spawn_queue_io).unwrap();
+        assert!(slot.is_none());
+        let (queue,result,_,_,_,_)=rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+        result.unwrap();let queue=queue.unwrap();
+        assert_eq!(queue.blackchpok_task_count(),1);
+        assert!(blackchpok_open_profile(&parent).is_err());
+        drop(queue);
+        assert_eq!(blackchpok_open_profile(&parent).unwrap().blackchpok_task_count(),1);
+    }
     #[test]
     fn blackchpok_panel_background_agent_review_stop_and_lease(){
         use crate::blackchpok_native_model::blackchpok_tests::blackchpok_fixture_model;
