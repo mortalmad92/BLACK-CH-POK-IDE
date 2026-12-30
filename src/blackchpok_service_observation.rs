@@ -1,7 +1,7 @@
 //! First-party material under BCCL-1.0; see LICENSE. Third-party rights are preserved.
 //! BLACKCHPOK_AI: MODULE=BLACKCHPOK-SERVICE-OBSERVATION; STATE=IMPLEMENTED_UNVERIFIED
 //! Local read-only service-manager snapshot, not role or execution admission.
-//! Explicit start of a provisioned exact offline service; no registration, elevation, PID attachment or ledger access.
+//! Explicit lifecycle control of a provisioned exact offline service; no registration, elevation, process termination or ledger access.
 #![deny(unsafe_code)]
 use crate::blackchpok_language::BlackChpokLanguage;
 use eframe::egui;
@@ -84,6 +84,11 @@ fn blackchpok_registered_command(args:&[std::ffi::OsString])->Option<Vec<u16>>{
     (wide.len()<4096).then_some(wide)
 }
 
+#[cfg(any(windows,test))]
+fn blackchpok_control_allowed(start:bool,kind:u32,state:u32,accepted:u32,pid:u32)->bool{
+    kind==0x10&&if start{state==1&&pid==0}else{state==4&&accepted&1!=0&&pid!=0}
+}
+
 #[cfg(windows)]
 #[allow(unsafe_code)] // Narrow documented local Win32 service APIs.
 mod blackchpok_scm{
@@ -101,6 +106,12 @@ mod blackchpok_scm{
         assert!(std::mem::offset_of!(BlackChpokScmStatus,process_id)==28);
     };
     #[repr(C)]
+    #[derive(Default)]
+    struct BlackChpokScmControlStatus{
+        service_type:u32,state:u32,accepted:u32,win32_exit:u32,service_exit:u32,checkpoint:u32,wait_hint:u32,
+    }
+    const _:()=assert!(std::mem::size_of::<BlackChpokScmControlStatus>()==28);
+    #[repr(C)]
     struct BlackChpokScmConfig{
         service_type:u32,start_type:u32,error_control:u32,binary:*const u16,
         group:*const u16,tag:u32,dependencies:*const u16,account:*const u16,display:*const u16,
@@ -115,6 +126,7 @@ mod blackchpok_scm{
         fn CloseServiceHandle(handle:*mut c_void)->i32;
         fn QueryServiceConfigW(service:*mut c_void,buffer:*mut BlackChpokScmConfig,size:u32,needed:*mut u32)->i32;
         fn StartServiceW(service:*mut c_void,count:u32,args:*const *const u16)->i32;
+        fn ControlService(service:*mut c_void,control:u32,status:*mut BlackChpokScmControlStatus)->i32;
     }
     struct BlackChpokScmHandle(*mut c_void);
     impl Drop for BlackChpokScmHandle{
@@ -175,34 +187,46 @@ mod blackchpok_scm{
         blackchpok_config_text(&buffer,config.account).and_then(|wide|String::from_utf16(&wide).ok())
             .is_some_and(|name|name.eq_ignore_ascii_case(r"NT AUTHORITY\LocalService"))
     }
-    // Only the fixed service name, stopped exact demand-start registration,
+    // Only the fixed service name, exact demand-start registration,
     // no additional service args or elevation. A trusted OS administrator
     // must protect registration and installation ACLs from concurrent edits.
     // An accepted StartServiceW request is not a RUNNING/readiness receipt.
-    pub(super) fn blackchpok_start_exact(chain:bool,expected:&[u16],fence:impl FnOnce()->Result<(),crate::blackchpok_readonly_client::BlackChpokQueryError>)
+    pub(super) fn blackchpok_control_exact(chain:bool,expected:&[u16],start:bool,fence:impl FnOnce()->Result<(),crate::blackchpok_readonly_client::BlackChpokQueryError>)
         ->Result<(),crate::blackchpok_readonly_client::BlackChpokQueryError>{
         use crate::blackchpok_readonly_client::BlackChpokQueryError as E;
         let manager=blackchpok_manager().map_err(|_|E::Launch)?;
         let name=if chain{BLACKCHPOK_CHAIN_SERVICE_NAME}else{BLACKCHPOK_LIGHT_NODE_SERVICE_NAME};
         let name:Vec<u16>=name.encode_utf16().chain(Some(0)).collect();
-        // SAFETY: fixed local service, QUERY_CONFIG | QUERY_STATUS | START.
-        let raw=unsafe{OpenServiceW(manager.0,name.as_ptr(),0x15)};
+        // SAFETY: fixed local service, QUERY_CONFIG | QUERY_STATUS,
+        // and exactly one control right (START or STOP).
+        let access=0x5|if start{0x10}else{0x20};
+        let raw=unsafe{OpenServiceW(manager.0,name.as_ptr(),access)};
         if raw.is_null(){return Err(E::Launch);}
         let service=BlackChpokScmHandle(raw);
         let mut status=BlackChpokScmStatus::default();let mut needed=0;
         // SAFETY: same exact status buffer as the read-only path.
         if unsafe{QueryServiceStatusEx(service.0,0,(&mut status as *mut BlackChpokScmStatus).cast(),36,&mut needed)}==0{return Err(E::Launch);}
-        if status.service_type!=0x10||status.state!=1||!blackchpok_exact_registration(&service,expected){return Err(E::Scope);}
+        if !blackchpok_control_allowed(start,status.service_type,status.state,status.accepted,status.process_id)
+            ||!blackchpok_exact_registration(&service,expected){return Err(E::Scope);}
+        let before_pid=status.process_id;
         fence()?;
         // Recheck after the retained-file fence. No retry, no PID kill,
         // no claim that SCM configuration can be locked against admins.
         if !blackchpok_exact_registration(&service,expected){return Err(E::Scope);}
         // A competing launch may have occurred during the file check.
         if unsafe{QueryServiceStatusEx(service.0,0,(&mut status as *mut BlackChpokScmStatus).cast(),36,&mut needed)}==0{return Err(E::Launch);}
-        if status.service_type!=0x10||status.state!=1{return Err(E::Scope);}
-        // SAFETY: exact owned handle with START; no extra arguments.
+        if !blackchpok_control_allowed(start,status.service_type,status.state,status.accepted,status.process_id)
+            ||(!start&&before_pid!=status.process_id){return Err(E::Scope);}
         // Once entered, cancellation cannot undo the OS request.
-        if unsafe{StartServiceW(service.0,0,ptr::null())}==0{return Err(E::Launch);}
+        if start{
+            // SAFETY: exact handle with START; no extra arguments.
+            if unsafe{StartServiceW(service.0,0,ptr::null())}==0{return Err(E::Launch);}
+        }else{
+            // SAFETY: exact handle with STOP; SERVICE_CONTROL_STOP (1)
+            // and writable seven-DWORD SERVICE_STATUS. No process kill.
+            let mut stopped=BlackChpokScmControlStatus::default();
+            if unsafe{ControlService(service.0,1,&mut stopped)}==0{return Err(E::Launch);}
+        }
         Ok(())
     }
     pub(super) fn blackchpok_observe()->[BlackChpokServiceObservation;2]{
@@ -228,12 +252,12 @@ mod blackchpok_scm{
     }
 }
 #[cfg(windows)]
-pub(crate) fn blackchpok_request_service_start(args:&[std::ffi::OsString],fence:impl FnOnce()->Result<(),crate::blackchpok_readonly_client::BlackChpokQueryError>)
+pub(crate) fn blackchpok_request_service_control(args:&[std::ffi::OsString],start:bool,fence:impl FnOnce()->Result<(),crate::blackchpok_readonly_client::BlackChpokQueryError>)
     ->Result<(),crate::blackchpok_readonly_client::BlackChpokQueryError>{
     use crate::blackchpok_readonly_client::BlackChpokQueryError as E;
     crate::blackchpok_readonly_client::blackchpok_service_check_expected(args)?;
     let expected=blackchpok_registered_command(args).ok_or(E::Arguments)?;
-    blackchpok_scm::blackchpok_start_exact(args.len()==14,&expected,fence)
+    blackchpok_scm::blackchpok_control_exact(args.len()==14,&expected,start,fence)
 }
 pub(crate) fn blackchpok_observe_services()->[BlackChpokServiceObservation;2]{
     #[cfg(windows)]
@@ -248,11 +272,13 @@ pub(crate) fn blackchpok_observe_services()->[BlackChpokServiceObservation;2]{
 pub(crate) struct BlackChpokServiceOverview{
     worker:Option<std::thread::JoinHandle<[BlackChpokServiceObservation;2]>>,
     result:Option<[BlackChpokServiceObservation;2]>,
+    refresh_pending:bool,
 }
 impl BlackChpokServiceOverview{
-    fn blackchpok_refresh(&mut self,ctx:&egui::Context){
-        if self.worker.is_some(){return;}
+    pub(crate) fn blackchpok_refresh(&mut self,ctx:&egui::Context){
         self.result=None;
+        if self.worker.is_some(){self.refresh_pending=true;return;}
+        self.refresh_pending=false;
         let ctx=ctx.clone();
         match std::thread::Builder::new().name("blackchpok_service_observation".into()).spawn(move||{
             let states=blackchpok_observe_services();ctx.request_repaint();states
@@ -264,7 +290,8 @@ impl BlackChpokServiceOverview{
     pub(crate) fn blackchpok_poll(&mut self,ctx:&egui::Context){
         if self.worker.as_ref().is_some_and(|worker|worker.is_finished()){
             let worker=self.worker.take().unwrap();
-            self.result=Some(worker.join().unwrap_or([BlackChpokServiceObservation::Unavailable;2]));
+            let result=worker.join().unwrap_or([BlackChpokServiceObservation::Unavailable;2]);
+            if self.refresh_pending{self.blackchpok_refresh(ctx);}else{self.result=Some(result);}
         }else if self.worker.is_some(){
             ctx.request_repaint_after(std::time::Duration::from_millis(150));
         }
@@ -307,6 +334,19 @@ mod blackchpok_tests{
             args[3]=bad.into();
             assert!(blackchpok_registered_command(&args).is_none());
         }
+    }
+    #[test]
+    fn blackchpok_control_only_targets_exact_stopped_or_stoppable_running_role(){
+        assert!(blackchpok_control_allowed(true,0x10,1,0,0));
+        assert!(blackchpok_control_allowed(false,0x10,4,5,42));
+        for state in 1..=7{
+            if state!=1{assert!(!blackchpok_control_allowed(true,0x10,state,0,0));}
+            if state!=4{assert!(!blackchpok_control_allowed(false,0x10,state,1,42));}
+        }
+        assert!(!blackchpok_control_allowed(false,0x10,4,4,42));
+        assert!(!blackchpok_control_allowed(false,0x10,4,1,0));
+        assert!(!blackchpok_control_allowed(false,0x20,4,1,42));
+        assert!(!blackchpok_control_allowed(true,0x10,1,0,42));
     }
     #[test]
     fn blackchpok_scm_status_is_typed_not_authority(){

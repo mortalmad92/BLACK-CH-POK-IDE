@@ -425,3 +425,7 @@ blackchpok_service_start_run=Verify and request service start
 blackchpok_service_start_pending=Checking and submitting the start request; wait for the typed outcome.
 blackchpok_service_start_requested=Start requested by Windows. Refresh service status; verified online readiness is not established.
 blackchpok_service_start_uncertain=No successful start receipt. Refresh status before any further action; a submitted request cannot be undone by closing IDE.
+blackchpok_service_stop_run=Request safe service stop
+blackchpok_service_stop_requested=Windows accepted the stop request. The service completes its own shutdown; status refresh is not proof of recovery.
+blackchpok_service_control_pending=Checking and submitting the service control request.
+blackchpok_service_control_uncertain=No successful control receipt. Check service status before another action; closing IDE cannot undo a submitted request.

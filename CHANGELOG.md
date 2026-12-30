@@ -6,6 +6,12 @@ All notable product changes in BlackChpok IDE, BlackChpok Chain and BlackChpok L
 
 Documentation consolidated without a product version increment; see the current handoff and immutable reference archive.
 
+## [0.1.0-dev.20] - 2026-12-31
+
+- Add cooperative Windows SCM Stop for the exact provisioned offline Chain/Light Node, with retained executable pin, exact registration, running state, STOP capability and stable PID observation. No process termination or automatic retry.
+- Unify Check/Start/Stop cabinet worker and CLI control, serialize other cabinet operations during the request, refresh SCM observations after effects, and distinguish requested control from readiness or recovery.
+- Authored focused lifecycle state regressions; Windows IDE CI pending. Actual installed service start/stop and ACL review remain outstanding.
+
 ## [0.1.0-dev.19] - 2026-12-31
 
 ### Added

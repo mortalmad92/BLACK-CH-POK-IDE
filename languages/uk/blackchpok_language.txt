@@ -425,3 +425,7 @@ blackchpok_service_start_run=Перевірити та запросити зап
 blackchpok_service_start_pending=Перевірка й надсилання запиту запуску.
 blackchpok_service_start_requested=Windows прийняла запит запуску. Оновіть стан служб; готовність мережі не підтверджено.
 blackchpok_service_start_uncertain=Успішного підтвердження запуску немає. Перед наступною дією оновіть стан: надісланий запит не скасовується закриттям IDE.
+blackchpok_service_stop_run=Безпечно зупинити службу
+blackchpok_service_stop_requested=Windows прийняла запит зупинки. Служба завершує роботу самостійно; оновлення стану не підтверджує відновлення даних.
+blackchpok_service_control_pending=Перевірка й надсилання запиту керування службою.
+blackchpok_service_control_uncertain=Успішного підтвердження немає. Перевірте стан служби перед наступною дією; закриття IDE не скасовує надісланий запит.

@@ -406,11 +406,30 @@ pub(crate) fn blackchpok_start_registered_service(args:&[OsString],cancel:&Atomi
         let pin=blackchpok_review_pin(blackchpok_text(&args[0])?)?;
         let held=BlackChpokPinnedReviewExecutable::blackchpok_open(exe,pin,cancel)?;
         blackchpok_service_check_held(args,cancel,&held,expected)?;
-        crate::blackchpok_service_observation::blackchpok_request_service_start(args,||held.blackchpok_verify(exe,cancel))?;
+        crate::blackchpok_service_observation::blackchpok_request_service_control(args,true,||held.blackchpok_verify(exe,cancel))?;
         // No cancellation override after dispatch. The request may
         // have succeeded even if readiness subsequently fails.
         let name=if args.len()==14{"chain"}else{"light-node"};
         Ok(format!("BLACKCHPOK_SERVICE_START_V1 {name} requested\n").into_bytes())
+    }
+    #[cfg(not(windows))]{
+        let _=(args,cancel);
+        Err(BlackChpokQueryError::Launch)
+    }
+}
+
+// A running service holds the role/store lease, so a check-only child
+// cannot be used to authorize Stop. Validate the same pinned installation
+// and exact stopped/started registration, then request cooperative SCM Stop.
+pub(crate) fn blackchpok_stop_registered_service(args:&[OsString],cancel:&AtomicBool)->Result<Vec<u8>,BlackChpokQueryError>{
+    #[cfg(windows)]{
+        blackchpok_service_check_expected(args)?;
+        let exe=Path::new(&args[1]);
+        let pin=blackchpok_review_pin(blackchpok_text(&args[0])?)?;
+        let held=BlackChpokPinnedReviewExecutable::blackchpok_open(exe,pin,cancel)?;
+        crate::blackchpok_service_observation::blackchpok_request_service_control(args,false,||held.blackchpok_verify(exe,cancel))?;
+        let name=if args.len()==14{"chain"}else{"light-node"};
+        Ok(format!("BLACKCHPOK_SERVICE_STOP_V1 {name} requested\n").into_bytes())
     }
     #[cfg(not(windows))]{
         let _=(args,cancel);
