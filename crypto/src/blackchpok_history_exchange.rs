@@ -15,7 +15,7 @@ use blackchpok_crypto::{
     blackchpok_storage_lease::{
         blackchpok_phase_block_store::{BlackChpokPhaseArchiveFloor,BlackChpokPhaseBlockIdentity,BlackChpokPhaseScheduler,BlackChpokPhaseSignerFloor},
         blackchpok_recovery_anchor_store::{BlackChpokHistoryReceipt,BlackChpokHistoryRetention},
-        blackchpok_adaptive_archive::{BlackChpokAdaptiveHead,BlackChpokPreparedHistory}},
+        blackchpok_adaptive_archive::{BlackChpokAdaptiveHead,BlackChpokPreparedHistory,BlackChpokVerifiedSegmentSource}},
     blackchpok_resource_gate::BlackChpokResourceGate,
 };
 #[path = "../../src/blackchpok_role_wire.rs"]
@@ -133,7 +133,30 @@ impl BlackChpokHistoryRequest {
         let bundles=prepared.blackchpok_bundles().map_err(|_|io::ErrorKind::PermissionDenied)?;
         if bundles.len()!=self.count{return Err(io::ErrorKind::InvalidData.into());}
         for bundle in bundles{Self::blackchpok_validate_bundle(bundle)?;}
-        let mut writer=BlackChpokHistoryWriter{output,prepared};
+        self.blackchpok_write_checked_bundles(output,bundles,||prepared.blackchpok_check().map_err(|_|io::ErrorKind::PermissionDenied.into()))
+    }
+
+    /// Direct serving from the leased segmented Chain source. Check both
+    /// exact floors and retained tail before disclosure; keep the original
+    /// optional reservation charged and revocable until the final flush.
+    pub fn blackchpok_write_segmented(&self,output:&mut impl Write,
+        source:&BlackChpokVerifiedSegmentSource<'_>)->io::Result<()>{
+        let denied=|_|io::Error::from(io::ErrorKind::PermissionDenied);
+        source.blackchpok_verify_retained_tail().map_err(denied)?;
+        if source.blackchpok_floor_at(self.prior.height).map_err(denied)?!=self.prior
+            ||source.blackchpok_floor_at(self.target.height).map_err(denied)?!=self.target{
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        let bundles=source.blackchpok_export_range(self.prior,self.target.height).map_err(denied)?;
+        source.blackchpok_verify_retained_tail().map_err(denied)?;
+        self.blackchpok_write_checked_bundles(output,&bundles,||source.blackchpok_check_disclosure().map_err(denied))
+    }
+    fn blackchpok_write_checked_bundles(&self,output:&mut impl Write,bundles:&[Vec<u8>],
+        check:impl Fn()->io::Result<()>)->io::Result<()>{
+        check()?;
+        if bundles.len()!=self.count{return Err(io::ErrorKind::InvalidData.into());}
+        for bundle in bundles{Self::blackchpok_validate_bundle(bundle)?;}
+        let mut writer=BlackChpokHistoryWriter{output,check:&check};
         blackchpok_write_frame_bounded(&mut writer,&self.bytes,BLACKCHPOK_HISTORY_REQUEST_BYTES)?;
         for bundle in bundles{
             blackchpok_write_frame_bounded(&mut writer,bundle,BLACKCHPOK_PUBLIC_MAX_BYTES)?;
@@ -1120,19 +1143,19 @@ impl<'a> BlackChpokRetainedRole<'a>{
 }
 
 /// Cooperative transport fence, not a new wire protocol.
-struct BlackChpokHistoryWriter<'a,'b,W>{
+struct BlackChpokHistoryWriter<'a,W>{
     output:&'a mut W,
-    prepared:&'a BlackChpokPreparedHistory<'b>,
+    check:&'a dyn Fn()->io::Result<()>,
 }
-impl<W:Write> Write for BlackChpokHistoryWriter<'_,'_,W>{
+impl<W:Write> Write for BlackChpokHistoryWriter<'_,W>{
     fn write(&mut self,bytes:&[u8])->io::Result<usize>{
-        self.prepared.blackchpok_check().map_err(|_|io::ErrorKind::PermissionDenied)?;
+        (self.check)()?;
         self.output.write(&bytes[..bytes.len().min(16*1024)])
     }
     fn flush(&mut self)->io::Result<()>{
-        self.prepared.blackchpok_check().map_err(|_|io::ErrorKind::PermissionDenied)?;
+        (self.check)()?;
         self.output.flush()?;
-        self.prepared.blackchpok_check().map_err(|_|io::ErrorKind::PermissionDenied.into())
+        (self.check)()
     }
 }
 
@@ -1146,6 +1169,29 @@ mod blackchpok_tests {
     impl Write for BlackChpokDuplex {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> { self.output.write(bytes) }
         fn flush(&mut self) -> io::Result<()> { Ok(()) }
+    }
+    #[test]
+    fn blackchpok_checked_history_writer_fences_revoked_disclosure(){
+        use std::cell::Cell;
+        let allowed=Cell::new(true);
+        struct BlackChpokRevokingWriter<'a>{allowed:&'a Cell<bool>,bytes:Vec<u8>}
+        impl Write for BlackChpokRevokingWriter<'_>{
+            fn write(&mut self,bytes:&[u8])->io::Result<usize>{
+                self.bytes.extend_from_slice(bytes);self.allowed.set(false);Ok(bytes.len())
+            }
+            fn flush(&mut self)->io::Result<()>{Ok(())}
+        }
+        let (request,framed)=blackchpok_fixture();
+        let mut input=framed.as_slice();
+        let mut bundles=Vec::new();
+        for _ in 0..request.count{
+            bundles.push(BlackChpokHistoryRequest::blackchpok_read_required(&mut input,BLACKCHPOK_PUBLIC_MAX_BYTES).unwrap());
+        }
+        let mut out=BlackChpokRevokingWriter{allowed:&allowed,bytes:Vec::new()};
+        let result=request.blackchpok_write_checked_bundles(&mut out,&bundles,
+            ||if allowed.get(){Ok(())}else{Err(io::ErrorKind::PermissionDenied.into())});
+        assert_eq!(result.unwrap_err().kind(),io::ErrorKind::PermissionDenied);
+        assert_eq!(out.bytes.len(),4); // frame length only; no proof disclosed
     }
     fn blackchpok_fixture() -> (BlackChpokHistoryRequest, Vec<u8>) {
         let prior = BlackChpokPhaseArchiveFloor { height: 0, record_digest: [1;48] };

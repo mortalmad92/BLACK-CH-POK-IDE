@@ -800,13 +800,9 @@ fn blackchpok_segmented_command(args:&[OsString],mode:&str)->Result<Vec<u8>,Blac
         let source=archive.blackchpok_verified_source(genesis,&gate).map_err(|_|E::Archive)?;
         if source.blackchpok_floor_at(target.height).map_err(|_|E::Archive)?!=target{return Err(E::Archive);}
         let export=||->Result<Vec<u8>,E>{
-            let bundles=source.blackchpok_export_range(prior,target.height).map_err(|_|E::Archive)?;
-            let mut bytes=Vec::new();
-            for bundle in bundles{
-                blackchpok_write_frame_bounded(&mut bytes,&bundle,BLACKCHPOK_PUBLIC_MAX_BYTES).map_err(|_|E::Output)?;
-            }
             let mut output=Vec::new();
-            request.blackchpok_write_response(&mut output,&bytes).map_err(|_|E::Output)?;
+            request.blackchpok_write_segmented(&mut output,&source).map_err(|error|
+                if error.kind()==io::ErrorKind::PermissionDenied{E::Archive}else{E::Output})?;
             Ok(output)
         };
         if mode!="segmented-session"{return export();}

@@ -657,6 +657,11 @@ impl BlackChpokVerifiedSegmentSource<'_>{
         self.history.get(usize::try_from(height).map_err(|_|E::Scope)?).copied()
             .map(BlackChpokPhaseArchiveFloor::blackchpok_from_identity).ok_or(E::Scope)
     }
+    /// Keep the original optional resource reservation live throughout
+    /// disclosure. This is a cheap revocation fence, not a disk replay.
+    pub fn blackchpok_check_disclosure(&self)->Result<(),E>{
+        self.reservation.blackchpok_check().map_err(E::Resources)
+    }
     pub fn blackchpok_export_range(&self,prior:BlackChpokPhaseArchiveFloor,end:u64)->Result<Vec<Vec<u8>>,E>{
         blackchpok_segment_export_checked(self.archive,&self.history,&self.reservation,prior,end)
     }

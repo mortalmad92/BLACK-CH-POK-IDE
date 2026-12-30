@@ -5,7 +5,14 @@
 #![forbid(unsafe_code)]
 use std::{io::{self,Read,Write},net::TcpStream,sync::{Arc,atomic::{AtomicBool,Ordering}},time::{Duration,Instant}};
 use rustls::{Connection,sign::CertifiedKey,SignatureScheme};
-use blackchpok_crypto::blackchpok_history_exchange::BlackChpokHistoryRequest;
+use blackchpok_crypto::{
+    blackchpok_history_exchange::{BlackChpokHistoryRequest,BlackChpokRetainedRole,BlackChpokHistorySync},
+    blackchpok_storage_lease::{
+        blackchpok_adaptive_archive::BlackChpokVerifiedSegmentSource,
+        blackchpok_phase_block_store::BlackChpokPhaseBlockIdentity,
+        blackchpok_recovery_anchor_store::{BlackChpokHistoryReceipt,BlackChpokHistoryRetention},
+    },
+};
 use crate::blackchpok_tls_channel::*;
 type K=io::ErrorKind;
 struct BlackChpokHistoryLink<'a>{
@@ -125,15 +132,56 @@ pub fn blackchpok_fetch_history(stream:TcpStream,key:Arc<CertifiedKey>,peer:Vec<
 pub fn blackchpok_serve_history(stream:TcpStream,key:Arc<CertifiedKey>,peer:Vec<u8>,
     request:&BlackChpokHistoryRequest,deadline:Instant,stop:&AtomicBool,
     authorized:&dyn Fn()->bool,export:impl FnOnce()->io::Result<Vec<u8>>)->io::Result<()>{
+    let mut link=blackchpok_open_source(stream,key,peer,request,deadline,stop,authorized)?;
+    let bytes=export()?;
+    link.blackchpok_check()?;
+    request.blackchpok_write_response(&mut link,&bytes)?;
+    link.flush()
+}
+fn blackchpok_open_source<'a>(stream:TcpStream,key:Arc<CertifiedKey>,peer:Vec<u8>,
+    request:&BlackChpokHistoryRequest,deadline:Instant,stop:&'a AtomicBool,
+    authorized:&'a dyn Fn()->bool)->io::Result<BlackChpokHistoryLink<'a>>{
     blackchpok_check(deadline,stop,authorized)?;blackchpok_key_check(&key,&peer)?;
     let conn=Connection::Server(blackchpok_server(key,peer.clone()));
     let mut link=BlackChpokHistoryLink::blackchpok_open(conn,stream,peer,deadline,stop,authorized)?;
     link.write_all(&[1])?;link.flush()?;
     request.blackchpok_read_query(&mut link)?;
     link.blackchpok_check()?;
-    let bytes=export()?;
-    link.blackchpok_check()?;
-    request.blackchpok_write_response(&mut link,&bytes)?;
-    link.flush()?;
-    Ok(())
+    Ok(link)
+}
+/// No intermediate local process or duplicated archive. The caller owns
+/// the existing independently retained Chain source and its resource gate.
+pub fn blackchpok_serve_segmented_history(stream:TcpStream,key:Arc<CertifiedKey>,peer:Vec<u8>,
+    request:&BlackChpokHistoryRequest,source:&BlackChpokVerifiedSegmentSource<'_>,
+    deadline:Instant,stop:&AtomicBool,authorized:&dyn Fn()->bool)->io::Result<()>{
+    let mut link=blackchpok_open_source(stream,key,peer,request,deadline,stop,authorized)?;
+    request.blackchpok_write_segmented(&mut link,source)
+}
+/// Drive the actual retained Light Node's bounded synchronization cycle,
+/// using its existing durable verifier, independent receipts and Explorer
+/// publication path. The host provides an independently verified plan,
+/// current peer authorization and a bounded connected loopback socket
+/// factory; neither a TLS peer nor this adapter selects the next head.
+/// Retry is owned by the existing read-only coordinator, never by apply.
+pub fn blackchpok_run_retained_history(role:&mut BlackChpokRetainedRole<'_>,
+    sync:&mut BlackChpokHistorySync,retention:&mut BlackChpokHistoryRetention,
+    identities:&[BlackChpokPhaseBlockIdentity],max_steps:usize,key:Arc<CertifiedKey>,peer:Vec<u8>,
+    deadline:Instant,stop:&AtomicBool,authorized:&dyn Fn()->bool,
+    mut connect:impl FnMut(&BlackChpokHistoryRequest,usize)->io::Result<TcpStream>,
+    publish:impl FnMut(BlackChpokHistoryReceipt,BlackChpokPhaseBlockIdentity,&[u8])->io::Result<()>
+    )->io::Result<usize>{
+    blackchpok_check(deadline,stop,authorized)?;
+    if deadline.saturating_duration_since(Instant::now())>Duration::from_secs(60){
+        return Err(K::InvalidInput.into());
+    }
+    blackchpok_key_check(&key,&peer)?;
+    role.blackchpok_run(sync,retention,identities,max_steps,
+        ||stop.load(Ordering::Acquire)||Instant::now()>=deadline,
+        |request,attempt|{
+            blackchpok_check(deadline,stop,authorized)?;
+            let socket=connect(request,attempt)?;
+            let envelope=blackchpok_fetch_history(socket,key.clone(),peer.clone(),request,deadline,stop,authorized)?;
+            blackchpok_check(deadline,stop,authorized)?;
+            Ok(envelope)
+        },publish)
 }

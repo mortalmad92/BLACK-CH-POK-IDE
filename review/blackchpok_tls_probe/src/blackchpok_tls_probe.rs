@@ -4700,6 +4700,15 @@ mod blackchpok_tests {
             assert_eq!(sync.blackchpok_retained(),Some(final_floor));
             assert_eq!(role.blackchpok_run(&mut sync,&mut host,&history_identities,2,||false,
                 |_,_|panic!("completed plan fetch"),|_,_,_|panic!("completed plan publish")).unwrap(),0);
+            // The transport-backed adapter shares the actual durable
+            // consumer and must not dial for an already completed plan.
+            let (key,_)=blackchpok_ephemeral_identity();
+            let (_,pin)=blackchpok_ephemeral_identity();
+            let stop=std::sync::atomic::AtomicBool::new(false);
+            assert_eq!(super::blackchpok_history_transport::blackchpok_run_retained_history(
+                &mut role,&mut sync,&mut host,&history_identities,2,key,pin,
+                std::time::Instant::now()+std::time::Duration::from_secs(5),&stop,&||true,
+                |_,_|panic!("completed plan dial"),|_,_,_|panic!("completed plan publish")).unwrap(),0);
             let snapshot=role.blackchpok_snapshot(&host).unwrap();
             assert_eq!(role.blackchpok_snapshot(&host).unwrap(),snapshot);
             role.blackchpok_stop(&host).unwrap();
