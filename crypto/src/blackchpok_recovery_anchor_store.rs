@@ -145,7 +145,8 @@ impl BlackChpokRecoveryAnchorStore {
         }
         if floor.revision > BLACKCHPOK_RECOVERY_JOURNAL_MAX || floor.digest == [0;48]
             || (floor.revision == 0 && floor != initial) { return Err(E::FloorMismatch); }
-        let lease = BlackChpokStorageLease::blackchpok_claim(root).map_err(|e| E::Io(e.kind()))?;
+        let lease = BlackChpokStorageLease::blackchpok_claim_existing(root).map_err(|e|
+            if e.kind()==std::io::ErrorKind::NotFound{E::Unprovisioned}else{E::Io(e.kind())})?;
         let count = blackchpok_candidate_count(&lease.root, BLACKCHPOK_ANCHOR_RECORD_MAX).map_err(E::Directory)?;
         if count == 0 { return Err(E::Unprovisioned); }
         if count - 1 < floor.revision { return Err(E::FloorMismatch); }

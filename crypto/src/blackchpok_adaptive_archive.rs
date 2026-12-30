@@ -157,8 +157,7 @@ impl BlackChpokAdaptiveArchive{
         }
         let reservation=gate.blackchpok_reserve(lane,BLACKCHPOK_SEGMENT_WORK_BYTES)
             .map_err(E::Resources)?;
-        std::fs::symlink_metadata(root.join(super::BLACKCHPOK_LEASE_NAME)).map_err(|e|E::Io(e.kind()))?;
-        let lease=BlackChpokStorageLease::blackchpok_claim(root).map_err(|e|E::Io(e.kind()))?;
+        let lease=BlackChpokStorageLease::blackchpok_claim_existing(root).map_err(|e|E::Io(e.kind()))?;
         let count=blackchpok_candidate_count(&lease.root,BLACKCHPOK_PHASE_STORE_MAX_HEIGHT).map_err(E::Directory)?;
         let required=expected.revision.checked_add(u64::from(recover)).ok_or(E::Budget)?;
         if count!=required{return Err(E::Conflict);}

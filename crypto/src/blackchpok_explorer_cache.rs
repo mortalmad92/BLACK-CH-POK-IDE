@@ -100,7 +100,7 @@ pub fn blackchpok_publish(root: &Path, archive: &Path, anchor: &Path, config: &P
     }
     blackchpok_check_header(bytes, genesis, height)?;
     blackchpok_check_paths(root, archive, anchor, config)?;
-    let _lease = blackchpok_claim_cache(root)?;
+    let _lease = blackchpok_claim_cache(root,true)?;
     blackchpok_scope(root, genesis, true)?;
     match blackchpok_store_candidate(root, revision, bytes) {
         Ok(_) => {}
@@ -124,9 +124,7 @@ pub fn blackchpok_read(root: &Path, genesis: [u8;48], height: u64, expected: [u8
         return Err(io::ErrorKind::InvalidInput.into());
     }
     // A read of an unprovisioned cache must not create a lock marker.
-    let marker = root.join("blackchpok_storage.lock");
-    std::fs::symlink_metadata(marker)?;
-    let _lease = blackchpok_claim_cache(root)?;
+    let _lease = blackchpok_claim_cache(root,false)?;
     blackchpok_scope(root, &genesis, false)?;
     let bytes = blackchpok_read_candidate_bounded(root, revision, BLACKCHPOK_EXPLORER_CACHE_MAX)
         .map_err(blackchpok_storage_error)?;
@@ -157,8 +155,9 @@ pub(crate) fn blackchpok_verify_published(root:&Path,genesis:[u8;48],height:u64,
 // read or write. In particular an uncertain publication or failed
 // validation is never converted into a retry. Consensus and archive
 // leases retain their original fail-fast behavior.
-fn blackchpok_claim_cache(root:&Path)->io::Result<BlackChpokStorageLease>{
-    blackchpok_retry_cache_claim(||BlackChpokStorageLease::blackchpok_claim(root),
+fn blackchpok_claim_cache(root:&Path,provision:bool)->io::Result<BlackChpokStorageLease>{
+    blackchpok_retry_cache_claim(||if provision{BlackChpokStorageLease::blackchpok_claim(root)}
+        else{BlackChpokStorageLease::blackchpok_claim_existing(root)},
         ||std::thread::sleep(std::time::Duration::from_millis(25)))
 }
 fn blackchpok_retry_cache_claim<T>(mut claim:impl FnMut()->io::Result<T>,mut wait:impl FnMut())->io::Result<T>{

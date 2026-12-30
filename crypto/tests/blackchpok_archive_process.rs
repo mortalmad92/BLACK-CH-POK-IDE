@@ -1802,6 +1802,19 @@ fn blackchpok_native_roles_scenario(protected: bool) {
     }
     #[cfg(any(target_os="linux",target_os="macos"))]
     {
+        // Disposable fixture only: temporarily remove the native archive
+        // lease marker from its original pathname, keeping its exact bytes.
+        // A service restart must refuse rather than silently re-provision.
+        let saved=BlackChpokProcessDir::blackchpok_new();
+        let marker=light_archive.0.join("blackchpok_storage.lock");
+        let backup=saved.0.join("original.lock");
+        std::fs::rename(&marker,&backup).unwrap();
+        let refused=service(light,&retained_cache.0).output().unwrap();
+        assert_eq!(refused.status.code(),Some(7));
+        assert!(refused.stdout.is_empty());
+        assert!(!marker.exists());
+        assert!(std::fs::read_dir(&retained_cache.0).unwrap().next().is_none());
+        std::fs::rename(&backup,&marker).unwrap();
         let expected_snapshot=call_light("explorer-snapshot",Some(initial_floor),&[],None);
         assert!(expected_snapshot.status.success());
         let mut child=service(light,&retained_cache.0).stdin(std::process::Stdio::null())
@@ -2324,6 +2337,19 @@ fn blackchpok_native_roles_scenario(protected: bool) {
     #[cfg(any(target_os="linux",target_os="macos"))]
     {
         assert_eq!(chain_service(chain,&sealed_args).output().unwrap().status.code(),Some(7));
+        // Existing canonical archive and independent anchor are both
+        // required. Exercise actual native binary admission, not a mock.
+        for root in [&sealed_root.0,&sealed_anchor.0]{
+            let saved=BlackChpokProcessDir::blackchpok_new();
+            let marker=root.join("blackchpok_storage.lock");
+            let backup=saved.0.join("original.lock");
+            std::fs::rename(&marker,&backup).unwrap();
+            let refused=chain_service(chain,&latest).output().unwrap();
+            assert_eq!(refused.status.code(),Some(7));
+            assert!(refused.stdout.is_empty());
+            assert!(!marker.exists());
+            std::fs::rename(&backup,&marker).unwrap();
+        }
         // Both distinct native roles retain the same verified final floor.
         // Use the independent snapshot pin before either service starts.
         let expected_snapshot=call_light("explorer-snapshot",Some(floor),&[],None);

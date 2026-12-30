@@ -162,9 +162,8 @@ fn blackchpok_checked_root(root: &Path) -> io::Result<PathBuf> {
 pub(crate) fn blackchpok_require_existing_root(root:&Path)->io::Result<PathBuf>{
     let root=blackchpok_checked_root(root)?;
     let marker=fs::symlink_metadata(root.join(BLACKCHPOK_LEASE_NAME))?;
-    if !marker.is_file()||blackchpok_link(&marker)||marker.len()!=0{
-        return Err(blackchpok_invalid());
-    }
+    blackchpok_regular(&marker)?;
+    if marker.len()!=0{return Err(blackchpok_invalid());}
     Ok(root)
 }
 
@@ -224,6 +223,17 @@ pub struct BlackChpokLeasedWal<'a> {
 
 impl BlackChpokStorageLease {
     pub fn blackchpok_claim(root: &Path) -> io::Result<Self> {
+        Self::blackchpok_claim_mode(root,true)
+    }
+
+    /// Ordinary reopen never creates a missing marker, even if a
+    /// preceding existence check succeeded. Keep the same exclusive
+    /// handle validation and platform lock as explicit provisioning.
+    pub fn blackchpok_claim_existing(root:&Path)->io::Result<Self>{
+        Self::blackchpok_claim_mode(root,false)
+    }
+
+    fn blackchpok_claim_mode(root:&Path,create:bool)->io::Result<Self>{
         if !cfg!(any(windows, target_os = "linux", target_os = "macos")) {
             return Err(io::Error::new(io::ErrorKind::Unsupported, "native storage lease unavailable"));
         }
@@ -231,13 +241,13 @@ impl BlackChpokStorageLease {
         let path = root.join(BLACKCHPOK_LEASE_NAME);
         let before = match fs::symlink_metadata(&path) {
             Ok(info) => { blackchpok_regular(&info)?; Some(info) }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) if create&&error.kind() == io::ErrorKind::NotFound => None,
             Err(error) => return Err(error),
         };
         let mut options = blackchpok_options(true);
         // Never truncate. Concurrent cooperating first opens share one inode
         // on Unix; only the winner can acquire the nonblocking kernel lock.
-        options.create(true);
+        options.create(create);
         let marker = options.open(&path)?;
         blackchpok_lock(&marker)?;
         let info = marker.metadata()?;
@@ -701,6 +711,27 @@ mod blackchpok_tests {
         assert!(BlackChpokStorageLease::blackchpok_claim(&root.0).is_err());
         drop(next);
         assert_eq!(fs::read_dir(&root.0).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn blackchpok_existing_lease_never_recreates_missing_marker(){
+        let root=BlackChpokTestRoot::blackchpok_new();
+        let path=root.0.join(BLACKCHPOK_LEASE_NAME);
+        assert!(matches!(BlackChpokStorageLease::blackchpok_claim_existing(&root.0),
+            Err(error) if error.kind()==io::ErrorKind::NotFound));
+        assert!(fs::read_dir(&root.0).unwrap().next().is_none());
+        let provisioned=BlackChpokStorageLease::blackchpok_claim(&root.0).unwrap();
+        assert!(BlackChpokStorageLease::blackchpok_claim_existing(&root.0).is_err());
+        drop(provisioned);
+        drop(BlackChpokStorageLease::blackchpok_claim_existing(&root.0).unwrap());
+        // Disposable test directory only: simulate loss after the
+        // old preflight check, before the actual exclusive open.
+        blackchpok_require_existing_root(&root.0).unwrap();
+        fs::remove_file(&path).unwrap();
+        assert!(matches!(BlackChpokStorageLease::blackchpok_claim_existing(&root.0),
+            Err(error) if error.kind()==io::ErrorKind::NotFound));
+        assert!(!path.exists());
+        assert!(fs::read_dir(&root.0).unwrap().next().is_none());
     }
 
     #[test]

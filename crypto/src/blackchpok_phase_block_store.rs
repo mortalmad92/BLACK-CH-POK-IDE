@@ -160,7 +160,7 @@ impl BlackChpokPhaseBlockStore {
     pub fn blackchpok_claim(root: &Path, blocks: BlackChpokReviewBlocks,
         expected: BlackChpokPhaseBlockIdentity) -> Result<Self, BlackChpokPhaseBlockStoreError> {
         use BlackChpokPhaseBlockStoreError as E;
-        let store = Self::blackchpok_claim_retained(root, blocks, expected.head.height, expected.record_digest)?;
+        let store = Self::blackchpok_claim_retained(root, blocks, expected.head.height, expected.record_digest,true)?;
         if store.identity != expected { return Err(E::IdentityMismatch); }
         Ok(store)
     }
@@ -168,13 +168,14 @@ impl BlackChpokPhaseBlockStore {
     // The independently retained height and linked record digest bind the
     // full replay, including the resulting block and state identities.
     fn blackchpok_claim_retained(root: &Path, blocks: BlackChpokReviewBlocks,
-        height: u64, digest: [u8;48]) -> Result<Self, BlackChpokPhaseBlockStoreError> {
+        height: u64, digest: [u8;48],provision:bool) -> Result<Self, BlackChpokPhaseBlockStoreError> {
         use BlackChpokPhaseBlockStoreError as E;
         if height > BLACKCHPOK_PHASE_STORE_MAX_HEIGHT { return Err(E::Capacity); }
         let mut identity = Self::blackchpok_initial(&blocks)?;
         let scope = identity.record_digest;
         let mut review = BlackChpokPhaseReview::blackchpok_new(blocks)?;
-        let lease = BlackChpokStorageLease::blackchpok_claim(root).map_err(|e| E::Io(e.kind()))?;
+        let lease = if provision&&height==0{BlackChpokStorageLease::blackchpok_claim(root)}
+            else{BlackChpokStorageLease::blackchpok_claim_existing(root)}.map_err(|e| E::Io(e.kind()))?;
         let count = blackchpok_candidate_count(&lease.root, BLACKCHPOK_PHASE_STORE_MAX_HEIGHT).map_err(E::Directory)?;
         if count != height { return Err(E::IdentityMismatch); }
         let mut history = vec![identity];
@@ -391,7 +392,7 @@ impl BlackChpokLegacyPhaseArchiveAuthority {
             floor.blackchpok_retained()).map_err(E::Anchor)?;
         let retained = anchor.blackchpok_head(&scope).map_err(E::Anchor)?;
         let archive = BlackChpokPhaseBlockStore::blackchpok_claim_retained(&archive_root, blocks,
-            retained.revision, retained.digest).map_err(E::Archive)?;
+            retained.revision, retained.digest,false).map_err(E::Archive)?;
         Ok(Self { archive, anchor, scope, poisoned: false })
     }
 
@@ -464,7 +465,7 @@ impl BlackChpokLegacyPhaseArchiveAuthority {
         let repair=observed!=next;
         if repair&&(!allow_repair||observed!=prior.blackchpok_retained()
             ||prior.height.checked_add(1)!=Some(target.height)){return Err(E::AnchorMismatch);}
-        let archive=BlackChpokPhaseBlockStore::blackchpok_claim_retained(&root,blocks,target.height,target.record_digest)
+        let archive=BlackChpokPhaseBlockStore::blackchpok_claim_retained(&root,blocks,target.height,target.record_digest,false)
             .map_err(E::Archive)?;
         if BlackChpokPhaseArchiveFloor::blackchpok_from_identity(
             archive.blackchpok_history_identity(prior.height).map_err(E::Archive)?)!=prior{return Err(E::AnchorMismatch);}
