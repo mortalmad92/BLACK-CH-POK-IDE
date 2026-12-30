@@ -16,6 +16,32 @@ fn blackchpok_height(value:&str)->bool{
     !value.is_empty()&&value.bytes().all(|b|b.is_ascii_digit())&&(value=="0"||!value.starts_with('0'))
         &&value.parse::<u64>().is_ok_and(|v|v<=4096)
 }
+// Mirror the existing Chain projection invariants at the UI boundary.
+// This is not a second ledger verifier or a new source of authority.
+fn blackchpok_native_units(value:Option<&J>)->Option<u128>{
+    let value=value?.blackchpok_text()?;
+    if value.is_empty()||!value.bytes().all(|b|b.is_ascii_digit())
+        ||(value.len()>1&&value.starts_with('0')){return None;}
+    value.parse().ok()
+}
+fn blackchpok_validate_native(value:Option<&J>)->Result<(),E>{
+    let Some(J::Object(fields))=value else{return Err(E::Output);};
+    if fields.len()!=7||fields.get("symbol").and_then(J::blackchpok_text)!=Some("CHPOK")
+        ||fields.get("mintable")!=Some(&J::Bool(false)){return Err(E::Output);}
+    let decimals=match fields.get("decimals"){
+        Some(J::Number(n)) if !n.is_empty()&&n.bytes().all(|b|b.is_ascii_digit())
+            &&(n.len()==1||!n.starts_with('0'))=>n.parse::<u8>().map_err(|_|E::Output)?,
+        _=>return Err(E::Output),
+    };
+    let maximum=blackchpok_native_units(fields.get("maximum_units")).ok_or(E::Output)?;
+    let issued=blackchpok_native_units(fields.get("issued_units")).ok_or(E::Output)?;
+    let burned=blackchpok_native_units(fields.get("burned_units")).ok_or(E::Output)?;
+    let circulating=blackchpok_native_units(fields.get("circulating_units")).ok_or(E::Output)?;
+    let cap=10u128.checked_pow(u32::from(decimals))
+        .and_then(|scale|777_000_000u128.checked_mul(scale)).ok_or(E::Output)?;
+    if maximum!=cap||issued>maximum||issued.checked_sub(burned)!=Some(circulating){return Err(E::Output);}
+    Ok(())
+}
 struct BlackChpokCacheQuery<'a>{exe:&'a Path,cache:&'a Path,genesis:&'a str,height:&'a str,pin:&'a str}
 impl<'a> BlackChpokCacheQuery<'a>{
     fn blackchpok_parse(args:&'a[OsString])->Result<Self,E>{
@@ -39,7 +65,8 @@ impl<'a> BlackChpokCacheQuery<'a>{
         if !["block_sha384","state_sha384","record_sha384"].into_iter().all(|key|text(key).is_some_and(blackchpok_digest)){
             return Err(E::Output);
         }
-        Ok(())
+        if fields.len()!=9{return Err(E::Output);}
+        blackchpok_validate_native(fields.get("native"))
     }
 }
 pub(crate) fn blackchpok_validate_cache_query(args:&[OsString])->Result<(),E>{
@@ -69,11 +96,18 @@ mod blackchpok_tests{
         let genesis="11".repeat(48);let pin="22".repeat(48);
         let mut args=vec![exe.into_os_string(),root.into_os_string(),genesis.clone().into(),"0".into(),pin.into()];
         let query=BlackChpokCacheQuery::blackchpok_parse(&args).unwrap();
-        let good=format!(r#"{{"schema":"blackchpok-explorer-review-v1","freshness":"retained-only","live":false,"genesis_sha384":"{genesis}","height":0,"block_sha384":"{}","state_sha384":"{}","record_sha384":"{}"}}"#,"33".repeat(48),"44".repeat(48),"55".repeat(48))+"\n";
+        let good=format!(r#"{{"schema":"blackchpok-explorer-review-v1","freshness":"retained-only","live":false,"genesis_sha384":"{genesis}","height":0,"block_sha384":"{}","state_sha384":"{}","record_sha384":"{}","native":{{"symbol":"CHPOK","decimals":0,"maximum_units":"777000000","issued_units":"100","burned_units":"1","circulating_units":"99","mintable":false}}}}"#,"33".repeat(48),"44".repeat(48),"55".repeat(48))+"\n";
         assert!(query.blackchpok_validate(good.as_bytes()).is_ok());
         for bad in [good.replace("\"live\":false","\"live\":true"),good.replace("\"height\":0","\"height\":1"),
             good.replace(&genesis,&"66".repeat(48)),good.replace("\"height\":0","\"height\":0,\"height\":0"),
-            good.trim_end().to_owned(),good.replace("retained-only","live")]{
+            good.trim_end().to_owned(),good.replace("retained-only","live"),
+            good.replace("777000000","777000001"),good.replace("\"100\"","\"777000001\""),
+            good.replace("\"1\"","\"101\""),good.replace("\"99\"","\"98\""),
+            good.replace("\"99\"","\"099\""),good.replace("\"decimals\":0","\"decimals\":255"),
+            good.replace("\"mintable\":false","\"mintable\":true"),
+            good.replace("\"mintable\":false","\"mintable\":false,\"unexpected\":true"),
+            good.replace("\"height\":0","\"height\":0,\"unexpected\":true"),
+            good.replace("\"symbol\":\"CHPOK\"","\"symbol\":\"OTHER\"")]{
             assert!(query.blackchpok_validate(bad.as_bytes()).is_err());
         }
         args[3]="01".into();assert!(blackchpok_validate_cache_query(&args).is_err());

@@ -169,11 +169,19 @@ impl BlackChpokReviewCabinet {
         }else if self.cache_job.is_some(){ctx.request_repaint_after(std::time::Duration::from_millis(100));}
         if let Some(job) = &mut self.job {
             while let Ok((snapshot, closing)) = job.replies.try_recv() {
-                self.result = Some(Ok(snapshot));
+                if !job.cancel.load(Ordering::Acquire) {
+                    self.result = Some(Ok(snapshot));
+                }
                 // The last accepted snapshot cannot authorize a new command
                 // while the worker is completing the reserved stop.
                 job.closing |= closing;
                 job.busy = job.closing || job.cancel.load(Ordering::Acquire);
+            }
+            // Cancellation wins over queued replies, including a reply
+            // produced just before the user cancelled or closed the cabinet.
+            if job.cancel.load(Ordering::Acquire) {
+                job.busy = true;
+                self.result = Some(Err(E::Cancelled));
             }
             if !job.worker.is_finished() {
                 ctx.request_repaint_after(std::time::Duration::from_millis(100));
@@ -182,8 +190,12 @@ impl BlackChpokReviewCabinet {
             let job = self.job.take().expect("active worker");
             let outcome = job.worker.join().unwrap_or(Err(E::Output));
             // A last response may arrive between the first drain and join.
-            while let Ok((snapshot, _)) = job.replies.try_recv() { self.result = Some(Ok(snapshot)); }
-            if let Err(error) = outcome { self.result = Some(Err(error)); }
+            if job.cancel.load(Ordering::Acquire) {
+                self.result = Some(Err(E::Cancelled));
+            } else {
+                while let Ok((snapshot, _)) = job.replies.try_recv() { self.result = Some(Ok(snapshot)); }
+                if let Err(error) = outcome { self.result = Some(Err(error)); }
+            }
         }
     }
     pub(crate) fn blackchpok_show(&mut self, ui: &mut egui::Ui, language: &BlackChpokLanguage) {
@@ -372,6 +384,37 @@ mod blackchpok_tests {
             cabinet.blackchpok_start(&egui::Context::default());
             assert!(matches!(receive.try_recv(),Err(mpsc::TryRecvError::Empty)));
         }
+    }
+    #[test]
+    fn blackchpok_cabinet_cancel_wins_over_late_success() {
+        let (commands, _receive) = mpsc::sync_channel(1);
+        let (send, replies) = mpsc::channel();
+        let (release, finish) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            finish.recv().unwrap();
+            send.send((BlackChpokSnapshot {
+                height: "2".into(), digests: ["a".into(), "b".into(), "c".into()],
+                balance: BlackChpokBalance::NotRequested,
+            }, false)).unwrap();
+            Ok(())
+        });
+        let cancel = Arc::new(AtomicBool::new(true));
+        let mut cabinet = BlackChpokReviewCabinet::default();
+        cabinet.job = Some(BlackChpokJob {
+            cancel, commands, replies, worker, busy: true, closing: false,
+        });
+        let ctx = egui::Context::default();
+        cabinet.blackchpok_poll(&ctx);
+        assert!(matches!(&cabinet.result, Some(Err(E::Cancelled))));
+        release.send(()).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while cabinet.job.as_ref().is_some_and(|job| !job.worker.is_finished()) {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        cabinet.blackchpok_poll(&ctx);
+        assert!(cabinet.job.is_none());
+        assert!(matches!(&cabinet.result, Some(Err(E::Cancelled))));
     }
     #[test]
     fn blackchpok_cabinet_unconfigured_never_launches() {
