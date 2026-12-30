@@ -80,7 +80,7 @@ fn blackchpok_session_worker(args: &[OsString], cancel: &AtomicBool,
 
 struct BlackChpokCacheJob{
     cancel:Arc<AtomicBool>,
-    worker:JoinHandle<Result<Vec<u8>,E>>,
+    worker:JoinHandle<Result<crate::blackchpok_retained_cache::BlackChpokCacheObservation,E>>,
 }
 #[derive(Default)]
 pub(crate) struct BlackChpokReviewCabinet {
@@ -89,7 +89,7 @@ pub(crate) struct BlackChpokReviewCabinet {
     job: Option<BlackChpokJob>,
     cache_args:Option<Vec<OsString>>,
     cache_job:Option<BlackChpokCacheJob>,
-    cache_result:Option<Result<Vec<u8>,E>>,
+    cache_result:Option<Result<crate::blackchpok_retained_cache::BlackChpokCacheObservation,E>>,
     media_scan: Option<mpsc::Receiver<std::io::Result<Vec<crate::blackchpok_native_media::BlackChpokNativeVolume>>>>,
     media_result: Option<std::io::Result<Vec<crate::blackchpok_native_media::BlackChpokNativeVolume>>>,
     media_watch: Option<crate::blackchpok_media_events::BlackChpokMediaEvents>,
@@ -136,7 +136,7 @@ impl BlackChpokReviewCabinet {
         self.cache_result=None;
         let cancel=Arc::new(AtomicBool::new(false));let flag=cancel.clone();let ctx=ctx.clone();
         match std::thread::Builder::new().name("blackchpok_cache_review".into()).spawn(move||{
-            let result=crate::blackchpok_retained_cache::blackchpok_cache_query(&args,Some(&flag));
+            let result=crate::blackchpok_retained_cache::blackchpok_cache_observation(&args,Some(&flag));
             ctx.request_repaint();result
         }){
             Ok(worker)=>self.cache_job=Some(BlackChpokCacheJob{cancel,worker}),
@@ -273,10 +273,40 @@ impl BlackChpokReviewCabinet {
                 if ui.button(tr("blackchpok_review_cancel")).clicked(){job.cancel.store(true,Ordering::Release);}
             }
             match &self.cache_result{
-                Some(Ok(bytes))=>{
+                Some(Ok(observation))=>{
+                    let snapshot=&observation.projection;
                     ui.label(egui::RichText::new(tr("blackchpok_review_cache_match")).strong());
-                    // Exact retained JSON is inert selectable text, never HTML.
-                    if let Ok(text)=std::str::from_utf8(bytes){ui.add(egui::Label::new(text).selectable(true));}
+                    ui.horizontal_wrapped(|ui|{
+                        ui.label(tr("blackchpok_review_height"));ui.heading(snapshot.height.as_str());
+                    });
+                    // Reuse exact integer display and the Explorer's existing
+                    // localized vocabulary. This is a retained observation,
+                    // never a claim of current supply or wallet authority.
+                    ui.label(tr("blackchpok_explorer_review_notice"));
+                    for (key,units) in [
+                        "blackchpok_explorer_maximum","blackchpok_explorer_issued",
+                        "blackchpok_explorer_burned","blackchpok_explorer_circulating",
+                    ].into_iter().zip(snapshot.units){
+                        ui.label(tr(key));
+                        if let Ok(amount)=blackchpok_amount(&units.to_string(),usize::from(snapshot.decimals)){
+                            ui.add(egui::Label::new(format!("{amount} CHPOK")).selectable(true));
+                        }
+                    }
+                    ui.collapsing(tr("blackchpok_explorer_identity"),|ui|{
+                        for (key,digest) in [
+                            ("blackchpok_explorer_genesis",&snapshot.genesis),
+                            ("blackchpok_review_block",&snapshot.digests[0]),
+                            ("blackchpok_review_state",&snapshot.digests[1]),
+                            ("blackchpok_review_record",&snapshot.digests[2]),
+                        ]{
+                            ui.label(tr(key));
+                            ui.add(egui::Label::new(egui::RichText::new(digest.as_str()).monospace().small()).selectable(true));
+                        }
+                    });
+                    ui.collapsing(tr("blackchpok_review_raw_snapshot"),|ui|{
+                        // Exact retained JSON remains available as inert selectable text.
+                        if let Ok(text)=std::str::from_utf8(&observation.bytes){ui.add(egui::Label::new(text).selectable(true));}
+                    });
                 }
                 Some(Err(E::Cancelled))=>{ui.label(tr("blackchpok_review_cancelled"));}
                 Some(Err(_))=>{ui.label(tr("blackchpok_review_refused"));}

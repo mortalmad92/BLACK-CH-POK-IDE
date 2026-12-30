@@ -146,6 +146,8 @@ fn blackchpok_spawn_queue_io(job:Box<dyn FnOnce()+Send>)->io::Result<()>{
 #[derive(Default)]
 pub(crate) struct BlackChpokQueuePanel{
     parent:String,workspace:String,chat:String,goal:String,
+    pending_goal:Option<String>,
+    goal_notice:Option<bool>,
     queue:Option<BlackChpokNativeQueue>,
     worker:Option<Receiver<BlackChpokQueueReply>>,
     agent_worker:Option<BlackChpokAgentWorker>,
@@ -303,26 +305,58 @@ impl BlackChpokQueuePanel{
             }
         }
     }
+    fn blackchpok_ack_draft(&mut self,committed:bool){
+        if let Some(submitted)=self.pending_goal.take(){
+            self.goal_notice=Some(committed);
+            if committed&&self.goal==submitted{self.goal.clear();}
+        }
+    }
+    fn blackchpok_submit_draft(&mut self,ctx:&egui::Context)->bool{
+        if self.worker.is_some()||self.agent_worker.is_some()||self.pending_goal.is_some()
+            ||self.goal.trim().is_empty()||self.goal.len()>8192||self.chat.trim().is_empty()
+            ||!Path::new(&self.workspace).is_absolute()
+            ||self.queue.as_ref().is_none_or(|q|q.blackchpok_storage_fault()
+                ||q.blackchpok_active_tasks().iter().any(|t|t.recovery_required)){
+            return false;
+        }
+        let root=PathBuf::from(&self.workspace);let chat=self.chat.trim().to_owned();
+        let goal=self.goal.clone();let submitted=goal.clone();
+        let resume=self.agent_resume.clone();
+        self.blackchpok_launch_queue(ctx,move|mut queue,_,_|{
+            let result=blackchpok_enqueue_scoped_goal(&mut queue,&root,chat,goal,resume.as_ref());
+            (Some(queue),result,None,None,None,None)
+        });
+        if self.worker.is_some(){
+            self.pending_goal=Some(submitted);self.goal_notice=None;true
+        }else{self.goal_notice=Some(false);false}
+    }
     fn blackchpok_poll(&mut self){
         let Some(worker)=&self.worker else{return;};
         match worker.try_recv(){
-            Ok((queue,result,inspection,staged,history,rows))=>{self.queue=queue;self.error=result.is_err();self.inspection=inspection;self.staged=staged;self.history_view=history;self.display_rows=rows;self.stage_confirmed=false;self.worker=None;}
-            Err(mpsc::TryRecvError::Disconnected)=>{self.worker=None;self.error=true;}
+            Ok((queue,result,inspection,staged,history,rows))=>{
+                let committed=result.is_ok()&&queue.is_some();
+                self.queue=queue;self.error=result.is_err();self.inspection=inspection;self.staged=staged;
+                self.history_view=history;self.display_rows=rows;self.stage_confirmed=false;self.worker=None;
+                self.blackchpok_ack_draft(committed);
+            }
+            Err(mpsc::TryRecvError::Disconnected)=>{
+                self.worker=None;self.error=true;self.blackchpok_ack_draft(false);
+            }
             Err(mpsc::TryRecvError::Empty)=>(),
         }
     }
     pub(crate) fn blackchpok_tick(&mut self,ctx:&egui::Context){
         self.blackchpok_poll();self.blackchpok_poll_agent();
-        if self.agent_worker.is_some(){ctx.request_repaint_after(std::time::Duration::from_millis(100));}
+        if self.agent_worker.is_some()||self.worker.is_some(){ctx.request_repaint_after(std::time::Duration::from_millis(100));}
     }
     pub(crate) fn blackchpok_show_global_status(&mut self,ui:&mut egui::Ui,language:&BlackChpokLanguage)->bool{
         let tr=|key:&str|language.blackchpok_text(key);
         let Some(worker)=&mut self.agent_worker else{
             let status=self.agent_status.map(blackchpok_worker_status_key);
-            let draft=!self.agent_goal.trim().is_empty();
+            let draft=!self.agent_goal.trim().is_empty()||!self.goal.trim().is_empty();
             if let Some(key)=status{ui.label(tr(key));}
             if self.error{ui.label(tr("blackchpok_queue_error"));}
-            if draft{ui.label(tr("blackchpok_queue_resume_unsaved_notice"));}
+            if draft{ui.label(tr("blackchpok_queue_draft_unsaved"));}
             if self.agent_resume.is_some()&&status.is_none(){ui.label(tr("blackchpok_queue_resume_scope_notice"));}
             if self.worker.is_some(){ui.label(tr("blackchpok_queue_busy"));}
             return (status.is_some()||self.error||draft||self.agent_resume.is_some()||self.worker.is_some())
@@ -365,6 +399,9 @@ impl BlackChpokQueuePanel{
         self.blackchpok_poll();
         self.blackchpok_poll_agent();
         let tr=|key:&str|language.blackchpok_text(key);
+        if let Some(saved)=self.goal_notice{
+            ui.label(tr(if saved{"blackchpok_queue_draft_saved"}else{"blackchpok_queue_agent_goal_failed"}));
+        }
         if let Some(accepted)=self.agent_goal_notice{
             ui.label(tr(if accepted{"blackchpok_queue_agent_goal_saved"}else{"blackchpok_queue_agent_goal_failed"}));
         }
@@ -504,9 +541,10 @@ impl BlackChpokQueuePanel{
         let mut pause=false;let mut close=false;
         ui.horizontal_wrapped(|ui|{
             pause=ui.add_enabled(!fault&&!recovery,egui::Button::new(tr(if paused{"blackchpok_queue_resume"}else{"blackchpok_queue_pause"}))).clicked();
-            close=ui.add_enabled(self.agent_goal.trim().is_empty(),egui::Button::new(tr("blackchpok_queue_close"))).clicked();
+            close=ui.add_enabled(self.agent_goal.trim().is_empty()&&self.goal.trim().is_empty(),
+                egui::Button::new(tr("blackchpok_queue_close"))).clicked();
         });
-        if close{self.queue=None;self.agent_status=None;self.agent_resume=None;self.agent_goal.clear();self.agent_goal_notice=None;self.inspection=None;self.history_view=None;self.inspection_pages.clear();self.display_rows=None;self.task_page=0;self.goal.clear();self.workspace.clear();self.chat.clear();return;}
+        if close{self.queue=None;self.agent_status=None;self.agent_resume=None;self.agent_goal.clear();self.agent_goal_notice=None;self.goal_notice=None;self.inspection=None;self.history_view=None;self.inspection_pages.clear();self.display_rows=None;self.task_page=0;self.goal.clear();self.workspace.clear();self.chat.clear();return;}
         if pause{
             self.blackchpok_launch_queue(ui.ctx(),move|mut queue,_,_|{let result=queue.blackchpok_set_paused(!paused);(Some(queue),result,None,None,None,None)});
             return;
@@ -525,22 +563,29 @@ impl BlackChpokQueuePanel{
                     ui.add(egui::Label::new(profile).selectable(true));
                 });
             }
-            if ui.button(tr("blackchpok_queue_resume_scope_discard")).clicked(){
+            if ui.add_enabled(self.goal.trim().is_empty()&&self.agent_goal.trim().is_empty(),
+                egui::Button::new(tr("blackchpok_queue_resume_scope_discard"))).clicked(){
                 self.agent_resume=None;self.agent_status=None;
             }
         }
         let scope_locked=self.agent_resume.is_some();
         ui.add_enabled(!scope_locked,egui::TextEdit::singleline(&mut self.workspace).char_limit(4096).hint_text(tr("blackchpok_queue_workspace")).desired_width(f32::INFINITY));
         ui.add_enabled(!scope_locked,egui::TextEdit::singleline(&mut self.chat).char_limit(64).hint_text(tr("blackchpok_queue_chat")).desired_width(f32::INFINITY));
-        ui.add(egui::TextEdit::multiline(&mut self.goal).char_limit(8192).desired_rows(2).hint_text(tr("blackchpok_queue_goal")).desired_width(f32::INFINITY));
-        if ui.add_enabled(!fault&&!recovery&&Path::new(&self.workspace).is_absolute()&&!self.chat.trim().is_empty()&&!self.goal.trim().is_empty(),
-            egui::Button::new(tr("blackchpok_queue_add"))).clicked(){
-            let root=PathBuf::from(&self.workspace);let chat=self.chat.trim().to_owned();let goal=self.goal.clone();
-            let resume=self.agent_resume.clone();
-            self.blackchpok_launch_queue(ui.ctx(),move|mut queue,_,_|{
-                let result=blackchpok_enqueue_scoped_goal(&mut queue,&root,chat,goal,resume.as_ref());
-                (Some(queue),result,None,None,None,None)
-            });
+        if ui.add(egui::TextEdit::multiline(&mut self.goal).char_limit(8192).desired_rows(2)
+            .hint_text(tr("blackchpok_queue_goal")).desired_width(f32::INFINITY)).changed(){
+            self.goal_notice=None;
+        }
+        let mut submit=false;
+        ui.horizontal_wrapped(|ui|{
+            submit=ui.add_enabled(!fault&&!recovery&&Path::new(&self.workspace).is_absolute()
+                &&!self.chat.trim().is_empty()&&!self.goal.trim().is_empty()&&self.goal.len()<=8192,
+                egui::Button::new(tr("blackchpok_queue_add"))).clicked();
+            if ui.add_enabled(!self.goal.is_empty(),egui::Button::new(tr("blackchpok_queue_draft_clear"))).clicked(){
+                self.goal.clear();self.goal_notice=None;
+            }
+        });
+        if submit{
+            self.blackchpok_submit_draft(ui.ctx());
             return;
         }
         let queue=self.queue.as_ref().unwrap();
@@ -1273,6 +1318,45 @@ mod blackchpok_tests{
                 workspace:task.spec.workspace.clone(),attempt:task.attempt};
             queue.blackchpok_check_history(&ticket).unwrap();
         }
+    }
+    #[test]
+    fn blackchpok_panel_draft_clears_only_after_durable_ack(){
+        let base=std::env::temp_dir().canonicalize().unwrap().join(format!("blackchpok_draft_{}_{}",
+            std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&base).unwrap();
+        struct BlackChpokTemp(PathBuf);
+        impl Drop for BlackChpokTemp{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+        let root=BlackChpokTemp(base);
+        let parent=root.0.join("profile");let workspace=root.0.join("workspace");
+        fs::create_dir(&parent).unwrap();fs::create_dir(&workspace).unwrap();
+        let mut panel=BlackChpokQueuePanel::default();
+        panel.queue=Some(blackchpok_open_profile(&parent).unwrap());
+        panel.workspace=workspace.to_str().unwrap().into();panel.chat="chat".into();
+        panel.goal="one durable task".into();
+        let ctx=egui::Context::default();
+        assert!(panel.blackchpok_submit_draft(&ctx));
+        assert_eq!(panel.goal,"one durable task");
+        assert!(!panel.blackchpok_submit_draft(&ctx));
+        fn blackchpok_wait(panel:&mut BlackChpokQueuePanel){
+            let deadline=std::time::Instant::now()+std::time::Duration::from_secs(15);
+            while panel.worker.is_some(){
+                panel.blackchpok_poll();
+                assert!(std::time::Instant::now()<deadline);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+        blackchpok_wait(&mut panel);
+        assert!(panel.goal.is_empty());assert_eq!(panel.goal_notice,Some(true));
+        assert!(!panel.blackchpok_submit_draft(&ctx));
+        panel.workspace=parent.to_str().unwrap().into();panel.goal="invalid scope draft".into();
+        assert!(panel.blackchpok_submit_draft(&ctx));
+        blackchpok_wait(&mut panel);
+        assert_eq!(panel.goal,"invalid scope draft");assert_eq!(panel.goal_notice,Some(false));
+        assert_eq!(panel.queue.as_ref().unwrap().blackchpok_task_count(),1);
+        drop(panel);
+        let queue=blackchpok_open_profile(&parent).unwrap();
+        assert_eq!(queue.blackchpok_task_count(),1);
+        assert_eq!(queue.blackchpok_tasks()[0].spec.goal,"one durable task");
     }
     #[test]
     fn blackchpok_panel_persists_task_without_dispatch(){

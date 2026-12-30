@@ -24,7 +24,20 @@ fn blackchpok_native_units(value:Option<&J>)->Option<u128>{
         ||(value.len()>1&&value.starts_with('0')){return None;}
     value.parse().ok()
 }
-fn blackchpok_validate_native(value:Option<&J>)->Result<(),E>{
+#[derive(Debug,PartialEq,Eq)]
+pub(crate) struct BlackChpokCacheProjection{
+    pub(crate) genesis:String,
+    pub(crate) height:String,
+    pub(crate) digests:[String;3],
+    pub(crate) decimals:u8,
+    // Maximum, lifetime issued, burned and circulating, respectively.
+    pub(crate) units:[u128;4],
+}
+pub(crate) struct BlackChpokCacheObservation{
+    pub(crate) projection:BlackChpokCacheProjection,
+    pub(crate) bytes:Vec<u8>,
+}
+fn blackchpok_validate_native(value:Option<&J>)->Result<(u8,[u128;4]),E>{
     let Some(J::Object(fields))=value else{return Err(E::Output);};
     if fields.len()!=7||fields.get("symbol").and_then(J::blackchpok_text)!=Some("CHPOK")
         ||fields.get("mintable")!=Some(&J::Bool(false)){return Err(E::Output);}
@@ -40,7 +53,7 @@ fn blackchpok_validate_native(value:Option<&J>)->Result<(),E>{
     let cap=10u128.checked_pow(u32::from(decimals))
         .and_then(|scale|777_000_000u128.checked_mul(scale)).ok_or(E::Output)?;
     if maximum!=cap||issued>maximum||issued.checked_sub(burned)!=Some(circulating){return Err(E::Output);}
-    Ok(())
+    Ok((decimals,[maximum,issued,burned,circulating]))
 }
 struct BlackChpokCacheQuery<'a>{exe:&'a Path,cache:&'a Path,genesis:&'a str,height:&'a str,pin:&'a str}
 impl<'a> BlackChpokCacheQuery<'a>{
@@ -55,18 +68,20 @@ impl<'a> BlackChpokCacheQuery<'a>{
             ||!blackchpok_digest(genesis)||!blackchpok_height(height)||!blackchpok_digest(pin){return Err(E::Arguments);}
         Ok(Self{exe,cache,genesis,height,pin})
     }
-    fn blackchpok_validate(&self,bytes:&[u8])->Result<(),E>{
+    fn blackchpok_validate(&self,bytes:&[u8])->Result<BlackChpokCacheProjection,E>{
         if bytes.is_empty()||bytes.len()>BLACKCHPOK_CACHE_MAX||!bytes.ends_with(b"\n"){return Err(E::Output);}
         let J::Object(fields)=blackchpok_decode_json(bytes).map_err(|_|E::Output)?else{return Err(E::Output);};
         let text=|key:&str|fields.get(key).and_then(J::blackchpok_text);
         if text("schema")!=Some("blackchpok-explorer-review-v1")||text("freshness")!=Some("retained-only")
             ||fields.get("live")!=Some(&J::Bool(false))||text("genesis_sha384")!=Some(self.genesis)
             ||!matches!(fields.get("height"),Some(J::Number(n)) if n==self.height){return Err(E::Scope);}
-        if !["block_sha384","state_sha384","record_sha384"].into_iter().all(|key|text(key).is_some_and(blackchpok_digest)){
-            return Err(E::Output);
-        }
+        let digest=|key:&str|text(key).filter(|value|blackchpok_digest(value))
+            .map(str::to_owned).ok_or(E::Output);
+        let digests=[digest("block_sha384")?,digest("state_sha384")?,digest("record_sha384")?];
         if fields.len()!=9{return Err(E::Output);}
-        blackchpok_validate_native(fields.get("native"))
+        let (decimals,units)=blackchpok_validate_native(fields.get("native"))?;
+        Ok(BlackChpokCacheProjection{genesis:self.genesis.to_owned(),height:self.height.to_owned(),
+            digests,decimals,units})
     }
 }
 pub(crate) fn blackchpok_validate_cache_query(args:&[OsString])->Result<(),E>{
@@ -77,14 +92,18 @@ pub(crate) fn blackchpok_validate_cache_query(args:&[OsString])->Result<(),E>{
 /// explicitly provisioned reviewer, never a filename or response alone
 /// as a new source of authority. Only an exact retained snapshot is shown.
 pub(crate) fn blackchpok_cache_query(args:&[OsString],cancel:Option<&AtomicBool>)->Result<Vec<u8>,E>{
+    blackchpok_cache_observation(args,cancel).map(|observation|observation.bytes)
+}
+pub(crate) fn blackchpok_cache_observation(args:&[OsString],cancel:Option<&AtomicBool>)
+    ->Result<BlackChpokCacheObservation,E>{
     let query=BlackChpokCacheQuery::blackchpok_parse(args)?;
     let exe=query.exe.canonicalize().map_err(|_|E::Launch)?;
     if !exe.is_file()||exe.file_name()!=query.exe.file_name(){return Err(E::Launch);}
     let mut command=Command::new(exe);
     command.arg("explorer-cache-read").arg(query.cache).arg(query.genesis).arg(query.height).arg(query.pin);
     let bytes=blackchpok_run_review_command(command,cancel)?;
-    query.blackchpok_validate(&bytes)?;
-    Ok(bytes)
+    let projection=query.blackchpok_validate(&bytes)?;
+    Ok(BlackChpokCacheObservation{projection,bytes})
 }
 #[cfg(test)]
 mod blackchpok_tests{
@@ -97,7 +116,19 @@ mod blackchpok_tests{
         let mut args=vec![exe.into_os_string(),root.into_os_string(),genesis.clone().into(),"0".into(),pin.into()];
         let query=BlackChpokCacheQuery::blackchpok_parse(&args).unwrap();
         let good=format!(r#"{{"schema":"blackchpok-explorer-review-v1","freshness":"retained-only","live":false,"genesis_sha384":"{genesis}","height":0,"block_sha384":"{}","state_sha384":"{}","record_sha384":"{}","native":{{"symbol":"CHPOK","decimals":0,"maximum_units":"777000000","issued_units":"100","burned_units":"1","circulating_units":"99","mintable":false}}}}"#,"33".repeat(48),"44".repeat(48),"55".repeat(48))+"\n";
-        assert!(query.blackchpok_validate(good.as_bytes()).is_ok());
+        let projection=query.blackchpok_validate(good.as_bytes()).unwrap();
+        assert_eq!(projection.genesis,genesis);
+        assert_eq!(projection.height,"0");
+        assert_eq!(projection.digests,["33".repeat(48),"44".repeat(48),"55".repeat(48)]);
+        assert_eq!(projection.decimals,0);
+        assert_eq!(projection.units,[777000000,100,1,99]);
+        let fractional=good.replace("\"decimals\":0","\"decimals\":8")
+            .replace("777000000","77700000000000000")
+            .replace("\"100\"","\"123456789\"")
+            .replace("\"99\"","\"123456788\"");
+        let projection=query.blackchpok_validate(fractional.as_bytes()).unwrap();
+        assert_eq!(projection.decimals,8);
+        assert_eq!(projection.units,[77700000000000000,123456789,1,123456788]);
         for bad in [good.replace("\"live\":false","\"live\":true"),good.replace("\"height\":0","\"height\":1"),
             good.replace(&genesis,&"66".repeat(48)),good.replace("\"height\":0","\"height\":0,\"height\":0"),
             good.trim_end().to_owned(),good.replace("retained-only","live"),

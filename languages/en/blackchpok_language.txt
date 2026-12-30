@@ -338,3 +338,7 @@ blackchpok_queue_resume_compiler_profile=Retained Guardian profile (fresh admiss
 
 blackchpok_queue_resume_model_identity=Retained V5 runtime and model identity (fresh admission required)
 blackchpok_queue_resume_model_mismatch=Selected pair differs from the retained session. Discard the continuation explicitly to select a different model or runtime.
+blackchpok_review_raw_snapshot=Raw retained snapshot (JSON)
+blackchpok_queue_draft_unsaved=Unsubmitted task draft; save or discard it explicitly.
+blackchpok_queue_draft_saved=Task saved to the durable queue.
+blackchpok_queue_draft_clear=Discard task draft

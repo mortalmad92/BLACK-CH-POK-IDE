@@ -338,3 +338,7 @@ blackchpok_queue_resume_compiler_profile=Збережений профіль Gua
 
 blackchpok_queue_resume_model_identity=Збережена ідентичність V5 та моделі (потрібен новий допуск)
 blackchpok_queue_resume_model_mismatch=Вибрана пара відрізняється від збереженого сеансу. Для зміни моделі або рушія явно відкиньте дескриптор продовження.
+blackchpok_review_raw_snapshot=Сирий збережений знімок (JSON)
+blackchpok_queue_draft_unsaved=Ненадіслана чернетка завдання; збережіть або явно відкиньте її.
+blackchpok_queue_draft_saved=Завдання записано до стійкої черги.
+blackchpok_queue_draft_clear=Відкинути чернетку завдання
