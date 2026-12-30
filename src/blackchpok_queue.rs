@@ -2350,6 +2350,34 @@ impl BlackChpokNativeQueue {
         Ok(rows)
     }
 
+    // Exact read-only history lookup through the existing identity index.
+    // A missing ID is distinct from a damaged index or revision. Keep
+    // cold goals/results/journals off the UI until explicitly requested.
+    pub(crate) fn blackchpok_display_exact(&self,id:&str)->io::Result<Vec<BlackChpokDisplayRow>>{
+        if !blackchpok_valid_id(id){return Err(blackchpok_invalid("Display identity"));}
+        if self.fault||!self.blackchpok_matches_disk()?{return Err(blackchpok_denied("Display revision changed"));}
+        let row=if let Some(&i)=self.identities.get(id){
+            let task=self.state.tasks.get(i).filter(|task|task.spec.id==id)
+                .ok_or_else(||blackchpok_denied("Display active identity mismatch"))?;
+            let cold=self.cold.get(id);
+            Some(BlackChpokDisplayRow{task:task.clone(),cold:cold.is_some(),
+                result_len:cold.map_or(task.result.len(),|pin|pin.len),dependency_count:task.spec.dependencies.len()})
+        }else if let Some(index)=self.blackchpok_disk_archive_identity(id)?{
+            let (mut page,pins)=self.blackchpok_read_frozen_page(index.page)?;
+            let task=page.tasks.get(index.row).filter(|task|task.spec.id==id&&task.attempt==index.attempt
+                &&task.spec.dependencies==index.dependencies)
+                .ok_or_else(||blackchpok_denied("Display archive identity mismatch"))?;
+            let _=task;
+            let mut locators=Vec::new();
+            blackchpok_release_page_results(&mut page.tasks,&pins,index.page,&mut locators)?;
+            let locator=locators.get(index.row).ok_or_else(||blackchpok_denied("Display archive locator missing"))?;
+            let task=page.tasks.swap_remove(index.row);
+            Some(BlackChpokDisplayRow{task,cold:true,result_len:locator.result_len,dependency_count:locator.dependency_count})
+        }else{None};
+        if !self.blackchpok_matches_disk()?{return Err(blackchpok_denied("Display revision changed"));}
+        Ok(row.into_iter().collect())
+    }
+
     /// Mutable suffix only; archived rows are immutable settled history.
     /// Do not scan history for recovery, running state or hot-goal admission.
     pub(crate) fn blackchpok_active_tasks(&self)->&[BlackChpokTask]{
@@ -4031,8 +4059,18 @@ mod blackchpok_tests {
         assert_eq!(rows.iter().map(|r|r.task.spec.id.as_str()).collect::<Vec<_>>(),vec!["tree_4","tree_3","tree_2","tree_1","tree_0"]);
         let ticket=rows[4].task.blackchpok_ticket();
         assert_eq!(q.blackchpok_read_display_result(&ticket).unwrap(),"accepted");
+        let exact=q.blackchpok_display_exact("tree_0").unwrap();
+        assert_eq!(exact.len(),1);
+        assert_eq!(exact[0].task.blackchpok_ticket(),ticket);
+        assert!(exact[0].cold&&exact[0].task.spec.goal.is_empty()&&exact[0].task.result.is_empty());
+        assert!(q.blackchpok_display_exact("TREE_0").unwrap().is_empty());
+        assert!(q.blackchpok_display_exact("").is_err());
+        assert!(q.blackchpok_display_exact(&"a".repeat(257)).is_err());
         assert!(q.blackchpok_enqueue(blackchpok_spec("tree_1",true,&[])).is_err());
         q.blackchpok_enqueue(blackchpok_spec("dependent",true,&["tree_0","tree_4"])).unwrap();
+        let active=q.blackchpok_display_exact("dependent").unwrap();
+        assert_eq!(active.len(),1);assert!(!active[0].cold);
+        assert_eq!(active[0].dependency_count,2);
         let next=q.blackchpok_reserve("chat","trusted-root").unwrap().unwrap();
         q.blackchpok_settle_verified(&next,BlackChpokVerifiedOutcome::Completed,"new result".into()).unwrap();
         assert_eq!(q.tree.as_ref().unwrap(),&forest);
@@ -4040,6 +4078,7 @@ mod blackchpok_tests {
         let exact=fs::read(&path).unwrap();
         fs::write(&path,b"bad tree").unwrap();
         assert!(q.blackchpok_read_display_result(&ticket).is_err());
+        assert!(q.blackchpok_display_exact("tree_0").is_err());
         drop(q);
         assert!(BlackChpokNativeQueue::blackchpok_open(&root.0).is_err());
         fs::write(&path,exact).unwrap();

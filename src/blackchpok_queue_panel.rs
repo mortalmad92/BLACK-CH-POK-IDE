@@ -244,6 +244,8 @@ pub(crate) struct BlackChpokQueuePanel{
     stage_confirmed:bool,
     inspection_pages:BTreeMap<String,usize>,
     task_page:usize,
+    history_id:String,
+    history_exact:Option<String>,
     display_rows:Option<Vec<BlackChpokDisplayRow>>,
     history_view:Option<BlackChpokHistoryView>,
     error:bool,
@@ -809,7 +811,7 @@ impl BlackChpokQueuePanel{
             close=ui.add_enabled(self.agent_goal.trim().is_empty()&&self.goal.trim().is_empty(),
                 egui::Button::new(tr("blackchpok_queue_close"))).clicked();
         });
-        if close{self.queue=None;self.agent_status=None;self.agent_resume=None;self.agent_goal.clear();self.agent_goal_notice=None;self.goal_notice=None;self.inspection=None;self.history_view=None;self.inspection_pages.clear();self.display_rows=None;self.task_page=0;self.goal.clear();self.workspace.clear();self.workspace_scope=None;self.chat.clear();return;}
+        if close{self.queue=None;self.agent_status=None;self.agent_resume=None;self.agent_goal.clear();self.agent_goal_notice=None;self.goal_notice=None;self.inspection=None;self.history_view=None;self.inspection_pages.clear();self.display_rows=None;self.task_page=0;self.history_id.clear();self.history_exact=None;self.goal.clear();self.workspace.clear();self.workspace_scope=None;self.chat.clear();return;}
         if pause{
             self.blackchpok_launch_queue(ui.ctx(),move|mut queue,_,_|{let result=queue.blackchpok_set_paused(!paused);(Some(queue),result,None,None,None,None)});
             return;
@@ -865,21 +867,48 @@ impl BlackChpokQueuePanel{
         let page_count=queue.blackchpok_task_count().div_ceil(BLACKCHPOK_TASKS_PER_PAGE).max(1);
         let previous_page=self.task_page;
         self.task_page=self.task_page.min(page_count-1);
+        let mut refresh=false;
         ui.horizontal_wrapped(|ui|{
-            if ui.add_enabled(self.task_page>0,egui::Button::new(tr("blackchpok_queue_previous"))).clicked(){self.task_page-=1;}
-            ui.label(format!("{}: {} / {}",tr("blackchpok_queue_history_page"),self.task_page+1,page_count));
-            if ui.add_enabled(self.task_page+1<page_count,egui::Button::new(tr("blackchpok_queue_next"))).clicked(){self.task_page+=1;}
+            ui.add(egui::TextEdit::singleline(&mut self.history_id).char_limit(256)
+                .hint_text(tr("blackchpok_queue_history_id")));
+            if ui.add_enabled(!fault&&!self.history_id.trim().is_empty()&&self.history_id.len()<=256,
+                egui::Button::new(tr("blackchpok_queue_history_find"))).clicked(){
+                self.history_exact=Some(self.history_id.clone());refresh=true;
+            }
+            if self.history_exact.is_some()&&ui.button(tr("blackchpok_queue_history_all")).clicked(){
+                self.history_exact=None;refresh=true;
+            }
         });
-        if self.task_page!=previous_page{self.history_view=None;self.display_rows=None;self.inspection_pages.clear();}
+        if let Some(id)=&self.history_exact{
+            ui.add(egui::Label::new(format!("{}: {id}",tr("blackchpok_queue_history_exact"))).selectable(true));
+        }else{
+            ui.horizontal_wrapped(|ui|{
+                if ui.add_enabled(self.task_page>0,egui::Button::new(tr("blackchpok_queue_previous"))).clicked(){self.task_page-=1;}
+                ui.label(format!("{}: {} / {}",tr("blackchpok_queue_history_page"),self.task_page+1,page_count));
+                if ui.add_enabled(self.task_page+1<page_count,egui::Button::new(tr("blackchpok_queue_next"))).clicked(){self.task_page+=1;}
+            });
+        }
+        if refresh||self.task_page!=previous_page{
+            self.history_view=None;self.display_rows=None;self.inspection_pages.clear();self.inspection=None;
+        }
         if self.display_rows.is_none(){
-            let page=self.task_page;
+            let page=self.task_page;let exact=self.history_exact.clone();
             self.blackchpok_launch_queue(ui.ctx(),move|queue,_,_|{
-                match queue.blackchpok_display_page(page){
+                let result=match exact{
+                    Some(id)=>queue.blackchpok_display_exact(&id),
+                    None=>queue.blackchpok_display_page(page),
+                };
+                match result{
                     Ok(rows)=>(Some(queue),Ok(()),None,None,None,Some(rows)),
                     Err(e)=>(Some(queue),Err(e),None,None,None,Some(Vec::new())),
                 }
             });
+            // A failed thread creation must not spin on every repaint.
+            if self.worker.is_none(){self.display_rows=Some(Vec::new());}
             return;
+        }
+        if self.history_exact.is_some()&&!self.error&&self.display_rows.as_ref().is_some_and(Vec::is_empty){
+            ui.weak(tr("blackchpok_queue_history_missing"));
         }
         let can_select=self.blackchpok_can_select_history_scope();
         let mut selected_scope=None;
@@ -892,7 +921,7 @@ impl BlackChpokQueuePanel{
                 BlackChpokTaskStatus::Done=>"blackchpok_queue_done",BlackChpokTaskStatus::Failed=>"blackchpok_queue_failed",
                 BlackChpokTaskStatus::Paused=>"blackchpok_queue_paused",BlackChpokTaskStatus::Cancelled=>"blackchpok_queue_cancelled",
             });
-            ui.label(format!("{} · {} · {}",task.spec.id,status,task.spec.chat_id));
+            ui.add(egui::Label::new(format!("{} · {} · {}",task.spec.id,status,task.spec.chat_id)).selectable(true));
             let ticket=BlackChpokTicket{id:task.spec.id.clone(),chat_id:task.spec.chat_id.clone(),workspace:task.spec.workspace.clone(),attempt:task.attempt};
             ui.push_id(("blackchpok_chat_select",&task.spec.id),|ui|{
                 if ui.add_enabled(can_select,egui::Button::new(tr("blackchpok_queue_select_conversation"))).clicked(){

@@ -6,6 +6,17 @@ All notable product changes in BlackChpok IDE, BlackChpok Chain and BlackChpok L
 
 Documentation consolidated without a product version increment; see the current handoff and immutable reference archive.
 
+## [0.1.0-dev.9] - 2026-12-30
+
+### Added
+
+- Find an exact task ID directly in the active queue or immutable archive from the IDE. Existing digest-pinned indexes and revision checks are reused; only the matching row is displayed and cold content remains on demand.
+- Return to the prior history page without changing the draft or task scope. Exact absence is distinct from a failed read; no new history writes or authority.
+
+### Verification
+
+- Candidate CI pending; no release or physical acceptance.
+
 ## [0.1.0-dev.8] - 2026-12-30
 
 ### Added
