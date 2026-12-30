@@ -1,0 +1,30 @@
+# Changelog
+
+All notable product changes in BlackChpok IDE, BlackChpok Chain and BlackChpok Light Node are documented here. Versions follow Semantic Versioning. Internal implementation evidence remains in [HANDOFF](docs/blackchpok_handoff.md) and [progress](docs/blackchpok_progress.md). Development versions are not STABLE releases or authorization to deploy or activate the network.
+
+## [Unreleased]
+
+No additional changes recorded yet.
+
+## [0.1.0-dev.1] - 2026-12-30
+
+Initial coordinated Rust development version. This entry summarizes the existing development baseline through `2bd0cf2`, not a newly released production product.
+
+### Added
+
+- A unified product version for IDE, Chain core and the shared crypto package used by Chain and Light Node; IDE version displayed in its window title and home panel.
+- Native IDE panels for workspace editing, local queue, Model Hub, agent review and retained Explorer snapshots, including explicit local profile setup and conversation selection.
+- Scoped, indexed long-term task history and prepared native agent start/resume paths for independently admitted models.
+- Retained-only native Chain and Light Node service entrypoints, independent receipt recovery and pinned Explorer cache reading.
+
+### Changed
+
+- Native session lifecycle and cooperative cancellation, including post-load retained model/bundle checks and token preparation/cache fences.
+- IDE coordinated shutdown protects outstanding drafts and waits for owned workers to settle.
+- Ordinary native archive reopening is separated from explicit provisioning; retained Explorer verification checks exact externally supplied SHA-384 pins.
+
+### Verification and limitations
+
+- Parent `2bd0cf2`: [Platform CI 52807398167](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/52807398167) succeeded. Versioned successor requires its own CI.
+- Earlier integrated candidate `ab06c33`: 29/30 matrix jobs passed; macOS ARM64 TLS job was cancelled, not a confirmed test failure.
+- Independent native Engine V5, Guardian and Rustls admission, physical platform acceptance and operational authenticated network activation remain open. No production release or live issuance is implied. CHPOK maximum supply remains 777,000,000.

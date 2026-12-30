@@ -1,5 +1,7 @@
 # BLACK CH·POK IDE — RUST
 
+Development version: **0.1.0-dev.1** (not a stable release). See [CHANGELOG.md](CHANGELOG.md) for product changes and [progress](docs/blackchpok_progress.md) for verified acceptance. IDE, Chain and Light Node use one coordinated product version; protocol compatibility remains independently governed.
+
 New first-party Rust product foundation. Official blockchain: **BlackChpok Chain**. Native token: **$CHPOK** (symbol CHPOK). Additional independently identified tokens on the same chain are a required protocol capability; nothing has been issued or activated.
 
 The presentation-only shell preserves existing artwork and UI primitives from STABLE commit `40d155931fb66121775cc0b65c0cdcb255c8cdd8`, `rust/native_menu/src/main.rs`. It is not full visual or functional parity. The old Python runtime, migration engine, wallet, chain, filesystem editing and AI services are not included. Empty panels are presentation surfaces, not implemented services.

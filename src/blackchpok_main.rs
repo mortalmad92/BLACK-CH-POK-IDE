@@ -398,6 +398,7 @@ impl eframe::App for BlackChpokVisualFoundation {
                     ui.add_space(12.);
                     blackchpok_emblem(ui, 96., 1.);
                     ui.heading("BlackChpok IDE");
+                    ui.weak(concat!("v",env!("CARGO_PKG_VERSION")));
                     ui.label(tr("blackchpok_foundation"));
                     ui.add_space(12.);
                     if blackchpok_quick_action(ui, tr("blackchpok_action_files"), "", 1, accent) { self.blackchpok_toggle(1); }
@@ -519,7 +520,7 @@ fn blackchpok_run(review_cabinet: BlackChpokReviewCabinet, review_open: bool,
         hardware_acceleration: eframe::HardwareAcceleration::Preferred,
         ..Default::default()
     };
-    eframe::run_native("BlackChpok IDE", options, Box::new(move |cc| {
+    eframe::run_native(concat!("BlackChpok IDE — v",env!("CARGO_PKG_VERSION")), options, Box::new(move |cc| {
         let languages = BlackChpokLanguages::blackchpok_load();
         let mut app = BlackChpokVisualFoundation {
             save_policy: BlackChpokSavePolicy::blackchpok_new(&preferences), preferences,
@@ -566,6 +567,16 @@ mod blackchpok_tests {
         assert_eq!(S::Draining.blackchpok_action(false,true),A::ReviewDraft);
         assert_eq!(S::Draining.blackchpok_action(false,false),A::Close);
         assert_eq!(S::Approved.blackchpok_action(false,true),A::Close);
+    }
+    #[test]
+    fn blackchpok_product_version_matches_changelog_and_component_manifests(){
+        let version=env!("CARGO_PKG_VERSION");
+        for manifest in [include_str!("../Cargo.toml"),include_str!("../chain/Cargo.toml"),include_str!("../crypto/Cargo.toml")]{
+            let expected=format!("version = {version:?}");
+            assert_eq!(manifest.lines().find(|line|line.starts_with("version = ")),Some(expected.as_str()));
+        }
+        let expected=format!("## [{version}]");
+        assert!(include_str!("../CHANGELOG.md").lines().any(|line|line.starts_with(&expected)));
     }
     #[test]
     fn blackchpok_cannot_hide_last_panel() {
