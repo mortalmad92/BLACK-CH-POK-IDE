@@ -170,9 +170,12 @@ unsafe fn blackchpok_open_admitted_session(mut bundle:BlackChpokVerifiedBundle,
     stop:&AtomicBool)->BlackChpokResult<BlackChpokBridgeSession>{
     blackchpok_check(stop)?;
     let lease=BlackChpokSessionLease::blackchpok_claim()?;
-    bundle.blackchpok_recheck().map_err(|_|BlackChpokModelError::Unavailable)?;
+    let blackchpok_hash_error=|error:std::io::Error|if error.kind()==std::io::ErrorKind::Interrupted&&stop.load(Ordering::Acquire){
+        BlackChpokModelError::Cancelled
+    }else{BlackChpokModelError::Unavailable};
+    bundle.blackchpok_recheck_cancellable(stop).map_err(blackchpok_hash_error)?;
     blackchpok_check(stop)?;
-    model.blackchpok_recheck().map_err(|_|BlackChpokModelError::Unavailable)?;
+    model.blackchpok_recheck_cancellable(stop).map_err(blackchpok_hash_error)?;
     blackchpok_check(stop)?;
     if model.blackchpok_path().starts_with(bundle.blackchpok_root()){return Err(BlackChpokModelError::Unavailable);}
     let layout=model.blackchpok_inspect_layout().map_err(|_|BlackChpokModelError::Unavailable)?;

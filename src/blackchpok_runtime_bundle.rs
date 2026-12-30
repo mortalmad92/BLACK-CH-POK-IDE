@@ -4,9 +4,9 @@
 //! HANDOFF: docs/blackchpok_handoff.md
 //! Provenance: Historical STABLE 40d155931fb66121775cc0b65c0cdcb255c8cdd8 runtime bridge admission, strengthened to complete inventory.
 #![forbid(unsafe_code)]
-use crate::{blackchpok_os_sha256::{blackchpok_sha256,blackchpok_parse_sha256},
+use crate::{blackchpok_os_sha256::{blackchpok_sha256,blackchpok_sha256_cancellable,blackchpok_hash_stop,blackchpok_parse_sha256},
     blackchpok_verification::{blackchpok_open_read,blackchpok_single_link,blackchpok_linked,blackchpok_same_revision}};
-use std::{collections::{BTreeMap,BTreeSet},fs::{self,File},io::{self,Read},path::{Path,PathBuf}};
+use std::{collections::{BTreeMap,BTreeSet},fs::{self,File},io::{self,Read},path::{Path,PathBuf},sync::atomic::AtomicBool};
 const BLACKCHPOK_MANIFEST:&str="blackchpok_runtime.sha256";
 #[cfg(windows)]
 const BLACKCHPOK_BRIDGE:&str="blackchpok_native_bridge.dll";
@@ -63,9 +63,10 @@ fn blackchpok_open_exact(path:&Path,max:u64)->io::Result<File>{
     }
     Ok(file)
 }
-fn blackchpok_check_digest(file:&mut File,path:&Path,expected:[u8;32])->io::Result<()>{
+fn blackchpok_check_digest(file:&mut File,path:&Path,expected:[u8;32],stop:Option<&AtomicBool>)->io::Result<()>{
     let before=file.metadata()?;
-    if blackchpok_sha256(file)?!=expected{return Err(blackchpok_invalid());}
+    let actual=match stop{Some(stop)=>blackchpok_sha256_cancellable(file,stop)?,None=>blackchpok_sha256(file)?};
+    if actual!=expected{return Err(blackchpok_invalid());}
     if !blackchpok_single_link(file)?||!blackchpok_same_revision(&before,&file.metadata()?)
         ||!blackchpok_same_revision(&before,&fs::symlink_metadata(path)?){
         return Err(blackchpok_denied());
@@ -82,13 +83,16 @@ impl BlackChpokVerifiedBundle{
     pub(crate) fn blackchpok_root(&self)->&Path{&self.root}
     // Recheck the entire inventory, not just the DLL, before entering
     // the separately approved native execution boundary.
-    pub(crate) fn blackchpok_recheck(&mut self)->io::Result<()>{
+    pub(crate) fn blackchpok_recheck(&mut self)->io::Result<()>{self.blackchpok_recheck_inner(None)}
+    pub(crate) fn blackchpok_recheck_cancellable(&mut self,stop:&AtomicBool)->io::Result<()>{self.blackchpok_recheck_inner(Some(stop))}
+    fn blackchpok_recheck_inner(&mut self,stop:Option<&AtomicBool>)->io::Result<()>{
+        if let Some(stop)=stop{blackchpok_hash_stop(stop)?;}
         let actual=blackchpok_inventory(&self.root)?;
         let expected=self.files.keys().cloned().chain(Some(BLACKCHPOK_MANIFEST.to_owned())).collect::<BTreeSet<_>>();
         if actual!=expected{return Err(blackchpok_invalid());}
-        blackchpok_check_digest(&mut self.manifest,&self.root.join(BLACKCHPOK_MANIFEST),self.digest)?;
+        blackchpok_check_digest(&mut self.manifest,&self.root.join(BLACKCHPOK_MANIFEST),self.digest,stop)?;
         for (name,(digest,file)) in &mut self.files{
-            blackchpok_check_digest(file,&self.root.join(name),*digest)?;
+            blackchpok_check_digest(file,&self.root.join(name),*digest,stop)?;
         }
         if blackchpok_inventory(&self.root)?!=expected{return Err(blackchpok_invalid());}
         Ok(())
@@ -98,6 +102,13 @@ impl BlackChpokVerifiedBundle{
 /// inventory is integrity evidence, NOT trust, licensing or permission to load.
 /// Cooperative filesystem only; Windows handles prevent normal concurrent writes.
 pub(crate) fn blackchpok_verify_bundle(root:&Path,pin:&str)->io::Result<BlackChpokVerifiedBundle>{
+    blackchpok_verify_bundle_inner(root,pin,None)
+}
+pub(crate) fn blackchpok_verify_bundle_cancellable(root:&Path,pin:&str,stop:&AtomicBool)->io::Result<BlackChpokVerifiedBundle>{
+    blackchpok_verify_bundle_inner(root,pin,Some(stop))
+}
+fn blackchpok_verify_bundle_inner(root:&Path,pin:&str,stop:Option<&AtomicBool>)->io::Result<BlackChpokVerifiedBundle>{
+    if let Some(stop)=stop{blackchpok_hash_stop(stop)?;}
     let digest=blackchpok_parse_sha256(pin).ok_or_else(blackchpok_invalid)?;
     if !root.is_absolute(){return Err(blackchpok_denied());}
     let meta=fs::symlink_metadata(root)?;
@@ -106,7 +117,7 @@ pub(crate) fn blackchpok_verify_bundle(root:&Path,pin:&str)->io::Result<BlackChp
     if root.parent().is_none(){return Err(blackchpok_denied());}
     let path=root.join(BLACKCHPOK_MANIFEST);
     let mut manifest=blackchpok_open_exact(&path,BLACKCHPOK_MAX_MANIFEST)?;
-    blackchpok_check_digest(&mut manifest,&path,digest)?;
+    blackchpok_check_digest(&mut manifest,&path,digest,stop)?;
     let mut text=String::new();
     (&mut manifest).take(BLACKCHPOK_MAX_MANIFEST+1).read_to_string(&mut text)?;
     if text.len() as u64>BLACKCHPOK_MAX_MANIFEST{return Err(blackchpok_invalid());}
@@ -119,10 +130,10 @@ pub(crate) fn blackchpok_verify_bundle(root:&Path,pin:&str)->io::Result<BlackChp
         let path=root.join(&name);
         let max=if name==BLACKCHPOK_BRIDGE{1024*1024*1024}else{4*1024*1024};
         let mut file=blackchpok_open_exact(&path,max)?;
-        blackchpok_check_digest(&mut file,&path,digest)?;
+        blackchpok_check_digest(&mut file,&path,digest,stop)?;
         files.insert(name,(digest,file));
     }
-    blackchpok_check_digest(&mut manifest,&root.join(BLACKCHPOK_MANIFEST),digest)?;
+    blackchpok_check_digest(&mut manifest,&root.join(BLACKCHPOK_MANIFEST),digest,stop)?;
     if blackchpok_inventory(&root)?!=expected{return Err(blackchpok_invalid());}
     Ok(BlackChpokVerifiedBundle{root,digest,files,manifest})
 }
@@ -138,9 +149,12 @@ impl BlackChpokVerifiedModel{
         }
         Ok(())
     }
-    pub(crate) fn blackchpok_recheck(&mut self)->io::Result<()>{
+    pub(crate) fn blackchpok_recheck(&mut self)->io::Result<()>{self.blackchpok_recheck_inner(None)}
+    pub(crate) fn blackchpok_recheck_cancellable(&mut self,stop:&AtomicBool)->io::Result<()>{self.blackchpok_recheck_inner(Some(stop))}
+    fn blackchpok_recheck_inner(&mut self,stop:Option<&AtomicBool>)->io::Result<()>{
+        if let Some(stop)=stop{blackchpok_hash_stop(stop)?;}
         self.blackchpok_check_revision()?;
-        blackchpok_check_digest(&mut self.file,&self.path,self.digest)?;
+        blackchpok_check_digest(&mut self.file,&self.path,self.digest,stop)?;
         self.blackchpok_check_revision()
     }
     /// Reuse the exact digest-verified open file for layout inspection.
@@ -155,6 +169,13 @@ impl BlackChpokVerifiedModel{
     }
 }
 pub(crate) fn blackchpok_verify_model(path:&Path,pin:&str)->io::Result<BlackChpokVerifiedModel>{
+    blackchpok_verify_model_inner(path,pin,None)
+}
+pub(crate) fn blackchpok_verify_model_cancellable(path:&Path,pin:&str,stop:&AtomicBool)->io::Result<BlackChpokVerifiedModel>{
+    blackchpok_verify_model_inner(path,pin,Some(stop))
+}
+fn blackchpok_verify_model_inner(path:&Path,pin:&str,stop:Option<&AtomicBool>)->io::Result<BlackChpokVerifiedModel>{
+    if let Some(stop)=stop{blackchpok_hash_stop(stop)?;}
     let digest=blackchpok_parse_sha256(pin).ok_or_else(blackchpok_invalid)?;
     if !path.is_absolute()||!path.extension().is_some_and(|e|e.eq_ignore_ascii_case("gguf")){return Err(blackchpok_denied());}
     let before=fs::symlink_metadata(path)?;
@@ -162,7 +183,7 @@ pub(crate) fn blackchpok_verify_model(path:&Path,pin:&str)->io::Result<BlackChpo
     let path=path.canonicalize()?;
     let mut file=blackchpok_open_exact(&path,1024u64*1024*1024*1024)?;
     let revision=file.metadata()?;
-    blackchpok_check_digest(&mut file,&path,digest)?;
+    blackchpok_check_digest(&mut file,&path,digest,stop)?;
     let selected=BlackChpokVerifiedModel{path,digest,file,revision};
     selected.blackchpok_check_revision()?;
     Ok(selected)
@@ -172,6 +193,8 @@ pub(crate) fn blackchpok_verify_model(path:&Path,pin:&str)->io::Result<BlackChpo
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub(crate) struct BlackChpokV5PairReview{
     pub(crate) bundle_files:usize,
+    pub(crate) bundle_digest:[u8;32],
+    pub(crate) model_digest:[u8;32],
     pub(crate) budget:crate::blackchpok_native_profile::BlackChpokV5Budget,
     pub(crate) memory:crate::blackchpok_host_memory::BlackChpokHostMemory,
     pub(crate) generation_context:crate::blackchpok_native_profile::BlackChpokV5ContextEstimate,
@@ -179,8 +202,11 @@ pub(crate) struct BlackChpokV5PairReview{
 }
 pub(crate) fn blackchpok_review_v5_pair(root:&Path,bundle_pin:&str,path:&Path,model_pin:&str)
     ->io::Result<BlackChpokV5PairReview>{
-    let bundle=blackchpok_verify_bundle(root,bundle_pin)?;
-    let mut model=blackchpok_verify_model(path,model_pin)?;
+    blackchpok_review_v5_pair_cancellable(root,bundle_pin,path,model_pin,&AtomicBool::new(false))
+}
+pub(crate) fn blackchpok_review_v5_pair_cancellable(root:&Path,bundle_pin:&str,path:&Path,model_pin:&str,stop:&AtomicBool)
+    ->io::Result<BlackChpokV5PairReview>{
+    let (bundle,mut model)=blackchpok_verify_v5_pair_cancellable(root,bundle_pin,path,model_pin,stop)?;
     if model.blackchpok_path().starts_with(bundle.blackchpok_root()){return Err(blackchpok_denied());}
     let layout=model.blackchpok_inspect_layout()?;
     let budget=crate::blackchpok_native_profile::blackchpok_v5_cpu_budget(&layout,
@@ -190,7 +216,18 @@ pub(crate) fn blackchpok_review_v5_pair(root:&Path,bundle_pin:&str,path:&Path,mo
     let memory=crate::blackchpok_host_memory::BlackChpokHostMemory::blackchpok_detect();
     let generation_context=crate::blackchpok_native_profile::blackchpok_v5_context_estimate(&layout,memory.available_bytes,false);
     let embedding_context=crate::blackchpok_native_profile::blackchpok_v5_context_estimate(&layout,memory.available_bytes,true);
-    Ok(BlackChpokV5PairReview{bundle_files:bundle.blackchpok_count(),budget,memory,generation_context,embedding_context})
+    blackchpok_hash_stop(stop)?;
+    Ok(BlackChpokV5PairReview{bundle_files:bundle.blackchpok_count(),bundle_digest:bundle.blackchpok_digest(),model_digest:model.blackchpok_digest(),budget,memory,generation_context,embedding_context})
+}
+/// Fresh pinned handles for review or independently authorized host
+/// admission. This function never confers native execution authority.
+pub(crate) fn blackchpok_verify_v5_pair_cancellable(root:&Path,bundle_pin:&str,path:&Path,model_pin:&str,stop:&AtomicBool)
+    ->io::Result<(BlackChpokVerifiedBundle,BlackChpokVerifiedModel)>{
+    let bundle=blackchpok_verify_bundle_cancellable(root,bundle_pin,stop)?;
+    let model=blackchpok_verify_model_cancellable(path,model_pin,stop)?;
+    if model.blackchpok_path().starts_with(bundle.blackchpok_root()){return Err(blackchpok_denied());}
+    blackchpok_hash_stop(stop)?;
+    Ok((bundle,model))
 }
 #[cfg(test)]
 mod blackchpok_tests{
@@ -225,6 +262,17 @@ mod blackchpok_tests{
         let result=blackchpok_review_v5_pair(&root.0,&pin,&model,&model_pin).unwrap();
         let layout=crate::blackchpok_gguf::blackchpok_inspect_layout(&model).unwrap();
         assert_eq!(result.bundle_files,2);
+        assert_eq!(blackchpok_hex_sha256(result.bundle_digest),pin);
+        assert_eq!(blackchpok_hex_sha256(result.model_digest),model_pin);
+        let stop=AtomicBool::new(true);
+        assert!(matches!(blackchpok_verify_v5_pair_cancellable(&root.0,&pin,&model,&model_pin,&stop),
+            Err(e) if e.kind()==io::ErrorKind::Interrupted));
+        stop.store(false,std::sync::atomic::Ordering::Release);
+        let (mut checked_bundle,mut checked_model)=blackchpok_verify_v5_pair_cancellable(&root.0,&pin,&model,&model_pin,&stop).unwrap();
+        stop.store(true,std::sync::atomic::Ordering::Release);
+        assert_eq!(checked_bundle.blackchpok_recheck_cancellable(&stop).unwrap_err().kind(),io::ErrorKind::Interrupted);
+        assert_eq!(checked_model.blackchpok_recheck_cancellable(&stop).unwrap_err().kind(),io::ErrorKind::Interrupted);
+        drop((checked_bundle,checked_model));
         assert_eq!(result.generation_context,crate::blackchpok_native_profile::blackchpok_v5_context_estimate(&layout,result.memory.available_bytes,false));
         assert_eq!(result.embedding_context,crate::blackchpok_native_profile::blackchpok_v5_context_estimate(&layout,result.memory.available_bytes,true));
         assert_eq!(result.budget.context,2048);

@@ -326,3 +326,8 @@ blackchpok_queue_resume_scope_notice=Збережено область попе�
 blackchpok_queue_resume_scope_discard=Скинути область сеансу (зберегти всі задачі)
 blackchpok_queue_resume_unsaved_notice=Остання оперативна задача не отримала підтвердження. Перевірте її перед повторним додаванням; не вважайте її втраченою.
 blackchpok_queue_resume_unsaved_copy=Скопіювати непідтверджену задачу в чернетку
+
+blackchpok_model_pair_identity=Відбитки перевіреної пари (лише огляд)
+blackchpok_model_cancel_inspection=Скасувати перевірку
+blackchpok_model_cancelling=Запитано скасування; очікується завершення поточної операції
+blackchpok_model_cancelled=Перевірку скасовано; нові докази не прийнято

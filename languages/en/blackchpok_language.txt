@@ -326,3 +326,8 @@ blackchpok_queue_resume_scope_notice=Previous session scope retained. Resume req
 blackchpok_queue_resume_scope_discard=Discard session scope (keep all tasks)
 blackchpok_queue_resume_unsaved_notice=Last hot goal was not acknowledged. Review it before adding it again; do not assume it was lost.
 blackchpok_queue_resume_unsaved_copy=Copy unacknowledged goal to draft
+
+blackchpok_model_pair_identity=Verified pair fingerprints (review only)
+blackchpok_model_cancel_inspection=Cancel verification
+blackchpok_model_cancelling=Cancellation requested; waiting for the current operation to return
+blackchpok_model_cancelled=Verification cancelled; no new evidence accepted

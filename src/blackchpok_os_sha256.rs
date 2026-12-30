@@ -4,7 +4,7 @@
 //! HANDOFF: docs/blackchpok_handoff.md
 //! Provenance: OS CNG / fixed system SHA-256 utilities.
 #![deny(unsafe_op_in_unsafe_fn)]
-use std::{fs::File,io::{self,Seek,SeekFrom}};
+use std::{fs::File,io::{self,Seek,SeekFrom},sync::atomic::{AtomicBool,Ordering}};
 pub(crate) fn blackchpok_parse_sha256(s:&str)->Option<[u8;32]>{
     if s.len()!=64||!s.bytes().all(|b|b.is_ascii_digit()||matches!(b,b'a'..=b'f')){return None;}
     let mut out=[0u8;32];
@@ -19,15 +19,39 @@ pub(crate) fn blackchpok_hex_sha256(digest:[u8;32])->String{
 }
 pub(crate) fn blackchpok_sha256(file:&mut File)->io::Result<[u8;32]>{
     file.seek(SeekFrom::Start(0))?;
-    let result=blackchpok_platform_sha256(file);
+    let result=blackchpok_platform_sha256(file,None);
     file.seek(SeekFrom::Start(0))?;
     result
 }
+pub(crate) fn blackchpok_hash_stop(stop:&AtomicBool)->io::Result<()>{
+    if stop.load(Ordering::Acquire){Err(io::ErrorKind::Interrupted.into())}else{Ok(())}
+}
+pub(crate) fn blackchpok_sha256_cancellable(file:&mut File,stop:&AtomicBool)->io::Result<[u8;32]>{
+    blackchpok_hash_stop(stop)?;
+    file.seek(SeekFrom::Start(0))?;
+    let result=blackchpok_platform_sha256(file,Some(stop));
+    file.seek(SeekFrom::Start(0))?;
+    blackchpok_hash_stop(stop)?;
+    result
+}
 #[cfg(any(target_os="linux",target_os="macos"))]
-fn blackchpok_platform_sha256(file:&mut File)->io::Result<[u8;32]>{
+fn blackchpok_platform_sha256(file:&mut File,stop:Option<&AtomicBool>)->io::Result<[u8;32]>{
     use std::process::Stdio;
-    let result=blackchpok_hash_command().stdin(Stdio::from(file.try_clone()?)).output()?;
-    blackchpok_hash_output(result)
+    let Some(stop)=stop else{return blackchpok_hash_output(blackchpok_hash_command().stdin(Stdio::from(file.try_clone()?)).output()?);};
+    // The fixed system utility produces only one digest line. No shell,
+    // path arguments or untrusted executable; always reap on cancellation.
+    let mut child=blackchpok_hash_command().stdin(Stdio::from(file.try_clone()?)).spawn()?;
+    loop{
+        if blackchpok_hash_stop(stop).is_err(){
+            let _=child.kill();child.wait()?;
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        match child.try_wait(){
+            Ok(Some(_))=>return blackchpok_hash_output(child.wait_with_output()?),
+            Ok(None)=>std::thread::sleep(std::time::Duration::from_millis(25)),
+            Err(error)=>{let _=child.kill();child.wait()?;return Err(error);}
+        }
+    }
 }
 #[cfg(any(target_os="linux",target_os="macos"))]
 fn blackchpok_hash_command()->std::process::Command{
@@ -51,10 +75,11 @@ fn blackchpok_hash_output(result:std::process::Output)->io::Result<[u8;32]>{
 }
 #[cfg(windows)]
 #[allow(unsafe_code)]
-fn blackchpok_platform_sha256(file:&mut File)->io::Result<[u8;32]>{blackchpok_cng_sha256(file)}
+fn blackchpok_platform_sha256(file:&mut File,stop:Option<&AtomicBool>)->io::Result<[u8;32]>{blackchpok_cng_sha256(file,stop.unwrap_or(&AtomicBool::new(false)))}
 #[cfg(windows)]
 #[allow(unsafe_code)]
-fn blackchpok_cng_sha256(file:&mut impl std::io::Read)->io::Result<[u8;32]>{
+fn blackchpok_cng_sha256(file:&mut impl std::io::Read,stop:&AtomicBool)->io::Result<[u8;32]>{
+    blackchpok_hash_stop(stop)?;
     use std::{ffi::c_void,ptr};
     type BlackChpokHandle=*mut c_void;
     #[link(name="bcrypt")]
@@ -89,7 +114,9 @@ fn blackchpok_cng_sha256(file:&mut impl std::io::Read)->io::Result<[u8;32]>{
     let hash=BlackChpokHash(hash);
     let mut buf=vec![0u8;1024*1024];
     loop{
+        blackchpok_hash_stop(stop)?;
         let n=file.read(&mut buf)?;
+        blackchpok_hash_stop(stop)?;
         if n==0{break;}
         blackchpok_status(unsafe{BCryptHashData(hash.0,buf.as_ptr(),n as u32,0)})?;
     }
@@ -98,11 +125,11 @@ fn blackchpok_cng_sha256(file:&mut impl std::io::Read)->io::Result<[u8;32]>{
     Ok(out)
 }
 #[cfg(not(any(windows,target_os="linux",target_os="macos")))]
-fn blackchpok_platform_sha256(_: &mut File)->io::Result<[u8;32]>{Err(io::ErrorKind::Unsupported.into())}
+fn blackchpok_platform_sha256(_: &mut File,_:Option<&AtomicBool>)->io::Result<[u8;32]>{Err(io::ErrorKind::Unsupported.into())}
 
 pub(crate) fn blackchpok_sha256_bytes(bytes:&[u8])->io::Result<[u8;32]>{
     #[cfg(windows)]
-    {blackchpok_cng_sha256(&mut &bytes[..])}
+    {blackchpok_cng_sha256(&mut &bytes[..],&AtomicBool::new(false))}
     #[cfg(any(target_os="linux",target_os="macos"))]
     {
         use std::{io::Write,process::Stdio};
@@ -120,6 +147,20 @@ pub(crate) fn blackchpok_sha256_bytes(bytes:&[u8])->io::Result<[u8;32]>{
 #[cfg(test)]
 mod blackchpok_tests{
     use super::*;
+    #[test]
+    fn blackchpok_cancellable_file_hash_preserves_digest_and_rewinds(){
+        let path=std::env::temp_dir().join(format!("blackchpok_hash_{}_{}",std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::write(&path,b"abc").unwrap();
+        let mut file=File::open(&path).unwrap();
+        let stop=AtomicBool::new(true);
+        assert_eq!(blackchpok_sha256_cancellable(&mut file,&stop).unwrap_err().kind(),io::ErrorKind::Interrupted);
+        stop.store(false,Ordering::Release);
+        assert_eq!(blackchpok_hex_sha256(blackchpok_sha256_cancellable(&mut file,&stop).unwrap()),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        assert_eq!(file.stream_position().unwrap(),0);
+        drop(file);std::fs::remove_file(path).unwrap();
+    }
     #[test]
     fn blackchpok_historical_sha256_vectors(){
         for (bytes,digest) in [

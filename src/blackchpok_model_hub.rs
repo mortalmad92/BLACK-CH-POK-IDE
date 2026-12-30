@@ -13,7 +13,7 @@ use crate::blackchpok_runtime_profile::BlackChpokHostCpu;
 use crate::blackchpok_verification::{BlackChpokWorkspaceTools,BlackChpokRequest,BlackChpokObservation,BlackChpokEntryKind,BlackChpokToolCode};
 type BlackChpokModelInspection=(BlackChpokTensorLayout,bool,BlackChpokHostMemory,BlackChpokHostCpu);
 use eframe::egui;
-use std::{io,path::{Path,PathBuf},sync::mpsc::{self,Receiver}};
+use std::{io,path::{Path,PathBuf},sync::{Arc,atomic::{AtomicBool,Ordering},mpsc::{self,Receiver}}};
 
 #[derive(Default)]
 pub(crate) struct BlackChpokModelHub{
@@ -30,6 +30,7 @@ pub(crate) struct BlackChpokModelHub{
     bundle_result:Option<io::Result<usize>>,
     pair_worker:Option<Receiver<io::Result<crate::blackchpok_runtime_bundle::BlackChpokV5PairReview>>>,
     pair_result:Option<io::Result<crate::blackchpok_runtime_bundle::BlackChpokV5PairReview>>,
+    inspection_stop:Option<Arc<AtomicBool>>,
     profile_help:String,
     profile_context:u32,
     profile_budget_mib:u32,
@@ -74,7 +75,16 @@ fn blackchpok_context_label(estimate:crate::blackchpok_native_profile::BlackChpo
         E::Insufficient=>language.blackchpok_text("blackchpok_model_context_insufficient").into(),
     }
 }
+fn blackchpok_inspection_result<T>(result:io::Result<T>,stop:Option<&AtomicBool>)->io::Result<T>{
+    if stop.is_some_and(|stop|stop.load(Ordering::Acquire)){Err(io::ErrorKind::Interrupted.into())}else{result}
+}
 impl BlackChpokModelHub{
+    fn blackchpok_inspection_flag(&mut self)->Arc<AtomicBool>{
+        let stop=Arc::new(AtomicBool::new(false));self.inspection_stop=Some(stop.clone());stop
+    }
+    fn blackchpok_stop_inspection(&self){
+        if let Some(stop)=&self.inspection_stop{stop.store(true,Ordering::Release);}
+    }
     pub(crate) fn blackchpok_review_observation(&self)->Option<crate::blackchpok_runtime_bundle::BlackChpokV5PairReview>{
         if self.worker.is_some()||self.bundle_worker.is_some()||self.pair_worker.is_some()||self.catalog_worker.is_some(){return None;}
         self.pair_result.as_ref()?.as_ref().ok().copied()
@@ -87,6 +97,10 @@ impl BlackChpokModelHub{
             mib(review.memory.available_bytes),mib(review.memory.total_bytes)));
         ui.label(format!("{}: {}",tr("blackchpok_model_auto_generation"),blackchpok_context_label(review.generation_context,language)));
         ui.label(format!("{}: {}",tr("blackchpok_model_auto_embedding"),blackchpok_context_label(review.embedding_context,language)));
+        ui.collapsing(tr("blackchpok_model_pair_identity"),|ui|{
+            ui.add(egui::Label::new(format!("Bundle SHA-256: {}",crate::blackchpok_os_sha256::blackchpok_hex_sha256(review.bundle_digest))).selectable(true));
+            ui.add(egui::Label::new(format!("GGUF SHA-256: {}",crate::blackchpok_os_sha256::blackchpok_hex_sha256(review.model_digest))).selectable(true));
+        });
         ui.weak(tr("blackchpok_model_auto_notice"));
     }
     fn blackchpok_select_catalog_path(&mut self,path:String){
@@ -113,25 +127,25 @@ impl BlackChpokModelHub{
         }
         if let Some(worker)=&self.worker{
             match worker.try_recv(){
-                Ok(result)=>{self.result=Some(result);self.worker=None;}
+                Ok(result)=>{self.result=Some(blackchpok_inspection_result(result,self.inspection_stop.as_deref()));self.worker=None;self.inspection_stop=None;}
                 Err(mpsc::TryRecvError::Disconnected)=>{
-                    self.result=Some(Err(io::ErrorKind::BrokenPipe.into()));self.worker=None;
+                    self.result=Some(blackchpok_inspection_result(Err(io::ErrorKind::BrokenPipe.into()),self.inspection_stop.as_deref()));self.worker=None;self.inspection_stop=None;
                 }
                 Err(mpsc::TryRecvError::Empty)=>{}
             }
         }
         if let Some(worker)=&self.bundle_worker{
             match worker.try_recv(){
-                Ok(result)=>{self.bundle_result=Some(result);self.bundle_worker=None;}
-                Err(mpsc::TryRecvError::Disconnected)=>{self.bundle_result=Some(Err(io::ErrorKind::BrokenPipe.into()));self.bundle_worker=None;}
+                Ok(result)=>{self.bundle_result=Some(blackchpok_inspection_result(result,self.inspection_stop.as_deref()));self.bundle_worker=None;self.inspection_stop=None;}
+                Err(mpsc::TryRecvError::Disconnected)=>{self.bundle_result=Some(blackchpok_inspection_result(Err(io::ErrorKind::BrokenPipe.into()),self.inspection_stop.as_deref()));self.bundle_worker=None;self.inspection_stop=None;}
                 Err(mpsc::TryRecvError::Empty)=>(),
             }
         }
         if let Some(worker)=&self.pair_worker{
             match worker.try_recv(){
-                Ok(result)=>{self.pair_result=Some(result);self.pair_worker=None;}
+                Ok(result)=>{self.pair_result=Some(blackchpok_inspection_result(result,self.inspection_stop.as_deref()));self.pair_worker=None;self.inspection_stop=None;}
                 Err(mpsc::TryRecvError::Disconnected)=>{
-                    self.pair_result=Some(Err(io::ErrorKind::BrokenPipe.into()));self.pair_worker=None;
+                    self.pair_result=Some(blackchpok_inspection_result(Err(io::ErrorKind::BrokenPipe.into()),self.inspection_stop.as_deref()));self.pair_worker=None;self.inspection_stop=None;
                 }
                 Err(mpsc::TryRecvError::Empty)=>{}
             }
@@ -156,19 +170,20 @@ impl BlackChpokModelHub{
             let path=PathBuf::from(&self.bundle_path);let pin=self.bundle_pin.clone();
             let (send,receive)=mpsc::sync_channel(1);let ctx=ui.ctx().clone();
             self.bundle_result=None;self.pair_result=None;
+            let stop=self.blackchpok_inspection_flag();
             match std::thread::Builder::new().name("blackchpok_bundle_verify".into()).spawn(move||{
-                let result=crate::blackchpok_runtime_bundle::blackchpok_verify_bundle(&path,&pin).map(|bundle|bundle.blackchpok_count());
+                let result=crate::blackchpok_runtime_bundle::blackchpok_verify_bundle_cancellable(&path,&pin,&stop).map(|bundle|bundle.blackchpok_count());
                 let _=send.send(result);ctx.request_repaint();
             }){
                 Ok(_)=>self.bundle_worker=Some(receive),
-                Err(e)=>self.bundle_result=Some(Err(e)),
+                Err(e)=>{self.bundle_result=Some(Err(e));self.inspection_stop=None;},
             }
         }
         if self.bundle_worker.is_some(){ui.label(tr("blackchpok_model_bundle_busy"));}
         if let Some(result)=&self.bundle_result{
             match result{
                 Ok(count)=>{ui.label(format!("{}: {count}",tr("blackchpok_model_bundle_match")));}
-                Err(_)=>{ui.label(tr("blackchpok_model_bundle_denied"));}
+                Err(e)=>{ui.label(tr(if e.kind()==io::ErrorKind::Interrupted{"blackchpok_model_cancelled"}else{"blackchpok_model_bundle_denied"}));}
             }
         }
         ui.separator();
@@ -226,21 +241,24 @@ impl BlackChpokModelHub{
             let pin=self.model_pin.clone();
             let (send,receive)=mpsc::sync_channel(1);
             let ctx=ui.ctx().clone();
+            let stop=self.blackchpok_inspection_flag();
             match std::thread::Builder::new().name("blackchpok_model_inspection".into()).spawn(move||{
                 let result=(||->io::Result<BlackChpokModelInspection>{
+                    crate::blackchpok_os_sha256::blackchpok_hash_stop(&stop)?;
                     let (layout,pinned)=if pin.is_empty(){(blackchpok_inspect_layout(&path)?,false)}else{
-                        let mut selected=crate::blackchpok_runtime_bundle::blackchpok_verify_model(&path,&pin)?;
+                        let mut selected=crate::blackchpok_runtime_bundle::blackchpok_verify_model_cancellable(&path,&pin,&stop)?;
                         (selected.blackchpok_inspect_layout()?,true)
                     };
                     // Capture exactly one observation per explicit inspection.
                     // Do not poll the OS or modify preferences during repaint.
+                    crate::blackchpok_os_sha256::blackchpok_hash_stop(&stop)?;
                     Ok((layout,pinned,BlackChpokHostMemory::blackchpok_detect(),BlackChpokHostCpu::blackchpok_detect()))
                 })();
                 let _=send.send(result);
                 ctx.request_repaint();
             }){
                 Ok(_)=>self.worker=Some(receive),
-                Err(e)=>self.result=Some(Err(e)),
+                Err(e)=>{self.result=Some(Err(e));self.inspection_stop=None;},
             }
         }
         ui.separator();
@@ -256,12 +274,13 @@ impl BlackChpokModelHub{
             let bundle_pin=self.bundle_pin.clone();let model_pin=self.model_pin.clone();
             let (send,receive)=mpsc::sync_channel(1);let ctx=ui.ctx().clone();
             self.pair_result=None;
+            let stop=self.blackchpok_inspection_flag();
             match std::thread::Builder::new().name("blackchpok_v5_pair_review".into()).spawn(move||{
-                let result=crate::blackchpok_runtime_bundle::blackchpok_review_v5_pair(&root,&bundle_pin,&path,&model_pin);
+                let result=crate::blackchpok_runtime_bundle::blackchpok_review_v5_pair_cancellable(&root,&bundle_pin,&path,&model_pin,&stop);
                 let _=send.send(result);ctx.request_repaint();
             }){
                 Ok(_)=>self.pair_worker=Some(receive),
-                Err(e)=>self.pair_result=Some(Err(e)),
+                Err(e)=>{self.pair_result=Some(Err(e));self.inspection_stop=None;},
             }
         }
         if self.pair_worker.is_some(){ui.label(tr("blackchpok_model_inspecting"));}
@@ -274,13 +293,20 @@ impl BlackChpokModelHub{
                     Self::blackchpok_show_review_observation(ui,language,*review);
                     ui.label(tr("blackchpok_model_pair_blocked"));
                 }
-                Err(_)=>{ui.label(tr("blackchpok_model_pair_rejected"));}
+                Err(e)=>{ui.label(tr(if e.kind()==io::ErrorKind::Interrupted{"blackchpok_model_cancelled"}else{"blackchpok_model_pair_rejected"}));}
             }
+        }
+        if let Some(stop)=&self.inspection_stop{
+            let stopping=stop.load(Ordering::Acquire);
+            if ui.add_enabled(!stopping,egui::Button::new(tr("blackchpok_model_cancel_inspection"))).clicked(){
+                self.blackchpok_stop_inspection();
+            }
+            if stopping{ui.label(tr("blackchpok_model_cancelling"));}
         }
         if busy{ui.label(tr("blackchpok_model_inspecting"));}
         if let Some(result)=&self.result{
             match result{
-                Err(_)=>{ui.label(tr("blackchpok_model_invalid"));}
+                Err(e)=>{ui.label(tr(if e.kind()==io::ErrorKind::Interrupted{"blackchpok_model_cancelled"}else{"blackchpok_model_invalid"}));}
                 Ok((layout,pinned,memory,cpu))=>{
                     if *pinned{ui.label(tr("blackchpok_model_pin_match"));}
                     let meta=&layout.metadata;
@@ -397,4 +423,19 @@ mod blackchpok_tests{
         assert!(!blackchpok_model_path(Path::new("relative.gguf")));
         assert!(!blackchpok_model_path(&root.join("model.exe")));
     }
+}
+
+#[test]
+fn blackchpok_cancelled_inspection_discards_late_success(){
+    let mut hub=BlackChpokModelHub::default();
+    let stop=hub.blackchpok_inspection_flag();
+    let (tx,rx)=mpsc::sync_channel(1);
+    hub.bundle_worker=Some(rx);
+    tx.send(Ok(2)).unwrap();
+    hub.blackchpok_stop_inspection();
+    assert!(stop.load(Ordering::Acquire));
+    hub.blackchpok_tick();
+    assert!(hub.inspection_stop.is_none());
+    assert!(hub.bundle_worker.is_none());
+    assert_eq!(hub.bundle_result.as_ref().unwrap().as_ref().unwrap_err().kind(),io::ErrorKind::Interrupted);
 }
