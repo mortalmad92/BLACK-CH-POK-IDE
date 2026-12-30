@@ -21,6 +21,7 @@ pub(crate) struct BlackChpokModelHub{
     catalog_root:String,
     catalog_worker:Option<Receiver<Result<Vec<PathBuf>,BlackChpokToolCode>>>,
     catalog_result:Option<Result<Vec<PathBuf>,BlackChpokToolCode>>,
+    catalog_cancelled:bool,
     model_pin:String,
     worker:Option<Receiver<io::Result<BlackChpokModelInspection>>>,
     result:Option<io::Result<BlackChpokModelInspection>>,
@@ -99,6 +100,9 @@ impl BlackChpokModelHub{
     pub(crate) fn blackchpok_show_global_status(&self,ui:&mut egui::Ui,language:&BlackChpokLanguage)->bool{
         let Some(key)=self.blackchpok_activity_key()else{return false;};
         let tr=|key:&str|language.blackchpok_text(key);
+        // A panicking/disconnected worker may not request its final
+        // repaint. Poll only while a worker exists, never on idle.
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(150));
         ui.label(tr(key));
         let show=ui.button(tr("blackchpok_model_show")).clicked();
         if let Some(stop)=&self.inspection_stop{
@@ -139,14 +143,22 @@ impl BlackChpokModelHub{
         let Some(folder)=folder else{return;};
         let Some(folder)=folder.to_str() else{return;};
         if self.catalog_root!=folder&&ui.button(language.blackchpok_text("blackchpok_model_use_folder")).clicked(){
-            self.catalog_root=folder.to_owned();self.catalog_result=None;
+            self.catalog_root=folder.to_owned();self.catalog_result=None;self.catalog_cancelled=false;
         }
     }
     pub(crate) fn blackchpok_tick(&mut self){
         if let Some(worker)=&self.catalog_worker{
             match worker.try_recv(){
-                Ok(result)=>{self.catalog_result=Some(result);self.catalog_worker=None;}
-                Err(mpsc::TryRecvError::Disconnected)=>{self.catalog_result=Some(Err(BlackChpokToolCode::Unavailable));self.catalog_worker=None;}
+                Ok(result)=>{
+                    self.catalog_cancelled=self.inspection_stop.as_ref().is_some_and(|stop|stop.load(Ordering::Acquire));
+                    self.catalog_result=if self.catalog_cancelled{None}else{Some(result)};
+                    self.catalog_worker=None;self.inspection_stop=None;
+                }
+                Err(mpsc::TryRecvError::Disconnected)=>{
+                    self.catalog_cancelled=self.inspection_stop.as_ref().is_some_and(|stop|stop.load(Ordering::Acquire));
+                    self.catalog_result=if self.catalog_cancelled{None}else{Some(Err(BlackChpokToolCode::Unavailable))};
+                    self.catalog_worker=None;self.inspection_stop=None;
+                }
                 Err(mpsc::TryRecvError::Empty)=>{}
             }
         }
@@ -218,20 +230,26 @@ impl BlackChpokModelHub{
         ui.collapsing(tr("blackchpok_model_catalog_title"),|ui|{
             ui.weak(tr("blackchpok_model_catalog_notice"));
             if ui.add_enabled(!busy,egui::TextEdit::singleline(&mut self.catalog_root).char_limit(4096)
-                .hint_text(tr("blackchpok_model_catalog_root")).desired_width(f32::INFINITY)).changed(){self.catalog_result=None;}
+                .hint_text(tr("blackchpok_model_catalog_root")).desired_width(f32::INFINITY)).changed(){self.catalog_result=None;self.catalog_cancelled=false;}
             if ui.add_enabled(!busy&&Path::new(&self.catalog_root).is_absolute(),
                 egui::Button::new(tr("blackchpok_model_catalog_scan"))).clicked(){
-                self.catalog_result=None;
+                self.catalog_result=None;self.catalog_cancelled=false;
                 let root=PathBuf::from(&self.catalog_root);
                 let (send,receive)=mpsc::sync_channel(1);let ctx=ui.ctx().clone();
+                let stop=self.blackchpok_inspection_flag();
                 match std::thread::Builder::new().name("blackchpok_model_catalog".into()).spawn(move||{
-                    let _=send.send(blackchpok_model_catalog(&root));ctx.request_repaint();
+                    let result=if stop.load(Ordering::Acquire){Err(BlackChpokToolCode::Unavailable)}
+                        else{blackchpok_model_catalog(&root)};
+                    // Directory enumeration is bounded but may be blocked
+                    // inside the OS; the UI fences any late result.
+                    let _=send.send(result);ctx.request_repaint();
                 }){
                     Ok(_)=>self.catalog_worker=Some(receive),
-                    Err(_)=>self.catalog_result=Some(Err(BlackChpokToolCode::Unavailable)),
+                    Err(_)=>{self.catalog_result=Some(Err(BlackChpokToolCode::Unavailable));self.inspection_stop=None;},
                 }
             }
             if self.catalog_worker.is_some(){ui.label(tr("blackchpok_model_inspecting"));}
+            if self.catalog_cancelled{ui.label(tr("blackchpok_model_cancelled"));}
             let mut selected=None;
             match &self.catalog_result{
                 Some(Ok(paths))=>{
@@ -476,6 +494,20 @@ fn blackchpok_cancelled_inspection_discards_late_success(){
     assert_eq!(hub.bundle_result.as_ref().unwrap().as_ref().unwrap_err().kind(),io::ErrorKind::Interrupted);
 }
 
+#[test]
+fn blackchpok_cancelled_catalog_discards_late_listing(){
+    let mut hub=BlackChpokModelHub::default();
+    let (tx,rx)=mpsc::sync_channel(1);
+    hub.catalog_worker=Some(rx);
+    let stop=hub.blackchpok_inspection_flag();
+    tx.send(Ok(vec![PathBuf::from("stale.gguf")])).unwrap();
+    hub.blackchpok_stop_inspection();
+    assert!(stop.load(Ordering::Acquire));
+    hub.blackchpok_tick();
+    assert!(hub.catalog_cancelled&&hub.catalog_result.is_none());
+    assert!(hub.catalog_worker.is_none()&&hub.inspection_stop.is_none());
+    assert_eq!(hub.blackchpok_activity_key(),None);
+}
 #[test]
 fn blackchpok_model_hub_drop_cancels_inspection(){
     let mut hub=BlackChpokModelHub::default();

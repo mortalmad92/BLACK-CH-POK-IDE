@@ -228,6 +228,7 @@ impl BlackChpokAgent {
     }
     pub(crate) fn blackchpok_enable_history(&mut self)->Result<(),BlackChpokAgentError>{
         if self.phase!=BlackChpokAgentPhase::Idle{return Err(BlackChpokAgentError::InvalidState);}
+        self.tools.blackchpok_verify_root().map_err(BlackChpokAgentError::Tool)?;
         let workspace=self.tools.blackchpok_workspace().to_str().ok_or(BlackChpokAgentError::InvalidState)?;
         self.queue.blackchpok_recover_history(workspace).map_err(|_|BlackChpokAgentError::Storage)?;
         self.queue.blackchpok_evict_cold(workspace).map_err(|_|BlackChpokAgentError::Storage)?;
@@ -1018,6 +1019,24 @@ mod blackchpok_tests {
         fs::rename(&moved,&w.0).unwrap();
         agent.blackchpok_enqueue_hot_goal("chat","new priority".into()).unwrap();
         assert_eq!(agent.blackchpok_tasks().len(),2);
+    }
+    #[cfg(unix)]
+    #[test]
+    fn blackchpok_history_rejects_replaced_workspace_before_recovery(){
+        let p=BlackChpokTemp::blackchpok_new();
+        let w=BlackChpokTemp::blackchpok_new();
+        let mut agent=BlackChpokAgent::blackchpok_open(&p.0,&w.0,BlackChpokPermissionMode::ReadOnly).unwrap();
+        let backup=BlackChpokTemp::blackchpok_new();
+        let moved=backup.0.join("original");
+        fs::rename(&w.0,&moved).unwrap();
+        fs::create_dir(&w.0).unwrap();
+        assert_eq!(agent.blackchpok_enable_history(),
+            Err(BlackChpokAgentError::Tool(BlackChpokToolCode::StaleRevision)));
+        assert!(!agent.history_enabled);
+        fs::remove_dir(&w.0).unwrap();
+        fs::rename(&moved,&w.0).unwrap();
+        agent.blackchpok_enable_history().unwrap();
+        assert!(agent.history_enabled);
     }
     #[test]
     fn blackchpok_failed_seed_only_uses_strict_same_read_diagnostic_subset(){

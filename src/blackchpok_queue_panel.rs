@@ -1209,6 +1209,72 @@ mod blackchpok_tests{
         assert!(fs::read_dir(&workspace).unwrap().next().is_none());
     }
     #[test]
+    fn blackchpok_hot_goal_during_model_preparation_precedes_planned_work(){
+        use crate::blackchpok_native_model::blackchpok_tests::blackchpok_fixture_sequence;
+        use std::time::{Duration,Instant};
+        let base=std::env::temp_dir().canonicalize().unwrap().join(format!("blackchpok_load_goal_{}_{}",
+            std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&base).unwrap();
+        struct BlackChpokTemp(PathBuf);
+        impl Drop for BlackChpokTemp{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+        let root=BlackChpokTemp(base);
+        let parent=root.0.join("profile");let workspace=root.0.join("workspace");
+        fs::create_dir(&parent).unwrap();fs::create_dir(&workspace).unwrap();
+        let workspace=workspace.canonicalize().unwrap();
+        let mut queue=blackchpok_open_profile(&parent).unwrap();
+        queue.blackchpok_enqueue(BlackChpokNewTask{id:"planned".into(),chat_id:"chat".into(),
+            workspace:workspace.to_str().unwrap().into(),goal:"planned work".into(),from_user:false,
+            dependencies:vec![]}).unwrap();
+        let mut panel=BlackChpokQueuePanel::default();panel.queue=Some(queue);
+        let (loading,started)=mpsc::sync_channel(1);
+        let (release,proceed)=mpsc::sync_channel(1);
+        panel.blackchpok_start_continuous_agent(workspace,"chat".into(),move |_|{
+            loading.send(()).map_err(|_|BlackChpokModelError::Unavailable)?;
+            proceed.recv_timeout(Duration::from_secs(15)).map_err(|_|BlackChpokModelError::Unavailable)?;
+            Ok(blackchpok_fixture_sequence(&[
+                r#"{"action":"final","text":"user result"}"#,
+                r#"{"action":"final","text":"planned result"}"#,
+            ]))
+        }).unwrap();
+        started.recv_timeout(Duration::from_secs(15)).unwrap();
+        panel.agent_goal="priority while loading".into();
+        assert!(panel.agent_worker.as_mut().unwrap().blackchpok_submit_goal(&panel.agent_goal));
+        release.send(()).unwrap();
+        fn blackchpok_wait(panel:&mut BlackChpokQueuePanel,condition:impl Fn(&BlackChpokQueuePanel)->bool){
+            let deadline=Instant::now()+Duration::from_secs(15);
+            loop{
+                panel.blackchpok_poll_agent();
+                if condition(panel){return;}
+                assert!(Instant::now()<deadline,"model preparation goal timeout");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        for expected in ["user result","planned result"]{
+            blackchpok_wait(&mut panel,|p|p.agent_worker.as_ref().is_some_and(|w|w.blackchpok_review().is_some()));
+            assert_eq!(panel.agent_worker.as_ref().unwrap().blackchpok_review(),Some(expected));
+            assert!(panel.agent_worker.as_mut().unwrap().blackchpok_accept());
+        }
+        blackchpok_wait(&mut panel,|p|p.agent_worker.as_ref().is_some_and(|w|w.blackchpok_idle()));
+        assert!(panel.agent_goal.is_empty());
+        assert_eq!(panel.agent_goal_notice,Some(true));
+        panel.agent_worker.as_mut().unwrap().blackchpok_stop();
+        blackchpok_wait(&mut panel,|p|p.agent_worker.is_none());
+        drop(panel);
+        let queue=blackchpok_open_profile(&parent).unwrap();
+        let tasks=queue.blackchpok_tasks();
+        assert_eq!(tasks.len(),2);
+        let user=tasks.iter().find(|t|t.spec.from_user).unwrap();
+        let planned=tasks.iter().find(|t|!t.spec.from_user).unwrap();
+        assert_eq!(user.result,"user result");assert_eq!(planned.result,"planned result");
+        assert!(user.attempt<planned.attempt);
+        for task in tasks{
+            assert_eq!(task.status,BlackChpokTaskStatus::Done);assert!(!task.recovery_required);
+            let ticket=BlackChpokTicket{id:task.spec.id.clone(),chat_id:task.spec.chat_id.clone(),
+                workspace:task.spec.workspace.clone(),attempt:task.attempt};
+            queue.blackchpok_check_history(&ticket).unwrap();
+        }
+    }
+    #[test]
     fn blackchpok_panel_persists_task_without_dispatch(){
         let base=std::env::temp_dir().canonicalize().unwrap().join(format!("blackchpok_queue_panel_{}_{}",
             std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));

@@ -442,6 +442,14 @@ impl BlackChpokAgentWorker{
                     if flag.load(Ordering::Acquire){return Ok(BlackChpokWorkerStatus::Stopped);}
                     if compiler.as_ref().is_some_and(|backend|backend.blackchpok_check_workspace(&workspace).is_err()
                         ||backend.blackchpok_profile()!=backend.profile){return Err(E::InvalidState);}
+                    // Model preparation and resource waits can outlast a
+                    // new user goal. Publish any already-delivered goal
+                    // before the scheduler chooses its next durable ticket.
+                    // Do not interrupt an existing ticket or replay effects.
+                    if continuous{
+                        if let Ok(goal)=goal_rx.try_recv(){persist(&mut agent,goal)?;}
+                    }
+                    if flag.load(Ordering::Acquire){return Ok(BlackChpokWorkerStatus::Stopped);}
                     if !agent.blackchpok_start_next(&chat)?{
                         if continuous{continue;}else{return Ok(BlackChpokWorkerStatus::NoTask);}
                     }
