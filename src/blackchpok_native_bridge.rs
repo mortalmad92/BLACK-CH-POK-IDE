@@ -632,10 +632,46 @@ mod blackchpok_acceptance_tests{
             std::thread::sleep(Duration::from_millis(20));
         };
         assert_eq!(exit.result,Ok(BlackChpokWorkerStatus::Stopped));
+        let resume=exit.resume.expect("clean Stop retains scope");
+        let mut queue=exit.queue.unwrap();
+        assert!(!BLACKCHPOK_SESSION_ACTIVE.load(Ordering::Acquire));
+        assert_eq!(queue.blackchpok_tasks().len(),2);
+        queue.blackchpok_enqueue(BlackChpokNewTask{id:"native-worker-restart".into(),chat_id:"native-worker".into(),
+            workspace:workspace.to_str().unwrap().into(),
+            goal:"Return only a final action JSON object with text BLACKCHPOK_WORKER_RESTART. Do not read or edit files.".into(),
+            from_user:true,dependencies:vec![]}).unwrap();
+        // Fresh exact pins and fresh host RAM, still under the independently
+        // reviewed physical fixture gate. The old factory is consumed.
+        let (bundle,model)=crate::blackchpok_runtime_bundle::blackchpok_verify_v5_pair_cancellable(
+            &bundle_path,&bundle_pin,&model_path,&model_pin,&AtomicBool::new(false)).unwrap();
+        let available=crate::blackchpok_host_memory::blackchpok_effective_admitted_ram(
+            ram,crate::blackchpok_host_memory::BlackChpokHostMemory::blackchpok_detect()).unwrap();
+        // SAFETY: the dedicated ignored fixture requires independent
+        // exact native and host admission to remain valid for both opens.
+        let factory=unsafe{blackchpok_admitted_model_factory(bundle,model,available,
+            crate::blackchpok_native_profile::BLACKCHPOK_V5_REVIEW_CONTEXT,false)};
+        let mut worker=BlackChpokAgentWorker::blackchpok_start_resumed(queue,workspace.clone(),"native-worker".into(),
+            factory,None,None,resume).unwrap();
+        blackchpok_wait(&mut worker,|w|w.blackchpok_review().is_some());
+        assert!(!worker.blackchpok_review_is_edit());
+        assert_eq!(worker.blackchpok_review(),Some("BLACKCHPOK_WORKER_RESTART"));
+        assert!(worker.blackchpok_accept());
+        blackchpok_wait(&mut worker,|w|w.blackchpok_idle());
+        let stats=worker.blackchpok_metrics().unwrap();
+        assert_eq!((stats.model_loads,stats.accepted_tasks),(1,1));
+        worker.blackchpok_stop();
+        let deadline=Instant::now()+Duration::from_secs(30);
+        let exit=loop{
+            if let Some(exit)=worker.blackchpok_poll(){break exit;}
+            assert!(Instant::now()<deadline,"Native restarted worker stop deadline");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(exit.result,Ok(BlackChpokWorkerStatus::Stopped));
+        assert!(exit.resume.is_some());
         drop(exit.queue.unwrap());
         assert!(!BLACKCHPOK_SESSION_ACTIVE.load(Ordering::Acquire));
         let queue=BlackChpokNativeQueue::blackchpok_open(&profile).unwrap();
-        assert_eq!(queue.blackchpok_tasks().len(),2);
+        assert_eq!(queue.blackchpok_tasks().len(),3);
         for task in queue.blackchpok_tasks(){
             assert_eq!(task.status,BlackChpokTaskStatus::Done);
             assert!(!task.recovery_required);
@@ -643,7 +679,9 @@ mod blackchpok_acceptance_tests{
         }
         assert_eq!(queue.blackchpok_tasks()[0].result,"BLACKCHPOK_WORKER_FIRST");
         assert_eq!(queue.blackchpok_tasks()[1].result,"BLACKCHPOK_WORKER_SECOND");
+        assert_eq!(queue.blackchpok_tasks()[2].result,"BLACKCHPOK_WORKER_RESTART");
         assert!(fs::read_dir(&workspace).unwrap().next().is_none());
         println!("BLACKCHPOK_V5_PHYSICAL_CONTINUOUS_WORKER_OK");
+        println!("BLACKCHPOK_V5_PHYSICAL_WORKER_RESTART_OK sessions=2 tasks=3");
     }
 }

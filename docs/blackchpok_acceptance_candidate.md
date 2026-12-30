@@ -1,3 +1,13 @@
+# BlackChpok integrated acceptance candidate — IDE / agent continuation
+
+2026-12-30. Development milestone on RUST, parent `a86fab5e81c0ac4864192246ae8c7f4119455a5e`. Candidate identity is the exact commit containing this marker and matching CI head SHA. Not STABLE or production approval.
+
+Scope: accumulated existing BlackChpok IDE, Model Hub, Engine, autonomous agent, indexed durable memory, Guardian and resource lifecycle packages, including cancellable pair and compiler verification, cooperative Stop, safe scoped restart and writer-lease transfer. Keep all earlier Chain/Light Node, transport, crypto, device, storage, UI and issuance-cap obligations unchanged. Use the existing free public hosted workflows with the full native matrices and portability checks at this exact SHA. Native bridge review remains synthetic only, not DLL admission. No skipped, queued, cancelled or ignored gate is accepted. Do not restart unchanged successful jobs.
+
+Explicit blockers: independent V5/toolchain/LPAC/ACL and Rustls security/legal/provider reviews; physical model restart, Guardian isolation, GUI, GPU, device/credential and power-loss tests; operational role and transport admission and other open readiness criteria. No production, real migration, new dependencies, costs or real funds. Weighted readiness remains 38.3% pending actual acceptance.
+
+---
+
 # BlackChpok integrated acceptance candidate — S46
 
 2026-12-28. Development milestone on RUST, parent `f31808fb7e4e51e01d4d022279947454514ef78d`. The exact candidate is the commit containing this marker and the corresponding GitHub workflow head SHA. It is not production approval or a STABLE promotion.

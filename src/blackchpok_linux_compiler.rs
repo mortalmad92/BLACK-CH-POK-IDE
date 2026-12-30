@@ -10,7 +10,7 @@
 use crate::{blackchpok_verification_compiler::{BlackChpokCompilerBackend,BlackChpokCompilerError,blackchpok_valid_compiler_profile},
     blackchpok_verification::{blackchpok_open_read,blackchpok_same_revision,blackchpok_single_link},
     blackchpok_queue::BlackChpokWriterLease,blackchpok_durable::blackchpok_sync_directory,
-    blackchpok_os_sha256::blackchpok_sha256,
+    blackchpok_os_sha256::{blackchpok_sha256,blackchpok_sha256_cancellable},
     blackchpok_verification_compiler::blackchpok_native_receipt};
 use std::{fs::{self,File,OpenOptions},io::{self,Read,Write},
     os::{fd::AsRawFd,unix::{fs::{DirBuilderExt,PermissionsExt,OpenOptionsExt,MetadataExt},process::CommandExt}},
@@ -192,15 +192,21 @@ impl BlackChpokLinuxCompiler{
             return Err(BlackChpokCompilerError::Uncertain);
         }
         let out=Self{root,sysroot,rustc,pin,profile:profile.into(),_lease};
-        out.blackchpok_check_pin()?;Ok(out)
+        out.blackchpok_check_pin(None)?;Ok(out)
     }
-    fn blackchpok_check_pin(&self)->BlackChpokResult<()>{
+    fn blackchpok_check_pin(&self,stop:Option<&AtomicBool>)->BlackChpokResult<()>{
         let before=fs::symlink_metadata(&self.rustc).map_err(blackchpok_unavailable)?;
         if !before.is_file()||before.file_type().is_symlink()||before.len()>512*1024*1024{return Err(BlackChpokCompilerError::Approval);}
         let mut f=blackchpok_open_read(&self.rustc).map_err(blackchpok_unavailable)?;
         if !blackchpok_single_link(&f).map_err(blackchpok_unavailable)?||
             !blackchpok_same_revision(&before,&f.metadata().map_err(blackchpok_unavailable)?)||
-            blackchpok_sha256(&mut f).map_err(blackchpok_unavailable)?!=self.pin||
+            (match stop{
+                Some(stop)=>blackchpok_sha256_cancellable(&mut f,stop).map_err(|error|
+                    if error.kind()==std::io::ErrorKind::Interrupted&&stop.load(Ordering::Acquire){
+                        BlackChpokCompilerError::Cancelled
+                    }else{blackchpok_unavailable(error)})?,
+                None=>blackchpok_sha256(&mut f).map_err(blackchpok_unavailable)?,
+            })!=self.pin||
             !blackchpok_same_revision(&before,&fs::symlink_metadata(&self.rustc).map_err(blackchpok_unavailable)?){
             return Err(BlackChpokCompilerError::Approval);
         }
@@ -209,9 +215,11 @@ impl BlackChpokLinuxCompiler{
     fn blackchpok_run(&mut self,source:&str,stop:&AtomicBool)->BlackChpokResult<(ExitStatus,Vec<u8>,bool)>{
         if source.is_empty()||source.len()>BLACKCHPOK_LIMIT||source.contains('\0'){return Err(BlackChpokCompilerError::Policy);}
         if stop.load(Ordering::Acquire){return Err(BlackChpokCompilerError::Cancelled);}
-        self.blackchpok_check_pin()?;
+        self.blackchpok_check_pin(Some(stop))?;
         let fence=self.root.join(BLACKCHPOK_FENCE);let work=self.root.join(BLACKCHPOK_WORK);
         if !blackchpok_absent(&fence)||!blackchpok_absent(&work){return Err(BlackChpokCompilerError::Uncertain);}
+        // Stop after pin verification, before publishing compiler intent.
+        if stop.load(Ordering::Acquire){return Err(BlackChpokCompilerError::Cancelled);}
         let mut marker=OpenOptions::new().write(true).create_new(true).mode(0o600).open(&fence).map_err(|_|BlackChpokCompilerError::Uncertain)?;
         marker.write_all(b"BLACKCHPOK-NATIVE-COMPILER-1\n").and_then(|_|marker.sync_all()).map_err(|_|BlackChpokCompilerError::Uncertain)?;
         drop(marker);blackchpok_sync_directory(&self.root).map_err(|_|BlackChpokCompilerError::Uncertain)?;
@@ -389,7 +397,11 @@ mod blackchpok_tests{
             assert_eq!(fs::read(&secret).unwrap(),b"pub const SECRET:u32=42;");
             fs::remove_dir_all(&work).unwrap();
         }
-        let stop=AtomicBool::new(false);
+        let stop=AtomicBool::new(true);
+        assert!(matches!(compiler.blackchpok_check_pin(Some(&stop)),Err(BlackChpokCompilerError::Cancelled)));
+        assert!(matches!(compiler.blackchpok_run("pub fn f() {}",&stop),Err(BlackChpokCompilerError::Cancelled)));
+        assert!(blackchpok_absent(&profile_root.join(BLACKCHPOK_FENCE)));
+        stop.store(false,Ordering::Release);
         use crate::blackchpok_verification_compiler::{blackchpok_verify_candidate,BlackChpokCompilerState};
         // Preserve failure and expose bounded diagnostics only for the
         // public synthetic fixture. Never print real workspace source.

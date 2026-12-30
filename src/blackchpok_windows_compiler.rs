@@ -9,7 +9,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 use crate::{blackchpok_verification_compiler::{BlackChpokCompilerBackend,BlackChpokCompilerError,blackchpok_valid_compiler_profile,blackchpok_native_receipt},
     blackchpok_verification::{blackchpok_open_read,blackchpok_same_revision,blackchpok_single_link,blackchpok_linked},
-    blackchpok_queue::BlackChpokWriterLease,blackchpok_os_sha256::blackchpok_sha256,
+    blackchpok_queue::BlackChpokWriterLease,blackchpok_os_sha256::{blackchpok_sha256,blackchpok_sha256_cancellable},
     blackchpok_durable::blackchpok_sync_directory};
 use std::{ffi::c_void,fs::{self,File,OpenOptions},io::{Read,Write,Seek,SeekFrom},
     os::windows::{ffi::OsStrExt,io::{AsRawHandle,FromRawHandle,OwnedHandle}},
@@ -340,15 +340,21 @@ impl BlackChpokWindowsCompiler{
         if !blackchpok_absent(&root.join(BLACKCHPOK_FENCE))||!blackchpok_absent(&root.join(BLACKCHPOK_INPUT))||
             fs::read_dir(&scratch).map_err(blackchpok_unavailable)?.next().is_some(){return Err(BlackChpokCompilerError::Uncertain);}
         let out=Self{root,scratch,sysroot,rustc,pin,profile:profile.into(),_lease:lease};
-        out.blackchpok_pinned_file()?;Ok(out)
+        out.blackchpok_pinned_file(None)?;Ok(out)
     }
-    fn blackchpok_pinned_file(&self)->BlackChpokResult<File>{
+    fn blackchpok_pinned_file(&self,stop:Option<&AtomicBool>)->BlackChpokResult<File>{
         let before=fs::symlink_metadata(&self.rustc).map_err(blackchpok_unavailable)?;
         if !before.is_file()||blackchpok_linked(&before)||before.len()>512*1024*1024{return Err(BlackChpokCompilerError::Approval);}
         let mut file=blackchpok_open_read(&self.rustc).map_err(blackchpok_unavailable)?;
         if !blackchpok_single_link(&file).map_err(blackchpok_unavailable)?||
             !blackchpok_same_revision(&before,&file.metadata().map_err(blackchpok_unavailable)?)||
-            blackchpok_sha256(&mut file).map_err(blackchpok_unavailable)?!=self.pin||
+            (match stop{
+                Some(stop)=>blackchpok_sha256_cancellable(&mut file,stop).map_err(|error|
+                    if error.kind()==std::io::ErrorKind::Interrupted&&stop.load(Ordering::Acquire){
+                        BlackChpokCompilerError::Cancelled
+                    }else{blackchpok_unavailable(error)})?,
+                None=>blackchpok_sha256(&mut file).map_err(blackchpok_unavailable)?,
+            })!=self.pin||
             !blackchpok_same_revision(&before,&fs::symlink_metadata(&self.rustc).map_err(blackchpok_unavailable)?){
             return Err(BlackChpokCompilerError::Approval);
         }
@@ -357,11 +363,13 @@ impl BlackChpokWindowsCompiler{
     fn blackchpok_run(&mut self,source:&str,stop:&AtomicBool)->BlackChpokResult<(i32,Vec<u8>,bool)>{
         if source.is_empty()||source.len()>BLACKCHPOK_LIMIT||source.contains('\0'){return Err(BlackChpokCompilerError::Policy);}
         if stop.load(Ordering::Acquire){return Err(BlackChpokCompilerError::Cancelled);}
-        let _compiler=self.blackchpok_pinned_file()?;
+        let _compiler=self.blackchpok_pinned_file(Some(stop))?;
         let fence=self.root.join(BLACKCHPOK_FENCE);let input=self.root.join(BLACKCHPOK_INPUT);
         if !blackchpok_absent(&fence)||!blackchpok_absent(&input)||fs::read_dir(&self.scratch).map_err(blackchpok_unavailable)?.next().is_some(){
             return Err(BlackChpokCompilerError::Uncertain);
         }
+        // Stop after pin verification, before publishing compiler intent.
+        if stop.load(Ordering::Acquire){return Err(BlackChpokCompilerError::Cancelled);}
         let mut marker=OpenOptions::new().write(true).create_new(true).open(&fence).map_err(|_|BlackChpokCompilerError::Uncertain)?;
         marker.write_all(b"BLACKCHPOK-WINDOWS-COMPILER-1\n").and_then(|_|marker.sync_all()).map_err(|_|BlackChpokCompilerError::Uncertain)?;
         drop(marker);blackchpok_sync_directory(&self.root).map_err(|_|BlackChpokCompilerError::Uncertain)?;
@@ -527,7 +535,11 @@ mod blackchpok_tests{
         // SAFETY: explicit ignored test, separate reviewed local fixture
         // roots and preprovisioned LPAC. This does not verify ACLs by itself.
         let mut compiler=unsafe{BlackChpokWindowsCompiler::blackchpok_open(&root,&workspace,&sysroot,&scratch,pin,&profile)}.unwrap();
-        let stop=AtomicBool::new(false);
+        let stop=AtomicBool::new(true);
+        assert!(matches!(compiler.blackchpok_pinned_file(Some(&stop)),Err(BlackChpokCompilerError::Cancelled)));
+        assert!(matches!(compiler.blackchpok_run("pub fn f() {}",&stop),Err(BlackChpokCompilerError::Cancelled)));
+        assert!(blackchpok_absent(&root.join(BLACKCHPOK_FENCE)));
+        stop.store(false,Ordering::Release);
         use crate::blackchpok_verification_compiler::{blackchpok_verify_candidate,BlackChpokCompilerState};
         let secret=workspace.join("guardian_fixture_private.rs");
         OpenOptions::new().write(true).create_new(true).open(&secret).unwrap()

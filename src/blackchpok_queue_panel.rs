@@ -164,19 +164,15 @@ impl BlackChpokQueuePanel{
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         if self.agent_resume.is_some()&&!continuous{return Err(io::ErrorKind::PermissionDenied.into());}
-        let queue=self.queue.take().unwrap();
-        self.inspection=None;self.history_view=None;self.display_rows=None;self.error=false;self.agent_status=None;
-        self.agent_goal_notice=None;
-        let started=if let Some(resume)=self.agent_resume.clone(){
-            BlackChpokAgentWorker::blackchpok_start_resumed(queue,workspace,chat,factory,compiler,research,resume)
-        }else if let Some(compiler)=compiler{
-            if let Some(research)=research{
-                BlackChpokAgentWorker::blackchpok_start_guardian_research(queue,workspace,chat,factory,compiler,research)
-            }else{BlackChpokAgentWorker::blackchpok_start_guardian(queue,workspace,chat,factory,compiler)}
-        }else if continuous{BlackChpokAgentWorker::blackchpok_start_continuous(queue,workspace,chat,factory)}
-            else{BlackChpokAgentWorker::blackchpok_start(queue,workspace,chat,factory)};
+        // The worker receives the queue only after the OS thread exists.
+        // Preserve the previous scope and UI evidence on launch failure.
+        let started=BlackChpokAgentWorker::blackchpok_start_owned(&mut self.queue,workspace,chat,factory,
+            continuous,compiler,research,self.agent_resume.clone());
         match started{
-            Ok(worker)=>{self.agent_worker=Some(worker);Ok(())}
+            Ok(worker)=>{
+                self.inspection=None;self.history_view=None;self.display_rows=None;self.error=false;self.agent_status=None;
+                self.agent_goal_notice=None;self.agent_worker=Some(worker);Ok(())
+            }
             Err(e)=>{self.error=true;Err(e)}
         }
     }
@@ -230,7 +226,9 @@ impl BlackChpokQueuePanel{
         let tr=|key:&str|language.blackchpok_text(key);
         let Some(worker)=&mut self.agent_worker else{
             if self.agent_resume.is_some(){
-                ui.label(tr("blackchpok_queue_agent_resource_released"));
+                ui.label(tr(if self.agent_status==Some(BlackChpokWorkerStatus::ResourceReleased){
+                    "blackchpok_queue_agent_resource_released"
+                }else{"blackchpok_queue_resume_scope_notice"}));
                 return ui.button(tr("blackchpok_queue_show")).clicked();
             }
             return false;
@@ -672,6 +670,7 @@ mod blackchpok_tests{
             }else{
                 assert_eq!(queue.blackchpok_tasks()[1].status,BlackChpokTaskStatus::Paused);
                 assert!(queue.blackchpok_tasks()[1].recovery_required);
+                assert!(panel.agent_resume.is_none());
                 assert!(queue.blackchpok_tasks()[1].result.is_empty());
                 assert_eq!(panel.agent_status,Some(BlackChpokWorkerStatus::Stopped));
                 // Stop fences further dispatch; do not clear the fence
@@ -885,8 +884,32 @@ mod blackchpok_tests{
         assert_eq!(queue.blackchpok_tasks()[3].result,"idle wake result");
         assert!(queue.blackchpok_tasks().iter().all(|t|t.status==BlackChpokTaskStatus::Done&&!t.recovery_required));
         assert!(blackchpok_open_profile(&parent).is_err());
+        assert!(panel.agent_resume.is_some());
+        assert_eq!(panel.chat,"chat");
+        assert_eq!(Path::new(&panel.workspace),workspace.as_path());
+        // The new factory is independently supplied by the host, not
+        // recovered from the old model or from the continuation scope.
+        blackchpok_enqueue_goal(panel.queue.as_mut().unwrap(),&workspace,"chat".into(),"restart goal".into()).unwrap();
+        let calls=count.clone();
+        panel.blackchpok_start_continuous_agent(workspace.clone(),"chat".into(),move |_|{
+            calls.fetch_add(1,Ordering::SeqCst);
+            Ok(blackchpok_fixture_sequence(&[r#"{"action":"final","text":"restart result"}"#]))
+        }).unwrap();
+        blackchpok_wait(&mut panel,review);
+        assert_eq!(panel.agent_worker.as_ref().unwrap().blackchpok_review(),Some("restart result"));
+        assert!(panel.agent_worker.as_mut().unwrap().blackchpok_accept());
+        blackchpok_wait(&mut panel,|p|p.agent_worker.as_ref().is_some_and(|w|w.blackchpok_idle()));
+        assert_eq!(count.load(Ordering::SeqCst),2);
+        let stats=panel.agent_worker.as_ref().unwrap().blackchpok_metrics().unwrap();
+        assert_eq!((stats.model_loads,stats.accepted_tasks),(1,1));
+        panel.agent_worker.as_mut().unwrap().blackchpok_stop();
+        blackchpok_wait(&mut panel,|p|p.agent_worker.is_none());
+        assert!(panel.agent_resume.is_some());
+        assert_eq!(panel.queue.as_ref().unwrap().blackchpok_task_count(),5);
         drop(panel);
         let queue=blackchpok_open_profile(&parent).unwrap();
+        assert_eq!(queue.blackchpok_task_count(),5);
+        assert_eq!(queue.blackchpok_tasks()[4].result,"restart result");
         assert_eq!(queue.blackchpok_tasks()[1].result,"priority result");
         assert_eq!(queue.blackchpok_tasks()[2].result,"planned result");
         for task in queue.blackchpok_tasks(){

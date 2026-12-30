@@ -246,39 +246,41 @@ impl BlackChpokAgentWorker{
         ->io::Result<Self>
     where M:BlackChpokLocalModel+'static,
           F:FnOnce(&AtomicBool)->Result<M,BlackChpokModelError>+Send+'static{
-        Self::blackchpok_spawn(queue,workspace,chat,factory,false,None,None,None)
+        Self::blackchpok_start_owned(&mut Some(queue),workspace,chat,factory,false,None,None,None)
     }
     pub(crate) fn blackchpok_start_continuous<M,F>(queue:BlackChpokNativeQueue,workspace:PathBuf,chat:String,factory:F)
         ->io::Result<Self>
     where M:BlackChpokLocalModel+'static,
           F:FnOnce(&AtomicBool)->Result<M,BlackChpokModelError>+Send+'static{
-        Self::blackchpok_spawn(queue,workspace,chat,factory,true,None,None,None)
+        Self::blackchpok_start_owned(&mut Some(queue),workspace,chat,factory,true,None,None,None)
     }
     pub(crate) fn blackchpok_start_guardian<M,F>(queue:BlackChpokNativeQueue,workspace:PathBuf,chat:String,factory:F,
         compiler:BlackChpokWorkerCompiler)->io::Result<Self>
     where M:BlackChpokLocalModel+'static,
           F:FnOnce(&AtomicBool)->Result<M,BlackChpokModelError>+Send+'static{
-        Self::blackchpok_spawn(queue,workspace,chat,factory,true,Some(compiler),None,None)
+        Self::blackchpok_start_owned(&mut Some(queue),workspace,chat,factory,true,Some(compiler),None,None)
     }
     pub(crate) fn blackchpok_start_guardian_research<M,F>(queue:BlackChpokNativeQueue,workspace:PathBuf,chat:String,factory:F,
         compiler:BlackChpokWorkerCompiler,research:crate::blackchpok_public_research::BlackChpokPublicResearch)->io::Result<Self>
     where M:BlackChpokLocalModel+'static,
           F:FnOnce(&AtomicBool)->Result<M,BlackChpokModelError>+Send+'static{
-        Self::blackchpok_spawn(queue,workspace,chat,factory,true,Some(compiler),Some(research),None)
+        Self::blackchpok_start_owned(&mut Some(queue),workspace,chat,factory,true,Some(compiler),Some(research),None)
     }
     pub(crate) fn blackchpok_start_resumed<M,F>(queue:BlackChpokNativeQueue,workspace:PathBuf,chat:String,factory:F,
         compiler:Option<BlackChpokWorkerCompiler>,research:Option<crate::blackchpok_public_research::BlackChpokPublicResearch>,
         resume:BlackChpokResumeScope)->io::Result<Self>
     where M:BlackChpokLocalModel+'static,
           F:FnOnce(&AtomicBool)->Result<M,BlackChpokModelError>+Send+'static{
-        Self::blackchpok_spawn(queue,workspace,chat,factory,true,compiler,research,Some(resume))
+        Self::blackchpok_start_owned(&mut Some(queue),workspace,chat,factory,true,compiler,research,Some(resume))
     }
-    fn blackchpok_spawn<M,F>(queue:BlackChpokNativeQueue,workspace:PathBuf,chat:String,factory:F,continuous:bool,
+    pub(crate) fn blackchpok_start_owned<M,F>(queue:&mut Option<BlackChpokNativeQueue>,workspace:PathBuf,chat:String,factory:F,continuous:bool,
         mut compiler:Option<BlackChpokWorkerCompiler>,mut research:Option<crate::blackchpok_public_research::BlackChpokPublicResearch>,
         resume:Option<BlackChpokResumeScope>)
         ->io::Result<Self>
     where M:BlackChpokLocalModel+'static,
           F:FnOnce(&AtomicBool)->Result<M,BlackChpokModelError>+Send+'static{
+        if queue.is_none(){return Err(io::ErrorKind::NotFound.into());}
+        let (queue_tx,queue_rx)=mpsc::sync_channel::<BlackChpokNativeQueue>(1);
         let stop=Arc::new(AtomicBool::new(false));
         let flag=stop.clone();
         let idle=Arc::new(AtomicBool::new(false));let waiting=idle.clone();
@@ -289,6 +291,11 @@ impl BlackChpokAgentWorker{
         let (review_tx,reviews)=mpsc::sync_channel(1);
         let (decision,decision_rx)=mpsc::sync_channel::<BlackChpokSequencedDecision>(1);
         let thread=thread::Builder::new().name("blackchpok_agent_worker".into()).spawn(move||{
+            // Acquire the single writer only after successful OS thread
+            // creation. On spawn failure the host retains its queue.
+            let queue=match queue_rx.recv(){
+                Ok(queue)=>queue,Err(_)=>return BlackChpokWorkerExit{queue:None,result:Err(E::Storage),resume},
+            };
             // No reservation or model load on a pre-cancelled launch.
             if flag.load(Ordering::Acquire){return BlackChpokWorkerExit{queue:Some(queue),result:Ok(BlackChpokWorkerStatus::Stopped),resume};}
             let mode=if compiler.is_some(){BlackChpokPermissionMode::Workspace}else{BlackChpokPermissionMode::ReadOnly};
@@ -463,12 +470,23 @@ impl BlackChpokAgentWorker{
                 match agent.blackchpok_resume_scope(&chat){
                     Ok(scope)=>(result,Some(scope)),Err(e)=>(Err(e),None),
                 }
+            }else if continuous&&result==Ok(BlackChpokWorkerStatus::Stopped){
+                // A clean Stop at a task boundary is resumable. Active
+                // cancellation still goes through the existing fence.
+                (result,agent.blackchpok_resume_scope(&chat).ok())
             }else{(result,None)};
             match agent.blackchpok_release_queue(){
                 Ok(queue)=>BlackChpokWorkerExit{queue:Some(queue),result,resume},
                 Err(e)=>BlackChpokWorkerExit{queue:None,result:Err(e),resume:None},
             }
         })?;
+        let owned=queue.take().expect("checked queue slot");
+        if let Err(error)=queue_tx.send(owned){
+            *queue=Some(error.0);
+            // Receiver is already gone. No live queue or native work.
+            drop(thread);
+            return Err(io::ErrorKind::BrokenPipe.into());
+        }
         Ok(Self{stop,reviews,decision,thread:Some(thread),review:None,decided:false,
             continuous,idle,goals,goal_acks,goal_pending:false,goal_ack:None,metrics})
     }
