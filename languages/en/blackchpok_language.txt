@@ -401,3 +401,6 @@ blackchpok_service_denied=Access denied
 blackchpok_service_unavailable=Status unavailable
 blackchpok_service_unsupported=Manager observation is not implemented on this platform.
 blackchpok_service_unexpected=Unexpected service type or state
+blackchpok_model_catalog_all=Find all local models
+blackchpok_model_catalog_filter=Filter by model name or folder
+blackchpok_model_catalog_no_match=No matching model files.

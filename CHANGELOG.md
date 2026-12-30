@@ -6,6 +6,18 @@ All notable product changes in BlackChpok IDE, BlackChpok Chain and BlackChpok L
 
 Documentation consolidated without a product version increment; see the current handoff and immutable reference archive.
 
+## [0.1.0-dev.8] - 2026-12-30
+
+### Added
+
+- Model Hub lists both standard local model folders with one explicit action, retaining available results when the other directory is missing or denied.
+- Search the combined catalog by model name or folder; distinguish identical filenames by their directories and highlight the selected file. Existing model pin and independent runtime admission rules remain unchanged.
+- Catalog cancellation discards late results; no provisioning, model load, download, or automatic writes.
+
+### Verification
+
+- Candidate focused CI pending. Prior dev.7 completed all six executed jobs, including Windows IDE; portability skipped under the existing focus policy.
+
 ## [0.1.0-dev.7] - 2026-12-30
 
 ### Added
@@ -15,7 +27,7 @@ Documentation consolidated without a product version increment; see the current 
 
 ### Verification
 
-- Candidate CI pending, including targeted Windows IDE lane.
+- Exact dev.7 commit `8e7640f5e4a8d4ec0c423edc2cb43471eaacaeb4`: all six executed jobs passed (Linux and Windows IDE, Crypto, Chain, TLS probe and RustSec); portability skipped under the focused policy.
 
 ## [0.1.0-dev.6] - 2026-12-30
 

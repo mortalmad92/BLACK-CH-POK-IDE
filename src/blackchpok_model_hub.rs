@@ -15,13 +15,19 @@ type BlackChpokModelInspection=(BlackChpokTensorLayout,bool,BlackChpokHostMemory
 use eframe::egui;
 use std::{io,path::{Path,PathBuf},sync::{Arc,atomic::{AtomicBool,Ordering},mpsc::{self,Receiver}}};
 
+#[derive(Debug,PartialEq,Eq)]
+struct BlackChpokCatalogListing{
+    paths:Vec<PathBuf>,
+    unavailable:Vec<PathBuf>,
+}
 #[derive(Default)]
 pub(crate) struct BlackChpokModelHub{
     path:String,
     catalog_root:String,
+    catalog_query:String,
     standard_catalog_roots:Vec<PathBuf>,
-    catalog_worker:Option<Receiver<Result<Vec<PathBuf>,BlackChpokToolCode>>>,
-    catalog_result:Option<Result<Vec<PathBuf>,BlackChpokToolCode>>,
+    catalog_worker:Option<Receiver<Result<BlackChpokCatalogListing,BlackChpokToolCode>>>,
+    catalog_result:Option<Result<BlackChpokCatalogListing,BlackChpokToolCode>>,
     catalog_cancelled:bool,
     model_pin:String,
     worker:Option<Receiver<io::Result<BlackChpokModelInspection>>>,
@@ -80,6 +86,30 @@ fn blackchpok_model_catalog(root:&Path)->Result<Vec<PathBuf>,BlackChpokToolCode>
         .filter(|path|blackchpok_model_path(path)&&path.to_str().is_some_and(|p|p.len()<=4096))
         .collect())
 }
+// At most two standard roots; keep successful results even if the other
+// folder is missing or denied. Never treat failure as an empty catalog.
+fn blackchpok_scan_catalogs(roots:&[PathBuf],stop:&AtomicBool)->Result<BlackChpokCatalogListing,BlackChpokToolCode>{
+    if roots.is_empty()||roots.len()>2{return Err(BlackChpokToolCode::InvalidArguments);}
+    let mut listing=BlackChpokCatalogListing{paths:Vec::new(),unavailable:Vec::new()};
+    let mut first_error=None;
+    let mut successful=0;
+    for root in roots{
+        if stop.load(Ordering::Acquire){return Err(BlackChpokToolCode::Unavailable);}
+        match blackchpok_model_catalog(root){
+            Ok(paths)=>{successful+=1;listing.paths.extend(paths);}
+            Err(error)=>{first_error.get_or_insert(error);listing.unavailable.push(root.clone());}
+        }
+    }
+    if stop.load(Ordering::Acquire){return Err(BlackChpokToolCode::Unavailable);}
+    if successful==0{return Err(first_error.unwrap_or(BlackChpokToolCode::Unavailable));}
+    listing.paths.sort();listing.paths.dedup();
+    Ok(listing)
+}
+fn blackchpok_catalog_matches(path:&Path,query:&str)->bool{
+    let Some(path)=path.to_str()else{return false;};
+    let path=path.to_lowercase();
+    query.split_whitespace().all(|word|path.contains(&word.to_lowercase()))
+}
 fn blackchpok_context_label(estimate:crate::blackchpok_native_profile::BlackChpokV5ContextEstimate,language:&BlackChpokLanguage)->String{
     use crate::blackchpok_native_profile::BlackChpokV5ContextEstimate as E;
     match estimate{
@@ -97,15 +127,21 @@ impl BlackChpokModelHub{
         self.standard_catalog_roots=blackchpok_standard_catalog_roots(config,executable);
     }
     fn blackchpok_begin_catalog_scan(&mut self,root:PathBuf,ctx:&egui::Context)->bool{
-        if self.blackchpok_shutdown_busy()||!root.is_absolute(){return false;}
-        let Some(path)=root.to_str().filter(|s|s.len()<=4096)else{return false;};
-        self.catalog_root=path.to_owned();
+        self.blackchpok_begin_catalogs(vec![root],ctx)
+    }
+    fn blackchpok_begin_standard_scan(&mut self,ctx:&egui::Context)->bool{
+        self.blackchpok_begin_catalogs(self.standard_catalog_roots.clone(),ctx)
+    }
+    fn blackchpok_begin_catalogs(&mut self,roots:Vec<PathBuf>,ctx:&egui::Context)->bool{
+        if self.blackchpok_shutdown_busy()||roots.is_empty()||roots.len()>2||
+            roots.iter().any(|root|!root.is_absolute()||!root.to_str().is_some_and(|s|s.len()<=4096)){return false;}
+        self.catalog_root=if roots.len()==1{roots[0].to_str().unwrap().to_owned()}else{String::new()};
+        self.catalog_query.clear();
         self.catalog_result=None;self.catalog_cancelled=false;
         let (send,receive)=mpsc::sync_channel(1);let ctx=ctx.clone();
         let stop=self.blackchpok_inspection_flag();
         match std::thread::Builder::new().name("blackchpok_model_catalog".into()).spawn(move||{
-            let result=if stop.load(Ordering::Acquire){Err(BlackChpokToolCode::Unavailable)}
-                else{blackchpok_model_catalog(&root)};
+            let result=blackchpok_scan_catalogs(&roots,&stop);
             let _=send.send(result);ctx.request_repaint();
         }){
             Ok(_)=>{self.catalog_worker=Some(receive);true}
@@ -262,10 +298,14 @@ impl BlackChpokModelHub{
         ui.heading(tr("blackchpok_model_local"));
         ui.label(tr("blackchpok_model_local_notice"));
         let busy=self.worker.is_some()||self.bundle_worker.is_some()||self.pair_worker.is_some()||self.catalog_worker.is_some();
-        ui.collapsing(tr("blackchpok_model_catalog_title"),|ui|{
+        egui::CollapsingHeader::new(tr("blackchpok_model_catalog_title")).default_open(true).show(ui,|ui|{
             ui.weak(tr("blackchpok_model_catalog_notice"));
             if !self.standard_catalog_roots.is_empty(){
                 ui.label(tr("blackchpok_model_standard_catalogs"));
+                if ui.add_enabled(!busy,egui::Button::new(tr("blackchpok_model_catalog_all"))).clicked(){
+                    self.blackchpok_begin_standard_scan(ui.ctx());
+                }
+                let busy=busy||self.catalog_worker.is_some();
                 let mut selected=None;
                 for root in &self.standard_catalog_roots{
                     ui.push_id(root,|ui|{
@@ -285,14 +325,27 @@ impl BlackChpokModelHub{
             if self.catalog_cancelled{ui.label(tr("blackchpok_model_cancelled"));}
             let mut selected=None;
             match &self.catalog_result{
-                Some(Ok(paths))=>{
-                    ui.label(format!("{}: {}",tr("blackchpok_model_catalog_count"),paths.len()));
-                    egui::ScrollArea::vertical().id_salt("blackchpok_model_catalog").max_height(180.).show(ui,|ui|{
-                        for path in paths{
+                Some(Ok(listing))=>{
+                    ui.label(format!("{}: {}",tr("blackchpok_model_catalog_count"),listing.paths.len()));
+                    for root in &listing.unavailable{
+                        ui.label(tr("blackchpok_model_catalog_denied"));
+                        ui.weak(root.display().to_string());
+                    }
+                    ui.add(egui::TextEdit::singleline(&mut self.catalog_query).char_limit(256)
+                        .hint_text(tr("blackchpok_model_catalog_filter")));
+                    let matches=listing.paths.iter().filter(|path|blackchpok_catalog_matches(path,&self.catalog_query));
+                    let count=matches.clone().count();
+                    if count==0{ui.weak(tr("blackchpok_model_catalog_no_match"));}
+                    egui::ScrollArea::vertical().id_salt("blackchpok_model_catalog").max_height(220.).show(ui,|ui|{
+                        for path in matches{
                             if let Some(name)=path.file_name().and_then(|n|n.to_str()){
-                                if ui.add_enabled(!busy,egui::Button::new(format!("{name:?}"))).clicked(){
-                                    selected=path.to_str().map(str::to_owned);
-                                }
+                                ui.push_id(path,|ui|{
+                                    let chosen=path.to_str()==Some(self.path.as_str());
+                                    if ui.add_enabled(!busy,egui::Button::new(format!("{name:?}")).selected(chosen)).clicked(){
+                                        selected=path.to_str().map(str::to_owned);
+                                    }
+                                    if let Some(parent)=path.parent(){ui.weak(parent.display().to_string());}
+                                });
                             }
                         }
                     });
@@ -531,7 +584,29 @@ mod blackchpok_tests{
             assert!(std::time::Instant::now()<deadline);
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        assert_eq!(hub.catalog_result.as_ref().unwrap().as_ref().unwrap(),&vec![portable.join("existing.gguf")]);
+        assert_eq!(hub.catalog_result.as_ref().unwrap().as_ref().unwrap().paths,vec![portable.join("existing.gguf")]);
+        let other=config.join("models");
+        assert!(hub.blackchpok_begin_standard_scan(&ctx));
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(10);
+        while hub.blackchpok_shutdown_busy(){
+            hub.blackchpok_tick();assert!(std::time::Instant::now()<deadline);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let listing=hub.catalog_result.as_ref().unwrap().as_ref().unwrap();
+        assert_eq!(listing.paths,vec![portable.join("existing.gguf")]);
+        assert_eq!(listing.unavailable,vec![other.clone()]);
+        assert!(!other.exists());
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("existing.gguf"),b"distinct model").unwrap();
+        let stop=AtomicBool::new(false);
+        let listing=blackchpok_scan_catalogs(&[portable.clone(),other.clone()],&stop).unwrap();
+        assert_eq!(listing.paths.len(),2);assert!(listing.unavailable.is_empty());
+        assert!(listing.paths.contains(&other.join("existing.gguf")));
+        assert!(blackchpok_catalog_matches(&other.join("existing.gguf"),"CONFIG EXISTING"));
+        assert!(!blackchpok_catalog_matches(&other.join("existing.gguf"),"missing"));
+        assert_eq!(blackchpok_scan_catalogs(&[portable.clone(),portable.clone()],&stop).unwrap().paths.len(),1);
+        stop.store(true,Ordering::Release);
+        assert!(blackchpok_scan_catalogs(&[portable,other],&stop).is_err());
         assert!(hub.model_pin.is_empty()&&hub.path.is_empty());
         assert!(blackchpok_standard_catalog_roots(Some(Path::new("relative")),None).is_empty());
     }
@@ -571,7 +646,7 @@ fn blackchpok_cancelled_catalog_discards_late_listing(){
     let (tx,rx)=mpsc::sync_channel(1);
     hub.catalog_worker=Some(rx);
     let stop=hub.blackchpok_inspection_flag();
-    tx.send(Ok(vec![PathBuf::from("stale.gguf")])).unwrap();
+    tx.send(Ok(BlackChpokCatalogListing{paths:vec![PathBuf::from("stale.gguf")],unavailable:Vec::new()})).unwrap();
     hub.blackchpok_stop_inspection();
     assert!(stop.load(Ordering::Acquire));
     hub.blackchpok_tick();

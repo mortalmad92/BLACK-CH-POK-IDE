@@ -401,3 +401,6 @@ blackchpok_service_denied=Доступ заборонено
 blackchpok_service_unavailable=Стан недоступний
 blackchpok_service_unsupported=Спостереження за диспетчером служб на цій платформі ще не реалізовано.
 blackchpok_service_unexpected=Неочікуваний тип або стан служби
+blackchpok_model_catalog_all=Знайти всі локальні моделі
+blackchpok_model_catalog_filter=Фільтр за назвою моделі або папкою
+blackchpok_model_catalog_no_match=Відповідних файлів моделей немає.
