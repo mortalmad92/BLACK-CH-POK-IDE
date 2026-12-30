@@ -160,6 +160,36 @@ fn blackchpok_check_host_model_budget(bundle:&BlackChpokVerifiedBundle,model:&mu
     }
     Ok(())
 }
+/// Read-only continuous native IDE entry, without a compiler or workspace
+/// effect grant. It uses the same verified pair, resource and worker gates.
+/// SAFETY: identical independent admission requirements as the admitted
+/// model factory. This is not a Model Hub review-to-execution conversion.
+pub(crate) unsafe fn blackchpok_start_admitted_readonly_agent(
+    panel:&mut crate::blackchpok_queue_panel::BlackChpokQueuePanel,workspace:std::path::PathBuf,chat:String,
+    bundle:BlackChpokVerifiedBundle,mut model:BlackChpokVerifiedModel,available_ram:u64,context:u32,allow_embeddings:bool)
+    ->std::io::Result<()>{
+    blackchpok_check_host_model_budget(&bundle,&mut model,available_ram,context,allow_embeddings)?;
+    let identity=crate::blackchpok_native_profile::BlackChpokV5SessionIdentity{
+        bundle_digest:bundle.blackchpok_digest(),model_digest:model.blackchpok_digest(),context,allow_embeddings};
+    let factory=unsafe{blackchpok_admitted_model_factory(bundle,model,available_ram,context,allow_embeddings)};
+    panel.blackchpok_start_readonly_identified(workspace,chat,factory,identity)
+}
+
+/// Fresh host admission is required even after a clean read-only Stop.
+/// The panel supplies the retained workspace/chat; no implicit fallback.
+/// SAFETY: same independently reviewed native pair and resource admission
+/// requirements as the initial read-only start.
+pub(crate) unsafe fn blackchpok_resume_admitted_readonly_agent(
+    panel:&mut crate::blackchpok_queue_panel::BlackChpokQueuePanel,
+    bundle:BlackChpokVerifiedBundle,mut model:BlackChpokVerifiedModel,available_ram:u64,context:u32,allow_embeddings:bool)
+    ->std::io::Result<()>{
+    blackchpok_check_host_model_budget(&bundle,&mut model,available_ram,context,allow_embeddings)?;
+    let identity=crate::blackchpok_native_profile::BlackChpokV5SessionIdentity{
+        bundle_digest:bundle.blackchpok_digest(),model_digest:model.blackchpok_digest(),context,allow_embeddings};
+    let factory=unsafe{blackchpok_admitted_model_factory(bundle,model,available_ram,context,allow_embeddings)};
+    panel.blackchpok_resume_readonly_agent(factory,identity)
+}
+
 /// Unified trusted-host entry to the actual native model + continuous
 /// Guardian queue panel, optionally with independently admitted public
 /// research. It transfers verified file handles and existing compiler
@@ -666,9 +696,13 @@ mod blackchpok_acceptance_tests{
         // SAFETY: this ignored physical test requires independently
         // reviewed exact ABI and dependency admission, not hash matching
         // or the environment interlock alone.
-        let factory=unsafe{blackchpok_admitted_model_factory(bundle,model,ram,
-            crate::blackchpok_native_profile::BLACKCHPOK_V5_REVIEW_CONTEXT,false)};
-        let mut worker=BlackChpokAgentWorker::blackchpok_start_continuous(queue,workspace.clone(),"native-worker".into(),factory).unwrap();
+        let context=crate::blackchpok_native_profile::BLACKCHPOK_V5_REVIEW_CONTEXT;
+        let identity=crate::blackchpok_native_profile::BlackChpokV5SessionIdentity{
+            bundle_digest:bundle.blackchpok_digest(),model_digest:model.blackchpok_digest(),context,allow_embeddings:false};
+        let mut panel=crate::blackchpok_queue_panel::BlackChpokQueuePanel::blackchpok_physical_fixture(queue);
+        unsafe{blackchpok_start_admitted_readonly_agent(&mut panel,workspace.clone(),"native-worker".into(),
+            bundle,model,ram,context,false)}.unwrap();
+        let mut worker=panel.blackchpok_take_physical_fixture_worker();
         fn blackchpok_wait(worker:&mut BlackChpokAgentWorker,condition:impl Fn(&BlackChpokAgentWorker)->bool){
             let deadline=Instant::now()+Duration::from_secs(300);
             loop{
@@ -704,14 +738,12 @@ mod blackchpok_acceptance_tests{
             std::thread::sleep(Duration::from_millis(20));
         };
         assert_eq!(exit.result,Ok(BlackChpokWorkerStatus::Stopped));
-        let resume=exit.resume.expect("clean Stop retains scope");
-        let mut queue=exit.queue.unwrap();
+        assert_eq!(exit.resume.as_ref().expect("clean Stop retains scope").blackchpok_model_identity(),Some(identity));
+        assert_eq!(exit.queue.as_ref().unwrap().blackchpok_task_count(),2);
         assert!(!BLACKCHPOK_SESSION_ACTIVE.load(Ordering::Acquire));
-        assert_eq!(queue.blackchpok_tasks().len(),2);
-        queue.blackchpok_enqueue(BlackChpokNewTask{id:"native-worker-restart".into(),chat_id:"native-worker".into(),
-            workspace:workspace.to_str().unwrap().into(),
-            goal:"Return only a final action JSON object with text BLACKCHPOK_WORKER_RESTART. Do not read or edit files.".into(),
-            from_user:true,dependencies:vec![]}).unwrap();
+        panel.blackchpok_return_physical_fixture_exit(exit);
+        panel.blackchpok_physical_fixture_enqueue_resume(
+            "Return only a final action JSON object with text BLACKCHPOK_WORKER_RESTART. Do not read or edit files.".into()).unwrap();
         // Fresh exact pins and fresh host RAM, still under the independently
         // reviewed physical fixture gate. The old factory is consumed.
         let (bundle,model)=crate::blackchpok_runtime_bundle::blackchpok_verify_v5_pair_cancellable(
@@ -720,10 +752,8 @@ mod blackchpok_acceptance_tests{
             ram,crate::blackchpok_host_memory::BlackChpokHostMemory::blackchpok_detect()).unwrap();
         // SAFETY: the dedicated ignored fixture requires independent
         // exact native and host admission to remain valid for both opens.
-        let factory=unsafe{blackchpok_admitted_model_factory(bundle,model,available,
-            crate::blackchpok_native_profile::BLACKCHPOK_V5_REVIEW_CONTEXT,false)};
-        let mut worker=BlackChpokAgentWorker::blackchpok_start_resumed(queue,workspace.clone(),"native-worker".into(),
-            factory,None,None,resume).unwrap();
+        unsafe{blackchpok_resume_admitted_readonly_agent(&mut panel,bundle,model,available,context,false)}.unwrap();
+        let mut worker=panel.blackchpok_take_physical_fixture_worker();
         blackchpok_wait(&mut worker,|w|w.blackchpok_review().is_some());
         assert!(!worker.blackchpok_review_is_edit());
         assert_eq!(worker.blackchpok_review(),Some("BLACKCHPOK_WORKER_RESTART"));
@@ -739,7 +769,7 @@ mod blackchpok_acceptance_tests{
             std::thread::sleep(Duration::from_millis(20));
         };
         assert_eq!(exit.result,Ok(BlackChpokWorkerStatus::Stopped));
-        assert!(exit.resume.is_some());
+        assert_eq!(exit.resume.as_ref().unwrap().blackchpok_model_identity(),Some(identity));
         drop(exit.queue.unwrap());
         assert!(!BLACKCHPOK_SESSION_ACTIVE.load(Ordering::Acquire));
         let queue=BlackChpokNativeQueue::blackchpok_open(&profile).unwrap();
