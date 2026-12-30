@@ -14,7 +14,6 @@ use std::{io,path::PathBuf,sync::{Arc,Mutex,atomic::{AtomicBool,Ordering},
 
 use crate::blackchpok_host_memory::{BlackChpokHostMemory,BlackChpokMemoryGovernor,
     BlackChpokMemoryPressure,BlackChpokCpuTimes,BlackChpokCpuPacer};
-use crate::blackchpok_autonomous_policy::BlackChpokTaskStatus;
 
 const BLACKCHPOK_RESOURCE_POLL:Duration=Duration::from_secs(1);
 const BLACKCHPOK_CPU_PACE:Duration=Duration::from_millis(250);
@@ -352,8 +351,11 @@ impl BlackChpokAgentWorker{
                     // durable reservation. No interruption or replay
                     // of an in-flight effect. A retained model may be
                     // released only between tasks, never during an effect.
-                    if continuous&&agent.blackchpok_tasks().iter().any(|task|
-                        task.spec.chat_id==chat&&task.status==BlackChpokTaskStatus::Pending){
+                    // Pending does not imply runnable: a failed dependency
+                    // must not keep an otherwise idle session in resource wait.
+                    // The same scheduler selects again for durable reservation.
+                    let ready=!continuous||agent.blackchpok_dispatch_ready(&chat)?;
+                    if continuous&&ready{
                         loop{
                             let now=Instant::now();let memory=BlackChpokHostMemory::blackchpok_detect();
                             let (pressure,busy,paced)=pacing.blackchpok_observe(now,memory,BlackChpokCpuTimes::blackchpok_detect());
@@ -381,7 +383,7 @@ impl BlackChpokAgentWorker{
                     if compiler.as_ref().is_some_and(|backend|backend.blackchpok_check_workspace(&workspace).is_err()){
                         return Err(E::InvalidState);
                     }
-                    if !agent.blackchpok_start_next(&chat)?{
+                    if !ready||!agent.blackchpok_start_next(&chat)?{
                         if !continuous{return Ok(BlackChpokWorkerStatus::NoTask);}
                         waiting.store(true,Ordering::Release);
                         // No repeated disk writes, workspace scans or model

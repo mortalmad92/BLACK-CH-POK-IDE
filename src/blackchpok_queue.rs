@@ -3221,9 +3221,9 @@ impl BlackChpokNativeQueue {
         Ok(first_agent)
     }
 
-    /// Returns a dispatch ticket only after durable reservation. The caller
-    /// must independently authorize effects via Guardian and operation journal.
-    pub fn blackchpok_reserve(&mut self, chat: &str, workspace: &str) -> io::Result<Option<BlackChpokTicket>> {
+    // Shared scheduling decision; no reservation, journal or storage write.
+    // Archive payloads are still revalidated by the durable reserve path.
+    fn blackchpok_ready_index(&mut self,chat:&str,workspace:&str)->io::Result<Option<usize>>{
         if chat.trim().is_empty() || workspace.trim().is_empty() { return Err(blackchpok_denied("Missing task scope")); }
         if self.blackchpok_scope_conflict(chat,workspace) {
             return Err(blackchpok_denied("Queue workspace mismatch"));
@@ -3243,7 +3243,16 @@ impl BlackChpokNativeQueue {
                 recovery_blocked:self.blackchpok_active_tasks().iter().any(|t|t.recovery_required),running:false};
             blackchpok_next_ready(&views,chat,gate).map_err(blackchpok_invalid)?
         };
-        let Some(index) = index else { return Ok(None); };
+        Ok(index)
+    }
+    pub(crate) fn blackchpok_dispatch_ready(&mut self,chat:&str,workspace:&str)->io::Result<bool>{
+        self.blackchpok_ready_index(chat,workspace).map(|index|index.is_some())
+    }
+
+    /// Returns a dispatch ticket only after durable reservation. The caller
+    /// must independently authorize effects via Guardian and operation journal.
+    pub fn blackchpok_reserve(&mut self, chat: &str, workspace: &str) -> io::Result<Option<BlackChpokTicket>> {
+        let Some(index)=self.blackchpok_ready_index(chat,workspace)? else{return Ok(None);};
         if let Err(e)=self.blackchpok_verify_archived_dependencies(&self.state.tasks[index]){
             self.fault=true;
             return Err(e);
@@ -3586,6 +3595,39 @@ mod blackchpok_tests {
         let mut q = BlackChpokNativeQueue::blackchpok_open(&tmp.0).unwrap();
         assert_eq!(q.blackchpok_tasks()[1].result,"verified");
         assert_eq!(q.blackchpok_reserve("chat","trusted-root").unwrap().unwrap().id,"after");
+    }
+
+    #[test]
+    fn blackchpok_dispatch_readiness_never_reserves_blocked_tasks(){
+        for indexed in [false,true]{
+            let tmp=BlackChpokTemp::blackchpok_new();
+            let mut q=if indexed{BlackChpokNativeQueue::blackchpok_open_indexed(&tmp.0).unwrap()}
+                else{BlackChpokNativeQueue::blackchpok_open(&tmp.0).unwrap()};
+            q.blackchpok_enqueue(blackchpok_spec("parent",true,&[])).unwrap();
+            q.blackchpok_enqueue(blackchpok_spec("child",true,&["parent"])).unwrap();
+            let generation=q.state.generation;
+            assert!(q.blackchpok_dispatch_ready("chat","trusted-root").unwrap());
+            assert_eq!(q.state.generation,generation);
+            assert_eq!(q.blackchpok_tasks()[0].attempt,0);
+            assert!(q.blackchpok_dispatch_ready("chat","foreign-root").is_err());
+            let parent=q.blackchpok_reserve("chat","trusted-root").unwrap().unwrap();
+            assert_eq!(parent.id,"parent");
+            assert!(!q.blackchpok_dispatch_ready("chat","trusted-root").unwrap());
+            q.blackchpok_settle_verified(&parent,BlackChpokVerifiedOutcome::FailedSettled,String::new()).unwrap();
+            let generation=q.state.generation;
+            let bytes=fs::read(tmp.0.join(BLACKCHPOK_SNAPSHOT)).unwrap();
+            for _ in 0..3{
+                assert!(!q.blackchpok_dispatch_ready("chat","trusted-root").unwrap());
+                assert!(q.blackchpok_reserve("chat","trusted-root").unwrap().is_none());
+            }
+            assert_eq!(q.state.generation,generation);
+            assert_eq!(fs::read(tmp.0.join(BLACKCHPOK_SNAPSHOT)).unwrap(),bytes);
+            assert_eq!(q.blackchpok_tasks()[1].status,BlackChpokTaskStatus::Pending);
+            assert_eq!(q.blackchpok_tasks()[1].attempt,0);
+            q.blackchpok_enqueue(blackchpok_spec("independent",true,&[])).unwrap();
+            assert!(q.blackchpok_dispatch_ready("chat","trusted-root").unwrap());
+            assert_eq!(q.blackchpok_reserve("chat","trusted-root").unwrap().unwrap().id,"independent");
+        }
     }
 
     #[cfg(any(target_os="linux",target_os="macos"))]

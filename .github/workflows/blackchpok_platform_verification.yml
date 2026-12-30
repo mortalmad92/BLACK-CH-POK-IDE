@@ -123,7 +123,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix: >-
-        ${{ fromJSON((github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[blackchpok-full-ci]')) && '{"include":[{"os":"ubuntu-24.04","target":"x86_64-unknown-linux-gnu","arch":"X64"},{"os":"ubuntu-24.04-arm","target":"aarch64-unknown-linux-gnu","arch":"ARM64"},{"os":"windows-2025","target":"x86_64-pc-windows-msvc","arch":"X64"},{"os":"windows-11-arm","target":"aarch64-pc-windows-msvc","arch":"ARM64"},{"os":"macos-15","target":"aarch64-apple-darwin","arch":"ARM64"},{"os":"macos-15-intel","target":"x86_64-apple-darwin","arch":"X64"}]}' || (contains(github.event.head_commit.message, '[blackchpok-windows-ide-ci]') && '{"include":[{"os":"ubuntu-24.04","target":"x86_64-unknown-linux-gnu","arch":"X64"},{"os":"windows-2025","target":"x86_64-pc-windows-msvc","arch":"X64"}]}' || '{"include":[{"os":"ubuntu-24.04","target":"x86_64-unknown-linux-gnu","arch":"X64"}]}')) }}
+        ${{ fromJSON((github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[blackchpok-full-ci]')) && '{"include":[{"os":"ubuntu-24.04","target":"x86_64-unknown-linux-gnu","arch":"X64"},{"os":"ubuntu-24.04-arm","target":"aarch64-unknown-linux-gnu","arch":"ARM64"},{"os":"windows-2025","target":"x86_64-pc-windows-msvc","arch":"X64"},{"os":"windows-11-arm","target":"aarch64-pc-windows-msvc","arch":"ARM64"},{"os":"macos-15","target":"aarch64-apple-darwin","arch":"ARM64"},{"os":"macos-15-intel","target":"x86_64-apple-darwin","arch":"X64"}]}' || (contains(github.event.head_commit.message, '[blackchpok-macos-ide-ci]') && '{"include":[{"os":"ubuntu-24.04","target":"x86_64-unknown-linux-gnu","arch":"X64"},{"os":"windows-2025","target":"x86_64-pc-windows-msvc","arch":"X64"},{"os":"macos-15","target":"aarch64-apple-darwin","arch":"ARM64"},{"os":"macos-15-intel","target":"x86_64-apple-darwin","arch":"X64"}]}') || (contains(github.event.head_commit.message, '[blackchpok-windows-ide-ci]') && '{"include":[{"os":"ubuntu-24.04","target":"x86_64-unknown-linux-gnu","arch":"X64"},{"os":"windows-2025","target":"x86_64-pc-windows-msvc","arch":"X64"}]}' || '{"include":[{"os":"ubuntu-24.04","target":"x86_64-unknown-linux-gnu","arch":"X64"}]}')) }}
     env:
       CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS: fallback
     steps:
@@ -203,7 +203,9 @@ jobs:
           # storage input is unchanged. Full milestones and new targets
           # still run the benchmark. All other tests always execute.
           scale_reference=2d04a75beaa07aae9e50d40f7c14338efdf6d570
-          scale_flags=()
+          # Bash 3.2 on macOS rejects an empty array under nounset.
+          # Positional parameters preserve zero or two exact test arguments.
+          set --
           if [[ "$GITHUB_EVENT_NAME" == push && "$RUNNER_ARCH" == X64 && ( "$RUNNER_OS" == Linux || "$RUNNER_OS" == Windows ) ]] \
             && [[ "$(git log -1 --format=%B)" != *"[blackchpok-full-ci]"* ]] \
             && git fetch --no-tags --depth=1 origin "$scale_reference" \
@@ -212,12 +214,12 @@ jobs:
                 src/blackchpok_main.rs src/blackchpok_queue.rs src/blackchpok_durable.rs \
                 src/blackchpok_host_lease.rs src/blackchpok_os_sha256.rs src/blackchpok_autonomous_policy.rs \
                 src/blackchpok_verification.rs src/blackchpok_exact_edit.rs src/blackchpok_verification_compiler.rs src/blackchpok_queue_panel.rs; then
-            scale_flags+=(--skip blackchpok_v8_populated_archive_reopens_without_derived_writes)
+            set -- --skip blackchpok_v8_populated_archive_reopens_without_derived_writes
             echo "BLACKCHPOK_V8_SCALE_REUSED sha=$scale_reference run=52599437323 target=${{ matrix.target }}"
           fi
           suite_log="${RUNNER_TEMP}/blackchpok_ide_suite.log"
-          cargo +1.88.0-${{ matrix.target }} test --target "${{ matrix.target }}" --locked --all-targets -- --show-output "${scale_flags[@]}" | tee "$suite_log"
-          if [[ "${#scale_flags[@]}" == 0 ]]; then
+          cargo +1.88.0-${{ matrix.target }} test --target "${{ matrix.target }}" --locked --all-targets -- --show-output "$@" | tee "$suite_log"
+          if [[ "$#" == 0 ]]; then
             test "$(grep -Fc 'BLACKCHPOK_V8_SCALE rows=' "$suite_log")" = 1
             grep -Fq 'reopen_logical_write_bytes=[0, 0, 0] unchanged_inventory=true' "$suite_log"
           fi

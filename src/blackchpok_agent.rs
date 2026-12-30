@@ -251,6 +251,11 @@ impl BlackChpokAgent {
         self.blackchpok_enqueue(id,chat.to_owned(),goal,true,vec![])
     }
 
+    pub(crate) fn blackchpok_dispatch_ready(&mut self,chat:&str)->Result<bool,BlackChpokAgentError>{
+        if self.phase!=BlackChpokAgentPhase::Idle{return Err(BlackChpokAgentError::InvalidState);}
+        let workspace=self.tools.blackchpok_workspace().to_str().ok_or(BlackChpokAgentError::InvalidState)?;
+        self.queue.blackchpok_dispatch_ready(chat,workspace).map_err(|_|BlackChpokAgentError::Storage)
+    }
     pub fn blackchpok_start_next(&mut self, chat: &str) -> Result<bool, BlackChpokAgentError> {
         if self.phase != BlackChpokAgentPhase::Idle { return Err(BlackChpokAgentError::InvalidState); }
         let workspace = self.tools.blackchpok_workspace().to_str().ok_or(BlackChpokAgentError::InvalidState)?;
