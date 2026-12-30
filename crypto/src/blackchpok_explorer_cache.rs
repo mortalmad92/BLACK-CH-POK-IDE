@@ -136,3 +136,35 @@ pub fn blackchpok_read(root: &Path, genesis: [u8;48], height: u64, expected: [u8
     blackchpok_check_header(&bytes, &genesis, height)?;
     Ok(bytes)
 }
+
+
+// Verify an already published exact view without any write, resync or
+// repair. A concurrent cooperating reader can briefly own the cache
+// lease. Retry only that native lock contention, never bad data or a
+// missing record. The bounded wait also applies at cooperative shutdown.
+pub(crate) fn blackchpok_verify_published(root:&Path,genesis:[u8;48],height:u64,bytes:&[u8])->io::Result<()>{
+    if bytes.is_empty()||bytes.len()>BLACKCHPOK_EXPLORER_CACHE_MAX{
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let expected:[u8;48]=digest(&SHA384,bytes).as_ref().try_into()
+        .map_err(|_|io::ErrorKind::InvalidData)?;
+    for attempt in 0..=10{
+        match blackchpok_read(root,genesis,height,expected){
+            Ok(actual) if actual==bytes=>return Ok(()),
+            Ok(_)=>return Err(io::ErrorKind::InvalidData.into()),
+            Err(error) if attempt<10&&blackchpok_cache_contended(&error)=>
+                std::thread::sleep(std::time::Duration::from_millis(25)),
+            Err(error)=>return Err(error),
+        }
+    }
+    unreachable!("bounded cache verification")
+}
+
+fn blackchpok_cache_contended(error:&io::Error)->bool{
+    if error.kind()==io::ErrorKind::WouldBlock{return true;}
+    // Windows exclusive share-mode-zero cache marker. Do not retry
+    // AccessDenied, missing files, invalid data, or other I/O failures.
+    #[cfg(windows)]
+    if matches!(error.raw_os_error(),Some(32|33)){return true;}
+    false
+}

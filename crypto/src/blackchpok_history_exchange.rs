@@ -719,6 +719,15 @@ impl<'a> BlackChpokRetainedRole<'a>{
         if let Some(direct)=&self.direct{
             direct.retention.blackchpok_verify_retained_tail(self.config).map_err(|_|io::ErrorKind::PermissionDenied)?;
             if identity.head.height>0{direct.observer.blackchpok_export_latest().map_err(|_|io::ErrorKind::InvalidData)?;}
+            // A previously published retained view is part of the
+            // operational service contract. Recompute from the verified
+            // observer, not from the cache or a peer-supplied digest.
+            // Before initial publication or after an unpublished advance,
+            // the existing publication path owns the cache transition.
+            if let Some(root)=self.cache.filter(|_|direct.cached==Some(identity)){
+                let bytes=blackchpok_explorer_snapshot(&direct.observer,&self.config)?;
+                blackchpok_explorer_cache::blackchpok_verify_published(root,self.config,identity.head.height,&bytes)?;
+            }
         }
         Ok(())
     }

@@ -1753,27 +1753,27 @@ fn blackchpok_native_roles_scenario(protected: bool) {
         assert!(denied.stdout.is_empty());
         assert_eq!(denied.stderr,b"BLACKCHPOK_IDE_REVIEW_QUERY_ERROR_V1 Role(4)\n");
     };
-    let service=|exe:&Path|{
+    let service=|exe:&Path,cache:&Path|{
         let mut command=std::process::Command::new(exe);
         command.args(["service","retained-offline"]).arg(&config).arg(&config_hash)
             .arg(&light_archive.0).arg(&light_anchor.0).arg("0").arg(blackchpok_hex(&initial_floor.record_digest))
             .arg(&native.0).arg(blackchpok_hex(&native_profile)).arg("0")
-            .arg(&host.0).arg(blackchpok_hex(&host_profile)).arg(&retained_cache.0)
+            .arg(&host.0).arg(blackchpok_hex(&host_profile)).arg(cache)
             .arg("confirm-retained-offline");
         command
     };
-    assert_eq!(service(chain).output().unwrap().status.code(),Some(2));
+    assert_eq!(service(chain,&retained_cache.0).output().unwrap().status.code(),Some(2));
     #[cfg(windows)]
     {
         // Not launched by SCM; must not fall back to a console process.
-        assert_eq!(service(light).output().unwrap().status.code(),Some(7));
+        assert_eq!(service(light,&retained_cache.0).output().unwrap().status.code(),Some(7));
         assert!(std::fs::read_dir(&retained_cache.0).unwrap().next().is_none());
     }
     #[cfg(any(target_os="linux",target_os="macos"))]
     {
         let expected_snapshot=call_light("explorer-snapshot",Some(initial_floor),&[],None);
         assert!(expected_snapshot.status.success());
-        let mut child=service(light).stdin(std::process::Stdio::null())
+        let mut child=service(light,&retained_cache.0).stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
         let snapshot=retained_cache.0.join("blackchpok_review_0000000000000002.bin");
         let deadline=std::time::Instant::now()+std::time::Duration::from_secs(30);
@@ -1808,6 +1808,52 @@ fn blackchpok_native_roles_scenario(protected: bool) {
         let bytes=std::fs::read(snapshot).unwrap();
         assert!(std::str::from_utf8(&bytes).unwrap().contains("\"live\":false"));
         blackchpok_success(call_light("head",Some(initial_floor),&[],None),&blackchpok_head(first));
+
+        // A separate disposable cache preserves the successful service
+        // fixture above. Corrupt only its published snapshot, not the
+        // ledger or either independently retained receipt. A service
+        // must not report a clean stop with a known damaged public view.
+        let damaged=BlackChpokProcessDir::blackchpok_new();
+        let mut child=service(light,&damaged.0).stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
+        let snapshot=damaged.0.join("blackchpok_review_0000000000000002.bin");
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(30);
+        let lease=loop{
+            if snapshot.is_file(){
+                if let Ok(lease)=blackchpok_crypto::blackchpok_storage_lease::BlackChpokStorageLease::blackchpok_claim(&damaged.0){
+                    break lease;
+                }
+            }
+            if child.try_wait().unwrap().is_some()||std::time::Instant::now()>=deadline{
+                let _=child.kill();let _=child.wait();panic!("damaged cache fixture admission timeout");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        let mut corrupt=std::fs::read(&snapshot).unwrap();
+        assert_eq!(corrupt,expected_snapshot.stdout);
+        corrupt[0]^=1;
+        std::fs::write(&snapshot,&corrupt).unwrap();
+        drop(lease);
+        let signal=std::process::Command::new("/bin/kill").arg("-TERM").arg(child.id().to_string()).status();
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(10);
+        let status=loop{
+            if let Some(status)=child.try_wait().unwrap(){break status;}
+            if std::time::Instant::now()>=deadline{
+                let _=child.kill();let _=child.wait();panic!("damaged cache fixture stop timeout");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        assert!(signal.unwrap().success());
+        assert_eq!(status.code(),Some(7));
+        assert_eq!(std::fs::read(snapshot).unwrap(),corrupt);
+        blackchpok_success(call_light("head",Some(initial_floor),&[],None),&blackchpok_head(first));
+        for (root,profile) in [(&native.0,native_profile),(&host.0,host_profile)]{
+            let expected=blackchpok_crypto::blackchpok_storage_lease::blackchpok_recovery_anchor_store::BlackChpokHistoryReceipt{
+                revision:0,floor:initial_floor};
+            let retained=BlackChpokHistoryRetention::blackchpok_claim(root,&light_archive.0,&light_anchor.0,
+                scope,profile,initial_floor,expected).unwrap();
+            assert_eq!(retained.blackchpok_receipt(scope).unwrap(),expected);
+        }
     }
     blackchpok_failure(call_chain("export", Some(initial_floor), &[], None), 4);
     blackchpok_failure(call_light("export", Some(initial_floor), &[], None), 2);
@@ -1904,7 +1950,7 @@ fn blackchpok_native_roles_scenario(protected: bool) {
             use blackchpok_crypto::blackchpok_storage_lease::blackchpok_recovery_anchor_store::BlackChpokHistoryReceipt;
             let expected_snapshot=call_light("explorer-snapshot",Some(next),&[],None);
             assert!(expected_snapshot.status.success());
-            let mut command=service(light);
+            let mut command=service(light,&retained_cache.0);
             command.args(["recover-target",&next.height.to_string(),&blackchpok_hex(&next.record_digest)]);
             let mut child=command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null()).spawn().unwrap();
