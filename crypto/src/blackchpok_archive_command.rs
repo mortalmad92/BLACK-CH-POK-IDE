@@ -1188,7 +1188,7 @@ fn blackchpok_session(args: &[OsString], role: BlackChpokArchiveRole,
 /// independent anchor and native role lease remain the authority.
 /// No validator, signer, network listener or implicit initialization.
 pub(crate) fn blackchpok_native_segmented_service(args:&[OsString],
-    control:blackchpok_crypto::blackchpok_service_control::BlackChpokServiceControl<'_>)->io::Result<()>{
+    control:blackchpok_crypto::blackchpok_service_control::BlackChpokServiceControl<'_>,check_only:bool)->io::Result<()>{
     use blackchpok_crypto::{blackchpok_storage_lease::{
         blackchpok_adaptive_archive::{BlackChpokChainAdaptiveArchive,BlackChpokAdaptiveHead,BLACKCHPOK_SEGMENT_WORK_BYTES},
         blackchpok_phase_block_store::BlackChpokPhaseBlockStore},
@@ -1197,7 +1197,7 @@ pub(crate) fn blackchpok_native_segmented_service(args:&[OsString],
         blackchpok_service_control::blackchpok_serve_retained_idle};
     use io::ErrorKind as I;
     if !matches!(args.len(),12|15)||args[0]!="segmented-offline"||args[11]!="confirm-segmented-offline"
-        ||(args.len()==15&&args[12]!="recover-target"){return Err(I::InvalidInput.into());}
+        ||(args.len()==15&&args[12]!="recover-target")||(check_only&&args.len()!=12){return Err(I::InvalidInput.into());}
     let number=|i:usize|blackchpok_number(args[i].to_str().ok_or(I::InvalidInput)?).map_err(|_|I::InvalidInput);
     let hash=|i:usize|blackchpok_hex::<48>(args[i].to_str().ok_or(I::InvalidInput)?).map_err(|_|I::InvalidInput);
     let config=Path::new(&args[1]);let root=Path::new(&args[3]);let anchor=Path::new(&args[4]);
@@ -1235,6 +1235,7 @@ pub(crate) fn blackchpok_native_segmented_service(args:&[OsString],
     };
     let source=archive.blackchpok_verified_source(genesis,&gate).map_err(|_|I::InvalidData)?;
     drop(admission);
+    if check_only{return source.blackchpok_verify_retained_tail().map_err(|_|I::InvalidData.into());}
     blackchpok_serve_retained_idle(control,std::time::Duration::from_secs(30),||
         source.blackchpok_verify_retained_tail().map_err(|_|I::InvalidData.into()))
 }
@@ -1244,13 +1245,13 @@ pub(crate) fn blackchpok_native_segmented_service(args:&[OsString],
 /// same direct retained-role engine and managed loop, not a second
 /// synchronization implementation or a fake online readiness report.
 pub(crate) fn blackchpok_native_retained_service(args:&[OsString],
-    control:blackchpok_crypto::blackchpok_service_control::BlackChpokServiceControl<'_>)->io::Result<()>{
+    control:blackchpok_crypto::blackchpok_service_control::BlackChpokServiceControl<'_>,check_only:bool)->io::Result<()>{
     use blackchpok_crypto::{blackchpok_history_exchange::{BlackChpokRetainedRole,BlackChpokHistorySync},
         blackchpok_storage_lease::{blackchpok_phase_block_store::BlackChpokPhaseBlockStore,
             blackchpok_recovery_anchor_store::{BlackChpokHistoryReceipt,BlackChpokHistoryRetention}}};
     use io::ErrorKind as I;
     if !matches!(args.len(),14|17)||args[0]!="retained-offline"||args[13]!="confirm-retained-offline"
-        ||(args.len()==17&&args[14]!="recover-target"){
+        ||(args.len()==17&&args[14]!="recover-target")||(check_only&&args.len()!=14){
         return Err(I::InvalidInput.into());
     }
     let text=|index:usize|args[index].to_str().ok_or(I::InvalidInput);
@@ -1286,6 +1287,7 @@ pub(crate) fn blackchpok_native_retained_service(args:&[OsString],
             hash,native_profile,genesis,&retention,true)?;
         (role,BlackChpokHistorySync::blackchpok_new(hash,floor)?,retention)
     };
+    if check_only{return role.blackchpok_verify_direct_readiness(&retention);}
     role.blackchpok_serve_managed(&mut sync,&mut retention,control,std::time::Duration::from_secs(1),1,
         |_,_|Ok(None),|_,_|Err(I::Unsupported.into()),|_,_,_|Ok(()))
 }

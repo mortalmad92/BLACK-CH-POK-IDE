@@ -1,8 +1,10 @@
 # BlackChpok — current engineering handoff
 
-2026-12-30. Product version 0.1.0-dev.14. Last successful focused product commit `234bcc250359368beb6ba42abf987b4c4a4da4dd` (dev.12); read actual RUST HEAD before editing. dev.13 Chain PASS, Platform/TLS pending at last observation; dev.14 CI pending.
+2026-12-30. Product version 0.1.0-dev.15. Last successful focused product commit `59a8c9fe8641b7ca4d2c62142e047619ad8af1d8` (dev.14); read actual RUST HEAD before editing. dev.15 CI pending.
 
 ## Verified state
+
+- dev.14: [Platform 52836705722](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/52836705722), [Chain 52836705757](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/52836705757), [TLS 52836705729](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/52836705729) PASS; dev.13 Platform/Chain/TLS PASS. Portability skipped on both.
 
 - dev.12: [Platform 52835346126](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/52835346126), [Chain 52835346103](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/52835346103), [TLS 52835346065](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/52835346065) all successful; portability skipped. Shared RAM reserve accepted in focused CI, not physical model admission.
 
@@ -19,7 +21,7 @@
 ## Working implementation
 
 IDE editor/Guardian retains directory identity across browser/search and queue draft transfer; draft navigation/scope changes fenced; explicit local queue profile and retained chat selection, indexed durable archive with direct exact-ID task lookup from the IDE. Model Hub unified local catalog, filename/folder filter and inspection; independently admitted host prepared Start/resume, cancellable native inference with common Model Hub/Engine/agent host RAM reserve, exact model/bundle/compiler scope, durable queue, measured local-history-first optional context, explicit offline research fallback and cooperative shutdown. Ordinary main still lacks independently admitted Engine launch; no physical V5 claim.
-Chain/Light Node independent binaries, host leases, retained-only native services, two-block process recovery, independent anchors, noncreating reopen leases and direct pinned Explorer cache read while Light Node runs, plus dedicated pinned existing-archive inspection for both native roles. No live consensus/transport or real signing admission. TLS evaluation is isolated. Product versions synchronized and strict notice fingerprint equivalence gate verified.
+Chain/Light Node independent binaries, host leases, retained-only native services with one-shot exact admission check, two-block process recovery, independent anchors, noncreating reopen leases and direct pinned Explorer cache read while Light Node runs, plus dedicated pinned existing-archive inspection for both native roles. No live consensus/transport or real signing admission. TLS evaluation is isolated. Product versions synchronized and strict notice fingerprint equivalence gate verified.
 
 ## Critical path to STABLE
 
@@ -29,6 +31,6 @@ Chain/Light Node independent binaries, host leases, retained-only native service
 4. Complete other approved scope and acceptance gates from [domain index](blackchpok_reference.md); full exact matrix at milestone, independent security and real physical tests. No STABLE label/deploy before acceptance.
 5. Owner directed this cycle to product development only; leave the separate public site unchanged.
 
-## Last batch — 0.1.0-dev.14
+## Last batch — 0.1.0-dev.15
 
-Retain dev.13 [local-history-first measured context and optional research integration](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/32098e8ea962972de23458207566a06134421753/docs/blackchpok_handoff.md). Refine the actual research transport error boundary: a private typed error marker records confirmed network unavailability only after the admitted transport and cleanup path; a generic filesystem, hashing or supervisor timeout does not confer the offline continuation policy. Cache exact failure classification and do not retry or publish partial documents. Author agent-core regression covering local result review/settlement without research, cached single attempt, unchanged workspace, and unconfirmed timeout/permission/integrity failure. Same historical reference audit as dev.13; no new source authority or scope. CI pending, no real model inference or live network claim. No new dependencies, costs, site changes, migration or deployment.
+Reused historical [Rust process boundary](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/40d155931fb66121775cc0b65c0cdcb255c8cdd8/rust/blackchpok_process.rs#L1-L125) and [Python Chain launch/check](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/40d155931fb66121775cc0b65c0cdcb255c8cdd8/chain_node/launch_chain.py#L1-L125) as scoped reference only. Replace the old dependency-only check concept with actual canonical retained admission in the existing Rust native entrypoints. Run `service-check` in place of `service` with the same ordinary offline arguments, no recovery suffix. Both roles claim their real host lease and use the exact normal native admission code; Chain checks the replayed segmented tail and anchor, Light Node checks direct observer and independent host/native receipts, without service dispatcher or cache publication. Output is only a typed retained-only check receipt, never online readiness or future authority. Existing service start/stop unchanged. Added process regressions for role separation, stale floor, absent cache root and denied recovery. No new dependencies, deployment, installation or network activation. Native V5/Guardian actual independent artifact and host admission still unavailable. Previous checkpoint: https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/59a8c9fe8641b7ca4d2c62142e047619ad8af1d8/docs/blackchpok_handoff.md.

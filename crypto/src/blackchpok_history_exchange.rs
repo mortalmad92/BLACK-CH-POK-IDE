@@ -713,6 +713,13 @@ impl<'a> BlackChpokRetainedRole<'a>{
         }
         Ok((receipt,identity))
     }
+    /// One-shot preflight of the exact already opened direct retained
+    /// role. No cache publication, replay mutation, peer calls or service
+    /// readiness signal. This is not authority to start a live service.
+    pub fn blackchpok_verify_direct_readiness(&self,retention:&BlackChpokHistoryRetention)->io::Result<()>{
+        if self.direct.is_none(){return Err(io::ErrorKind::PermissionDenied.into());}
+        self.blackchpok_verify_live_tail(retention)
+    }
     fn blackchpok_verify_live_tail(&self,retention:&BlackChpokHistoryRetention)->io::Result<()>{
         let (_,identity)=self.blackchpok_match(retention)?;
         retention.blackchpok_verify_retained_tail(self.config).map_err(|_|io::ErrorKind::PermissionDenied)?;

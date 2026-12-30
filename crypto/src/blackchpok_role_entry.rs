@@ -43,7 +43,8 @@ pub(crate) fn blackchpok_entry(role: BlackChpokArchiveRole) -> std::process::Exi
     // taking the real role lease inside that entrypoint, not spawning a
     // second Light Node or pretending that review IPC is a network.
     #[cfg(any(windows,target_os="linux",target_os="macos"))]
-    if args.first().is_some_and(|arg|arg=="service"){
+    if args.first().is_some_and(|arg|arg=="service"||arg=="service-check"){
+        let check_only=args[0]=="service-check";
         use blackchpok_crypto::blackchpok_service_control::{blackchpok_run_system_service,BlackChpokSystemRole};
         use blackchpok_host_lease::{BlackChpokHostLease,BlackChpokHostRole};
         let (system,host)=match role{
@@ -57,13 +58,27 @@ pub(crate) fn blackchpok_entry(role: BlackChpokArchiveRole) -> std::process::Exi
                 (BlackChpokSystemRole::Chain,BlackChpokHostRole::Chain),
             _=>{eprintln!("BLACKCHPOK_SERVICE_ERROR_V1 2");return ExitCode::from(2);}
         };
-        let result=blackchpok_run_system_service(system,move|control|{
+        // A preflight is a bounded one-shot local admission, never an
+        // SCM dispatcher, recovery request, readiness signal or service start.
+        if check_only&&match system{BlackChpokSystemRole::Chain=>args.len()!=13,BlackChpokSystemRole::LightNode=>args.len()!=15}{
+            eprintln!("BLACKCHPOK_SERVICE_ERROR_V1 2");return ExitCode::from(2);
+        }
+        let work=move|control:blackchpok_crypto::blackchpok_service_control::BlackChpokServiceControl<'_>|{
             let _lease=BlackChpokHostLease::blackchpok_claim(host)?;
             match system{
-                BlackChpokSystemRole::Chain=>blackchpok_archive_command::blackchpok_native_segmented_service(&args[1..],control),
-                BlackChpokSystemRole::LightNode=>blackchpok_archive_command::blackchpok_native_retained_service(&args[1..],control),
+                BlackChpokSystemRole::Chain=>blackchpok_archive_command::blackchpok_native_segmented_service(&args[1..],control,check_only),
+                BlackChpokSystemRole::LightNode=>blackchpok_archive_command::blackchpok_native_retained_service(&args[1..],control,check_only),
             }
-        });
+        };
+        let result=if check_only{
+            let stop=std::sync::atomic::AtomicBool::new(false);
+            let mut forbidden_ready=||Err(std::io::ErrorKind::PermissionDenied.into());
+            work(blackchpok_crypto::blackchpok_service_control::BlackChpokServiceControl::blackchpok_from_host(&stop,&mut forbidden_ready))
+        }else{blackchpok_run_system_service(system,work)};
+        if check_only&&result.is_ok(){
+            let name=match system{BlackChpokSystemRole::Chain=>"chain",BlackChpokSystemRole::LightNode=>"light-node"};
+            println!("BLACKCHPOK_SERVICE_CHECK_V1 {name} retained-only");
+        }
         if result.is_ok(){return ExitCode::SUCCESS;}
         eprintln!("BLACKCHPOK_SERVICE_ERROR_V1 7");return ExitCode::from(7);
     }

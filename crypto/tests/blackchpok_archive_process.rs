@@ -1805,6 +1805,23 @@ fn blackchpok_native_roles_scenario(protected: bool) {
         command
     };
     assert_eq!(service(chain,&retained_cache.0).output().unwrap().status.code(),Some(2));
+    let check_light=|exe:&Path,cache:&Path|{
+        let configured=service(exe,cache);
+        let mut command=std::process::Command::new(exe);
+        command.arg("service-check").args(configured.get_args().skip(1));
+        command
+    };
+    blackchpok_success(check_light(light,&retained_cache.0).output().unwrap(),
+        "BLACKCHPOK_SERVICE_CHECK_V1 light-node retained-only\n");
+    assert!(std::fs::read_dir(&retained_cache.0).unwrap().next().is_none());
+    assert_eq!(check_light(chain,&retained_cache.0).output().unwrap().status.code(),Some(2));
+    let missing=retained_cache.0.join("absent");
+    let refused=check_light(light,&missing).output().unwrap();
+    assert_eq!(refused.status.code(),Some(7));
+    assert!(refused.stdout.is_empty()&&!missing.exists());
+    let refused=check_light(light,&retained_cache.0).args(["recover-target","1",&"01".repeat(48)]).output().unwrap();
+    assert_eq!(refused.status.code(),Some(2));
+    assert!(std::fs::read_dir(&retained_cache.0).unwrap().next().is_none());
     #[cfg(windows)]
     {
         // Not launched by SCM; must not fall back to a console process.
@@ -2408,6 +2425,19 @@ fn blackchpok_native_roles_scenario(protected: bool) {
         command
     };
     assert_eq!(chain_service(light,&latest).output().unwrap().status.code(),Some(2));
+    let check_chain=|exe:&Path,extra:&[OsString]|{
+        let configured=chain_service(exe,extra);
+        let mut command=std::process::Command::new(exe);
+        command.arg("service-check").args(configured.get_args().skip(1));
+        command
+    };
+    blackchpok_success(check_chain(chain,&latest).output().unwrap(),
+        "BLACKCHPOK_SERVICE_CHECK_V1 chain retained-only\n");
+    let denied=check_chain(chain,&sealed_args).output().unwrap();
+    assert_eq!(denied.status.code(),Some(7));assert!(denied.stdout.is_empty());
+    assert_eq!(check_chain(light,&latest).output().unwrap().status.code(),Some(2));
+    assert_eq!(check_chain(chain,&latest).args(["recover-target","1",&"01".repeat(48)]).output().unwrap().status.code(),Some(2));
+    assert_eq!(std::fs::read_dir(&sealed_root.0).unwrap().count(),2);
     #[cfg(windows)]
     assert_eq!(chain_service(chain,&latest).output().unwrap().status.code(),Some(7));
     #[cfg(any(target_os="linux",target_os="macos"))]

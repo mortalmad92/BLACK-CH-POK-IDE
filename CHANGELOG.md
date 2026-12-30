@@ -6,6 +6,17 @@ All notable product changes in BlackChpok IDE, BlackChpok Chain and BlackChpok L
 
 Documentation consolidated without a product version increment; see the current handoff and immutable reference archive.
 
+## [0.1.0-dev.15] - 2026-12-30
+
+### Added
+
+- Both independent native roles expose an explicit one-shot `service-check` using the exact ordinary retained-service admission path. It checks existing canonical storage, independent retained authority and the verified tail without starting a service manager, signaling readiness, publishing the Explorer cache, allowing recovery or enabling networking.
+- Actual native process regressions cover both role checks, wrong role, stale receipt, missing cache root and rejected recovery arguments.
+
+### Verification
+
+- Candidate CI pending; this check is not live service readiness, installation, activation, or independent native runtime approval.
+
 ## [0.1.0-dev.14] - 2026-12-30
 
 ### Fixed
