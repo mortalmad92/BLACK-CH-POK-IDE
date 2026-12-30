@@ -26,11 +26,11 @@ dependencies = [
 
 [[package]]
 name = "blackchpok-chain-core"
-version = "0.1.0-dev.2"
+version = "0.1.0-dev.3"
 
 [[package]]
 name = "blackchpok-crypto"
-version = "0.1.0-dev.2"
+version = "0.1.0-dev.3"
 dependencies = [
  "aws-lc-rs",
  "blackchpok-chain-core",

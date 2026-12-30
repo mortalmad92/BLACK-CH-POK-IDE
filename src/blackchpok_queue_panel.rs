@@ -249,6 +249,15 @@ impl BlackChpokQueuePanel{
         Self{queue:Some(queue),..Self::default()}
     }
     pub(crate) fn blackchpok_has_prepared_agent(&self)->bool{self.prepared_agent.is_some()}
+    pub(crate) fn blackchpok_model_controls_reserved(&self)->bool{
+        self.prepared_agent.is_some()||self.agent_worker.is_some()
+    }
+    // A busy inspector is a scheduling refusal, not a failed admission.
+    // Preserve the one-shot grant until the explicit Start is possible.
+    fn blackchpok_start_prepared_after_inspection(&mut self,inspection_busy:bool)->io::Result<()>{
+        if inspection_busy{return Err(io::ErrorKind::WouldBlock.into());}
+        self.blackchpok_start_prepared_agent()
+    }
     // Host-supplied default location only; no directory creation or
     // queue opening until the user explicitly chooses it.
     pub(crate) fn blackchpok_set_default_parent(&mut self,parent:Option<PathBuf>){
@@ -603,7 +612,7 @@ impl BlackChpokQueuePanel{
             self.workspace=root.to_owned();
         }
     }
-    pub(crate) fn blackchpok_show(&mut self,ui:&mut egui::Ui,language:&BlackChpokLanguage){
+    pub(crate) fn blackchpok_show(&mut self,ui:&mut egui::Ui,language:&BlackChpokLanguage,inspection_busy:bool){
         self.blackchpok_poll();
         self.blackchpok_poll_agent();
         let tr=|key:&str|language.blackchpok_text(key);
@@ -613,10 +622,11 @@ impl BlackChpokQueuePanel{
             ui.label(&prepared.chat);
             ui.label(tr(if prepared.guardian{"blackchpok_queue_prepared_guardian"}else{"blackchpok_queue_prepared_readonly"}));
             ui.monospace(format!("SHA-256: {}",crate::blackchpok_os_sha256::blackchpok_hex_sha256(prepared.identity.model_digest)));
-            let start=ui.button(tr("blackchpok_queue_prepared_start")).clicked();
+            if inspection_busy{ui.label(tr("blackchpok_queue_wait_model_inspection"));}
+            let start=ui.add_enabled(!inspection_busy,egui::Button::new(tr("blackchpok_queue_prepared_start"))).clicked();
             let discard=ui.button(tr("blackchpok_queue_prepared_discard")).clicked();
             if discard{self.blackchpok_discard_prepared_agent();}
-            else if start{let _=self.blackchpok_start_prepared_agent();}
+            else if start{let _=self.blackchpok_start_prepared_after_inspection(inspection_busy);}
             return;
         }
         if let Some(saved)=self.goal_notice{
@@ -1511,7 +1521,12 @@ mod blackchpok_tests{
         assert!(panel.agent_worker.is_none());
         assert_eq!(count.load(Ordering::SeqCst),0);
         assert_eq!(panel.queue.as_ref().unwrap().blackchpok_tasks()[0].attempt,0);
-        assert!(panel.blackchpok_start_prepared_agent().is_ok());
+        assert!(panel.blackchpok_model_controls_reserved());
+        assert_eq!(panel.blackchpok_start_prepared_after_inspection(true).unwrap_err().kind(),io::ErrorKind::WouldBlock);
+        assert!(panel.blackchpok_has_prepared_agent());
+        assert_eq!(count.load(Ordering::SeqCst),0);
+        assert!(panel.blackchpok_start_prepared_after_inspection(false).is_ok());
+        assert!(panel.blackchpok_model_controls_reserved());
         assert!(!panel.blackchpok_has_prepared_agent());
         assert!(panel.blackchpok_start_prepared_agent().is_err());
         fn blackchpok_wait(panel:&mut BlackChpokQueuePanel,condition:impl Fn(&BlackChpokQueuePanel)->bool){

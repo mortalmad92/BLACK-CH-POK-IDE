@@ -365,7 +365,7 @@ impl eframe::App for BlackChpokVisualFoundation {
             let response = egui::TopBottomPanel::bottom("queue").resizable(true).default_height(self.preferences.panel_sizes[4] as f32).show(ctx, |ui| { ui.heading(labels[4]); egui::ScrollArea::vertical().id_salt("blackchpok_queue_panel").show(ui,|ui|{
                 self.queue_panel.blackchpok_offer_workspace(ui,&locale,self.editor.blackchpok_workspace_draft());
                 self.queue_panel.blackchpok_show_model_review(ui,&locale,self.model_hub.blackchpok_review_observation());
-                self.queue_panel.blackchpok_show(ui,&locale);
+                self.queue_panel.blackchpok_show(ui,&locale,self.model_hub.blackchpok_shutdown_busy());
             }); });
             self.blackchpok_record_panel(4, response.response.rect.height());
         }
@@ -384,8 +384,12 @@ impl eframe::App for BlackChpokVisualFoundation {
             let response = egui::SidePanel::right("agent").resizable(true).default_width(self.preferences.panel_sizes[3] as f32).show(ctx, |ui| {
                 ui.heading(labels[3]);
                 egui::ScrollArea::vertical().show(ui,|ui|{
-                    self.model_hub.blackchpok_offer_folder(ui,&locale,self.editor.blackchpok_model_folder_draft());
-                    self.model_hub.blackchpok_show(ui,&locale);
+                    let reserved=self.queue_panel.blackchpok_model_controls_reserved();
+                    if reserved{ui.label(tr("blackchpok_model_session_reserved"));}
+                    ui.add_enabled_ui(!reserved,|ui|{
+                        self.model_hub.blackchpok_offer_folder(ui,&locale,self.editor.blackchpok_model_folder_draft());
+                        self.model_hub.blackchpok_show(ui,&locale);
+                    });
                 });
             });
             self.blackchpok_record_panel(3, response.response.rect.width());
@@ -531,11 +535,13 @@ fn blackchpok_run(review_cabinet: BlackChpokReviewCabinet, review_open: bool,
     };
     eframe::run_native(concat!("BlackChpok IDE — v",env!("CARGO_PKG_VERSION")), options, Box::new(move |cc| {
         let languages = BlackChpokLanguages::blackchpok_load();
+        let mut model_hub=blackchpok_model_hub::BlackChpokModelHub::default();
+        model_hub.blackchpok_set_standard_catalogs(path.as_deref().and_then(std::path::Path::parent),std::env::current_exe().ok().as_deref());
         let mut app = BlackChpokVisualFoundation {
             save_policy: BlackChpokSavePolicy::blackchpok_new(&preferences), preferences,
             languages, preference_path: path, save_failed: load_failed,
             window_observed: None, panel_gesture: false, panel_observed: [None; 6],
-            review_cabinet, review_open,model_hub:Default::default(),editor:Default::default(),queue_panel,
+            review_cabinet, review_open,model_hub,editor:Default::default(),queue_panel,
             close_state:BlackChpokCloseState::Open,
         };
         if app.queue_panel.blackchpok_has_prepared_agent(){app.preferences.visible[4]=true;}

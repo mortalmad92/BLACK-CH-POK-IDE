@@ -364,3 +364,7 @@ blackchpok_review_change_cache=Change snapshot
 blackchpok_queue_default_location=Standard local queue profile
 blackchpok_queue_default_open=Open my local queue
 blackchpok_queue_select_conversation=Use this conversation for next goal
+
+blackchpok_model_standard_catalogs=Scan standard local model folders (read only)
+blackchpok_model_session_reserved=Model controls are reserved by the prepared or running agent. Stop or discard the session to change models.
+blackchpok_queue_wait_model_inspection=Finish or cancel the existing Model Hub inspection before Start.

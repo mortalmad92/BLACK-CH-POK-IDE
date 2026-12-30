@@ -6,6 +6,17 @@ All notable product changes in BlackChpok IDE, BlackChpok Chain and BlackChpok L
 
 No additional changes recorded yet.
 
+## [0.1.0-dev.3] - 2026-12-30
+
+### Added
+
+- One-click local model discovery in the existing Model Hub for the historical portable userdata/models layout and the standard local app profile. No folders created or models loaded by scanning.
+- Coordinate Model Hub inspection and the prepared/running agent session so a large inspection cannot overlap GUI Start or change model selection during the session.
+
+### Verification
+
+- New candidate CI pending. Independent native provider and network admission remain open.
+
 ## [0.1.0-dev.2] - 2026-12-30
 
 ### Added
@@ -19,7 +30,7 @@ No additional changes recorded yet.
 
 ### Verification
 
-- New candidate CI pending. Native provider and network admission remain open.
+- Chain, Platform and isolated TLS CI passed all five executed jobs, including the strict notice fingerprint and RustSec gate. Portability was skipped by the focused matrix policy. Native provider and network admission remain open.
 
 ## [0.1.0-dev.1] - 2026-12-30
 
