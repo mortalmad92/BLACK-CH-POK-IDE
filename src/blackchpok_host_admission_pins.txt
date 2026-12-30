@@ -1,0 +1,3 @@
+# Independently reviewed exact host profile SHA-256, one lowercase digest per line.
+# Empty until real independent ABI, dependency, model, LPAC and host ACL admission.
+# Never populate from Model Hub, a generated profile hash or a CI fixture.

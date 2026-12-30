@@ -12,6 +12,7 @@ Documentation consolidated without a product version increment; see the current 
 - Integrated release candidate gate: build the three optimized Windows x64 product executables from the same exact SHA, verify versions and distribution layout, inventory hashes and collect exact locked dependency notice candidates. No public binary redistribution before legal/security/physical acceptance.
 - Full existing cross-platform candidate matrices requested. Prior dev.20 focused CI passed; original dev.21 Windows optimized layout, native bridge review and portability passed. Corrected Windows TLS test compilation boundary without adding GUI dependencies to the probe.
 - Added explicit per-role Windows automatic/demand-start configuration and inspection. Changes affect future boot only and require protected exact registration; enabling repeats real preflight.
+- Integrated cancellable Windows x64 Engine V5/Guardian host preparation in the normal IDE queue and `--agent-profile` entry. Exact independently reviewed build-pinned profile, retained runtime/model and compiler, budget and continuation checks, existing Start and effect approvals. No trust pins supplied yet; actual runtime admission remains outstanding.
 
 ## [0.1.0-dev.20] - 2026-12-31
 

@@ -53,6 +53,9 @@ mod blackchpok_native_engine;
 mod blackchpok_native_model;
 mod blackchpok_os_sha256;
 mod blackchpok_runtime_bundle;
+#[cfg(any(all(windows,target_arch="x86_64"),test))]
+#[allow(unsafe_code)] // Exact independently reviewed profile only.
+mod blackchpok_host_admission;
 #[cfg(windows)]
 #[allow(unsafe_code)] // Exact independently admitted V5 ABI, no automatic call site.
 mod blackchpok_native_bridge;
@@ -463,6 +466,10 @@ fn main() -> eframe::Result<()> {
         println!("BLACKCHPOK_SCM_STATUS_V1 light-node {}",states[1].blackchpok_wire());
         return Ok(());
     }
+    let agent_profile=args.first().is_some_and(|arg|arg=="--agent-profile");
+    if agent_profile&&(!cfg!(all(windows,target_arch="x86_64"))||args.len()!=2||!std::path::Path::new(&args[1]).is_absolute()){
+        eprintln!("BLACKCHPOK_AGENT_PROFILE_ERROR_V1 UnsupportedOrInvalid");std::process::exit(2);
+    }
     let discovery_query=args.first().is_some_and(|arg|arg=="--discovery-proof");
     let device_setup = args.first().is_some_and(|arg| arg == "--device-setup");
     let device_view = args.first().is_some_and(|arg| arg == "--device-view");
@@ -472,7 +479,7 @@ fn main() -> eframe::Result<()> {
     let cache_query = args.first().is_some_and(|arg|arg=="--review-cache-query");
     let cache_view = args.first().is_some_and(|arg|arg=="--review-cache-view");
     let direct_cache_query=args.first().is_some_and(|arg|arg=="--retained-cache-query");
-    if !args.is_empty()&&!(service_check||discovery_query||device_setup||device_view||query||pinned_query||view||cache_query||cache_view||direct_cache_query){
+    if !args.is_empty()&&!(agent_profile||service_check||discovery_query||device_setup||device_view||query||pinned_query||view||cache_query||cache_view||direct_cache_query){
         eprintln!("BLACKCHPOK_IDE_REVIEW_QUERY_ERROR_V1 Arguments");std::process::exit(2);
     }
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
@@ -482,7 +489,7 @@ fn main() -> eframe::Result<()> {
         Ok(lease) => lease,
         Err(error) if matches!(error.kind(), std::io::ErrorKind::AlreadyExists | std::io::ErrorKind::WouldBlock) => {
             eprintln!("BlackChpok IDE is already running.");
-            if service_check || query || pinned_query || view || cache_query || cache_view || direct_cache_query || device_view || device_setup || discovery_query { std::process::exit(6); }
+            if agent_profile || service_check || query || pinned_query || view || cache_query || cache_view || direct_cache_query || device_view || device_setup || discovery_query { std::process::exit(6); }
             return Ok(());
         }
         Err(error) => {
@@ -538,13 +545,21 @@ fn main() -> eframe::Result<()> {
     if device_setup && !cabinet.blackchpok_configure_device_setup(args[1..].to_vec()) {
         eprintln!("BLACKCHPOK_IDE_DEVICE_PROFILE_ERROR_V1");std::process::exit(2);
     }
-    blackchpok_run(cabinet, view || cache_view || device_view || device_setup,Default::default())
+    #[allow(unused_mut)]
+    let mut panel=blackchpok_queue_panel::BlackChpokQueuePanel::default();
+    #[cfg(all(windows,target_arch="x86_64"))]
+    if agent_profile{
+        let Some(path)=args[1].to_str() else{eprintln!("BLACKCHPOK_AGENT_PROFILE_ERROR_V1 InvalidPath");std::process::exit(2);};
+        panel.blackchpok_set_host_profile(path.to_owned());
+    }
+    blackchpok_run(cabinet, view || cache_view || device_view || device_setup,panel)
 }
 
 // The trusted host may pass its already owned queue and prepared agent
 // into this very same native IDE window, not another application. It must
 // retain the host singleton lease for the complete window lifetime.
-// The ordinary main path has no independent native execution grant.
+// The ordinary main path may stage an independently pinned host profile;
+// never derives native execution authority from the GUI or arguments.
 fn blackchpok_run(review_cabinet: BlackChpokReviewCabinet, review_open: bool,
     mut queue_panel:blackchpok_queue_panel::BlackChpokQueuePanel) -> eframe::Result<()> {
     let path = blackchpok_preferences_path();
@@ -574,7 +589,7 @@ fn blackchpok_run(review_cabinet: BlackChpokReviewCabinet, review_open: bool,
             review_cabinet, review_open,model_hub,editor:Default::default(),queue_panel,
             close_state:BlackChpokCloseState::Open,
         };
-        if app.queue_panel.blackchpok_has_prepared_agent(){app.preferences.visible[4]=true;}
+        if app.queue_panel.blackchpok_has_prepared_agent()||app.queue_panel.blackchpok_has_host_profile(){app.preferences.visible[4]=true;}
         cc.egui_ctx.set_visuals(app.preferences.theme.blackchpok_visuals());
         Ok(Box::new(app))
     }))

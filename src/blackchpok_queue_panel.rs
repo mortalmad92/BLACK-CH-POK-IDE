@@ -224,8 +224,19 @@ struct BlackChpokPreparedAgent{
     tools:BlackChpokWorkspaceTools,
     start:Box<dyn FnOnce(&mut BlackChpokQueuePanel,BlackChpokWorkspaceTools)->io::Result<()>+Send>,
 }
+#[cfg(all(windows,target_arch="x86_64"))]
+struct BlackChpokHostJob{
+    stop:std::sync::Arc<std::sync::atomic::AtomicBool>,
+    worker:std::thread::JoinHandle<io::Result<crate::blackchpok_host_admission::BlackChpokPreparedHost>>,
+}
 #[derive(Default)]
 pub(crate) struct BlackChpokQueuePanel{
+    #[cfg(all(windows,target_arch="x86_64"))]
+    host_profile:String,
+    #[cfg(all(windows,target_arch="x86_64"))]
+    host_job:Option<BlackChpokHostJob>,
+    #[cfg(all(windows,target_arch="x86_64"))]
+    host_error:Option<io::ErrorKind>,
     prepared_agent:Option<BlackChpokPreparedAgent>,
     default_parent:Option<PathBuf>,
     parent:String,workspace:String,chat:String,goal:String,
@@ -257,8 +268,58 @@ impl BlackChpokQueuePanel{
         Self{queue:Some(queue),..Self::default()}
     }
     pub(crate) fn blackchpok_has_prepared_agent(&self)->bool{self.prepared_agent.is_some()}
+    pub(crate) fn blackchpok_has_host_profile(&self)->bool{
+        #[cfg(all(windows,target_arch="x86_64"))]{!self.host_profile.is_empty()}
+        #[cfg(not(all(windows,target_arch="x86_64")))]{false}
+    }
+    fn blackchpok_host_busy(&self)->bool{
+        #[cfg(all(windows,target_arch="x86_64"))]{self.host_job.is_some()}
+        #[cfg(not(all(windows,target_arch="x86_64")))]{false}
+    }
+    #[cfg(all(windows,target_arch="x86_64"))]
+    pub(crate) fn blackchpok_set_host_profile(&mut self,path:String){self.host_profile=path;}
+    #[cfg(all(windows,target_arch="x86_64"))]
+    pub(crate) fn blackchpok_adopt_host_queue(&mut self,queue:Option<BlackChpokNativeQueue>,root:&Path)->io::Result<()>{
+        match (self.queue.as_ref(),queue){
+            (Some(current),None) if current.blackchpok_evidence_root()==root=>Ok(()),
+            (None,Some(queue)) if queue.blackchpok_evidence_root()==root=>{self.queue=Some(queue);Ok(())}
+            _=>Err(io::ErrorKind::PermissionDenied.into()),
+        }
+    }
+    #[cfg(all(windows,target_arch="x86_64"))]
+    fn blackchpok_start_host_preparation(&mut self,ctx:&egui::Context){
+        if self.blackchpok_host_busy()||self.worker.is_some()||self.agent_worker.is_some()||self.prepared_agent.is_some()
+            ||self.staged.is_some()||self.pending_goal.is_some()||!self.goal.trim().is_empty()||!self.agent_goal.trim().is_empty(){return;}
+        let path=PathBuf::from(&self.host_profile);
+        if !path.is_absolute(){self.host_error=Some(io::ErrorKind::InvalidInput);return;}
+        let root=self.queue.as_ref().map(|q|q.blackchpok_evidence_root().to_path_buf());
+        let resume=self.agent_resume.as_ref().and_then(|s|s.blackchpok_model_identity());
+        let stop=std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag=stop.clone();let ctx=ctx.clone();
+        self.host_error=None;
+        match std::thread::Builder::new().name("blackchpok_host_prepare".into()).spawn(move||{
+            let result=crate::blackchpok_host_admission::blackchpok_prepare_host(&path,root.as_deref(),resume,&flag);
+            ctx.request_repaint();result
+        }){
+            Ok(worker)=>self.host_job=Some(BlackChpokHostJob{stop,worker}),
+            Err(error)=>self.host_error=Some(error.kind()),
+        }
+    }
+    fn blackchpok_poll_host(&mut self){
+        #[cfg(all(windows,target_arch="x86_64"))]{
+            if !self.host_job.as_ref().is_some_and(|job|job.worker.is_finished()){return;}
+            let Some(job)=self.host_job.take()else{return;};
+            let result=job.worker.join().unwrap_or_else(|_|Err(io::ErrorKind::Other.into()));
+            // Cancellation consumes the preparation, not the queue or
+            // an existing execution grant. No native model was loaded.
+            if job.stop.load(std::sync::atomic::Ordering::Acquire){
+                self.host_error=Some(io::ErrorKind::Interrupted);return;
+            }
+            self.host_error=result.and_then(|prepared|prepared.blackchpok_stage(self)).err().map(|e|e.kind());
+        }
+    }
     pub(crate) fn blackchpok_model_controls_reserved(&self)->bool{
-        self.prepared_agent.is_some()||self.agent_worker.is_some()
+        self.prepared_agent.is_some()||self.agent_worker.is_some()||self.blackchpok_host_busy()
     }
     // A busy inspector is a scheduling refusal, not a failed admission.
     // Preserve the one-shot grant until the explicit Start is possible.
@@ -272,7 +333,7 @@ impl BlackChpokQueuePanel{
         self.default_parent=parent.filter(|p|p.is_absolute()&&p.to_str().is_some());
     }
     fn blackchpok_can_select_history_scope(&self)->bool{
-        self.queue.as_ref().is_some_and(|q|!q.blackchpok_storage_fault())
+        !self.blackchpok_host_busy()&&self.queue.as_ref().is_some_and(|q|!q.blackchpok_storage_fault())
             &&self.prepared_agent.is_none()&&self.agent_resume.is_none()&&self.agent_worker.is_none()
             &&self.worker.is_none()&&self.staged.is_none()&&self.pending_goal.is_none()
             &&self.goal.trim().is_empty()&&self.agent_goal.trim().is_empty()
@@ -295,12 +356,14 @@ impl BlackChpokQueuePanel{
     // Closing the window must not drop an owned queue writer while a
     // worker is settling a task or an ordinary draft.
     pub(crate) fn blackchpok_shutdown_busy(&self)->bool{
-        self.worker.is_some()||self.agent_worker.is_some()
+        self.worker.is_some()||self.agent_worker.is_some()||self.blackchpok_host_busy()
     }
     pub(crate) fn blackchpok_shutdown_has_draft(&self)->bool{
         !self.goal.trim().is_empty()||!self.agent_goal.trim().is_empty()||self.pending_goal.is_some()
     }
     pub(crate) fn blackchpok_begin_shutdown(&mut self){
+        #[cfg(all(windows,target_arch="x86_64"))]
+        if let Some(job)=&self.host_job{job.stop.store(true,std::sync::atomic::Ordering::Release);}
         if let Some(worker)=self.agent_worker.as_mut(){worker.blackchpok_stop();}
     }
 
@@ -576,11 +639,15 @@ impl BlackChpokQueuePanel{
         }
     }
     pub(crate) fn blackchpok_tick(&mut self,ctx:&egui::Context){
-        self.blackchpok_poll();self.blackchpok_poll_agent();
-        if self.agent_worker.is_some()||self.worker.is_some(){ctx.request_repaint_after(std::time::Duration::from_millis(100));}
+        self.blackchpok_poll();self.blackchpok_poll_agent();self.blackchpok_poll_host();
+        if self.agent_worker.is_some()||self.worker.is_some()||self.blackchpok_host_busy(){ctx.request_repaint_after(std::time::Duration::from_millis(100));}
     }
     pub(crate) fn blackchpok_show_global_status(&mut self,ui:&mut egui::Ui,language:&BlackChpokLanguage)->bool{
         let tr=|key:&str|language.blackchpok_text(key);
+        if self.blackchpok_host_busy(){
+            ui.label(tr("blackchpok_host_preparing"));
+            return ui.button(tr("blackchpok_queue_show")).clicked();
+        }
         if self.prepared_agent.is_some(){
             ui.label(tr("blackchpok_queue_prepared"));
             return ui.button(tr("blackchpok_queue_show")).clicked();
@@ -607,7 +674,7 @@ impl BlackChpokQueuePanel{
     }
     pub(crate) fn blackchpok_show_model_review(&self,ui:&mut egui::Ui,language:&BlackChpokLanguage,
         review:Option<crate::blackchpok_runtime_bundle::BlackChpokV5PairReview>){
-        if self.prepared_agent.is_some()||self.queue.is_none()||self.agent_worker.is_some()||self.worker.is_some()||self.staged.is_some(){return;}
+        if self.blackchpok_host_busy()||self.prepared_agent.is_some()||self.queue.is_none()||self.agent_worker.is_some()||self.worker.is_some()||self.staged.is_some(){return;}
         if let Some(review)=review{
             ui.collapsing(language.blackchpok_text("blackchpok_queue_model_review"),|ui|{
                 crate::blackchpok_model_hub::BlackChpokModelHub::blackchpok_show_review_observation(ui,language,review);
@@ -638,8 +705,32 @@ impl BlackChpokQueuePanel{
     }
     pub(crate) fn blackchpok_show(&mut self,ui:&mut egui::Ui,language:&BlackChpokLanguage,inspection_busy:bool){
         self.blackchpok_poll();
-        self.blackchpok_poll_agent();
+        self.blackchpok_poll_agent();self.blackchpok_poll_host();
         let tr=|key:&str|language.blackchpok_text(key);
+        #[cfg(all(windows,target_arch="x86_64"))]{
+            if let Some(job)=&self.host_job{
+                ui.spinner();ui.label(tr("blackchpok_host_preparing"));
+                if ui.button(tr("blackchpok_host_cancel")).clicked(){job.stop.store(true,std::sync::atomic::Ordering::Release);}
+                return;
+            }
+            if self.prepared_agent.is_none()&&self.agent_worker.is_none()&&self.worker.is_none()&&self.staged.is_none(){
+                ui.collapsing(tr("blackchpok_host_profile"),|ui|{
+                    ui.weak(tr("blackchpok_host_profile_notice"));
+                    ui.add(egui::TextEdit::singleline(&mut self.host_profile).char_limit(4096)
+                        .hint_text(tr("blackchpok_host_profile_path")).desired_width(f32::INFINITY));
+                    let ready=!inspection_busy&&Path::new(&self.host_profile).is_absolute()
+                        &&self.pending_goal.is_none()&&self.goal.trim().is_empty()&&self.agent_goal.trim().is_empty();
+                    if ui.add_enabled(ready,egui::Button::new(tr("blackchpok_host_prepare"))).clicked(){
+                        self.blackchpok_start_host_preparation(ui.ctx());
+                    }
+                    if let Some(error)=self.host_error{
+                        ui.label(tr(if error==io::ErrorKind::PermissionDenied{"blackchpok_host_not_admitted"}
+                            else if error==io::ErrorKind::Interrupted{"blackchpok_host_cancelled"}else{"blackchpok_host_prepare_failed"}));
+                    }
+                });
+                if self.blackchpok_host_busy(){return;}
+            }
+        }
         if let Some(prepared)=self.prepared_agent.as_ref(){
             ui.label(tr("blackchpok_queue_prepared"));
             ui.label(prepared.workspace.display().to_string());
