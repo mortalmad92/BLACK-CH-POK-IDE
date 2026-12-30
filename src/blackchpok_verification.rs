@@ -78,33 +78,7 @@ fn blackchpok_component(name: &str) -> bool {
             matches!(c, '\\' | ':' | '/' | '<' | '>' | '"' | '|' | '?' | '*' | '~'))
         && !blackchpok_reserved(name) && !blackchpok_protected(name)
 }
-pub(crate) fn blackchpok_linked(m: &Metadata) -> bool {
-    if m.file_type().is_symlink() { return true; }
-    #[cfg(windows)] {
-        use std::os::windows::fs::MetadataExt;
-        if m.file_attributes() & 0x400 != 0 { return true; }
-    }
-    #[cfg(unix)] {
-        use std::os::unix::fs::MetadataExt;
-        if m.is_file() && m.nlink() != 1 { return true; }
-    }
-    false
-}
-
-#[cfg(unix)]
-pub(crate) fn blackchpok_same_revision(a: &Metadata, b: &Metadata) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    (a.dev(), a.ino(), a.mode(), a.nlink(), a.len(), a.mtime(), a.mtime_nsec(), a.ctime(), a.ctime_nsec())
-        == (b.dev(), b.ino(), b.mode(), b.nlink(), b.len(), b.mtime(), b.mtime_nsec(), b.ctime(), b.ctime_nsec())
-}
-#[cfg(windows)]
-pub(crate) fn blackchpok_same_revision(a: &Metadata, b: &Metadata) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    (a.file_attributes(), a.creation_time(), a.last_write_time(), a.file_size())
-        == (b.file_attributes(), b.creation_time(), b.last_write_time(), b.file_size())
-}
-#[cfg(not(any(unix, windows)))]
-pub(crate) fn blackchpok_same_revision(_: &Metadata, _: &Metadata) -> bool { false }
+pub(crate) use crate::blackchpok_file_verification::{blackchpok_linked,blackchpok_same_revision,blackchpok_single_link,blackchpok_open_read};
 
 #[cfg(unix)]
 fn blackchpok_same_root(a: &Metadata, b: &Metadata) -> bool {
@@ -188,50 +162,6 @@ impl BlackChpokWindowsRootIdentity{
     }
 }
 
-#[cfg(windows)]
-#[allow(unsafe_code)]
-pub(crate) fn blackchpok_single_link(file: &File) -> io::Result<bool> {
-    use std::os::windows::io::AsRawHandle;
-    use std::ffi::c_void;
-    // BY_HANDLE_FILE_INFORMATION: 13 DWORDs, with FILETIME pairs.
-    #[repr(C)]
-    struct Info {
-        attributes: u32, creation: [u32;2], access: [u32;2], write: [u32;2],
-        volume: u32, size_high: u32, size_low: u32, links: u32, index_high: u32, index_low: u32,
-    }
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn GetFileInformationByHandle(handle: *mut c_void, info: *mut Info) -> i32;
-    }
-    let mut info = std::mem::MaybeUninit::<Info>::uninit();
-    // SAFETY: valid owned file handle and correctly laid out writable struct.
-    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), info.as_mut_ptr()) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: successful Win32 call initialized the entire structure.
-    let info = unsafe { info.assume_init() };
-    Ok(info.links == 1 && info.attributes & 0x400 == 0)
-}
-#[cfg(not(windows))]
-pub(crate) fn blackchpok_single_link(file: &File) -> io::Result<bool> { Ok(!blackchpok_linked(&file.metadata()?)) }
-
-pub(crate) fn blackchpok_open_read(path: &Path) -> io::Result<File> {
-    let mut options = OpenOptions::new();
-    options.read(true);
-    #[cfg(target_os = "linux")] {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(0x20000 | 0x800); // O_NOFOLLOW | O_NONBLOCK
-    }
-    #[cfg(target_os = "macos")] {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(0x100 | 0x4); // O_NOFOLLOW | O_NONBLOCK
-    }
-    #[cfg(windows)] {
-        use std::os::windows::fs::OpenOptionsExt;
-        options.share_mode(1).custom_flags(0x00200000); // FILE_FLAG_OPEN_REPARSE_POINT
-    }
-    options.open(path)
-}
 fn blackchpok_unavailable(_: io::Error) -> BlackChpokToolCode { BlackChpokToolCode::Unavailable }
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]

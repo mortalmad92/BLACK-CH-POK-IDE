@@ -6,6 +6,18 @@ All notable product changes in BlackChpok IDE, BlackChpok Chain and BlackChpok L
 
 Documentation consolidated without a product version increment; see the current handoff and immutable reference archive.
 
+## [0.1.0-dev.6] - 2026-12-30
+
+### Fixed
+
+- Share the exact same native file verification and SHA-256 admission helpers between the IDE, Guardian, Engine bundle verification and isolated TLS review, without importing the IDE runtime into the TLS probe.
+- Recheck the pinned local Light Node executable while the review session is idle and before sending Stop.
+- Stage the exact native Light Node build as a single-link test installation, preserving rejection of hard-linked executables.
+
+### Verification
+
+- Candidate CI pending.
+
 ## [0.1.0-dev.5] - 2026-12-30
 
 ### Added
@@ -15,7 +27,7 @@ Documentation consolidated without a product version increment; see the current 
 
 ### Verification
 
-- Candidate CI pending. No physical or operational network acceptance.
+- Chain, IDE and TLS advisory passed; TLS probe failed to compile due to missing shared module imports. The native Crypto process test failed with Scope (probable Cargo hard-link fixture mismatch; successor verification required). No physical or operational network acceptance.
 
 ## [0.1.0-dev.4] - 2026-12-30
 

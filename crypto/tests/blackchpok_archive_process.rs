@@ -2089,17 +2089,42 @@ fn blackchpok_native_roles_scenario(protected: bool) {
         blackchpok_success(query(current, &[]), &blackchpok_head(current));
         // Exercise the actual IDE binary and the same pinned owned
         // session as the cabinet using disposable fixture authority.
-        let pin=blackchpok_hex(aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256,&std::fs::read(light).unwrap()).as_ref());
+        // Cargo may hard-link target binaries to its build cache. The
+        // actual product admission deliberately rejects multiple links.
+        // Stage an exact copy as a disposable, single-link installation;
+        // do not relax the production verifier or change Cargo's files.
+        let installation=BlackChpokProcessDir::blackchpok_new();
+        let installed=installation.0.join(light.file_name().unwrap());
+        let copied=std::fs::copy(light,&installed).unwrap();
+        assert_eq!(copied,std::fs::metadata(light).unwrap().len());
+        let source_hash=aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256,&std::fs::read(light).unwrap());
+        let installed_hash=aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256,&std::fs::read(&installed).unwrap());
+        assert_eq!(source_hash.as_ref(),installed_hash.as_ref());
+        #[cfg(unix)]{
+            use std::os::unix::fs::MetadataExt;
+            eprintln!("BlackChpok pinned review fixture: cargo links={}, installed links={}",
+                std::fs::metadata(light).unwrap().nlink(),std::fs::metadata(&installed).unwrap().nlink());
+            assert_eq!(std::fs::metadata(&installed).unwrap().nlink(),1);
+        }
+        let pin=blackchpok_hex(installed_hash.as_ref());
         let pinned=|pin:&str,extra:&[OsString]|{
             let mut cmd=std::process::Command::new(&ide);
-            cmd.args(["--review-pinned-query",pin]).arg(light).arg(&config).arg(&config_hash)
+            cmd.args(["--review-pinned-query",pin]).arg(&installed).arg(&config).arg(&config_hash)
                 .arg(&light_archive.0).arg(&light_anchor.0)
                 .arg(current.head.height.to_string()).arg(blackchpok_hex(&current.head.block))
                 .arg(blackchpok_hex(&current.head.state)).arg(blackchpok_hex(&current.record_digest)).args(extra);
             cmd.output().unwrap()
         };
         rejected(pinned(&"ff".repeat(32),&[]),"Scope");
-        blackchpok_success(pinned(&pin,&[]),&blackchpok_head(current));
+        #[cfg(unix)]{
+            let alias=installation.0.join("alias");
+            std::fs::hard_link(&installed,&alias).unwrap();
+            rejected(pinned(&pin,&[]),"Scope");
+            std::fs::remove_file(alias).unwrap(); // Disposable fixture only.
+        }
+        let observed=pinned(&pin,&[]);
+        assert!(observed.status.success(),"Pinned installed native head: {observed:?}");
+        blackchpok_success(observed,&blackchpok_head(current));
         let extra=[OsString::from(format!("{}:0",blackchpok_hex(&[1;32]))),OsString::from(blackchpok_hex(&[1;32]))];
         blackchpok_success(pinned(&pin,&extra),&(blackchpok_head(current)+"BLACKCHPOK_REVIEW_BALANCE_V1 70 TEST 2 100 100 0 0\n"));
         for (account, amount) in [([1;32], 70u128), ([2;32], 30u128)] {

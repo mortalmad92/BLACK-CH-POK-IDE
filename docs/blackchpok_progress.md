@@ -17,6 +17,8 @@
 
 ## Exact CI ledger
 
+Dev.5 partial evidence at exact commit `4a1e0ae9d7927c32ab703186f4a49a526472b0dd`: [Platform](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/52816088841) IDE PASS, Crypto native process failure (Scope); [Chain](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/52816088807) PASS; [TLS](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/52816088825) advisory PASS, isolated probe compile failure. Successor dev.6 fixes module coupling, not yet accepted.
+
 | Tested SHA | Evidence | Status |
 | --- | --- | --- |
 | `9509432fc30f13de1d278b11c1bcd720cc69cef4` dev.4 | Platform [52812345840](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/52812345840), Chain [52812345921](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/52812345921), TLS [52812345748](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/52812345748) | 5/5 executed PASS; [52812345706](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/52812345706) portability skipped |

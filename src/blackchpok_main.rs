@@ -12,6 +12,7 @@ mod blackchpok_host_lease;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "blackchpok_unix_host_lease.rs"]
 mod blackchpok_host_lease;
+mod blackchpok_file_verification;
 mod blackchpok_readonly_client;
 mod blackchpok_retained_cache;
 mod blackchpok_review_cabinet;

@@ -285,15 +285,15 @@ struct BlackChpokPinnedReviewExecutable{
 impl BlackChpokPinnedReviewExecutable{
     fn blackchpok_open(path:&Path,pin:[u8;32],cancel:&AtomicBool)->Result<Self,BlackChpokQueryError>{
         use BlackChpokQueryError as E;
-        use crate::blackchpok_verification::blackchpok_linked;
+        use crate::blackchpok_file_verification::blackchpok_linked;
         if cancel.load(Ordering::Acquire){return Err(E::Cancelled);}
         let resolved=path.canonicalize().map_err(|_|E::Launch)?;
         if resolved.file_name()!=path.file_name()||blackchpok_linked(&std::fs::symlink_metadata(path).map_err(|_|E::Launch)?){
             return Err(E::Scope);
         }
-        let mut file=crate::blackchpok_runtime_bundle::blackchpok_open_exact(&resolved,512*1024*1024).map_err(|_|E::Scope)?;
+        let mut file=crate::blackchpok_file_verification::blackchpok_open_exact(&resolved,512*1024*1024).map_err(|_|E::Scope)?;
         let revision=file.metadata().map_err(|_|E::Scope)?;
-        let checked=crate::blackchpok_runtime_bundle::blackchpok_check_digest(&mut file,&resolved,pin,Some(cancel));
+        let checked=crate::blackchpok_file_verification::blackchpok_check_digest(&mut file,&resolved,pin,Some(cancel));
         if cancel.load(Ordering::Acquire){return Err(E::Cancelled);}
         checked.map_err(|_|E::Scope)?;
         let held=Self{path:resolved,file,revision};
@@ -302,7 +302,7 @@ impl BlackChpokPinnedReviewExecutable{
     }
     fn blackchpok_verify(&self,original:&Path,cancel:&AtomicBool)->Result<(),BlackChpokQueryError>{
         use BlackChpokQueryError as E;
-        use crate::blackchpok_verification::{blackchpok_linked,blackchpok_same_revision,blackchpok_single_link};
+        use crate::blackchpok_file_verification::{blackchpok_linked,blackchpok_same_revision,blackchpok_single_link};
         if cancel.load(Ordering::Acquire){return Err(E::Cancelled);}
         let current=std::fs::symlink_metadata(&self.path).map_err(|_|E::Scope)?;
         if original.canonicalize().map_err(|_|E::Scope)?!=self.path
@@ -472,6 +472,9 @@ impl<'a> BlackChpokReadonlySession<'a> {
         use BlackChpokQueryError as E;
         if cancel.load(Ordering::Acquire) { return Err(E::Cancelled); }
         if self.input.is_none() { return Err(E::Output); }
+        // Never retain a displayed accepted response for a replaced
+        // local executable while the owned review session is idle.
+        self.blackchpok_verify_pin(cancel)?;
         if self.child.try_wait().map_err(|_| E::Launch)?.is_some() {
             self.blackchpok_exit(Instant::now() + BLACKCHPOK_QUERY_TIMEOUT, cancel)?;
             return Err(E::Output);
@@ -485,6 +488,7 @@ impl<'a> BlackChpokReadonlySession<'a> {
 
     pub(crate) fn blackchpok_stop(mut self, cancel: &AtomicBool) -> Result<(), BlackChpokQueryError> {
         use BlackChpokQueryError as E;
+        self.blackchpok_verify_pin(cancel)?;
         if self.blackchpok_send(BLACKCHPOK_ROLE_STOP, &[], cancel)? != BLACKCHPOK_ROLE_STOPPED { return Err(E::Output); }
         self.input.take();
         let deadline = Instant::now() + BLACKCHPOK_QUERY_TIMEOUT;

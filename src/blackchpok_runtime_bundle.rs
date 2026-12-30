@@ -4,8 +4,10 @@
 //! HANDOFF: docs/blackchpok_handoff.md
 //! Provenance: Historical STABLE 40d155931fb66121775cc0b65c0cdcb255c8cdd8 runtime bridge admission, strengthened to complete inventory.
 #![forbid(unsafe_code)]
-use crate::{blackchpok_os_sha256::{blackchpok_sha256,blackchpok_sha256_cancellable,blackchpok_hash_stop,blackchpok_parse_sha256},
-    blackchpok_verification::{blackchpok_open_read,blackchpok_single_link,blackchpok_linked,blackchpok_same_revision}};
+use crate::{blackchpok_os_sha256::{blackchpok_hash_stop,blackchpok_parse_sha256},
+    blackchpok_file_verification::{blackchpok_open_exact,blackchpok_check_digest,blackchpok_single_link,blackchpok_linked,blackchpok_same_revision}};
+#[cfg(test)]
+use crate::blackchpok_os_sha256::blackchpok_sha256;
 use std::{collections::{BTreeMap,BTreeSet},fs::{self,File},io::{self,Read},path::{Path,PathBuf},sync::atomic::AtomicBool};
 const BLACKCHPOK_MANIFEST:&str="blackchpok_runtime.sha256";
 #[cfg(windows)]
@@ -51,27 +53,6 @@ fn blackchpok_inventory(root:&Path)->io::Result<BTreeSet<String>>{
         }
     }
     Ok(names)
-}
-pub(crate) fn blackchpok_open_exact(path:&Path,max:u64)->io::Result<File>{
-    let before=fs::symlink_metadata(path)?;
-    if !before.is_file()||blackchpok_linked(&before)||before.len()==0||before.len()>max{
-        return Err(blackchpok_denied());
-    }
-    let file=blackchpok_open_read(path)?;
-    if !blackchpok_single_link(&file)?||!blackchpok_same_revision(&before,&file.metadata()?){
-        return Err(blackchpok_denied());
-    }
-    Ok(file)
-}
-pub(crate) fn blackchpok_check_digest(file:&mut File,path:&Path,expected:[u8;32],stop:Option<&AtomicBool>)->io::Result<()>{
-    let before=file.metadata()?;
-    let actual=match stop{Some(stop)=>blackchpok_sha256_cancellable(file,stop)?,None=>blackchpok_sha256(file)?};
-    if actual!=expected{return Err(blackchpok_invalid());}
-    if !blackchpok_single_link(file)?||!blackchpok_same_revision(&before,&file.metadata()?)
-        ||!blackchpok_same_revision(&before,&fs::symlink_metadata(path)?){
-        return Err(blackchpok_denied());
-    }
-    Ok(())
 }
 pub(crate) struct BlackChpokVerifiedBundle{
     root:PathBuf,digest:[u8;32],files:BTreeMap<String,([u8;32],File,fs::Metadata)>,manifest:File,
