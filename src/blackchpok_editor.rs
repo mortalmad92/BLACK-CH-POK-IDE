@@ -5,11 +5,103 @@
 //! HANDOFF: docs/blackchpok_handoff.md
 #![forbid(unsafe_code)]
 use crate::{blackchpok_language::BlackChpokLanguage,blackchpok_verification::{
-    BlackChpokWorkspaceTools,BlackChpokRequest,BlackChpokObservation,BlackChpokEdit,BlackChpokToolCode}};
+    BlackChpokWorkspaceTools,BlackChpokRequest,BlackChpokObservation,BlackChpokEdit,BlackChpokToolCode,BlackChpokEntryKind}};
 use eframe::egui;
 use std::{path::PathBuf,sync::{Arc,mpsc::{self,Receiver}}};
 
 const BLACKCHPOK_EDITOR_MAX_BYTES:usize=64*1024;
+// Historical STABLE native workspace search: retain bounded traversal, literal
+// matching, stable result ordering and negative tests. All filesystem access
+// goes through the current Guardian; this is an explicit local UI action only.
+const BLACKCHPOK_SEARCH_ENTRIES:usize=8192;
+const BLACKCHPOK_SEARCH_DIRS:usize=64;
+const BLACKCHPOK_SEARCH_DEPTH:usize=32;
+const BLACKCHPOK_SEARCH_MATCHES:usize=400;
+const BLACKCHPOK_SEARCH_BYTES:usize=16*1024*1024;
+const BLACKCHPOK_SEARCH_QUERY:usize=1024;
+
+#[derive(Debug)]
+struct BlackChpokSearchHit{path:String,line:usize,preview:String}
+#[derive(Default)]
+struct BlackChpokSearchResult{hits:Vec<BlackChpokSearchHit>,files:usize,skipped:usize,limited:bool}
+
+fn blackchpok_search_excluded(name:&str)->bool{
+    let n=name.to_lowercase();
+    n.starts_with('.')||n.starts_with("owner_master")||n.contains(".bak")||n.ends_with("_secret.json")
+        ||matches!(n.as_str(),"userdata"|"logs"|"build"|"dist"|"downloads"|"node_modules"|"target"|
+            "venv"|"__pycache__"|"chats.json"|"queue.json"|"session.json"|"secrets.json"|
+            "credentials.json"|"wallet.json"|"tokens.json")
+}
+fn blackchpok_searchable(name:&str)->bool{
+    let ext=std::path::Path::new(name).extension().and_then(|x|x.to_str()).unwrap_or("").to_ascii_lowercase();
+    matches!(ext.as_str(),"rs"|"py"|"pyi"|"js"|"jsx"|"ts"|"tsx"|"md"|"txt"|"toml"|"json"|
+        "yaml"|"yml"|"html"|"css"|"c"|"h"|"cpp"|"hpp"|"java"|"kt"|"go"|"rb"|"php"|"sh"|"ps1"|"bat"|"sql"|"xml"|"swift")
+}
+fn blackchpok_project_search(tools:&BlackChpokWorkspaceTools,query:&str,insensitive:bool)
+    ->Result<BlackChpokSearchResult,BlackChpokToolCode>{
+    if query.trim().is_empty()||query.len()>BLACKCHPOK_SEARCH_QUERY||query.chars().any(char::is_control){
+        return Err(BlackChpokToolCode::InvalidArguments);
+    }
+    let needle=if insensitive{query.to_lowercase()}else{query.to_owned()};
+    let mut result=BlackChpokSearchResult::default();
+    let mut pending=vec![(".".to_owned(),0usize)];
+    let(mut entries,mut dirs,mut bytes)=(0usize,0usize,0usize);
+    'scan: while let Some((folder,depth))=pending.pop(){
+        dirs+=1;
+        let listing=match tools.blackchpok_execute(BlackChpokRequest::ListDir{path:&folder}){
+            Ok(BlackChpokObservation::Directory{entries})=>entries,
+            Err(error) if folder=="."&&error!=BlackChpokToolCode::LimitExceeded=>return Err(error),
+            Err(error)=>{
+                result.skipped+=1;
+                result.limited|=error==BlackChpokToolCode::LimitExceeded;
+                continue;
+            }
+            _=>return Err(BlackChpokToolCode::Unavailable),
+        };
+        let mut children=Vec::new();
+        for entry in listing{
+            if entries==BLACKCHPOK_SEARCH_ENTRIES{result.limited=true;break 'scan;}
+            entries+=1;
+            if blackchpok_search_excluded(&entry.name){continue;}
+            let relative=if folder=="."{entry.name.clone()}else{format!("{folder}/{}",entry.name)};
+            if relative.len()>4096{result.skipped+=1;result.limited=true;continue;}
+            if entry.kind==BlackChpokEntryKind::Directory{
+                if depth<BLACKCHPOK_SEARCH_DEPTH&&dirs+pending.len()+children.len()<BLACKCHPOK_SEARCH_DIRS{
+                    children.push(relative);
+                }else{result.limited=true;}
+                continue;
+            }
+            if !blackchpok_searchable(&entry.name){continue;}
+            // Charge a maximum-size attempt, including the one-byte overflow
+            // probe. On failed reads retain the full charge.
+            let charge=BLACKCHPOK_EDITOR_MAX_BYTES+1;
+            if bytes+charge>BLACKCHPOK_SEARCH_BYTES{result.limited=true;break 'scan;}
+            bytes+=charge;
+            let raw=match tools.blackchpok_read_bounded(&relative,BLACKCHPOK_EDITOR_MAX_BYTES){
+                Ok(raw)=>raw,
+                Err(_)=>{result.skipped+=1;continue;}
+            };
+            bytes-=charge-raw.len();
+            let text=match blackchpok_editor_text(raw){
+                Ok(text)=>text,
+                Err(_)=>{result.skipped+=1;continue;}
+            };
+            result.files+=1;
+            for(index,line)in text.lines().enumerate(){
+                let found=if insensitive{line.to_lowercase().contains(&needle)}else{line.contains(&needle)};
+                if found{
+                    if result.hits.len()==BLACKCHPOK_SEARCH_MATCHES{result.limited=true;break 'scan;}
+                    result.hits.push(BlackChpokSearchHit{path:relative.clone(),line:index+1,preview:line.chars().take(240).collect()});
+                }
+            }
+        }
+        // Guardian returns sorted entries. Reverse for ascending DFS.
+        pending.extend(children.into_iter().rev().map(|path|(path,depth+1)));
+    }
+    result.hits.sort_by(|a,b|a.path.cmp(&b.path).then(a.line.cmp(&b.line)));
+    Ok(result)
+}
+
 struct BlackChpokEditorSnapshot {
     tools:BlackChpokWorkspaceTools,
     path:String,
@@ -70,11 +162,87 @@ pub(crate) struct BlackChpokEditor{
     worker:Option<Receiver<Result<BlackChpokEditorResult,BlackChpokToolCode>>>,
     view:Option<BlackChpokEditorResult>,
     error:Option<BlackChpokToolCode>,
+    search_query:String,
+    search_insensitive:bool,
+    search_worker:Option<Receiver<Result<BlackChpokSearchResult,BlackChpokToolCode>>>,
+    search_result:Option<BlackChpokSearchResult>,
+    search_error:Option<BlackChpokToolCode>,
 }
 impl BlackChpokEditor {
+    fn blackchpok_start_search(&mut self,ctx:&egui::Context,root:PathBuf){
+        if self.worker.is_some()||self.search_worker.is_some(){return;}
+        self.search_result=None;self.search_error=None;
+        let query=self.search_query.clone();let insensitive=self.search_insensitive;
+        let(send,receive)=mpsc::sync_channel(1);
+        let ctx=ctx.clone();
+        match std::thread::Builder::new().name("blackchpok_editor_search".into()).spawn(move||{
+            let result=BlackChpokWorkspaceTools::blackchpok_new(&root)
+                .and_then(|tools|blackchpok_project_search(&tools,&query,insensitive));
+            let _=send.send(result);ctx.request_repaint();
+        }){
+            Ok(_)=>self.search_worker=Some(receive),
+            Err(_)=>self.search_error=Some(BlackChpokToolCode::Unavailable),
+        }
+    }
+    fn blackchpok_poll_search(&mut self){
+        let Some(worker)=&self.search_worker else{return;};
+        match worker.try_recv(){
+            Ok(result)=>{
+                self.search_worker=None;
+                match result{Ok(result)=>self.search_result=Some(result),Err(error)=>self.search_error=Some(error)}
+            }
+            Err(mpsc::TryRecvError::Empty)=>{}
+            Err(mpsc::TryRecvError::Disconnected)=>{
+                self.search_worker=None;self.search_error=Some(BlackChpokToolCode::Unavailable);
+            }
+        }
+    }
+    fn blackchpok_show_search(&mut self,ui:&mut egui::Ui,language:&BlackChpokLanguage,root:&std::path::Path){
+        let tr=|key:&str|language.blackchpok_text(key);
+        let busy=self.worker.is_some()||self.search_worker.is_some();
+        ui.collapsing(tr("blackchpok_editor_search_title"),|ui|{
+            ui.weak(tr("blackchpok_editor_search_notice"));
+            let changed=ui.add_enabled(!busy,egui::TextEdit::singleline(&mut self.search_query)
+                .hint_text(tr("blackchpok_editor_search_query")).char_limit(BLACKCHPOK_SEARCH_QUERY)
+                .desired_width(f32::INFINITY)).changed();
+            let case_changed=ui.add_enabled(!busy,egui::Checkbox::new(&mut self.search_insensitive,
+                tr("blackchpok_editor_search_case"))).changed();
+            if changed||case_changed{self.search_result=None;self.search_error=None;}
+            if ui.add_enabled(!busy&&root.is_absolute()&&!self.search_query.trim().is_empty(),
+                egui::Button::new(tr("blackchpok_editor_search_start"))).clicked(){
+                self.blackchpok_start_search(ui.ctx(),root.to_path_buf());
+            }
+            if self.search_worker.is_some(){ui.label(tr("blackchpok_editor_search_busy"));}
+            if let Some(error)=self.search_error{
+                ui.label(tr(match error{
+                    BlackChpokToolCode::PermissionDenied=>"blackchpok_editor_denied",
+                    BlackChpokToolCode::InvalidArguments=>"blackchpok_editor_search_invalid",
+                    BlackChpokToolCode::StaleRevision=>"blackchpok_editor_stale",
+                    _=>"blackchpok_editor_unavailable",
+                }));
+            }
+            let mut selected=None;
+            if let Some(result)=&self.search_result{
+                ui.label(format!("{}: {} · {}: {} · {}: {}",tr("blackchpok_editor_search_matches"),result.hits.len(),
+                    tr("blackchpok_editor_search_files"),result.files,tr("blackchpok_editor_search_skipped"),result.skipped));
+                if result.limited{ui.weak(tr("blackchpok_editor_search_limited"));}
+                egui::ScrollArea::vertical().id_salt("blackchpok_editor_search_hits").max_height(240.).show(ui,|ui|{
+                    for hit in &result.hits{
+                        if ui.add_enabled(!busy,egui::Button::new(format!("{:?}:{}",hit.path,hit.line))).clicked(){
+                            selected=Some(hit.path.clone());
+                        }
+                        ui.add(egui::Label::new(egui::RichText::new(format!("{:?}",hit.preview)).monospace()).selectable(true));
+                    }
+                });
+            }
+            if let Some(path)=selected{
+                self.path=path;self.view=None;self.error=None;self.old.clear();self.new.clear();
+            }
+        });
+    }
     fn blackchpok_start(&mut self,ctx:&egui::Context,
         work:impl FnOnce()->Result<BlackChpokEditorResult,BlackChpokToolCode>+Send+'static){
-        if self.worker.is_some(){return;}
+        if self.worker.is_some()||self.search_worker.is_some(){return;}
         self.view=None;self.error=None;
         let (send,receive)=mpsc::sync_channel(1);
         let ctx=ctx.clone();
@@ -99,24 +267,25 @@ impl BlackChpokEditor {
         }
     }
     pub(crate) fn blackchpok_show(&mut self,ui:&mut egui::Ui,language:&BlackChpokLanguage){
-        self.blackchpok_poll();
+        self.blackchpok_poll();self.blackchpok_poll_search();
         let tr=|key:&str|language.blackchpok_text(key);
         ui.separator();
         ui.heading(tr("blackchpok_editor_preview_title"));
         ui.label(tr("blackchpok_editor_readonly_notice"));
-        let busy=self.worker.is_some();
+        let busy=self.worker.is_some()||self.search_worker.is_some();
         let root_changed=ui.add_enabled(!busy,egui::TextEdit::singleline(&mut self.root)
             .hint_text(tr("blackchpok_editor_root")).char_limit(4096).desired_width(f32::INFINITY)).changed();
         let path_changed=ui.add_enabled(!busy,egui::TextEdit::singleline(&mut self.path)
             .hint_text(tr("blackchpok_editor_path")).char_limit(4096).desired_width(f32::INFINITY)).changed();
         if root_changed||path_changed{self.view=None;self.error=None;self.old.clear();self.new.clear();}
+        if root_changed{self.search_result=None;self.search_error=None;}
         let root=PathBuf::from(&self.root);
         if ui.add_enabled(!busy&&root.is_absolute()&&!self.path.is_empty(),egui::Button::new(tr("blackchpok_editor_read"))).clicked(){
-            let path=self.path.clone();self.old.clear();self.new.clear();
+            let path=self.path.clone();let root=root.clone();self.old.clear();self.new.clear();
             self.blackchpok_start(ui.ctx(),move||Ok(BlackChpokEditorResult{
                 snapshot:Arc::new(BlackChpokEditorSnapshot::blackchpok_read(root,path)?),proposed:None,delta:None}));
         }
-        if busy{ui.label(tr("blackchpok_editor_busy"));}
+        if self.worker.is_some(){ui.label(tr("blackchpok_editor_busy"));}
         if let Some(error)=self.error{
             ui.label(tr(match error{
                 BlackChpokToolCode::PermissionDenied=>"blackchpok_editor_denied",
@@ -174,6 +343,7 @@ impl BlackChpokEditor {
         if ui.add_enabled(!busy&&(self.view.is_some()||self.error.is_some()),egui::Button::new(tr("blackchpok_editor_clear"))).clicked(){
             self.view=None;self.error=None;self.old.clear();self.new.clear();
         }
+        self.blackchpok_show_search(ui,language,&root);
     }
 }
 #[cfg(test)]
@@ -200,6 +370,49 @@ mod blackchpok_tests{
         assert_eq!(blackchpok_editor_text(vec![b'x';BLACKCHPOK_EDITOR_MAX_BYTES+1]),Err(BlackChpokToolCode::LimitExceeded));
         assert_eq!(blackchpok_editor_text(vec![0]),Err(BlackChpokToolCode::InvalidArguments));
         assert_eq!(blackchpok_editor_text(vec![255]),Err(BlackChpokToolCode::InvalidArguments));
+    }
+    #[test]
+    fn blackchpok_project_search_historical_scope_and_bounds(){
+        let root=std::env::temp_dir().canonicalize().unwrap().join(format!("blackchpok_search_{}_{}",
+            std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir(&root).unwrap();
+        struct BlackChpokSearchTemp(PathBuf);
+        impl Drop for BlackChpokSearchTemp{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+        let tmp=BlackChpokSearchTemp(root);
+        std::fs::create_dir(tmp.0.join("src")).unwrap();
+        std::fs::create_dir(tmp.0.join("userdata")).unwrap();
+        let original="Привіт\r\nHELLO\r\nhello\r\n";
+        std::fs::write(tmp.0.join("src/a.rs"),original).unwrap();
+        for path in ["userdata/private.txt",".env.txt","secret.key","credentials.json","owner_master.txt"]{
+            std::fs::write(tmp.0.join(path),"hello").unwrap();
+        }
+        std::fs::write(tmp.0.join("binary.rs"),b"hello\0").unwrap();
+        std::fs::write(tmp.0.join("large.rs"),vec![b'x';BLACKCHPOK_EDITOR_MAX_BYTES+1]).unwrap();
+        let tools=BlackChpokWorkspaceTools::blackchpok_new(&tmp.0).unwrap();
+        assert_eq!(tools.blackchpok_read_bounded("large.rs",BLACKCHPOK_EDITOR_MAX_BYTES),Err(BlackChpokToolCode::LimitExceeded));
+        let exact=blackchpok_project_search(&tools,"hello",false).unwrap();
+        assert_eq!(exact.hits.len(),1);
+        assert_eq!(exact.hits[0].path,"src/a.rs");
+        assert_eq!(exact.hits[0].line,3);
+        assert_eq!(exact.skipped,2);
+        let folded=blackchpok_project_search(&tools,"hello",true).unwrap();
+        assert_eq!(folded.hits.iter().map(|h|h.line).collect::<Vec<_>>(),[2,3]);
+        assert_eq!(blackchpok_project_search(&tools,"ПРИВІТ",true).unwrap().hits.len(),1);
+        assert_eq!(std::fs::read_to_string(tmp.0.join("src/a.rs")).unwrap(),original);
+        std::fs::write(tmp.0.join("many.txt"),"hello\n".repeat(BLACKCHPOK_SEARCH_MATCHES+1)).unwrap();
+        let many=blackchpok_project_search(&tools,"hello",false).unwrap();
+        assert_eq!(many.hits.len(),BLACKCHPOK_SEARCH_MATCHES);
+        assert!(many.limited);
+        for query in [""," ","hello\n","hello\0"]{
+            assert!(blackchpok_project_search(&tools,query,false).is_err());
+        }
+        assert!(blackchpok_project_search(&tools,&"x".repeat(BLACKCHPOK_SEARCH_QUERY+1),false).is_err());
+        #[cfg(unix)]{
+            std::os::unix::fs::symlink(tmp.0.join("src/a.rs"),tmp.0.join("alias.rs")).unwrap();
+            assert!(tools.blackchpok_read_bounded("alias.rs",BLACKCHPOK_EDITOR_MAX_BYTES).is_err());
+            let hits=blackchpok_project_search(&tools,"Привіт",false).unwrap().hits;
+            assert_eq!(hits.len(),1);assert_eq!(hits[0].path,"src/a.rs");
+        }
     }
     #[test]
     fn blackchpok_editor_uses_guardian_without_writing(){

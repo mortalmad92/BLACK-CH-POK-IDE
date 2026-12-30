@@ -227,16 +227,22 @@ impl BlackChpokWorkspaceTools {
     }
 
     fn blackchpok_read(&self, path: &str) -> Result<Vec<u8>, BlackChpokToolCode> {
+        self.blackchpok_read_bounded(path, BLACKCHPOK_MAX_FILE)
+    }
+
+    /// Host-only smaller read budget; never enlarges the existing Guardian limit.
+    pub(crate) fn blackchpok_read_bounded(&self, path: &str, limit: usize) -> Result<Vec<u8>, BlackChpokToolCode> {
+        let limit = limit.min(BLACKCHPOK_MAX_FILE);
         let (target, before) = self.blackchpok_resolve(path, false)?;
         if !before.is_file() { return Err(BlackChpokToolCode::PermissionDenied); }
-        if before.len() > BLACKCHPOK_MAX_FILE as u64 { return Err(BlackChpokToolCode::LimitExceeded); }
+        if before.len() > limit as u64 { return Err(BlackChpokToolCode::LimitExceeded); }
         let mut file = blackchpok_open_read(&target).map_err(blackchpok_unavailable)?;
         let opened = file.metadata().map_err(blackchpok_unavailable)?;
         if !opened.is_file() || blackchpok_linked(&opened) || !blackchpok_single_link(&file).map_err(blackchpok_unavailable)?
             || !blackchpok_same_revision(&before, &opened) { return Err(BlackChpokToolCode::StaleRevision); }
         let mut bytes = Vec::with_capacity(opened.len() as usize);
-        (&mut file).take(BLACKCHPOK_MAX_FILE as u64+1).read_to_end(&mut bytes).map_err(blackchpok_unavailable)?;
-        if bytes.len() > BLACKCHPOK_MAX_FILE { return Err(BlackChpokToolCode::LimitExceeded); }
+        (&mut file).take(limit as u64+1).read_to_end(&mut bytes).map_err(blackchpok_unavailable)?;
+        if bytes.len() > limit { return Err(BlackChpokToolCode::LimitExceeded); }
         let after = file.metadata().map_err(blackchpok_unavailable)?;
         let (again, current) = self.blackchpok_resolve(path, false)?;
         if again != target || !blackchpok_single_link(&file).map_err(blackchpok_unavailable)?
