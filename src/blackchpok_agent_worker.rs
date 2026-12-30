@@ -218,6 +218,10 @@ fn blackchpok_execute_guardian_review(agent:&mut BlackChpokAgent,model:&mut impl
                 if review(agent,BlackChpokWorkerReviewKind::Result,&text)?!=Some(BlackChpokWorkerDecision::Accept)||stop.load(Ordering::Acquire){
                     agent.blackchpok_stop()?;return Ok(BlackChpokWorkerStatus::Stopped);
                 }
+                // Even a text-only final result can settle a plan and
+                // create durable child tasks. The independently admitted
+                // compiler must still authorize this workspace/session.
+                agent.blackchpok_check_compiler_authority(compiler)?;
                 return match agent.blackchpok_review_result_cancellable(true,stop){
                     Ok(())=>Ok(BlackChpokWorkerStatus::Accepted),
                     Err(E::Cancelled)=>Ok(BlackChpokWorkerStatus::Stopped),

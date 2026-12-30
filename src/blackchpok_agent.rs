@@ -319,6 +319,13 @@ impl BlackChpokAgent {
         self.final_plan = None;
             return Err(BlackChpokAgentError::Storage);
         }
+        // The queue ticket binds a path string, not the continued
+        // identity of the directory. Recheck the retained root at every
+        // model, retrieval, compiler and settlement boundary.
+        if let Err(code)=self.tools.blackchpok_verify_root(){
+            self.blackchpok_stop()?;
+            return Err(BlackChpokAgentError::Tool(code));
+        }
         Ok(ticket)
     }
 
@@ -507,8 +514,14 @@ impl BlackChpokAgent {
             return Ok(BlackChpokAgentStep::Stopped);
         }
         match self.phase {
-            BlackChpokAgentPhase::AwaitingEditReview => return Ok(BlackChpokAgentStep::EditReview),
-            BlackChpokAgentPhase::AwaitingResultReview => return Ok(BlackChpokAgentStep::ResultReview),
+            BlackChpokAgentPhase::AwaitingEditReview => {
+                self.blackchpok_ensure_live()?;
+                return Ok(BlackChpokAgentStep::EditReview);
+            }
+            BlackChpokAgentPhase::AwaitingResultReview => {
+                self.blackchpok_ensure_live()?;
+                return Ok(BlackChpokAgentStep::ResultReview);
+            }
             BlackChpokAgentPhase::Fenced => return Err(BlackChpokAgentError::InvalidState),
             BlackChpokAgentPhase::Running => (),
             BlackChpokAgentPhase::Idle => return Ok(BlackChpokAgentStep::Idle),
@@ -549,6 +562,13 @@ impl BlackChpokAgent {
         let output = blackchpok_bounded_output_tokens(window, used, requested_tokens, None)
             .map_err(|_| BlackChpokAgentError::ContextFull)?;
         if stop.load(Ordering::Acquire) { self.blackchpok_stop()?; return Ok(BlackChpokAgentStep::Stopped); }
+        // Token measurement can be slow. Do not start generation with
+        // an already invalidated workspace. The immutable prompt borrow
+        // is still live here, so use the retained root check directly.
+        if let Err(code)=self.tools.blackchpok_verify_root(){
+            self.blackchpok_stop()?;
+            return Err(BlackChpokAgentError::Tool(code));
+        }
         let generated = model.blackchpok_generate(&prompt, output, stop);
         if stop.load(Ordering::Acquire) || matches!(&generated, Err(BlackChpokModelError::Cancelled)) {
             self.blackchpok_stop()?;
@@ -1037,6 +1057,41 @@ mod blackchpok_tests {
         fs::rename(&moved,&w.0).unwrap();
         agent.blackchpok_enable_history().unwrap();
         assert!(agent.history_enabled);
+    }
+    #[cfg(unix)]
+    #[test]
+    fn blackchpok_replaced_root_fences_model_and_review_before_settlement(){
+        for stage in 0..3{
+            let (p,w,mut agent)=blackchpok_setup(BlackChpokPermissionMode::ReadOnly);
+            let stop=AtomicBool::new(false);
+            let mut model=BlackChpokScript::blackchpok_new(vec![
+                BlackChpokAgentAction::Final{text:"must not settle".into()}]);
+            if stage!=0{
+                assert_eq!(agent.blackchpok_step(&mut model,100,&stop),Ok(BlackChpokAgentStep::ResultReview));
+            }
+            let backup=BlackChpokTemp::blackchpok_new();
+            let moved=backup.0.join("original");
+            fs::rename(&w.0,&moved).unwrap();
+            fs::create_dir(&w.0).unwrap();
+            let result=if stage==2{
+                agent.blackchpok_review_result_cancellable(true,&stop)
+            }else{
+                agent.blackchpok_step(&mut model,100,&stop).map(|_|())
+            };
+            assert_eq!(result,Err(BlackChpokAgentError::Tool(BlackChpokToolCode::StaleRevision)));
+            assert_eq!(model.calls,usize::from(stage!=0));
+            assert!(agent.blackchpok_result_review().is_none());
+            assert!(agent.blackchpok_edit_review().is_none());
+            fs::remove_dir(&w.0).unwrap();
+            fs::rename(&moved,&w.0).unwrap();
+            drop(agent.blackchpok_release_queue().unwrap());
+            let queue=BlackChpokNativeQueue::blackchpok_open_indexed(&p.0).unwrap();
+            let task=&queue.blackchpok_tasks()[0];
+            assert!(task.recovery_required);
+            assert_eq!(task.status,BlackChpokTaskStatus::Paused);
+            assert!(task.result.is_empty());
+            assert_eq!(fs::read(w.0.join("a.rs")).unwrap(),b"one\r\ntwo\r\n");
+        }
     }
     #[test]
     fn blackchpok_failed_seed_only_uses_strict_same_read_diagnostic_subset(){
