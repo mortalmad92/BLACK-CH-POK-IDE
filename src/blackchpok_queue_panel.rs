@@ -56,6 +56,71 @@ fn blackchpok_profile_path(parent:&Path,create:bool)->io::Result<PathBuf>{
 fn blackchpok_open_profile(parent:&Path)->io::Result<BlackChpokNativeQueue>{
     BlackChpokNativeQueue::blackchpok_open_indexed(&blackchpok_profile_path(parent,true)?)
 }
+// Default setup is an explicit GUI action, never an automatic write on
+// application startup. Derive only the existing app's local config
+// hierarchy, not a model-provided directory or a workspace path.
+fn blackchpok_default_profile_parent(path:&Path)->io::Result<PathBuf>{
+    if !path.is_absolute()||path.file_name()!=Some(std::ffi::OsStr::new("RUST")){
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let product=path.parent().filter(|p|p.file_name()==Some(std::ffi::OsStr::new("BlackChpokIDE")))
+        .ok_or(io::ErrorKind::InvalidInput)?;
+    let base=product.parent().filter(|p|p.parent().is_some()).ok_or(io::ErrorKind::InvalidInput)?;
+    // Allow the ordinary OS config base to be absent on a clean install,
+    // but never recursively create an unbounded caller-supplied tree.
+    let base=match fs::symlink_metadata(base){
+        Ok(meta)=>{
+            if !meta.is_dir()||crate::blackchpok_verification::blackchpok_linked(&meta){
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            base.canonicalize()?
+        }
+        Err(error) if error.kind()==io::ErrorKind::NotFound=>{
+            let parent=base.parent().ok_or(io::ErrorKind::InvalidInput)?.canonicalize()?;
+            if parent.parent().is_none(){return Err(io::ErrorKind::PermissionDenied.into());}
+            let name=base.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+            blackchpok_config_child(&parent,name)?
+        }
+        Err(error)=>return Err(error),
+    };
+    let product=blackchpok_config_child(&base,std::ffi::OsStr::new("BlackChpokIDE"))?;
+    blackchpok_config_child(&product,std::ffi::OsStr::new("RUST"))
+}
+fn blackchpok_config_child(parent:&Path,name:&std::ffi::OsStr)->io::Result<PathBuf>{
+    // Only one normal component; reject links, aliases, and foreign
+    // group/world-writable app directories before opening the queue.
+    if !parent.is_absolute()||parent.canonicalize()?!=parent
+        ||!matches!(Path::new(name).components().collect::<Vec<_>>().as_slice(),[std::path::Component::Normal(_)]){
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    let child=parent.join(name);
+    let parent_scope=BlackChpokWorkspaceTools::blackchpok_new(parent)
+        .map_err(|_|io::ErrorKind::PermissionDenied)?;
+    let mut builder=fs::DirBuilder::new();
+    #[cfg(unix)]{
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    parent_scope.blackchpok_verify_root().map_err(|_|io::ErrorKind::PermissionDenied)?;
+    match builder.create(&child){
+        Ok(())=>crate::blackchpok_durable::blackchpok_sync_directory(parent)?,
+        Err(error) if error.kind()==io::ErrorKind::AlreadyExists=>(),
+        Err(error)=>return Err(error),
+    }
+    let meta=fs::symlink_metadata(&child)?;
+    if !meta.is_dir()||crate::blackchpok_verification::blackchpok_linked(&meta)||child.canonicalize()?!=child{
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    #[cfg(unix)]{
+        use std::os::unix::fs::MetadataExt;
+        if meta.mode()&0o022!=0{return Err(io::ErrorKind::PermissionDenied.into());}
+    }
+    parent_scope.blackchpok_verify_root().map_err(|_|io::ErrorKind::PermissionDenied)?;
+    Ok(child)
+}
+fn blackchpok_open_default_profile(parent:&Path)->io::Result<BlackChpokNativeQueue>{
+    blackchpok_open_profile(&blackchpok_default_profile_parent(parent)?)
+}
 fn blackchpok_inspect_profile_stage(parent:&Path)->io::Result<BlackChpokStagedReview>{
     BlackChpokNativeQueue::blackchpok_inspect_staged(&blackchpok_profile_path(parent,false)?)
 }
@@ -157,6 +222,7 @@ struct BlackChpokPreparedAgent{
 #[derive(Default)]
 pub(crate) struct BlackChpokQueuePanel{
     prepared_agent:Option<BlackChpokPreparedAgent>,
+    default_parent:Option<PathBuf>,
     parent:String,workspace:String,chat:String,goal:String,
     pending_goal:Option<String>,
     goal_notice:Option<bool>,
@@ -183,6 +249,32 @@ impl BlackChpokQueuePanel{
         Self{queue:Some(queue),..Self::default()}
     }
     pub(crate) fn blackchpok_has_prepared_agent(&self)->bool{self.prepared_agent.is_some()}
+    // Host-supplied default location only; no directory creation or
+    // queue opening until the user explicitly chooses it.
+    pub(crate) fn blackchpok_set_default_parent(&mut self,parent:Option<PathBuf>){
+        self.default_parent=parent.filter(|p|p.is_absolute()&&p.to_str().is_some());
+    }
+    fn blackchpok_can_select_history_scope(&self)->bool{
+        self.queue.as_ref().is_some_and(|q|!q.blackchpok_storage_fault())
+            &&self.prepared_agent.is_none()&&self.agent_resume.is_none()&&self.agent_worker.is_none()
+            &&self.worker.is_none()&&self.staged.is_none()&&self.pending_goal.is_none()
+            &&self.goal.trim().is_empty()&&self.agent_goal.trim().is_empty()
+    }
+    fn blackchpok_select_history_scope(&mut self,ticket:&BlackChpokTicket)->bool{
+        if !self.blackchpok_can_select_history_scope(){return false;}
+        let present=self.display_rows.as_ref().is_some_and(|rows|rows.iter().any(|row|{
+            let task=&row.task;
+            task.spec.id==ticket.id&&task.spec.chat_id==ticket.chat_id
+                &&task.spec.workspace==ticket.workspace&&task.attempt==ticket.attempt
+        }));
+        if !present||!Path::new(&ticket.workspace).is_absolute()||ticket.chat_id.trim().is_empty(){
+            return false;
+        }
+        // Selection is an inert draft, not admission. Enqueue and Start
+        // still revalidate the current filesystem and exact queue scope.
+        self.workspace=ticket.workspace.clone();self.chat=ticket.chat_id.clone();
+        self.goal_notice=None;self.error=false;true
+    }
     // Closing the window must not drop an owned queue writer while a
     // worker is settling a task or an ordinary draft.
     pub(crate) fn blackchpok_shutdown_busy(&self)->bool{
@@ -639,6 +731,19 @@ impl BlackChpokQueuePanel{
                 }
                 return;
             }
+            if let Some(parent)=self.default_parent.clone(){
+                ui.label(tr("blackchpok_queue_default_location"));
+                ui.add(egui::Label::new(parent.display().to_string()).selectable(true));
+                if ui.button(tr("blackchpok_queue_default_open")).clicked(){
+                    self.parent=parent.to_string_lossy().into_owned();
+                    self.blackchpok_launch(ui.ctx(),move||match blackchpok_open_default_profile(&parent){
+                        Ok(queue)=>(Some(queue),Ok(()),None,None,None,None),
+                        Err(e)=>(None,Err(e),None,None,None,None),
+                    });
+                    return;
+                }
+                ui.separator();
+            }
             ui.add(egui::TextEdit::singleline(&mut self.parent).char_limit(4096)
                 .hint_text(tr("blackchpok_queue_parent")).desired_width(f32::INFINITY));
             let valid=Path::new(&self.parent).is_absolute();
@@ -741,6 +846,8 @@ impl BlackChpokQueuePanel{
             });
             return;
         }
+        let can_select=self.blackchpok_can_select_history_scope();
+        let mut selected_scope=None;
         let pages=&mut self.inspection_pages;
         let mut history_request=None;
         for row in self.display_rows.as_ref().unwrap(){
@@ -752,6 +859,11 @@ impl BlackChpokQueuePanel{
             });
             ui.label(format!("{} · {} · {}",task.spec.id,status,task.spec.chat_id));
             let ticket=BlackChpokTicket{id:task.spec.id.clone(),chat_id:task.spec.chat_id.clone(),workspace:task.spec.workspace.clone(),attempt:task.attempt};
+            ui.push_id(("blackchpok_chat_select",&task.spec.id),|ui|{
+                if ui.add_enabled(can_select,egui::Button::new(tr("blackchpok_queue_select_conversation"))).clicked(){
+                    selected_scope=Some(ticket.clone());
+                }
+            });
             if !task.spec.goal.is_empty(){
                 ui.label(task.spec.goal.chars().take(256).collect::<String>());
             }else if let Some(goal)=self.history_view.as_ref().filter(|v|v.ticket==ticket).and_then(|v|v.goal.as_deref()){
@@ -859,7 +971,9 @@ impl BlackChpokQueuePanel{
             }
             ui.separator();
         }
-        if let Some((ticket,want))=history_request{
+        if let Some(ticket)=selected_scope{
+            if !self.blackchpok_select_history_scope(&ticket){self.error=true;}
+        }else if let Some((ticket,want))=history_request{
             self.blackchpok_launch_queue(ui.ctx(),move|queue,history,rows|{
                 let mut view=history.filter(|v|v.ticket==ticket).unwrap_or_else(||BlackChpokHistoryView{ticket:ticket.clone(),result:None,receipts:None,dependencies:None,goal:None});
                 let result=match want{
@@ -885,6 +999,69 @@ impl BlackChpokQueuePanel{
 #[cfg(test)]
 mod blackchpok_tests{
     use super::*;
+    #[test]
+    fn blackchpok_default_profile_and_history_scope_survive_reopen(){
+        let base=std::env::temp_dir().canonicalize().unwrap().join(format!("blackchpok_default_profile_{}_{}",
+            std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&base).unwrap();
+        struct BlackChpokTemp(PathBuf);
+        impl Drop for BlackChpokTemp{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+        let root=BlackChpokTemp(base);
+        let workspace=root.0.join("workspace");fs::create_dir(&workspace).unwrap();
+        let parent=root.0.join("config").join("BlackChpokIDE").join("RUST");
+        let mut panel=BlackChpokQueuePanel::default();
+        panel.blackchpok_set_default_parent(Some(parent.clone()));
+        assert!(!parent.exists());
+        assert!(blackchpok_default_profile_parent(&root.0.join("invalid")).is_err());
+        let mut queue=blackchpok_open_default_profile(&parent).unwrap();
+        blackchpok_enqueue_goal(&mut queue,&workspace,"previous-chat".into(),"remember me".into()).unwrap();
+        assert!(blackchpok_open_default_profile(&parent).is_err());
+        drop(queue);
+        let queue=blackchpok_open_default_profile(&parent).unwrap();
+        let rows=queue.blackchpok_display_page(0).unwrap();
+        let task=&rows[0].task;
+        let ticket=BlackChpokTicket{id:task.spec.id.clone(),chat_id:task.spec.chat_id.clone(),
+            workspace:task.spec.workspace.clone(),attempt:task.attempt};
+        panel.queue=Some(queue);panel.display_rows=Some(rows);
+        let mut wrong=ticket.clone();wrong.chat_id="foreign".into();
+        assert!(!panel.blackchpok_select_history_scope(&wrong));
+        panel.goal="unsaved draft".into();
+        assert!(!panel.blackchpok_select_history_scope(&ticket));
+        assert_eq!(panel.goal,"unsaved draft");panel.goal.clear();
+        assert!(panel.blackchpok_select_history_scope(&ticket));
+        assert_eq!(panel.chat,"previous-chat");
+        assert_eq!(Path::new(&panel.workspace),workspace.as_path());
+        assert_eq!(panel.queue.as_ref().unwrap().blackchpok_tasks()[0].attempt,0);
+        assert_eq!(panel.queue.as_ref().unwrap().blackchpok_task_count(),1);
+        assert!(panel.agent_worker.is_none()&&panel.prepared_agent.is_none());
+        panel.goal="next goal".into();
+        let ctx=egui::Context::default();
+        assert!(panel.blackchpok_submit_draft(&ctx));
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(10);
+        while panel.worker.is_some(){
+            panel.blackchpok_poll();
+            assert!(std::time::Instant::now()<deadline);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(panel.goal_notice,Some(true));assert!(panel.goal.is_empty());
+        assert_eq!(panel.queue.as_ref().unwrap().blackchpok_task_count(),2);
+        drop(panel);
+        assert_eq!(blackchpok_open_default_profile(&parent).unwrap().blackchpok_task_count(),2);
+    }
+    #[cfg(unix)]
+    #[test]
+    fn blackchpok_default_profile_refuses_linked_product_directory(){
+        let base=std::env::temp_dir().canonicalize().unwrap().join(format!("blackchpok_default_link_{}_{}",
+            std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&base).unwrap();
+        struct BlackChpokTemp(PathBuf);
+        impl Drop for BlackChpokTemp{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+        let root=BlackChpokTemp(base);
+        let foreign=root.0.join("foreign");fs::create_dir(&foreign).unwrap();
+        std::os::unix::fs::symlink(&foreign,root.0.join("BlackChpokIDE")).unwrap();
+        assert!(blackchpok_open_default_profile(&root.0.join("BlackChpokIDE/RUST")).is_err());
+        assert!(fs::read_dir(&foreign).unwrap().next().is_none());
+    }
     #[test]
     fn blackchpok_io_handoff_keeps_queue_on_spawn_or_transfer_failure(){
         let base=std::env::temp_dir().canonicalize().unwrap().join(format!("blackchpok_io_handoff_{}_{}",

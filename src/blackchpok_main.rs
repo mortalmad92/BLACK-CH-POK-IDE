@@ -402,6 +402,7 @@ impl eframe::App for BlackChpokVisualFoundation {
                     ui.add_space(12.);
                     if blackchpok_quick_action(ui, tr("blackchpok_action_files"), "", 1, accent) { self.blackchpok_toggle(1); }
                     if blackchpok_quick_action(ui, tr("blackchpok_action_agent"), "", 2, accent) { self.blackchpok_toggle(3); }
+                    if blackchpok_quick_action(ui, tr("blackchpok_panel_queue"), "", 4, accent) { self.preferences.visible[4]=true; }
                 });
                 self.editor.blackchpok_show(ui,&locale);
                 });
@@ -501,8 +502,9 @@ fn main() -> eframe::Result<()> {
 // retain the host singleton lease for the complete window lifetime.
 // The ordinary main path has no independent native execution grant.
 fn blackchpok_run(review_cabinet: BlackChpokReviewCabinet, review_open: bool,
-    queue_panel:blackchpok_queue_panel::BlackChpokQueuePanel) -> eframe::Result<()> {
+    mut queue_panel:blackchpok_queue_panel::BlackChpokQueuePanel) -> eframe::Result<()> {
     let path = blackchpok_preferences_path();
+    queue_panel.blackchpok_set_default_parent(path.as_ref().and_then(|p|p.parent()).map(|p|p.to_path_buf()));
     let loaded = path.as_ref().ok_or(std::io::Error::from(std::io::ErrorKind::NotFound))
         .and_then(|path| blackchpok_load_preferences(path));
     let load_failed = loaded.is_err();

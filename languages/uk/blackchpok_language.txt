@@ -360,3 +360,7 @@ blackchpok_review_direct_cache_notice=Збережений знімок лише
 blackchpok_review_cache_folder=Папка публічного кешу (абсолютний шлях)
 blackchpok_review_snapshot_pin=Незалежно збережений SHA-384 знімка
 blackchpok_review_change_cache=Змінити знімок
+
+blackchpok_queue_default_location=Стандартний локальний профіль черги
+blackchpok_queue_default_open=Відкрити мою локальну чергу
+blackchpok_queue_select_conversation=Продовжити цю розмову новим завданням

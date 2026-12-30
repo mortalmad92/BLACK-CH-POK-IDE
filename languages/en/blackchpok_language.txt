@@ -360,3 +360,7 @@ blackchpok_review_direct_cache_notice=Read-only retained snapshot. Supply the in
 blackchpok_review_cache_folder=Public cache folder (absolute path)
 blackchpok_review_snapshot_pin=Independently retained snapshot SHA-384
 blackchpok_review_change_cache=Change snapshot
+
+blackchpok_queue_default_location=Standard local queue profile
+blackchpok_queue_default_open=Open my local queue
+blackchpok_queue_select_conversation=Use this conversation for next goal
