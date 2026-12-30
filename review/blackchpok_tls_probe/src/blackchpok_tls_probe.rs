@@ -10,6 +10,9 @@
 
 // Both review modules run in the same test binary. The TLS module forbids
 // unsafe code, while the sibling native ABI has its own narrow exception.
+mod blackchpok_tls_channel;
+pub mod blackchpok_history_transport;
+
 #[cfg(test)]
 mod blackchpok_native_readiness;
 
@@ -47,6 +50,7 @@ mod blackchpok_history_exchange;
 mod blackchpok_tests {
     #![forbid(unsafe_code)]
     use std::{io::{Cursor, Read, Write}, sync::Arc};
+    use super::blackchpok_tls_channel::*;
     use aws_lc_rs::signature::{PqdsaKeyPair, ML_DSA_65_SIGNING};
     use rustls::{
         client::{AlwaysResolvesClientRawPublicKeys, Resumption,
@@ -61,20 +65,6 @@ mod blackchpok_tests {
         CertificateError, DigitallySignedStruct, DistinguishedName, Error, NamedGroup,
         ProtocolVersion, SignatureScheme, CipherSuite,
     };
-
-    const BLACKCHPOK_ALPN: &[u8] = b"blackchpok-phase-review/1";
-    const BLACKCHPOK_WIRE_MAX: usize = 65_536;
-
-    // No caller-controlled defaults, process-global provider installation,
-    // algorithm implementation or fallback. The classical-only variant
-    // exists solely to exercise a negative handshake.
-    fn blackchpok_provider(classical_only: bool) -> Arc<CryptoProvider> {
-        let mut selected = provider::default_provider();
-        selected.kx_groups = if classical_only { vec![provider::kx_group::X25519] }
-            else { vec![provider::kx_group::X25519MLKEM768] };
-        selected.cipher_suites = vec![provider::cipher_suite::TLS13_AES_256_GCM_SHA384];
-        Arc::new(selected)
-    }
 
     fn blackchpok_ephemeral_identity() -> (Arc<CertifiedKey>, Vec<u8>) {
         let key = PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap();
@@ -110,14 +100,6 @@ mod blackchpok_tests {
         network: [u8; 32],
         revision: u64,
         pins: std::collections::BTreeMap<[u8; 32], Vec<u8>>,
-    }
-
-    #[derive(Clone)]
-    struct BlackChpokPeerPin {
-        network: [u8; 32],
-        revision: u64,
-        peer: [u8; 32],
-        spki: Vec<u8>,
     }
 
     impl BlackChpokPeerPins {
@@ -335,108 +317,6 @@ mod blackchpok_tests {
         blackchpok_verify_pin_record(network, authority, expected, &record)
     }
 
-    // Pins are supplied independently by the fixture, never learned from
-    // the connection. The certificate verifier only recognizes exact SPKI;
-    // proof of possession still requires Rustls' real TLS transcript check.
-    // No private data in Debug. Adapt the public RFC 7250 API pattern from
-    // upstream openssl-tests/src/raw_key_openssl_interop.rs.
-    struct BlackChpokPinnedPeer {
-        spki: Vec<u8>,
-        algorithms: WebPkiSupportedAlgorithms,
-    }
-
-    impl std::fmt::Debug for BlackChpokPinnedPeer {
-        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.debug_struct("BlackChpokPinnedPeer").finish_non_exhaustive()
-        }
-    }
-
-    impl BlackChpokPinnedPeer {
-        fn blackchpok_new(spki: Vec<u8>) -> Self {
-            Self { spki, algorithms: provider::default_provider().signature_verification_algorithms }
-        }
-        fn blackchpok_pin(&self, cert: &CertificateDer<'_>, intermediates: &[CertificateDer<'_>])
-            -> Result<(), Error> {
-            if !intermediates.is_empty() || cert.as_ref() != self.spki.as_slice() {
-                return Err(Error::InvalidCertificate(CertificateError::UnknownIssuer));
-            }
-            Ok(())
-        }
-        fn blackchpok_signature(&self, message: &[u8], cert: &CertificateDer<'_>,
-            dss: &DigitallySignedStruct) -> Result<HandshakeSignatureValid, Error> {
-            self.blackchpok_pin(cert, &[])?;
-            if dss.scheme != SignatureScheme::ML_DSA_65 {
-                return Err(Error::General("BlackChpok requires ML-DSA-65".into()));
-            }
-            crypto::verify_tls13_signature_with_raw_key(message,
-                &SubjectPublicKeyInfoDer::from(cert.as_ref()), dss, &self.algorithms)
-        }
-    }
-
-    impl ServerCertVerifier for BlackChpokPinnedPeer {
-        fn verify_server_cert(&self, cert: &CertificateDer<'_>, intermediates: &[CertificateDer<'_>],
-            _: &ServerName<'_>, ocsp: &[u8], _: UnixTime) -> Result<ServerCertVerified, Error> {
-            if !ocsp.is_empty() { return Err(Error::General("Unexpected OCSP for raw key".into())); }
-            self.blackchpok_pin(cert, intermediates)?;
-            Ok(ServerCertVerified::assertion())
-        }
-        fn verify_tls12_signature(&self, _: &[u8], _: &CertificateDer<'_>, _: &DigitallySignedStruct)
-            -> Result<HandshakeSignatureValid, Error> {
-            Err(Error::General("TLS 1.2 forbidden".into()))
-        }
-        fn verify_tls13_signature(&self, msg: &[u8], cert: &CertificateDer<'_>, dss: &DigitallySignedStruct)
-            -> Result<HandshakeSignatureValid, Error> { self.blackchpok_signature(msg, cert, dss) }
-        fn supported_verify_schemes(&self) -> Vec<SignatureScheme> { vec![SignatureScheme::ML_DSA_65] }
-        fn requires_raw_public_keys(&self) -> bool { true }
-    }
-
-    impl ClientCertVerifier for BlackChpokPinnedPeer {
-        fn root_hint_subjects(&self) -> &[DistinguishedName] { &[] }
-        fn offer_client_auth(&self) -> bool { true }
-        fn client_auth_mandatory(&self) -> bool { true }
-        fn verify_client_cert(&self, cert: &CertificateDer<'_>, intermediates: &[CertificateDer<'_>],
-            _: UnixTime) -> Result<ClientCertVerified, Error> {
-            self.blackchpok_pin(cert, intermediates)?;
-            Ok(ClientCertVerified::assertion())
-        }
-        fn verify_tls12_signature(&self, _: &[u8], _: &CertificateDer<'_>, _: &DigitallySignedStruct)
-            -> Result<HandshakeSignatureValid, Error> {
-            Err(Error::General("TLS 1.2 forbidden".into()))
-        }
-        fn verify_tls13_signature(&self, msg: &[u8], cert: &CertificateDer<'_>, dss: &DigitallySignedStruct)
-            -> Result<HandshakeSignatureValid, Error> { self.blackchpok_signature(msg, cert, dss) }
-        fn supported_verify_schemes(&self) -> Vec<SignatureScheme> { vec![SignatureScheme::ML_DSA_65] }
-        fn requires_raw_public_keys(&self) -> bool { true }
-    }
-
-    fn blackchpok_client(key: Option<Arc<CertifiedKey>>, peer: Vec<u8>, classical: bool) -> ClientConnection {
-        let builder = ClientConfig::builder_with_provider(blackchpok_provider(classical))
-            .with_protocol_versions(&[&rustls::version::TLS13]).unwrap()
-            .dangerous().with_custom_certificate_verifier(Arc::new(BlackChpokPinnedPeer::blackchpok_new(peer)));
-        let mut config = match key {
-            Some(key) => builder.with_client_cert_resolver(Arc::new(AlwaysResolvesClientRawPublicKeys::new(key))),
-            None => builder.with_no_client_auth(),
-        };
-        config.resumption = Resumption::disabled();
-        config.enable_early_data = false;
-        config.enable_secret_extraction = false;
-        config.alpn_protocols = vec![BLACKCHPOK_ALPN.to_vec()];
-        ClientConnection::new(Arc::new(config), ServerName::try_from("blackchpok.invalid").unwrap()).unwrap()
-    }
-
-    fn blackchpok_server(key: Arc<CertifiedKey>, peer: Vec<u8>) -> ServerConnection {
-        let mut config = ServerConfig::builder_with_provider(blackchpok_provider(false))
-            .with_protocol_versions(&[&rustls::version::TLS13]).unwrap()
-            .with_client_cert_verifier(Arc::new(BlackChpokPinnedPeer::blackchpok_new(peer)))
-            .with_cert_resolver(Arc::new(AlwaysResolvesServerRawPublicKeys::new(key)));
-        config.session_storage = Arc::new(NoServerSessionStorage {});
-        config.send_tls13_tickets = 0;
-        config.max_early_data_size = 0;
-        config.enable_secret_extraction = false;
-        config.alpn_protocols = vec![BLACKCHPOK_ALPN.to_vec()];
-        ServerConnection::new(Arc::new(config)).unwrap()
-    }
-
     // Bounded in-memory test pump: real TLS records, never plaintext
     // handoff or network I/O. Failure returns only an opaque test label.
     fn blackchpok_pump(client: &mut ClientConnection, server: &mut ServerConnection) -> Result<(), &'static str> {
@@ -628,155 +508,6 @@ mod blackchpok_tests {
         assert!(rejected);
         let mut received = [0u8; 128];
         assert!(!matches!(server.reader().read(&mut received), Ok(n) if n > 0));
-    }
-
-    // BLACKCHPOK_AI: BOUNDARY=BLACKCHPOK-TLS-HANDSHAKE-GATE; STATE=IMPLEMENTED_UNVERIFIED
-    // Isolated prototype: only the strict private fixture factories above
-    // may construct the connections. No production attachment or public listener.
-    const BLACKCHPOK_HANDSHAKE_STEP_BYTES: usize = 1024;
-    const BLACKCHPOK_HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
-    const BLACKCHPOK_HANDSHAKE_PIN_MAX: usize = 4096;
-
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    enum BlackChpokHandshakeError {
-        Closed,
-        Timeout,
-        Capacity,
-        Io(std::io::ErrorKind),
-        Rejected,
-        Policy,
-    }
-
-    struct BlackChpokHandshakeWriter<'a, W> {
-        writer: &'a mut W,
-        limit: usize,
-    }
-
-    impl<W: Write> Write for BlackChpokHandshakeWriter<'_, W> {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            let limit = self.limit.min(bytes.len());
-            let count = self.writer.write(&bytes[..limit])?;
-            if count > limit { return Err(std::io::ErrorKind::InvalidData.into()); }
-            self.limit -= count;
-            Ok(count)
-        }
-        fn flush(&mut self) -> std::io::Result<()> { self.writer.flush() }
-    }
-
-    // Own the candidate TLS state and underlying nonblocking I/O until
-    // the complete handshake and policy gate succeed. Errors drop both,
-    // including partial handshake state. No app plaintext interface here.
-    struct BlackChpokHandshakeGate<R> {
-        channel: Option<(rustls::Connection, R)>,
-        peer: Vec<u8>,
-        pin: Option<BlackChpokPeerPin>,
-        deadline: std::time::Instant,
-        received: usize,
-        sent: usize,
-        wire_limit: usize,
-        ready: bool,
-    }
-
-    impl<R: Read + Write> BlackChpokHandshakeGate<R> {
-        fn blackchpok_new(mut conn: rustls::Connection, io: R, peer: Vec<u8>)
-            -> Result<Self, BlackChpokHandshakeError> {
-            use BlackChpokHandshakeError as E;
-            if peer.is_empty() || peer.len() > BLACKCHPOK_HANDSHAKE_PIN_MAX || !conn.is_handshaking() {
-                return Err(E::Policy);
-            }
-            let deadline = std::time::Instant::now().checked_add(BLACKCHPOK_HANDSHAKE_TIMEOUT)
-                .ok_or(E::Timeout)?;
-            // Rustls' limit controls queued plaintext/outbound TLS data,
-            // not all handshake allocations. The wire counters below are
-            // additional bounds, not a guarantee of total memory usage.
-            conn.set_buffer_limit(Some(BLACKCHPOK_WIRE_MAX));
-            Ok(Self { channel: Some((conn, io)), peer, pin: None, deadline, received: 0,
-                sent: 0, wire_limit: BLACKCHPOK_WIRE_MAX, ready: false })
-        }
-
-        fn blackchpok_check_deadline(&self) -> Result<(), BlackChpokHandshakeError> {
-            if std::time::Instant::now() >= self.deadline { Err(BlackChpokHandshakeError::Timeout) }
-            else { Ok(()) }
-        }
-
-        fn blackchpok_policy(&self, conn: &rustls::Connection) -> Result<(), BlackChpokHandshakeError> {
-            use BlackChpokHandshakeError as E;
-            let pins = conn.peer_certificates().ok_or(E::Policy)?;
-            if conn.is_handshaking() || conn.wants_write()
-                || conn.protocol_version() != Some(ProtocolVersion::TLSv1_3)
-                || conn.negotiated_key_exchange_group().map(|group| group.name()) != Some(NamedGroup::X25519MLKEM768)
-                || conn.negotiated_cipher_suite().map(|suite| suite.suite()) != Some(CipherSuite::TLS13_AES_256_GCM_SHA384)
-                || conn.alpn_protocol() != Some(BLACKCHPOK_ALPN)
-                || pins.len() != 1 || pins[0].as_ref() != self.peer.as_slice() {
-                return Err(E::Policy);
-            }
-            Ok(())
-        }
-
-        // A single event-loop step permits at most one bounded TLS write
-        // and one bounded read. The owner must schedule expiry even when
-        // the socket is idle and cap the number of simultaneous handshakes.
-        fn blackchpok_step(&mut self) -> Result<bool, BlackChpokHandshakeError> {
-            self.blackchpok_step_ready(true, true)
-        }
-
-        fn blackchpok_step_ready(&mut self, readable: bool, writable: bool)
-            -> Result<bool, BlackChpokHandshakeError> {
-            use BlackChpokHandshakeError as E;
-            let (mut conn, mut io) = self.channel.take().ok_or(E::Closed)?;
-            self.blackchpok_check_deadline()?;
-            if !self.ready {
-                if writable && conn.wants_write() {
-                    let limit = self.wire_limit.saturating_sub(self.sent).min(BLACKCHPOK_HANDSHAKE_STEP_BYTES);
-                    if limit == 0 { return Err(E::Capacity); }
-                    let mut writer = BlackChpokHandshakeWriter { writer: &mut io, limit };
-                    match conn.write_tls(&mut writer) {
-                        Ok(0) => return Err(E::Io(std::io::ErrorKind::WriteZero)),
-                        Ok(n) if n <= limit => self.sent += n,
-                        Ok(_) => return Err(E::Capacity),
-                        Err(error) if matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted) => {}
-                        Err(error) => return Err(E::Io(error.kind())),
-                    }
-                    self.blackchpok_check_deadline()?;
-                }
-                if readable && conn.is_handshaking() && conn.wants_read() {
-                    let limit = self.wire_limit.saturating_sub(self.received).min(BLACKCHPOK_HANDSHAKE_STEP_BYTES);
-                    if limit == 0 { return Err(E::Capacity); }
-                    let mut reader = (&mut io).take(limit as u64);
-                    match conn.read_tls(&mut reader) {
-                        Ok(0) => return Err(E::Io(std::io::ErrorKind::UnexpectedEof)),
-                        Ok(n) if n <= limit => {
-                            self.received += n;
-                            let state = conn.process_new_packets().map_err(|_| E::Rejected)?;
-                            // This review lane admits no early/coalesced
-                            // application data or peer close during handshake.
-                            if state.plaintext_bytes_to_read() != 0 || state.peer_has_closed() {
-                                return Err(E::Policy);
-                            }
-                        }
-                        Ok(_) => return Err(E::Capacity),
-                        Err(error) if matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted) => {}
-                        Err(error) => return Err(E::Io(error.kind())),
-                    }
-                    self.blackchpok_check_deadline()?;
-                }
-                if !conn.is_handshaking() && !conn.wants_write() {
-                    self.blackchpok_policy(&conn)?;
-                    self.ready = true;
-                }
-            }
-            self.channel = Some((conn, io));
-            Ok(self.ready)
-        }
-
-        fn blackchpok_take_authenticated(mut self) -> Result<(rustls::Connection, R), BlackChpokHandshakeError> {
-            use BlackChpokHandshakeError as E;
-            self.blackchpok_check_deadline()?;
-            if !self.ready { return Err(E::Policy); }
-            let (conn, io) = self.channel.take().ok_or(E::Closed)?;
-            self.blackchpok_policy(&conn)?;
-            Ok((conn, io))
-        }
     }
 
     // Loopback only: ephemeral port, no external interface, no live keys.
@@ -1139,14 +870,6 @@ mod blackchpok_tests {
     // Transport. Read/Write/flush only access TLS buffers, not the socket.
     // A separate trusted event loop must service wire readiness and enforce
     // application deadlines. No new wire format or cryptographic primitive.
-    const BLACKCHPOK_TLS_CHANNEL_STEP: usize = 1024;
-    const BLACKCHPOK_TLS_CHANNEL_BUFFER: usize = 16_384;
-
-    struct BlackChpokTlsChannel {
-        channel: Option<(rustls::Connection, std::net::TcpStream)>,
-        pin: Option<BlackChpokPeerPin>,
-    }
-
     impl BlackChpokHandshakePool<std::net::TcpStream> {
         // The only constructor path uses the completed, policy-checked
         // handshake. Set a smaller outgoing buffer before application I/O.
@@ -1156,128 +879,6 @@ mod blackchpok_tests {
             let (mut conn, io) = self.blackchpok_take_authenticated(handle)?;
             conn.set_buffer_limit(Some(BLACKCHPOK_TLS_CHANNEL_BUFFER));
             Ok(BlackChpokTlsChannel { channel: Some((conn, io)), pin })
-        }
-    }
-
-    impl BlackChpokTlsChannel {
-        fn blackchpok_wants_wire_read(&self) -> bool {
-            self.channel.as_ref().is_some_and(|(conn, _)|
-                conn.wants_read())
-        }
-
-        fn blackchpok_wants_wire_write(&self) -> bool {
-            self.channel.as_ref().is_some_and(|(conn, _)| conn.wants_write())
-        }
-
-        // Inspect the Rustls plaintext buffer without copying or reading TCP.
-        // A terminal reader state also needs local dispatch to close it.
-        fn blackchpok_has_local_read(&mut self) -> bool {
-            use std::io::ErrorKind as K;
-            self.channel.as_mut().is_some_and(|(conn, _)|
-                match conn.reader().into_first_chunk() {
-                    Ok(_) => true,
-                    Err(error) => !matches!(error.kind(), K::WouldBlock | K::Interrupted),
-                })
-        }
-
-        fn blackchpok_is_closed(&self) -> bool { self.channel.is_none() }
-
-        // Exactly one bounded encrypted write and one bounded encrypted
-        // read per call. No spin, no automatic retry, no complete_io.
-        // Honor wants_read to avoid accumulating received plaintext.
-        // Do not disable reads merely because a write is pending: both
-        // TCP send queues may be blocked. Bound generated TLS output after
-        // processing packets; this is not a hard internal allocation limit.
-        // External frame/idle deadlines and fair scheduling remain required.
-        fn blackchpok_service_wire(&mut self, readable: bool, writable: bool)
-            -> std::io::Result<()> {
-            self.blackchpok_service_wire_observed(readable, writable).map(|_| ())
-        }
-
-        // The observation is true only when the real nonblocking TCP write
-        // returns WouldBlock. It does not imply remote receipt, and does not
-        // change the channel's readiness, lifetime or error policy.
-        fn blackchpok_service_wire_observed(&mut self, readable: bool, writable: bool)
-            -> std::io::Result<bool> {
-            use std::io::ErrorKind as K;
-            let (mut conn, mut io) = self.channel.take().ok_or(K::BrokenPipe)?;
-            let mut write_blocked = false;
-            if writable && conn.wants_write() {
-                let mut writer = BlackChpokHandshakeWriter {
-                    writer: &mut io, limit: BLACKCHPOK_TLS_CHANNEL_STEP,
-                };
-                match conn.write_tls(&mut writer) {
-                    Ok(0) => return Err(K::WriteZero.into()),
-                    Ok(n) if n <= BLACKCHPOK_TLS_CHANNEL_STEP => {}
-                    Ok(_) => return Err(K::InvalidData.into()),
-                    Err(error) if error.kind() == K::WouldBlock => { write_blocked = true; }
-                    Err(error) if error.kind() == K::Interrupted => {}
-                    Err(error) => return Err(error),
-                }
-            }
-            if readable && conn.wants_read() {
-                let mut reader = (&mut io).take(BLACKCHPOK_TLS_CHANNEL_STEP as u64);
-                match conn.read_tls(&mut reader) {
-                    Ok(0) => return Err(K::UnexpectedEof.into()),
-                    Ok(n) if n <= BLACKCHPOK_TLS_CHANNEL_STEP => {
-                        let state = conn.process_new_packets().map_err(|_| K::InvalidData)?;
-                        if state.tls_bytes_to_write() > BLACKCHPOK_TLS_CHANNEL_BUFFER {
-                            return Err(K::InvalidData.into());
-                        }
-                        // Conservative review policy: close on peer shutdown,
-                        // even if the last record coalesces with plaintext.
-                        if state.peer_has_closed() { return Err(K::ConnectionAborted.into()); }
-                    }
-                    Ok(_) => return Err(K::InvalidData.into()),
-                    Err(error) if matches!(error.kind(), K::WouldBlock | K::Interrupted) => {}
-                    Err(error) => return Err(error),
-                }
-            }
-            if conn.is_handshaking() { return Err(K::InvalidData.into()); }
-            self.channel = Some((conn, io));
-            Ok(write_blocked)
-        }
-    }
-
-    impl Read for BlackChpokTlsChannel {
-        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
-            use std::io::ErrorKind as K;
-            let (conn, _) = self.channel.as_mut().ok_or(K::BrokenPipe)?;
-            if out.is_empty() { return Ok(0); }
-            let limit = out.len().min(BLACKCHPOK_TLS_CHANNEL_STEP);
-            match conn.reader().read(&mut out[..limit]) {
-                Ok(0) => { self.channel = None; Ok(0) }
-                Ok(n) => Ok(n),
-                Err(error) if matches!(error.kind(), K::WouldBlock | K::Interrupted) => Err(error),
-                Err(error) => { self.channel = None; Err(error) }
-            }
-        }
-    }
-
-    impl Write for BlackChpokTlsChannel {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            use std::io::ErrorKind as K;
-            let (conn, _) = self.channel.as_mut().ok_or(K::BrokenPipe)?;
-            if bytes.is_empty() { return Ok(0); }
-            // Never enqueue another plaintext chunk until the preceding
-            // TLS output is accepted by the local TCP writer.
-            if conn.wants_write() { return Err(K::WouldBlock.into()); }
-            let limit = bytes.len().min(BLACKCHPOK_TLS_CHANNEL_STEP);
-            match conn.writer().write(&bytes[..limit]) {
-                Ok(0) => Err(K::WouldBlock.into()),
-                Ok(n) if n <= limit => Ok(n),
-                Ok(_) => { self.channel = None; Err(K::InvalidData.into()) }
-                Err(error) if matches!(error.kind(), K::WouldBlock | K::Interrupted) => Err(error),
-                Err(error) => { self.channel = None; Err(error) }
-            }
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            use std::io::ErrorKind as K;
-            let (conn, _) = self.channel.as_ref().ok_or(K::BrokenPipe)?;
-            // TCP has no application-level acknowledgment here. Success
-            // means Rustls has no pending ciphertext, not peer receipt.
-            if conn.wants_write() { Err(K::WouldBlock.into()) } else { Ok(()) }
         }
     }
 
@@ -3346,6 +2947,25 @@ mod blackchpok_tests {
     // public proof frames cross the authenticated loopback transport.
     // Isolated process acceptance only. Private transport keys are generated
     // inside each child and never written to disk or sent to the supervisor.
+    #[test]
+    fn blackchpok_history_transport_rejects_cancelled_or_revoked_admission(){
+        use super::blackchpok_history_transport::{blackchpok_fetch_history,blackchpok_serve_history};
+        use super::blackchpok_history_exchange::BlackChpokHistoryRequest;
+        use blackchpok_crypto::blackchpok_storage_lease::blackchpok_phase_block_store::BlackChpokPhaseArchiveFloor;
+        use std::{sync::atomic::AtomicBool,time::{Duration,Instant},io::ErrorKind};
+        let request=BlackChpokHistoryRequest::blackchpok_new([1;48],
+            BlackChpokPhaseArchiveFloor{height:0,record_digest:[2;48]},
+            BlackChpokPhaseArchiveFloor{height:1,record_digest:[3;48]}).unwrap();
+        let (key,pin)=blackchpok_ephemeral_identity();
+        let (peer,peer_pin)=blackchpok_ephemeral_identity();
+        let (client,server)=blackchpok_loopback_pair();
+        let deadline=Instant::now()+Duration::from_secs(3);
+        assert_eq!(blackchpok_fetch_history(client,key,peer_pin,&request,deadline,&AtomicBool::new(true),&||true)
+            .unwrap_err().kind(),ErrorKind::ConnectionAborted);
+        assert_eq!(blackchpok_serve_history(server,peer,pin,&request,deadline,&AtomicBool::new(false),&||false,
+            ||panic!("revoked exporter called")).unwrap_err().kind(),ErrorKind::PermissionDenied);
+    }
+
     fn blackchpok_history_child_entry() {
         use super::blackchpok_history_exchange::BlackChpokHistoryRequest;
         use super::blackchpok_archive_child::{blackchpok_child_with_prefix, blackchpok_hex};
@@ -3407,7 +3027,7 @@ mod blackchpok_tests {
         }
         let peer = blackchpok_review_pin(&peer_path);
         assert_ne!(peer, pin);
-        let (conn, stream) = if let Some(listener) = listener {
+        let stream = if let Some(listener) = listener {
             let stream = loop {
                 assert!(Instant::now() < deadline, "History accept deadline");
                 match listener.accept() {
@@ -3417,45 +3037,38 @@ mod blackchpok_tests {
                     Err(error) => panic!("History accept: {error}"),
                 }
             };
-            (rustls::Connection::Server(blackchpok_server(key, peer.clone())), stream)
+            stream
         } else {
             let port = u16::from_be_bytes(std::fs::read(root.join("blackchpok_history_port")).unwrap().try_into().unwrap());
             assert_ne!(port, 0);
             let remaining = deadline.checked_duration_since(Instant::now()).unwrap();
             let stream = TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
                 remaining.min(Duration::from_secs(5))).unwrap();
-            (rustls::Connection::Client(blackchpok_client(Some(key), peer.clone(), false)), stream)
+            stream
         };
-        stream.set_nodelay(true).unwrap();
-        stream.set_nonblocking(true).unwrap();
-        let gate = BlackChpokHandshakeGate::blackchpok_new(conn, stream, peer).unwrap();
-        let mut channel = BlackChpokReviewTlsIo::blackchpok_new(gate);
-        channel.deadline = deadline;
-        // The client can finish its local handshake before the server has
-        // processed ClientFinished. Wait for the authenticated server's
-        // readiness exactly as in the independent validator mesh. Do not
-        // loosen the gate's rejection of coalesced application plaintext.
-        if source {
-            channel.write_all(&[1]).unwrap();
-            channel.flush().unwrap();
-        } else {
-            let mut ready = [0; 1];
-            channel.read_exact(&mut ready).unwrap();
-            assert_eq!(ready, [1]);
-        }
         if interrupt {
-            // Deliberate disconnect before the request: no export/import
-            // can have started. Reconciliation must still check the floor.
-            if source {
-                let mut unexpected = [0; 1];
-                assert!(channel.read_exact(&mut unexpected).is_err());
+            stream.set_nodelay(true).unwrap();
+            stream.set_nonblocking(true).unwrap();
+            let conn=if source{rustls::Connection::Server(blackchpok_server(key,peer.clone()))}
+                else{rustls::Connection::Client(blackchpok_client(Some(key),peer.clone(),false))};
+            let gate=BlackChpokHandshakeGate::blackchpok_new(conn,stream,peer).unwrap();
+            let mut channel=BlackChpokReviewTlsIo::blackchpok_new(gate);
+            channel.deadline=deadline;
+            if source{
+                channel.write_all(&[1]).unwrap();channel.flush().unwrap();
+                let mut unexpected=[0;1];assert!(channel.read_exact(&mut unexpected).is_err());
+            }else{
+                let mut ready=[0;1];channel.read_exact(&mut ready).unwrap();assert_eq!(ready,[1]);
             }
             return;
         }
+        use super::blackchpok_history_transport::{blackchpok_serve_history,blackchpok_fetch_history};
+        let stop=std::sync::atomic::AtomicBool::new(false);
+        let deadline=deadline.min(Instant::now()+Duration::from_secs(60));
         if source {
             let range = [OsString::from(prior.height.to_string()), blackchpok_hex(&prior.record_digest).into(),
                 target.height.to_string().into()];
-            request.blackchpok_serve(&mut channel, || {
+            blackchpok_serve_history(stream,key,peer,&request,deadline,&stop,&||true,|| {
                 let result = blackchpok_child_with_prefix(&executable, &["review"], "export-range",
                     &config, &hash, &archive, &anchor, Some(source_head), &range, None);
                 if !result.status.success() || !result.stderr.is_empty() {
@@ -3464,8 +3077,13 @@ mod blackchpok_tests {
                 Ok(result.stdout)
             }).unwrap();
         } else {
-            let received = request.blackchpok_fetch(&mut channel).unwrap();
-            drop(channel);
+            let envelope=blackchpok_fetch_history(stream,key,peer,&request,deadline,&stop,&||true).unwrap();
+            let bundles=request.blackchpok_read_local_response(&mut envelope.as_slice()).unwrap();
+            let mut received=Vec::new();
+            for bundle in bundles{
+                received.extend_from_slice(&(bundle.len() as u32).to_be_bytes());
+                received.extend_from_slice(&bundle);
+            }
             let args = [OsString::from(target.height.to_string()), blackchpok_hex(&target.record_digest).into()];
             let result = blackchpok_child_with_prefix(&executable, &["review"], "catch-up-stdin",
                 &config, &hash, &archive, &anchor, Some(prior), &args, Some(&received));

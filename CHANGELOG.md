@@ -16,6 +16,8 @@ Documentation consolidated without a product version increment; see the current 
 
 - Connect independently admitted public research to Guardian host preparation, retain original workspace identity and accept the first goal directly on Start using durable single-writer acknowledgment. No private query egress or admission override.
 
+- Extract callable authenticated history fetch/serve into the isolated TLS library, sharing existing bounded channel and native envelope with the independent process scenario. Real loopback TCP only until independent operational admission; no live network activation.
+
 ## [0.1.0-dev.20] - 2026-12-31
 
 - Add cooperative Windows SCM Stop for the exact provisioned offline Chain/Light Node, with retained executable pin, exact registration, running state, STOP capability and stable PID observation. No process termination or automatic retry.

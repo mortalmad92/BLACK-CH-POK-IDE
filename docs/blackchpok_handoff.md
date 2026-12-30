@@ -1,6 +1,6 @@
 # BlackChpok — current engineering handoff
 
-2026-12-31. Product version 0.1.0-dev.21. Latest successful targeted correction `1fbe87c546c960b17c498b2076d1aa200b2465b1`: Windows/Linux platform and isolated TLS PASS. Integrated host-profile preparation 8cb27330e13693642d2a4b4179ee72746b61b7b9 passed platform CI 52860975681. Agent first-goal and public-research integration pending targeted CI. Not STABLE.
+2026-12-31. Product version 0.1.0-dev.21. Latest successful targeted correction `1fbe87c546c960b17c498b2076d1aa200b2465b1`: Windows/Linux platform and isolated TLS PASS. Integrated host-profile preparation 8cb27330e13693642d2a4b4179ee72746b61b7b9 passed platform CI 52860975681. Agent first-goal and public-research integration 5e0e61fee6e2ec62a2878fd0f2a30e374c2316e1 passed platform CI 52862788377. Callable native TLS history transport candidate pending isolated verification. Not STABLE.
 
 ## Verified state
 
@@ -62,3 +62,7 @@ Connect the existing Windows x64 native factory and LPAC compiler to the ordinar
 ## Integrated agent first goal and public research (dev.21)
 
 Reuse existing admitted host profile and research catalog transport: optional research_curl, research_sha256, research_catalog and contiguous research_source_1..3 (or up to 32 with catalog), each host|path|public IPv4[|body SHA256]. Guardian only; exact independently pinned profile includes the reviewed executable and source set. Reject partial/extra/duplicate fields and private IPs; actual research adapter rechecks source URLs and executable pins, fetches only fixed public resources and ranks locally. No query egress or new trust pins. Transfer the original workspace identity into staging rather than recreating it. Prepared Start accepts a first goal, sends it through the existing single writer and clears it only after acknowledgment; discarded/failed start retains draft. Existing exact edit and final approval remain intact. Regression coverage authored, not yet executed. Real independent host admission, physical inference/Guardian and live authenticated Chain/Light Node remain open.
+
+## Callable authenticated history transport (dev.21)
+
+Extract the existing raw-key ML-DSA-65 mutual TLS identity, TLS 1.3/X25519MLKEM768/AES-256-GCM policy, bounded handshake and encrypted channel from the test-only owner into the isolated TLS crate's compiled library. Expose single exact history fetch/serve over caller-owned connected loopback TCP, independently supplied keys and peer SPKI, absolute deadline, cooperative stop and current authority callback; return canonical native envelope for verified application, never trust a remote-selected range. Existing independent native Chain/Light Node history process scenario now calls the same library implementation for normal exchange. Preserve pre-request disconnect regression and add cancelled/revoked admission test. No new dependency version, no product dependency promotion, listener provisioning or external network/real key activation. Independent Rustls admission and durable network ownership remain required. Actual IDE/Guardian profile pins remain empty pending independent evidence. Targeted TLS verification pending.
