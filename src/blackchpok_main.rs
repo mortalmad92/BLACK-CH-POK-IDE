@@ -14,6 +14,9 @@ mod blackchpok_host_lease;
 mod blackchpok_host_lease;
 mod blackchpok_file_verification;
 mod blackchpok_readonly_client;
+#[cfg(windows)]
+mod blackchpok_service_identity;
+mod blackchpok_service_observation;
 mod blackchpok_retained_cache;
 mod blackchpok_review_cabinet;
 mod blackchpok_device_cabinet;
@@ -439,6 +442,14 @@ fn main() -> eframe::Result<()> {
     // lease. It cannot access project state or authorize another binary.
     if args.len()==1&&args[0]=="--version"{
         println!(concat!("BlackChpok IDE ",env!("CARGO_PKG_VERSION")));
+        return Ok(());
+    }
+    // Local service-manager observation is read-only and deliberately
+    // independent of the IDE singleton. A reported state is not admission.
+    if args.len()==1&&args[0]=="--service-status"{
+        let states=blackchpok_service_observation::blackchpok_observe_services();
+        println!("BLACKCHPOK_SCM_STATUS_V1 chain {}",states[0].blackchpok_wire());
+        println!("BLACKCHPOK_SCM_STATUS_V1 light-node {}",states[1].blackchpok_wire());
         return Ok(());
     }
     let discovery_query=args.first().is_some_and(|arg|arg=="--discovery-proof");

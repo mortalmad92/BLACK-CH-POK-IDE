@@ -7,6 +7,9 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use std::{io,sync::atomic::{AtomicBool,Ordering}};
+#[cfg(windows)]
+#[path="../../src/blackchpok_service_identity.rs"]
+mod blackchpok_service_identity;
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum BlackChpokSystemRole {Chain,LightNode}
@@ -269,7 +272,9 @@ mod blackchpok_platform{
         *slot=Some(result);
     }
     pub(super) fn blackchpok_run(role:BlackChpokSystemRole,work:BlackChpokServiceWork)->io::Result<()>{
-        let name=match role{BlackChpokSystemRole::Chain=>"BlackChpok.Chain",BlackChpokSystemRole::LightNode=>"BlackChpok.LightNode"};
+        use super::blackchpok_service_identity::{BLACKCHPOK_CHAIN_SERVICE_NAME,BLACKCHPOK_LIGHT_NODE_SERVICE_NAME};
+        let name=match role{BlackChpokSystemRole::Chain=>BLACKCHPOK_CHAIN_SERVICE_NAME,
+            BlackChpokSystemRole::LightNode=>BLACKCHPOK_LIGHT_NODE_SERVICE_NAME};
         let name:Vec<u16>=name.encode_utf16().chain(std::iter::once(0)).collect();
         BLACKCHPOK_SCM.set(BlackChpokScm{name,job:Mutex::new(Some(work)),result:Mutex::new(None),
             handle:AtomicPtr::new(ptr::null_mut()),stop:AtomicBool::new(false),status_failed:AtomicBool::new(false),

@@ -6,6 +6,17 @@ All notable product changes in BlackChpok IDE, BlackChpok Chain and BlackChpok L
 
 Documentation consolidated without a product version increment; see the current handoff and immutable reference archive.
 
+## [0.1.0-dev.7] - 2026-12-30
+
+### Added
+
+- The ordinary IDE cabinet reads the actual Windows Service Control Manager state of both fixed native node services. Local, least-privilege, read-only observation distinguishes missing, stopped, pending, running, paused and inaccessible services; no service registration or start/stop authority.
+- Inert `--service-status` query and shared exact service names used by native service entrypoints and the IDE. Other platforms explicitly report unsupported manager observation.
+
+### Verification
+
+- Candidate CI pending, including targeted Windows IDE lane.
+
 ## [0.1.0-dev.6] - 2026-12-30
 
 ### Fixed
@@ -16,7 +27,7 @@ Documentation consolidated without a product version increment; see the current 
 
 ### Verification
 
-- Candidate CI pending.
+- Chain, Platform and isolated TLS/RustSec passed all five executed jobs at exact commit `c0b19cc41ed0482fd87ee544c086f405aee4da22`. The native process test confirmed Cargo's build artifact had two hard links and the staged installed executable one.
 
 ## [0.1.0-dev.5] - 2026-12-30
 

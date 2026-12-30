@@ -93,6 +93,7 @@ pub(crate) struct BlackChpokReviewCabinet {
     session_pin_draft:String,
     session_confirmed:bool,
     session_draft_error:bool,
+    service_overview:crate::blackchpok_service_observation::BlackChpokServiceOverview,
     result: Option<Result<BlackChpokSnapshot, E>>,
     job: Option<BlackChpokJob>,
     cache_args:Option<Vec<OsString>>,
@@ -201,6 +202,7 @@ impl BlackChpokReviewCabinet {
     }
     pub(crate) fn blackchpok_poll(&mut self, ctx: &egui::Context) {
         self.device.blackchpok_poll(ctx);
+        self.service_overview.blackchpok_poll(ctx);
         if self.cache_job.as_ref().is_some_and(|job|job.worker.is_finished()){
             let job=self.cache_job.take().unwrap();
             let outcome=job.worker.join().unwrap_or(Err(E::Output));
@@ -240,6 +242,8 @@ impl BlackChpokReviewCabinet {
     pub(crate) fn blackchpok_show(&mut self, ui: &mut egui::Ui, language: &BlackChpokLanguage) {
         let tr = |key: &str| language.blackchpok_text(key);
         ui.label(tr("blackchpok_review_notice"));
+        self.service_overview.blackchpok_show(ui,language);
+        ui.separator();
         ui.collapsing(tr("blackchpok_device_title"), |ui| {
             ui.label(tr("blackchpok_device_observation_only"));
             let mut watching=self.media_watch.is_some();
