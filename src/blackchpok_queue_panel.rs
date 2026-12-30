@@ -688,6 +688,7 @@ impl BlackChpokQueuePanel{
                         ui.label(format!("{}: {}",tr("blackchpok_queue_agent_generation_rate"),
                             model.blackchpok_completed_tokens_per_second().map_or_else(||"?".into(),|n|format!("{n:.2}"))));
                     }
+                    ui.label(format!("{}: {}",tr("blackchpok_queue_agent_retrieved_excerpts"),stats.retrieved_excerpts));
                     ui.label(format!("{}: {}",tr("blackchpok_queue_agent_research_documents"),stats.research_documents));
                     if stats.research_offline{ui.weak(tr("blackchpok_queue_agent_research_offline"));}
                 });

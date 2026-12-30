@@ -1,6 +1,6 @@
 # BlackChpok — native Rust development
 
-**Development version: 0.1.0-dev.17. Not STABLE or production.**
+**Development version: 0.1.0-dev.18. Not STABLE or production.**
 
 BlackChpok is a native Rust ecosystem combining a post-quantum blockchain, a lightweight node and an AI-powered IDE. The development branch is RUST; main and STABLE are historical references for this development scope.
 

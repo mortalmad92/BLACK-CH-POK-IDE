@@ -105,6 +105,11 @@ impl<S:BlackChpokNativeSession> BlackChpokNativeModel<S>{
 impl<S:BlackChpokNativeSession> BlackChpokLocalModel for BlackChpokNativeModel<S>{
     fn blackchpok_metrics(&self)->Option<BlackChpokModelMetrics>{Some(self.metrics)}
     fn blackchpok_context_window(&self)->u32{self.engine.blackchpok_window()}
+    fn blackchpok_local_embedding_identity(&self)->Option<&str>{self.engine.blackchpok_local_embedding_identity()}
+    fn blackchpok_local_embedding(&mut self,text:&str,stop:&AtomicBool)->Result<Vec<f64>,crate::blackchpok_rag::BlackChpokRagError>{
+        self.prepared=None;
+        self.engine.blackchpok_local_embedding(text,stop)
+    }
     fn blackchpok_prompt_tokens(&mut self,prompt:&BlackChpokAgentPrompt<'_>)->BlackChpokResult<u32>{
         self.blackchpok_prompt_tokens_for(prompt,1024)
     }
@@ -189,7 +194,7 @@ impl<S:BlackChpokNativeSession> BlackChpokLocalModel for BlackChpokNativeModel<S
             }
         }
         if blackchpok_optional_reference_budget(window,base_count,requested)>0{
-            if let Some(BlackChpokAgentEvent::Retrieved{hits})=prompt.events.last(){
+            if let Some(BlackChpokAgentEvent::Retrieved{hits})=prompt.events.iter().rev().find(|e|matches!(e,BlackChpokAgentEvent::Retrieved{..})){
                 let mut seen=std::collections::BTreeSet::new();
                 let mut accepted=0;
                 for hit in hits.iter().filter(|h|!h.text.trim().is_empty()&&!h.text.contains('\0')&&h.text.len()<=4096&&
@@ -239,8 +244,14 @@ pub(crate) mod blackchpok_tests{
     use super::*;
     use crate::blackchpok_verification::BlackChpokPermissionMode;
     use std::collections::VecDeque;
-    struct BlackChpokFixture{position:usize,scope:[u8;48],output:VecDeque<Option<u32>>,piece:Vec<u8>,cleanup_stop:Option<std::sync::Arc<AtomicBool>>,cleanup_drift:bool,tokenize_stop:bool,tokenize_drift:bool,script:Option<VecDeque<Vec<u8>>>,observed_prompts:Option<std::sync::Arc<std::sync::Mutex<Vec<String>>>>}
+    struct BlackChpokFixture{embedding_enabled:bool,position:usize,scope:[u8;48],output:VecDeque<Option<u32>>,piece:Vec<u8>,cleanup_stop:Option<std::sync::Arc<AtomicBool>>,cleanup_drift:bool,tokenize_stop:bool,tokenize_drift:bool,script:Option<VecDeque<Vec<u8>>>,observed_prompts:Option<std::sync::Arc<std::sync::Mutex<Vec<String>>>>}
     impl BlackChpokNativeSession for BlackChpokFixture{
+        fn blackchpok_local_embedding_identity(&self)->Option<&str>{self.embedding_enabled.then_some("test-session-only")}
+        fn blackchpok_local_embedding(&mut self,text:&str,stop:&AtomicBool)->Result<Vec<f64>,crate::blackchpok_rag::BlackChpokRagError>{
+            if text=="cancel"{stop.store(true,Ordering::Release);}
+            if text=="drift"{self.scope=[2;48];}
+            crate::blackchpok_rag::BlackChpokLocalEmbedder::blackchpok_embed(self,text)
+        }
         fn blackchpok_window(&self)->u32{2048}
         fn blackchpok_cache_scope(&self)->[u8;48]{self.scope}
         fn blackchpok_tokenize(&mut self,_:&str,user:&str,stop:&AtomicBool)->BlackChpokResult<Vec<u32>>{
@@ -350,6 +361,27 @@ pub(crate) mod blackchpok_tests{
         assert_eq!(engine.blackchpok_generate(&[1,2,3],10,&stop).unwrap().cached_tokens,0);
     }
     #[test]
+    fn blackchpok_optional_native_embedding_respects_capability_stop_and_scope(){
+        use crate::blackchpok_rag::BlackChpokRagError as R;
+        let stop=AtomicBool::new(false);
+        let mut engine=BlackChpokNativeEngine::blackchpok_new(blackchpok_fixture()).unwrap();
+        assert_eq!(engine.blackchpok_local_embedding_identity(),None);
+        assert_eq!(engine.blackchpok_local_embedding("alpha",&stop),Err(R::ModelMismatch));
+        let mut fixture=blackchpok_fixture();fixture.embedding_enabled=true;
+        let mut engine=BlackChpokNativeEngine::blackchpok_new(fixture).unwrap();
+        engine.blackchpok_generate(&[1,2,3],10,&stop).unwrap();
+        assert_eq!(engine.blackchpok_local_embedding_identity(),Some("test-session-only"));
+        assert_eq!(engine.blackchpok_local_embedding("alpha",&stop),Ok(vec![1.,0.]));
+        assert_eq!(engine.blackchpok_generate(&[1,2,3],10,&stop).unwrap().cached_tokens,2);
+        let mut fixture=blackchpok_fixture();fixture.embedding_enabled=true;
+        let mut engine=BlackChpokNativeEngine::blackchpok_new(fixture).unwrap();
+        engine.blackchpok_generate(&[1,2,3],10,&stop).unwrap();
+        assert_eq!(engine.blackchpok_local_embedding("cancel",&stop),Err(R::Embedding));
+        assert!(stop.load(Ordering::Acquire));stop.store(false,Ordering::Release);
+        assert_eq!(engine.blackchpok_generate(&[1,2,3],10,&stop).unwrap().cached_tokens,0);
+        assert_eq!(engine.blackchpok_local_embedding("drift",&stop),Err(R::ModelMismatch));
+    }
+    #[test]
     fn blackchpok_native_cleanup_fences_completion_and_cache(){
         use std::sync::{Arc,atomic::Ordering};
         let stop=Arc::new(AtomicBool::new(false));
@@ -366,7 +398,7 @@ pub(crate) mod blackchpok_tests{
         assert_eq!(engine.blackchpok_generate(&[1,2,3],10,&stop).unwrap().cached_tokens,0);
     }
     fn blackchpok_fixture()->BlackChpokFixture{
-        BlackChpokFixture{position:0,scope:[1;48],output:vec![Some(9),None,Some(9),None].into(),piece:br#"{"action":"final","text":"ok"}"#.to_vec(),cleanup_stop:None,cleanup_drift:false,tokenize_stop:false,tokenize_drift:false,script:None,observed_prompts:None}
+        BlackChpokFixture{embedding_enabled:false,position:0,scope:[1;48],output:vec![Some(9),None,Some(9),None].into(),piece:br#"{"action":"final","text":"ok"}"#.to_vec(),cleanup_stop:None,cleanup_drift:false,tokenize_stop:false,tokenize_drift:false,script:None,observed_prompts:None}
     }
     #[test]
     fn blackchpok_preparation_stop_and_scope_drift_discard_tokens(){

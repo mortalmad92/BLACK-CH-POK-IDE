@@ -351,6 +351,12 @@ unsafe fn blackchpok_open_admitted_session(mut bundle:BlackChpokVerifiedBundle,
     Ok(session)
 }
 impl BlackChpokNativeSession for BlackChpokBridgeSession{
+    fn blackchpok_local_embedding_identity(&self)->Option<&str>{
+        self.embedding_allowed.then_some(self.embedding_identity.as_str())
+    }
+    fn blackchpok_local_embedding(&mut self,text:&str,stop:&AtomicBool)->Result<Vec<f64>,BlackChpokRagError>{
+        self.blackchpok_embed_with_stop(text,stop)
+    }
     fn blackchpok_window(&self)->u32{self.window}
     fn blackchpok_cache_scope(&self)->[u8;48]{self.scope}
     fn blackchpok_tokenize(&mut self,system:&str,user:&str,stop:&AtomicBool)->BlackChpokResult<Vec<u32>>{
@@ -423,24 +429,28 @@ impl BlackChpokNativeSession for BlackChpokBridgeSession{
         if !self.sampler.is_null(){unsafe{(self.api.sampler_free)(self.sampler);}self.sampler=std::ptr::null_mut();}
     }
 }
-impl BlackChpokLocalEmbedder for BlackChpokBridgeSession{
-    fn blackchpok_identity(&self)->&str{&self.embedding_identity}
-    fn blackchpok_embed(&mut self,text:&str)->Result<Vec<f64>,BlackChpokRagError>{
-        if !self.embedding_allowed||!self.sampler.is_null()||text.trim().is_empty()||text.len()>65536||text.contains('\0'){
+impl BlackChpokBridgeSession{
+    fn blackchpok_embed_with_stop(&mut self,text:&str,stop:&AtomicBool)->Result<Vec<f64>,BlackChpokRagError>{
+        if stop.load(Ordering::Acquire)||!self.embedding_allowed||!self.sampler.is_null()||text.trim().is_empty()||text.len()>65536||text.contains('\0'){
             return Err(BlackChpokRagError::Embedding);
         }
-        let stop=AtomicBool::new(false);
         let before=self.blackchpok_position().map_err(|_|BlackChpokRagError::Embedding)?;
         let mut out=vec![0f32;crate::blackchpok_vector_rank::BLACKCHPOK_MAX_DIM];
         let n=unsafe{(self.api.embed)(self.handle,text.as_ptr().cast(),text.len() as i32,out.as_mut_ptr(),out.len() as i32,
-            blackchpok_aborted,(&stop as *const AtomicBool).cast_mut().cast())};
-        if n<=0||n as usize>out.len()||self.blackchpok_position().ok()!=Some(before){return Err(BlackChpokRagError::Embedding);}
+            blackchpok_aborted,(stop as *const AtomicBool).cast_mut().cast())};
+        if stop.load(Ordering::Acquire)||n<=0||n as usize>out.len()||self.blackchpok_position().ok()!=Some(before){return Err(BlackChpokRagError::Embedding);}
         out.truncate(n as usize);
         let mut values=out.into_iter().map(f64::from).collect::<Vec<_>>();
         let norm=values.iter().map(|v|v*v).sum::<f64>().sqrt();
         if !norm.is_finite()||norm<=0.0{return Err(BlackChpokRagError::Embedding);}
         for v in &mut values{*v/=norm;}
         Ok(values)
+    }
+}
+impl BlackChpokLocalEmbedder for BlackChpokBridgeSession{
+    fn blackchpok_identity(&self)->&str{&self.embedding_identity}
+    fn blackchpok_embed(&mut self,text:&str)->Result<Vec<f64>,BlackChpokRagError>{
+        self.blackchpok_embed_with_stop(text,&AtomicBool::new(false))
     }
 }
 

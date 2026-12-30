@@ -56,6 +56,12 @@ pub trait BlackChpokLocalModel {
     // Optional measured cumulative native completions, never estimated tokens.
     fn blackchpok_metrics(&self)->Option<BlackChpokModelMetrics>{None}
     fn blackchpok_context_window(&self) -> u32;
+    // No embedding work unless the trusted adapter explicitly advertises
+    // its admitted local capability. Nothing is sent to external providers.
+    fn blackchpok_local_embedding_identity(&self)->Option<&str>{None}
+    fn blackchpok_local_embedding(&mut self,_:&str,_:&AtomicBool)->Result<Vec<f64>,crate::blackchpok_rag::BlackChpokRagError>{
+        Err(crate::blackchpok_rag::BlackChpokRagError::Embedding)
+    }
     fn blackchpok_prompt_tokens(&mut self, prompt: &BlackChpokAgentPrompt<'_>) -> Result<u32, BlackChpokModelError>;
     /// Existing adapters retain their counting contract. Adapters that
     /// offer optional knowledge must preserve the actual requested reply.
@@ -157,6 +163,21 @@ impl BlackChpokResumeScope{
         self.blackchpok_check_queue_scope(queue,tools.blackchpok_workspace(),chat)
     }
 }
+const BLACKCHPOK_RECENT_SOURCE_COUNT:usize=4;
+const BLACKCHPOK_RECENT_SOURCE_BYTES:usize=8192;
+struct BlackChpokAgentEmbedder<'a,M>{
+    model:&'a mut M,stop:&'a AtomicBool,
+}
+impl<M:BlackChpokLocalModel> crate::blackchpok_rag::BlackChpokLocalEmbedder for BlackChpokAgentEmbedder<'_,M>{
+    fn blackchpok_identity(&self)->&str{self.model.blackchpok_local_embedding_identity().unwrap_or("")}
+    fn blackchpok_embed(&mut self,text:&str)->Result<Vec<f64>,crate::blackchpok_rag::BlackChpokRagError>{
+        use crate::blackchpok_rag::BlackChpokRagError;
+        if self.stop.load(Ordering::Acquire){return Err(BlackChpokRagError::Embedding);}
+        let result=self.model.blackchpok_local_embedding(text,self.stop);
+        if self.stop.load(Ordering::Acquire){return Err(BlackChpokRagError::Embedding);}
+        result
+    }
+}
 pub struct BlackChpokAgent {
     queue: BlackChpokNativeQueue,
     tools: BlackChpokWorkspaceTools,
@@ -168,6 +189,8 @@ pub struct BlackChpokAgent {
     compiler_profile:Option<String>,
     compiler_attempts:u8,
     history_enabled:bool,
+    recent_context_chat:Option<String>,
+    recent_context_paths:Vec<String>,
 }
 
 impl BlackChpokAgent {
@@ -224,7 +247,8 @@ impl BlackChpokAgent {
         let phase = if queue.blackchpok_paused() || queue.blackchpok_active_tasks().iter().any(|t| t.recovery_required) {
             BlackChpokAgentPhase::Fenced
         } else { BlackChpokAgentPhase::Idle };
-        Ok(Self { queue, tools, phase, active: None, review: None, final_text: None,final_plan:None,compiler_profile:resume.and_then(|scope|scope.compiler_profile.clone()),compiler_attempts:0,history_enabled:false })
+        Ok(Self { queue, tools, phase, active: None, review: None, final_text: None,final_plan:None,compiler_profile:resume.and_then(|scope|scope.compiler_profile.clone()),compiler_attempts:0,history_enabled:false,
+            recent_context_chat:None,recent_context_paths:Vec::new() })
     }
     pub(crate) fn blackchpok_resume_scope(&self,chat:&str)->Result<BlackChpokResumeScope,BlackChpokAgentError>{
         if self.phase!=BlackChpokAgentPhase::Idle||self.active.is_some()||self.review.is_some()
@@ -309,6 +333,9 @@ impl BlackChpokAgent {
         let events=if self.history_enabled{
             blackchpok_prior_results(&self.queue,current)
         }else{Vec::new()};
+        if self.recent_context_chat.as_deref()!=Some(chat){
+            self.recent_context_paths.clear();self.recent_context_chat=Some(chat.to_owned());
+        }
         self.active = Some(BlackChpokAgentActive { ticket, goal, events, last_read: None });
         self.compiler_attempts=0;
         self.phase = BlackChpokAgentPhase::Running;
@@ -372,6 +399,49 @@ impl BlackChpokAgent {
         Ok(count)
     }
 
+    /// Bounded semantic recall from files actually read in this resident
+    /// chat. Reopen each through the current ticket, never crawl or persist
+    /// the workspace, and never turn retrieved text into an edit preimage.
+    pub(crate) fn blackchpok_collect_local_context(&mut self,model:&mut impl BlackChpokLocalModel,stop:&AtomicBool)
+        ->Result<usize,BlackChpokAgentError>{
+        use crate::blackchpok_rag::{BlackChpokRagError as R,BlackChpokRagIndex};
+        if stop.load(Ordering::Acquire){return Err(BlackChpokAgentError::Cancelled);}
+        if !self.history_enabled||self.recent_context_paths.is_empty(){return Ok(0);}
+        let Some(identity)=model.blackchpok_local_embedding_identity().map(str::to_owned)else{return Ok(0);};
+        let ticket=self.blackchpok_ensure_live()?;
+        let active=self.active.as_mut().ok_or(BlackChpokAgentError::InvalidState)?;
+        active.events.retain(|event|!matches!(event,BlackChpokAgentEvent::Retrieved{..}));
+        let goal=active.goal.clone();
+        let mut index=BlackChpokRagIndex::blackchpok_new(&ticket.chat_id,&ticket.workspace,&identity)
+            .map_err(|_|BlackChpokAgentError::InvalidState)?;
+        let mut embedder=BlackChpokAgentEmbedder{model,stop};
+        for path in &self.recent_context_paths{
+            if stop.load(Ordering::Acquire){return Err(BlackChpokAgentError::Cancelled);}
+            match index.blackchpok_index_file_bounded(&self.tools,&self.queue,&ticket,path,&mut embedder,BLACKCHPOK_RECENT_SOURCE_BYTES){
+                Ok(())|Err(R::Tool(_)|R::Capacity|R::InvalidInput)=>(),
+                Err(R::Embedding) if !stop.load(Ordering::Acquire)=>{
+                    // An unavailable embedding adapter does not publish
+                    // partial context or start another embedding call.
+                    self.blackchpok_ensure_live()?;
+                    return Ok(0);
+                }
+                Err(_) if stop.load(Ordering::Acquire)=>return Err(BlackChpokAgentError::Cancelled),
+                Err(_)=>return Err(BlackChpokAgentError::Model(BlackChpokModelError::Unavailable)),
+            }
+        }
+        if stop.load(Ordering::Acquire){return Err(BlackChpokAgentError::Cancelled);}
+        // Fresh scope check also catches an invalidation during indexing.
+        self.blackchpok_ensure_live()?;
+        if index.blackchpok_source_count()==0{return Ok(0);}
+        let result=self.blackchpok_retrieve_context(&index,&goal,4,&mut embedder);
+        if stop.load(Ordering::Acquire){return Err(BlackChpokAgentError::Cancelled);}
+        match result{
+            Ok(count)=>Ok(count),
+            Err(R::Capacity|R::InvalidInput|R::Embedding)=>Ok(0),
+            Err(_)=>Err(BlackChpokAgentError::Model(BlackChpokModelError::Unavailable)),
+        }
+    }
+
     /// Optional host-admitted public document data. The transport never
     /// receives the task, workspace, prompt, model or edit authority.
     pub(crate) fn blackchpok_collect_public_research(&mut self,research:&mut crate::blackchpok_public_research::BlackChpokPublicResearch,
@@ -411,7 +481,8 @@ impl BlackChpokAgent {
     // source. A hit is optional context, never edit authority.
     fn blackchpok_revalidate_retrieval(&mut self,ticket:&BlackChpokTicket){
         let Some(active)=self.active.as_mut()else{return;};
-        let Some(BlackChpokAgentEvent::Retrieved{hits})=active.events.last_mut()else{return;};
+        for event in &mut active.events{
+        let BlackChpokAgentEvent::Retrieved{hits}=event else{continue;};
         let mut groups=std::collections::BTreeMap::<&str,Vec<usize>>::new();
         for (i,hit) in hits.iter().enumerate(){groups.entry(hit.path.as_str()).or_default().push(i);}
         let mut valid=vec![false;hits.len()];
@@ -426,7 +497,8 @@ impl BlackChpokAgent {
         }
         let mut i=0;
         hits.retain(|_|{let keep=valid[i];i+=1;keep});
-        if hits.is_empty(){active.events.pop();}
+        }
+        active.events.retain(|event|!matches!(event,BlackChpokAgentEvent::Retrieved{hits} if hits.is_empty()));
     }
     /// One foreground step; no sleeps, hidden retries, tool execution while
     /// waiting for approval, or automatic final acceptance. A context/model
@@ -616,6 +688,13 @@ impl BlackChpokAgent {
                     Ok(BlackChpokObservation::File { bytes }) => match String::from_utf8(bytes) {
                         Ok(text) if !text.contains('\0') => {
                             self.active.as_mut().unwrap().last_read = Some((path.clone(), text.as_bytes().to_vec()));
+                            if self.history_enabled&&model.blackchpok_local_embedding_identity().is_some(){
+                                self.recent_context_paths.retain(|known|known!=&path);
+                                if !text.trim().is_empty()&&text.len()<=BLACKCHPOK_RECENT_SOURCE_BYTES{
+                                    self.recent_context_paths.insert(0,path.clone());
+                                    self.recent_context_paths.truncate(BLACKCHPOK_RECENT_SOURCE_COUNT);
+                                }
+                            }
                             self.blackchpok_event(BlackChpokAgentEvent::Read { path, text });
                         }
                         _ => self.blackchpok_event(BlackChpokAgentEvent::ToolRejected(BlackChpokToolCode::InvalidArguments)),
@@ -1045,6 +1124,50 @@ mod blackchpok_tests {
         a.blackchpok_enqueue("job".into(),"chat".into(),"edit second line".into(),true,vec![]).unwrap();
         assert!(a.blackchpok_start_next("chat").unwrap());
         (p,w,a)
+    }
+    #[test]
+    fn blackchpok_resident_semantic_recall_is_scoped_current_and_non_authoritative(){
+        struct BlackChpokRecallModel{script:BlackChpokScript,embeddings:usize}
+        impl BlackChpokLocalModel for BlackChpokRecallModel{
+            fn blackchpok_context_window(&self)->u32{2048}
+            fn blackchpok_prompt_tokens(&mut self,p:&BlackChpokAgentPrompt<'_>)->Result<u32,BlackChpokModelError>{self.script.blackchpok_prompt_tokens(p)}
+            fn blackchpok_generate(&mut self,p:&BlackChpokAgentPrompt<'_>,max:u32,stop:&AtomicBool)->Result<BlackChpokAgentAction,BlackChpokModelError>{self.script.blackchpok_generate(p,max,stop)}
+            fn blackchpok_local_embedding_identity(&self)->Option<&str>{Some("synthetic-recall")}
+            fn blackchpok_local_embedding(&mut self,_:&str,_:&AtomicBool)->Result<Vec<f64>,crate::blackchpok_rag::BlackChpokRagError>{
+                self.embeddings+=1;Ok(vec![1.,0.])
+            }
+        }
+        let p=BlackChpokTemp::blackchpok_new();let w=BlackChpokTemp::blackchpok_new();
+        fs::write(w.0.join("a.rs"),"fn first() {}").unwrap();
+        let mut a=BlackChpokAgent::blackchpok_open(&p.0,&w.0,BlackChpokPermissionMode::ReadOnly).unwrap();
+        a.blackchpok_enable_history().unwrap();
+        a.blackchpok_enqueue("first".into(),"chat".into(),"read source".into(),true,vec![]).unwrap();
+        a.blackchpok_start_next("chat").unwrap();
+        let stop=AtomicBool::new(false);
+        let mut model=BlackChpokRecallModel{script:BlackChpokScript::blackchpok_new(vec![blackchpok_read(),BlackChpokAgentAction::Final{text:"done".into()},BlackChpokAgentAction::Final{text:"next".into()}]),embeddings:0};
+        assert_eq!(a.blackchpok_collect_local_context(&mut model,&stop),Ok(0));
+        a.blackchpok_step(&mut model,128,&stop).unwrap();
+        a.blackchpok_step(&mut model,128,&stop).unwrap();
+        a.blackchpok_review_result(true).unwrap();
+        fs::write(w.0.join("a.rs"),"fn second() {}").unwrap();
+        a.blackchpok_enqueue("second".into(),"chat".into(),"recall source".into(),true,vec![]).unwrap();
+        a.blackchpok_start_next("chat").unwrap();
+        assert_eq!(a.blackchpok_collect_local_context(&mut model,&stop),Ok(1));
+        assert_eq!(model.embeddings,2);
+        assert!(a.active.as_ref().unwrap().last_read.is_none());
+        assert!(a.blackchpok_events().iter().any(|e|matches!(e,BlackChpokAgentEvent::Retrieved{hits} if hits[0].text=="fn second() {}")));
+        // A later observation must not hide stale optional retrieval.
+        a.blackchpok_event(BlackChpokAgentEvent::PublicResearchUnavailable);
+        fs::write(w.0.join("a.rs"),"fn third() {}").unwrap();
+        a.blackchpok_step(&mut model,128,&stop).unwrap();
+        assert!(!a.blackchpok_events().iter().any(|e|matches!(e,BlackChpokAgentEvent::Retrieved{..})));
+        a.blackchpok_review_result(true).unwrap();
+        a.blackchpok_enqueue("third".into(),"other".into(),"different chat".into(),true,vec![]).unwrap();
+        a.blackchpok_start_next("other").unwrap();
+        assert_eq!(a.blackchpok_collect_local_context(&mut model,&stop),Ok(0));
+        assert_eq!(model.embeddings,2);
+        stop.store(true,Ordering::Release);
+        assert_eq!(a.blackchpok_collect_local_context(&mut model,&stop),Err(BlackChpokAgentError::Cancelled));
     }
     fn blackchpok_read()->BlackChpokAgentAction {BlackChpokAgentAction::Read{path:"a.rs".into()}}
     fn blackchpok_edit()->BlackChpokAgentAction {BlackChpokAgentAction::EditLines{path:"a.rs".into(),start:2,end:2,replacement:"three".into()}}

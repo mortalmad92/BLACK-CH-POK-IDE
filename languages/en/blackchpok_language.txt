@@ -419,3 +419,4 @@ blackchpok_service_check_format=Argument format (Chain / Light Node)
 blackchpok_service_check_run=Verify retained configuration
 blackchpok_service_check_pass=Exact retained configuration verified. Not online readiness or future launch authority.
 blackchpok_service_check_timeout=Check exceeded the time limit. This does not establish corruption.
+blackchpok_queue_agent_retrieved_excerpts=Local semantic excerpts retrieved

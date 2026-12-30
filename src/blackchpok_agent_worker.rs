@@ -30,6 +30,7 @@ pub(crate) struct BlackChpokWorkerMetrics{
     pub(crate) model_resident:bool,
     pub(crate) accepted_tasks:u64,
     pub(crate) review_count:u64,
+    pub(crate) retrieved_excerpts:usize,
     pub(crate) research_documents:usize,
     pub(crate) research_offline:bool,
     pub(crate) model:Option<BlackChpokModelMetrics>,
@@ -487,6 +488,8 @@ impl BlackChpokAgentWorker{
                             stats.research_offline=research.blackchpok_transport_unavailable();
                         }
                     }
+                    let retrieved=agent.blackchpok_collect_local_context(model,&flag)?;
+                    if let Ok(mut stats)=measured.lock(){stats.retrieved_excerpts=retrieved;}
                     let requested=blackchpok_worker_reply_budget(model.blackchpok_context_window());
                     let mut ask=|agent:&mut BlackChpokAgent,kind:BlackChpokWorkerReviewKind,text:&str|->Result<Option<BlackChpokWorkerDecision>,E>{
                         sequence=sequence.checked_add(1).ok_or(E::Storage)?;

@@ -6,6 +6,18 @@ All notable product changes in BlackChpok IDE, BlackChpok Chain and BlackChpok L
 
 Documentation consolidated without a product version increment; see the current handoff and immutable reference archive.
 
+## [0.1.0-dev.18] - 2026-12-31
+
+### Added
+
+- Continuous AI Agent retrieves optional semantic context from up to four recently read small files in the same resident workspace/chat, using the already admitted native local embedding capability. Current files are checked through Guardian and the current task ticket. No cloud export, background crawl, new persistent writes or edit authorization.
+- Native Engine V5 propagates the actual worker cancellation flag to embeddings, checks exact model scope and decoding position, and invalidates prefix reuse on failure. Unavailable optional embeddings do not publish partial recall.
+- Revalidate retrieved excerpts even when subsequent observations follow them; preserve their visibility in the exact measured optional prompt budget. Expose actual retrieval counts in the IDE.
+
+### Verification
+
+- Authored Rust regressions for resident recall, stale excerpts, cross-chat isolation, unavailable capability, cancellation and native cache integrity. Candidate CI pending, including targeted Windows IDE compilation. No physical V5/Guardian acceptance or deployment claimed.
+
 ## [0.1.0-dev.17] - 2026-12-31
 
 ### Added

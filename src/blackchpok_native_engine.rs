@@ -15,6 +15,11 @@ pub(crate) trait BlackChpokNativeSession{
     fn blackchpok_window(&self)->u32;
     /// Exact host-admitted model/session configuration identity; zero is invalid.
     fn blackchpok_cache_scope(&self)->[u8;48];
+    // Optional capability of the already admitted native session.
+    fn blackchpok_local_embedding_identity(&self)->Option<&str>{None}
+    fn blackchpok_local_embedding(&mut self,_:&str,_:&AtomicBool)->Result<Vec<f64>,crate::blackchpok_rag::BlackChpokRagError>{
+        Err(crate::blackchpok_rag::BlackChpokRagError::Embedding)
+    }
     fn blackchpok_tokenize(&mut self,system:&str,user:&str,stop:&AtomicBool)->BlackChpokResult<Vec<u32>>;
     fn blackchpok_position(&self)->BlackChpokResult<usize>;
     fn blackchpok_clear(&mut self)->BlackChpokResult<()>;
@@ -153,19 +158,40 @@ impl<S:BlackChpokNativeSession> BlackChpokNativeEngine<S>{
     }
 }
 
-impl<S:BlackChpokNativeSession+crate::blackchpok_rag::BlackChpokLocalEmbedder> BlackChpokNativeEngine<S>{
-    pub(crate) fn blackchpok_embedding_identity(&self)->&str{self.session.blackchpok_identity()}
-    pub(crate) fn blackchpok_embed(&mut self,text:&str)->Result<Vec<f64>,crate::blackchpok_rag::BlackChpokRagError>{
+impl<S:BlackChpokNativeSession> BlackChpokNativeEngine<S>{
+    pub(crate) fn blackchpok_local_embedding_identity(&self)->Option<&str>{self.session.blackchpok_local_embedding_identity()}
+    pub(crate) fn blackchpok_local_embedding(&mut self,text:&str,stop:&AtomicBool)->Result<Vec<f64>,crate::blackchpok_rag::BlackChpokRagError>{
+        let identity=self.session.blackchpok_local_embedding_identity()
+            .filter(|identity|!identity.is_empty()).ok_or(crate::blackchpok_rag::BlackChpokRagError::ModelMismatch)?.to_owned();
+        let result=self.blackchpok_embed_checked(|session|session.blackchpok_local_embedding(text,stop),stop);
+        if self.session.blackchpok_local_embedding_identity()!=Some(identity.as_str()){
+            self.cached.clear();return Err(crate::blackchpok_rag::BlackChpokRagError::ModelMismatch);
+        }
+        result
+    }
+    fn blackchpok_embed_checked(&mut self,invoke:impl FnOnce(&mut S)->Result<Vec<f64>,crate::blackchpok_rag::BlackChpokRagError>,
+        stop:&AtomicBool)->Result<Vec<f64>,crate::blackchpok_rag::BlackChpokRagError>{
         use crate::blackchpok_rag::BlackChpokRagError;
+        if stop.load(Ordering::Acquire){self.cached.clear();return Err(BlackChpokRagError::Embedding);}
         if self.session.blackchpok_window()!=self.window||self.session.blackchpok_cache_scope()!=self.scope{
             self.cached.clear();return Err(BlackChpokRagError::ModelMismatch);
         }
         let before=self.session.blackchpok_position().map_err(|_|{self.cached.clear();BlackChpokRagError::Embedding})?;
-        let result=self.session.blackchpok_embed(text);
+        let result=invoke(&mut self.session);
+        if stop.load(Ordering::Acquire){self.cached.clear();return Err(BlackChpokRagError::Embedding);}
         if result.is_err(){self.cached.clear();}
-        if self.session.blackchpok_position().ok()!=Some(before)||self.session.blackchpok_window()!=self.window||self.session.blackchpok_cache_scope()!=self.scope{
+        if self.session.blackchpok_window()!=self.window||self.session.blackchpok_cache_scope()!=self.scope{
+            self.cached.clear();return Err(BlackChpokRagError::ModelMismatch);
+        }
+        if self.session.blackchpok_position().ok()!=Some(before){
             self.cached.clear();return Err(BlackChpokRagError::Embedding);
         }
         result
+    }
+}
+impl<S:BlackChpokNativeSession+crate::blackchpok_rag::BlackChpokLocalEmbedder> BlackChpokNativeEngine<S>{
+    pub(crate) fn blackchpok_embedding_identity(&self)->&str{self.session.blackchpok_identity()}
+    pub(crate) fn blackchpok_embed(&mut self,text:&str)->Result<Vec<f64>,crate::blackchpok_rag::BlackChpokRagError>{
+        self.blackchpok_embed_checked(|session|session.blackchpok_embed(text),&AtomicBool::new(false))
     }
 }

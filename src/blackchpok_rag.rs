@@ -91,9 +91,14 @@ impl BlackChpokRagIndex {
                       ticket:&BlackChpokTicket, path:&str, model:&mut impl BlackChpokLocalEmbedder)
         -> Result<(),BlackChpokRagError>
     {
+        self.blackchpok_index_file_bounded(tools,queue,ticket,path,model,BLACKCHPOK_MAX_INDEX_BYTES)
+    }
+    pub(crate) fn blackchpok_index_file_bounded(&mut self,tools:&BlackChpokWorkspaceTools,queue:&BlackChpokNativeQueue,
+        ticket:&BlackChpokTicket,path:&str,model:&mut impl BlackChpokLocalEmbedder,limit:usize)->Result<(),BlackChpokRagError>{
         self.blackchpok_scope(tools,ticket,model)?;
         let bytes=Self::blackchpok_read(tools,queue,ticket,path)?;
         if bytes.trim().is_empty() { return Err(BlackChpokRagError::InvalidInput); }
+        if bytes.len()>limit{return Err(BlackChpokRagError::Capacity);}
         if !self.sources.contains_key(path)&&self.sources.len()>=4096{return Err(BlackChpokRagError::Capacity);}
         let previous=self.sources.get(path).map(|s|s.blackchpok_cost().and_then(|n|n.checked_add(path.len()))).unwrap_or(Some(0))
             .ok_or(BlackChpokRagError::Capacity)?;

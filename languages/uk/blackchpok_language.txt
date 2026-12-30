@@ -419,3 +419,4 @@ blackchpok_service_check_format=Формат параметрів (Chain / Light
 blackchpok_service_check_run=Перевірити збережену конфігурацію
 blackchpok_service_check_pass=Точну збережену конфігурацію перевірено. Це не готовність мережі чи дозвіл на майбутній запуск.
 blackchpok_service_check_timeout=Перевищено час перевірки. Це не свідчить про пошкодження даних.
+blackchpok_queue_agent_retrieved_excerpts=Знайдено локальних семантичних уривків
