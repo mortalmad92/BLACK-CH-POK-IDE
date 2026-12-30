@@ -4,7 +4,7 @@ All notable product changes in BlackChpok IDE, BlackChpok Chain and BlackChpok L
 
 ## [Unreleased]
 
-No additional changes recorded yet.
+Documentation consolidated without a product version increment; see the current handoff and immutable reference archive.
 
 ## [0.1.0-dev.4] - 2026-12-30
 
@@ -16,7 +16,7 @@ No additional changes recorded yet.
 
 ### Verification
 
-- New candidate CI pending; no native provider or live network admission implied.
+- Chain, Platform and isolated TLS CI passed all five executed jobs at exact commit `9509432fc30f13de1d278b11c1bcd720cc69cef4`. Portability skipped under focused policy; no native provider or live network admission implied.
 
 ## [0.1.0-dev.3] - 2026-12-30
 
