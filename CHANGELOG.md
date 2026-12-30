@@ -14,6 +14,8 @@ Documentation consolidated without a product version increment; see the current 
 - Added explicit per-role Windows automatic/demand-start configuration and inspection. Changes affect future boot only and require protected exact registration; enabling repeats real preflight.
 - Integrated cancellable Windows x64 Engine V5/Guardian host preparation in the normal IDE queue and `--agent-profile` entry. Exact independently reviewed build-pinned profile, retained runtime/model and compiler, budget and continuation checks, existing Start and effect approvals. No trust pins supplied yet; actual runtime admission remains outstanding.
 
+- Connect independently admitted public research to Guardian host preparation, retain original workspace identity and accept the first goal directly on Start using durable single-writer acknowledgment. No private query egress or admission override.
+
 ## [0.1.0-dev.20] - 2026-12-31
 
 - Add cooperative Windows SCM Stop for the exact provisioned offline Chain/Light Node, with retained executable pin, exact registration, running state, STOP capability and stable PID observation. No process termination or automatic retry.

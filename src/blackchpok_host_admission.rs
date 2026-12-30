@@ -31,6 +31,42 @@ struct BlackChpokHostAdmission{
     workspace:PathBuf,queue:PathBuf,chat:String,bundle:PathBuf,bundle_pin:String,
     model:PathBuf,model_pin:String,ram:u64,context:u32,embeddings:bool,
     compiler:Option<BlackChpokCompilerAdmission>,
+    research:Option<BlackChpokResearchAdmission>,
+}
+struct BlackChpokResearchAdmission{
+    curl:PathBuf,pin:[u8;32],
+    catalog:Option<crate::blackchpok_public_research::BlackChpokResearchSource>,
+    sources:Vec<crate::blackchpok_public_research::BlackChpokResearchSource>,
+}
+impl std::fmt::Debug for BlackChpokResearchAdmission{
+    fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{
+        f.debug_struct("BlackChpokResearchAdmission").field("sources",&self.sources.len()).finish_non_exhaustive()
+    }
+}
+fn blackchpok_research_source(value:&str)->io::Result<crate::blackchpok_public_research::BlackChpokResearchSource>{
+    let parts=value.split('|').collect::<Vec<_>>();
+    if !matches!(parts.len(),3|4){return Err(blackchpok_invalid());}
+    let ip=parts[2].parse::<std::net::Ipv4Addr>().map_err(|_|blackchpok_invalid())?;
+    let source=crate::blackchpok_public_research::BlackChpokResearchSource::blackchpok_new(parts[0],parts[1],ip)?;
+    if parts.len()==4{source.blackchpok_with_body_pin(blackchpok_pin(parts[3])?)}else{Ok(source)}
+}
+fn blackchpok_research_admission<'a>(fields:&mut BTreeMap<&'a str,&'a str>,guardian:bool)->io::Result<Option<BlackChpokResearchAdmission>>{
+    let Some(curl)=fields.remove("research_curl")else{return Ok(None);};
+    if !guardian{return Err(blackchpok_denied());}
+    let curl=blackchpok_path(curl)?;
+    let pin=blackchpok_pin(blackchpok_take(fields,"research_sha256")?)?;
+    let catalog=fields.remove("research_catalog").map(blackchpok_research_source).transpose()?;
+    let limit=if catalog.is_some(){32}else{3};
+    let mut sources=Vec::new();
+    for i in 1..=limit{
+        let key=format!("research_source_{i}");
+        let Some(value)=fields.remove(key.as_str())else{break;};
+        let source=blackchpok_research_source(value)?;
+        if sources.iter().any(|old|old==&source)||catalog.as_ref()==Some(&source){return Err(blackchpok_invalid());}
+        sources.push(source);
+    }
+    if sources.is_empty(){return Err(blackchpok_invalid());}
+    Ok(Some(BlackChpokResearchAdmission{curl,pin,catalog,sources}))
 }
 fn blackchpok_take<'a>(fields:&mut BTreeMap<&'a str,&'a str>,key:&str)->io::Result<&'a str>{
     fields.remove(key).ok_or_else(blackchpok_invalid)
@@ -49,7 +85,7 @@ fn blackchpok_parse_admission(bytes:&[u8])->io::Result<BlackChpokHostAdmission>{
     let mut fields=BTreeMap::new();
     for line in lines{
         let (key,value)=line.split_once('=').ok_or_else(blackchpok_invalid)?;
-        if key.is_empty()||value.is_empty()||value.trim()!=value||fields.len()>=16
+        if key.is_empty()||value.is_empty()||value.trim()!=value||fields.len()>=52
             ||fields.insert(key,value).is_some(){return Err(blackchpok_invalid());}
     }
     let workspace=blackchpok_path(blackchpok_take(&mut fields,"workspace")?)?;
@@ -80,8 +116,9 @@ fn blackchpok_parse_admission(bytes:&[u8])->io::Result<BlackChpokHostAdmission>{
         }
         _=>return Err(blackchpok_invalid()),
     };
+    let research=blackchpok_research_admission(&mut fields,compiler.is_some())?;
     if !fields.is_empty(){return Err(blackchpok_invalid());}
-    Ok(BlackChpokHostAdmission{workspace,queue,chat,bundle,bundle_pin,model,model_pin,ram,context,embeddings,compiler})
+    Ok(BlackChpokHostAdmission{workspace,queue,chat,bundle,bundle_pin,model,model_pin,ram,context,embeddings,compiler,research})
 }
 fn blackchpok_separate(a:&Path,b:&Path)->bool{
     let a=PathBuf::from(a.to_string_lossy().to_ascii_lowercase());
@@ -129,6 +166,7 @@ mod blackchpok_host{
         identity:BlackChpokV5SessionIdentity,ram:u64,
         bundle:BlackChpokVerifiedBundle,model:BlackChpokVerifiedModel,
         compiler:Option<BlackChpokWorkerCompiler>,
+        research:Option<crate::blackchpok_public_research::BlackChpokPublicResearch>,
         workspace_scope:BlackChpokWorkspaceTools,
     }
     impl BlackChpokPreparedHost{
@@ -141,7 +179,7 @@ mod blackchpok_host{
             // The worker rehashes and checks measured RAM before loading.
             let factory=unsafe{crate::blackchpok_native_bridge::blackchpok_admitted_model_factory(
                 self.bundle,self.model,self.ram,self.identity.context,self.identity.allow_embeddings)};
-            panel.blackchpok_stage_agent(self.workspace,self.chat,self.identity,factory,self.compiler,None)
+            panel.blackchpok_stage_agent_with_scope(self.workspace,self.chat,self.identity,factory,self.compiler,self.research,self.workspace_scope)
         }
     }
     pub(crate) fn blackchpok_prepare_host(path:&Path,open_root:Option<&Path>,
@@ -157,6 +195,12 @@ mod blackchpok_host{
             for dir in [&compiler.root,&compiler.sysroot,&compiler.scratch]{
                 blackchpok_exact_directory(dir)?;scopes.push(dir);
             }
+        }
+        if let Some(research)=grant.research.as_ref(){
+            if research.curl.canonicalize()?!=research.curl||blackchpok_linked(&fs::symlink_metadata(&research.curl)?){
+                return Err(blackchpok_denied());
+            }
+            scopes.push(&research.curl);
         }
         for (i,a) in scopes.iter().enumerate(){
             for b in &scopes[i+1..]{if !blackchpok_separate(a,b){return Err(blackchpok_denied());}}
@@ -194,6 +238,16 @@ mod blackchpok_host{
             None=>None,
         };
         blackchpok_hash_stop(stop)?;
+        let research=match grant.research{
+            Some(r)=>{
+                use crate::blackchpok_public_research::BlackChpokPublicResearch as R;
+                Some(if let Some(catalog)=r.catalog{
+                    R::blackchpok_open_admitted_catalog(&r.curl,r.pin,catalog,r.sources)?
+                }else{R::blackchpok_open_admitted(&r.curl,r.pin,r.sources)?})
+            }
+            None=>None,
+        };
+        blackchpok_hash_stop(stop)?;
         bundle.blackchpok_check_inventory_revision(Some(stop))?;
         model.blackchpok_check_revision()?;
         blackchpok_exact_directory(&grant.queue)?;
@@ -202,7 +256,7 @@ mod blackchpok_host{
         let queue=if open_root.is_none(){Some(BlackChpokNativeQueue::blackchpok_open_indexed(&grant.queue)?)}else{None};
         blackchpok_hash_stop(stop)?;
         Ok(BlackChpokPreparedHost{queue_root:grant.queue,queue,workspace:grant.workspace,chat:grant.chat,
-            identity,ram:grant.ram,bundle,model,compiler,workspace_scope})
+            identity,ram:grant.ram,bundle,model,compiler,research,workspace_scope})
     }
 }
 #[cfg(all(windows,target_arch="x86_64"))]
@@ -226,6 +280,31 @@ mod blackchpok_tests{
         assert!(blackchpok_authorized_digest(&format!("{hex}\n{hex}\n"),pin).is_err());
         assert!(blackchpok_authorized_digest(&format!("{hex}\nmalformed\n"),pin).is_err());
         assert!(blackchpok_authorized_digest(&hex,pin).is_ok());
+    }
+    #[test]
+    fn blackchpok_research_grant_is_explicit_bounded_and_guardian_only(){
+        let curl=std::env::temp_dir().join("curl.exe");
+        let pin="c".repeat(64);
+        let curl=curl.to_str().unwrap();
+        let base=[("research_curl",curl),("research_sha256",pin.as_str()),
+            ("research_source_1","docs.rust-lang.org|/reference|1.1.1.1")];
+        let mut fields=BTreeMap::from(base);
+        assert!(blackchpok_research_admission(&mut fields,false).is_err());
+        let mut fields=BTreeMap::from(base);
+        let grant=blackchpok_research_admission(&mut fields,true).unwrap().unwrap();
+        assert_eq!(grant.sources.len(),1);assert!(fields.is_empty());
+        for source in ["docs.rust-lang.org|/reference|127.0.0.1",
+            "docs.rust-lang.org|/reference?private=1|1.1.1.1",
+            "docs.rust-lang.org|/reference|1.1.1.1|bad"]{
+            assert!(blackchpok_research_source(source).is_err());
+        }
+        let mut fields=BTreeMap::from(base);
+        fields.insert("research_source_2",base[2].1);
+        assert!(blackchpok_research_admission(&mut fields,true).is_err());
+        let mut fields=BTreeMap::from(base);
+        fields.insert("research_source_3","docs.rust-lang.org|/book|1.1.1.1");
+        assert!(blackchpok_research_admission(&mut fields,true).unwrap().is_some());
+        assert!(!fields.is_empty()); // Full profile rejects skipped indexes.
     }
     #[test]
     fn blackchpok_exact_host_profile_rejects_ambiguous_inputs(){

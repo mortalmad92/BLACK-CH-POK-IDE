@@ -447,3 +447,5 @@ blackchpok_host_cancel=Скасувати підготовку
 blackchpok_host_not_admitted=Профіль або збережена область не допущені. Модель не завантажено.
 blackchpok_host_cancelled=Підготовку скасовано.
 blackchpok_host_prepare_failed=Не вдалося підготувати. Перевірте точний профіль, файли та ресурси.
+blackchpok_host_research_enabled=Допущені публічні дослідження; приватні завдання залишаються локально.
+blackchpok_host_initial_goal=Перше завдання (необов’язково) — зберігається в черзі після запуску

@@ -221,6 +221,7 @@ struct BlackChpokPreparedAgent{
     chat:String,
     identity:BlackChpokV5SessionIdentity,
     guardian:bool,
+    research:bool,
     tools:BlackChpokWorkspaceTools,
     start:Box<dyn FnOnce(&mut BlackChpokQueuePanel,BlackChpokWorkspaceTools)->io::Result<()>+Send>,
 }
@@ -372,6 +373,16 @@ impl BlackChpokQueuePanel{
         research:Option<crate::blackchpok_public_research::BlackChpokPublicResearch>)->io::Result<()>
     where M:BlackChpokLocalModel+'static,
           F:FnOnce(&std::sync::atomic::AtomicBool)->Result<M,BlackChpokModelError>+Send+'static{
+        let mode=if compiler.is_some(){BlackChpokPermissionMode::Workspace}else{BlackChpokPermissionMode::ReadOnly};
+        let tools=BlackChpokWorkspaceTools::blackchpok_new_with_mode(&workspace,mode)
+            .map_err(|_|io::ErrorKind::PermissionDenied)?;
+        self.blackchpok_stage_agent_with_scope(workspace,chat,identity,factory,compiler,research,tools)
+    }
+    pub(crate) fn blackchpok_stage_agent_with_scope<M,F>(&mut self,workspace:PathBuf,chat:String,
+        identity:BlackChpokV5SessionIdentity,factory:F,compiler:Option<BlackChpokWorkerCompiler>,
+        research:Option<crate::blackchpok_public_research::BlackChpokPublicResearch>,tools:BlackChpokWorkspaceTools)->io::Result<()>
+    where M:BlackChpokLocalModel+'static,
+          F:FnOnce(&std::sync::atomic::AtomicBool)->Result<M,BlackChpokModelError>+Send+'static{
         let guardian=compiler.is_some();
         if !guardian&&research.is_some(){return Err(io::ErrorKind::PermissionDenied.into());}
         if self.prepared_agent.is_some()||self.agent_worker.is_some()||self.worker.is_some()
@@ -386,9 +397,8 @@ impl BlackChpokQueuePanel{
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         let mode=if guardian{BlackChpokPermissionMode::Workspace}else{BlackChpokPermissionMode::ReadOnly};
-        let tools=BlackChpokWorkspaceTools::blackchpok_new_with_mode(&workspace,mode)
-            .map_err(|_|io::ErrorKind::PermissionDenied)?;
-        if tools.blackchpok_workspace()!=workspace.as_path(){return Err(io::ErrorKind::PermissionDenied.into());}
+        if tools.blackchpok_workspace()!=workspace.as_path()||tools.blackchpok_mode()!=mode
+            ||tools.blackchpok_verify_root().is_err(){return Err(io::ErrorKind::PermissionDenied.into());}
         let profile=queue.blackchpok_evidence_root();
         if workspace.starts_with(profile)||profile.starts_with(&workspace){return Err(io::ErrorKind::PermissionDenied.into());}
         let workspace_text=workspace.to_str().ok_or(io::ErrorKind::InvalidInput)?;
@@ -402,9 +412,12 @@ impl BlackChpokQueuePanel{
             }
         }
         let scope=workspace.clone();let session_chat=chat.clone();
+        let research_enabled=research.is_some();
         let start=Box::new(move|panel:&mut Self,tools|
             panel.blackchpok_start_agent(scope,session_chat,factory,true,compiler,research,Some(identity),Some(tools)));
-        self.prepared_agent=Some(BlackChpokPreparedAgent{workspace,chat,identity,guardian,tools,start});
+        self.workspace=workspace_text.to_owned();self.chat=chat.clone();
+        self.workspace_scope=Some(std::sync::Arc::new(tools.clone()));
+        self.prepared_agent=Some(BlackChpokPreparedAgent{workspace,chat,identity,guardian,research:research_enabled,tools,start});
         self.error=false;Ok(())
     }
     // Re-admission is supplied by the trusted host; the retained scope
@@ -420,11 +433,19 @@ impl BlackChpokQueuePanel{
         self.blackchpok_stage_agent(workspace,chat,identity,factory,compiler,research)
     }
     pub(crate) fn blackchpok_start_prepared_agent(&mut self)->io::Result<()>{
+        if self.goal.len()>8192{return Err(io::ErrorKind::InvalidInput.into());}
         let prepared=self.prepared_agent.take().ok_or(io::ErrorKind::NotFound)?;
         // A failed start consumes the grant; no hidden retry or fallback.
         let result=prepared.tools.blackchpok_verify_root().map_err(|_|io::Error::from(io::ErrorKind::PermissionDenied))
             .and_then(|()|(prepared.start)(self,prepared.tools));
         if result.is_err(){self.error=true;}
+        else if !self.goal.trim().is_empty(){
+            // Submit only on the explicit Start action. The worker owns
+            // the sole writer and acknowledges the durable enqueue.
+            self.agent_goal=std::mem::take(&mut self.goal);
+            let sent=self.agent_worker.as_mut().is_some_and(|worker|worker.blackchpok_submit_goal(&self.agent_goal));
+            if !sent{self.agent_goal_notice=Some(false);}
+        }else{self.goal.clear();}
         result
     }
     fn blackchpok_discard_prepared_agent(&mut self){self.prepared_agent=None;}
@@ -737,8 +758,11 @@ impl BlackChpokQueuePanel{
             ui.label(&prepared.chat);
             ui.label(tr(if prepared.guardian{"blackchpok_queue_prepared_guardian"}else{"blackchpok_queue_prepared_readonly"}));
             ui.monospace(format!("SHA-256: {}",crate::blackchpok_os_sha256::blackchpok_hex_sha256(prepared.identity.model_digest)));
+            if prepared.research{ui.label(tr("blackchpok_host_research_enabled"));}
+            ui.add(egui::TextEdit::multiline(&mut self.goal).char_limit(8192).desired_rows(2)
+                .hint_text(tr("blackchpok_host_initial_goal")).desired_width(f32::INFINITY));
             if inspection_busy{ui.label(tr("blackchpok_queue_wait_model_inspection"));}
-            let start=ui.add_enabled(!inspection_busy,egui::Button::new(tr("blackchpok_queue_prepared_start"))).clicked();
+            let start=ui.add_enabled(!inspection_busy&&self.goal.len()<=8192,egui::Button::new(tr("blackchpok_queue_prepared_start"))).clicked();
             let discard=ui.button(tr("blackchpok_queue_prepared_discard")).clicked();
             if discard{self.blackchpok_discard_prepared_agent();}
             else if start{let _=self.blackchpok_start_prepared_after_inspection(inspection_busy);}
@@ -1630,6 +1654,69 @@ mod blackchpok_tests{
         assert_eq!(blackchpok_worker_status_key(BlackChpokWorkerStatus::Stopped),"blackchpok_queue_agent_stopped");
         assert_eq!(blackchpok_worker_status_key(BlackChpokWorkerStatus::NoTask),"blackchpok_queue_agent_no_task");
         assert_eq!(blackchpok_worker_status_key(BlackChpokWorkerStatus::ResourceReleased),"blackchpok_queue_agent_resource_released");
+    }
+    #[test]
+    fn blackchpok_prepared_start_submits_first_goal_once_and_preserves_failed_draft(){
+        use crate::blackchpok_native_model::blackchpok_tests::blackchpok_fixture_sequence;
+        use std::{sync::{Arc,atomic::{AtomicUsize,Ordering}},time::{Duration,Instant}};
+        let base=std::env::temp_dir().canonicalize().unwrap().join(format!("blackchpok_prepared_goal_{}_{}",
+            std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&base).unwrap();
+        struct BlackChpokTemp(PathBuf);
+        impl Drop for BlackChpokTemp{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+        let root=BlackChpokTemp(base);
+        let parent=root.0.join("profile");let workspace=root.0.join("workspace");
+        fs::create_dir(&parent).unwrap();fs::create_dir(&workspace).unwrap();
+        let workspace=workspace.canonicalize().unwrap();
+        let mut panel=BlackChpokQueuePanel::blackchpok_from_owned_queue(blackchpok_open_profile(&parent).unwrap());
+        let identity=BlackChpokV5SessionIdentity{bundle_digest:[1;32],model_digest:[2;32],context:2048,allow_embeddings:false};
+        let count=Arc::new(AtomicUsize::new(0));
+        let calls=count.clone();
+        panel.blackchpok_stage_agent(workspace.clone(),"chat".into(),identity,move |_|{
+            calls.fetch_add(1,Ordering::SeqCst);
+            Ok(blackchpok_fixture_sequence(&[r#"{"action":"final","text":"first result"}"#]))
+        },None,None).unwrap();
+        panel.goal="first goal".into();
+        assert_eq!(panel.queue.as_ref().unwrap().blackchpok_task_count(),0);
+        assert!(panel.blackchpok_start_prepared_after_inspection(true).is_err());
+        assert_eq!(panel.goal,"first goal");
+        assert_eq!(count.load(Ordering::SeqCst),0);
+        panel.blackchpok_start_prepared_after_inspection(false).unwrap();
+        assert!(panel.goal.is_empty());
+        let deadline=Instant::now()+Duration::from_secs(15);
+        loop{
+            panel.blackchpok_poll_agent();
+            if panel.agent_worker.as_ref().is_some_and(|w|w.blackchpok_review().is_some()){break;}
+            assert!(Instant::now()<deadline,"first goal did not reach review");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(panel.agent_goal.is_empty());
+        assert!(panel.agent_worker.as_mut().unwrap().blackchpok_accept());
+        assert_eq!(count.load(Ordering::SeqCst),1);
+        loop{
+            panel.blackchpok_poll_agent();
+            if panel.agent_worker.as_ref().is_some_and(|w|w.blackchpok_idle()){break;}
+            assert!(Instant::now()<deadline,"first goal did not settle");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panel.blackchpok_begin_shutdown();
+        while panel.blackchpok_shutdown_busy(){
+            panel.blackchpok_poll_agent();
+            assert!(Instant::now()<deadline,"worker did not stop");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(panel.queue.as_ref().unwrap().blackchpok_task_count(),1);
+        assert_eq!(panel.queue.as_ref().unwrap().blackchpok_tasks()[0].spec.goal,"first goal");
+        let calls=count.clone();
+        panel.blackchpok_stage_agent(workspace.clone(),"chat".into(),identity,move |_|{
+            calls.fetch_add(1,Ordering::SeqCst);
+            Ok(blackchpok_fixture_sequence(&[r#"{"action":"final","text":"not called"}"#]))
+        },None,None).unwrap();
+        panel.goal="preserved draft".into();
+        panel.blackchpok_discard_prepared_agent();
+        assert_eq!(panel.goal,"preserved draft");
+        assert_eq!(panel.queue.as_ref().unwrap().blackchpok_task_count(),1);
+        assert_eq!(count.load(Ordering::SeqCst),1);
     }
     #[test]
     fn blackchpok_continuous_agent_retains_model_and_prioritizes_hot_goals(){

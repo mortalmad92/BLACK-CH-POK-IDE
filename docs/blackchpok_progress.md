@@ -17,6 +17,8 @@
 
 ## Exact CI ledger
 
+- `8cb27330e13693642d2a4b4179ee72746b61b7b9` dev.21 host-profile integration: [Platform 52860975681](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/52860975681) PASS. Actual independent profile remains unavailable; no additional acceptance credit.
+
 - `1fbe87c546c960b17c498b2076d1aa200b2465b1` dev.21 correction: [Platform 52859193161](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/52859193161) PASS and [TLS 52859193101](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/52859193101) PASS. Targeted Windows x64/ARM64 and Linux correction; prior full evidence remains tied to original SHA. Maturity unchanged.
 
 Original dev.21 `a0a3e1ee21991fe373ff7c72bd621c9d0b25594c`: optimized Windows layout job 163632016328 PASS; native bridge review 52857981277 PASS; portability 52857981284 PASS. Windows TLS x64 163632016414 and ARM64 163632016870 failed E0433; Linux TLS and advisory PASS. Remaining macOS work incomplete at inspection. No full acceptance or physical credit. Corrected shared-module boundary and targeted Windows checks on successor.

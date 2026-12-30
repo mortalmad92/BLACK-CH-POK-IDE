@@ -447,3 +447,5 @@ blackchpok_host_cancel=Cancel preparation
 blackchpok_host_not_admitted=Host profile or retained scope not admitted. No model was loaded.
 blackchpok_host_cancelled=Preparation cancelled.
 blackchpok_host_prepare_failed=Preparation failed. Check the exact profile, files and resources.
+blackchpok_host_research_enabled=Admitted public research; private goals stay local.
+blackchpok_host_initial_goal=Optional first goal — saved to the queue on Start
