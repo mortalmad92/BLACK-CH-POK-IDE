@@ -449,3 +449,7 @@ blackchpok_host_cancelled=Підготовку скасовано.
 blackchpok_host_prepare_failed=Не вдалося підготувати. Перевірте точний профіль, файли та ресурси.
 blackchpok_host_research_enabled=Допущені публічні дослідження; приватні завдання залишаються локально.
 blackchpok_host_initial_goal=Перше завдання (необов’язково) — зберігається в черзі після запуску
+blackchpok_host_remember=Запам’ятати перевірений профіль
+blackchpok_host_forget=Забути збережений профіль
+blackchpok_host_remembered=Збережений профіль (точний хеш перевіряється під час запуску)
+blackchpok_host_remember_notice=Автоматична підготовка під час наступного запуску; Start залишається явним. Змінені байти профілю відхиляються.

@@ -22,6 +22,8 @@ Documentation consolidated without a product version increment; see the current 
 
 - Add bounded native-service loopback history listener and retained Light Node consumer, exact provisioned ranges, continuous resource revocation, stop and end-to-end scenario on real finalized fixture storage.
 
+- Remember exact admitted Engine/Guardian profile in IDE preferences and prepare once on next launch, with retained digest fence, cancellation and explicit Start. No trust elevation or idle save.
+
 ## [0.1.0-dev.20] - 2026-12-31
 
 - Add cooperative Windows SCM Stop for the exact provisioned offline Chain/Light Node, with retained executable pin, exact registration, running state, STOP capability and stable PID observation. No process termination or automatic retry.

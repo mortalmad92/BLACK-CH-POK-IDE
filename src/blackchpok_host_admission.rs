@@ -139,7 +139,8 @@ mod blackchpok_host{
         blackchpok_runtime_bundle::{BlackChpokVerifiedBundle,BlackChpokVerifiedModel},
         blackchpok_verification::{BlackChpokWorkspaceTools,BlackChpokPermissionMode},
     };
-    fn blackchpok_load_admission(path:&Path,stop:&AtomicBool)->io::Result<BlackChpokHostAdmission>{
+    fn blackchpok_load_admission(path:&Path,expected:Option<[u8;32]>,stop:&AtomicBool)
+        ->io::Result<(BlackChpokHostAdmission,[u8;32])>{
         blackchpok_hash_stop(stop)?;
         if !path.is_absolute(){return Err(blackchpok_invalid());}
         let mut file=blackchpok_open_exact(path,BLACKCHPOK_ADMISSION_MAX as u64)?;
@@ -150,9 +151,13 @@ mod blackchpok_host{
             ||!blackchpok_same_revision(&before,&fs::symlink_metadata(path)?)||!blackchpok_single_link(&file)?{
             return Err(blackchpok_denied());
         }
-        blackchpok_authorized_digest(BLACKCHPOK_ADMISSION_PINS,blackchpok_sha256_bytes(&bytes)?)?;
+        let digest=blackchpok_sha256_bytes(&bytes)?;
+        // A remembered locator can narrow the trusted build's authority,
+        // never expand it or silently switch to another admitted profile.
+        if expected.is_some_and(|pin|pin!=digest){return Err(blackchpok_denied());}
+        blackchpok_authorized_digest(BLACKCHPOK_ADMISSION_PINS,digest)?;
         blackchpok_hash_stop(stop)?;
-        blackchpok_parse_admission(&bytes)
+        Ok((blackchpok_parse_admission(&bytes)?,digest))
     }
     fn blackchpok_exact_directory(path:&Path)->io::Result<()>{
         let meta=fs::symlink_metadata(path)?;
@@ -168,6 +173,7 @@ mod blackchpok_host{
         compiler:Option<BlackChpokWorkerCompiler>,
         research:Option<crate::blackchpok_public_research::BlackChpokPublicResearch>,
         workspace_scope:BlackChpokWorkspaceTools,
+        preference:Option<crate::blackchpok_preferences::BlackChpokHostPreference>,
     }
     impl BlackChpokPreparedHost{
         pub(crate) fn blackchpok_stage(self,panel:&mut crate::blackchpok_queue_panel::BlackChpokQueuePanel)->io::Result<()>{
@@ -179,12 +185,15 @@ mod blackchpok_host{
             // The worker rehashes and checks measured RAM before loading.
             let factory=unsafe{crate::blackchpok_native_bridge::blackchpok_admitted_model_factory(
                 self.bundle,self.model,self.ram,self.identity.context,self.identity.allow_embeddings)};
-            panel.blackchpok_stage_agent_with_scope(self.workspace,self.chat,self.identity,factory,self.compiler,self.research,self.workspace_scope)
+            panel.blackchpok_stage_agent_with_scope(self.workspace,self.chat,self.identity,factory,self.compiler,self.research,self.workspace_scope)?;
+            panel.blackchpok_set_prepared_host_preference(self.preference);
+            Ok(())
         }
     }
     pub(crate) fn blackchpok_prepare_host(path:&Path,open_root:Option<&Path>,
-        resume:Option<BlackChpokV5SessionIdentity>,stop:&AtomicBool)->io::Result<BlackChpokPreparedHost>{
-        let grant=blackchpok_load_admission(path,stop)?;
+        resume:Option<BlackChpokV5SessionIdentity>,expected:Option<[u8;32]>,stop:&AtomicBool)->io::Result<BlackChpokPreparedHost>{
+        let (grant,digest)=blackchpok_load_admission(path,expected,stop)?;
+        let preference=path.to_str().and_then(|p|crate::blackchpok_preferences::BlackChpokHostPreference::blackchpok_new(p.to_owned(),digest));
         if open_root.is_some_and(|root|root!=grant.queue.as_path()){return Err(blackchpok_denied());}
         for dir in [&grant.workspace,&grant.queue,&grant.bundle]{blackchpok_exact_directory(dir)?;}
         if grant.model.canonicalize()?!=grant.model||blackchpok_linked(&fs::symlink_metadata(&grant.model)?){
@@ -256,7 +265,7 @@ mod blackchpok_host{
         let queue=if open_root.is_none(){Some(BlackChpokNativeQueue::blackchpok_open_indexed(&grant.queue)?)}else{None};
         blackchpok_hash_stop(stop)?;
         Ok(BlackChpokPreparedHost{queue_root:grant.queue,queue,workspace:grant.workspace,chat:grant.chat,
-            identity,ram:grant.ram,bundle,model,compiler,research,workspace_scope})
+            identity,ram:grant.ram,bundle,model,compiler,research,workspace_scope,preference})
     }
 }
 #[cfg(all(windows,target_arch="x86_64"))]

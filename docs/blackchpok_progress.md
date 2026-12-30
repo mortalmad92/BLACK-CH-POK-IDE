@@ -17,6 +17,8 @@
 
 ## Exact CI ledger
 
+- `4f8ef9cc2e6c9a673ca0baad1c3c8c546220b412`: [TLS 52863470329](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/52863470329) PASS. `b2b43d5c9bcf3c6d25922e503fb81f64742dbe0c`: [Platform 52864122427](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/52864122427) and [TLS 52864122460](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/52864122460) PASS. Managed listener successor `bef445a58b1468b6ca5e3e330e66d4335eb0dc15`: Platform Linux IDE/crypto and Linux TLS/advisory PASS, Windows TLS incomplete at inspection. No new weighted physical acceptance credit.
+
 - `5e0e61fee6e2ec62a2878fd0f2a30e374c2316e1` dev.21 first-goal/public research: [Platform 52862788377](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/52862788377) PASS. No physical admission or weighted maturity change.
 
 - `8cb27330e13693642d2a4b4179ee72746b61b7b9` dev.21 host-profile integration: [Platform 52860975681](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/52860975681) PASS. Actual independent profile remains unavailable; no additional acceptance credit.

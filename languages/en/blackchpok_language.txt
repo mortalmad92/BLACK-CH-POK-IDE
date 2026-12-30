@@ -449,3 +449,7 @@ blackchpok_host_cancelled=Preparation cancelled.
 blackchpok_host_prepare_failed=Preparation failed. Check the exact profile, files and resources.
 blackchpok_host_research_enabled=Admitted public research; private goals stay local.
 blackchpok_host_initial_goal=Optional first goal — saved to the queue on Start
+blackchpok_host_remember=Remember verified profile
+blackchpok_host_forget=Forget saved profile
+blackchpok_host_remembered=Saved profile (exact digest checked on launch)
+blackchpok_host_remember_notice=Prepare automatically next launch; Start remains explicit. Changed profile bytes are rejected.

@@ -26,6 +26,21 @@ impl BlackChpokTheme {
     }
 }
 
+/// A remembered locator and the exact independently admitted bytes that
+/// were last prepared. Preferences are not an admission authority.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct BlackChpokHostPreference{
+    pub(crate) path:String,
+    pub(crate) digest:[u8;32],
+}
+impl BlackChpokHostPreference{
+    pub(crate) fn blackchpok_new(path:String,digest:[u8;32])->Option<Self>{
+        if path.len()>2048||path.trim()!=path||path.chars().any(char::is_control)
+            ||!Path::new(&path).is_absolute()||digest==[0;32]{return None;}
+        Some(Self{path,digest})
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct BlackChpokPreferences {
     pub(crate) language: String,
@@ -34,6 +49,7 @@ pub(crate) struct BlackChpokPreferences {
     pub(crate) panel_sizes: [u32; 6],
     pub(crate) window_size: [u32; 2],
     pub(crate) maximized: bool,
+    pub(crate) host_profile:Option<BlackChpokHostPreference>,
 }
 
 impl Default for BlackChpokPreferences {
@@ -45,6 +61,7 @@ impl Default for BlackChpokPreferences {
             panel_sizes: [118, 244, 194, 376, 120, 85],
             window_size: [1390, 880],
             maximized: false,
+            host_profile:None,
         }
     }
 }
@@ -54,8 +71,13 @@ impl BlackChpokPreferences {
         let visible: String = self.visible.iter().map(|&v| if v { '1' } else { '0' }).collect();
         let sizes = self.panel_sizes.map(|n| n.to_string()).join(",");
         let window = self.window_size.map(|n| n.to_string()).join(",");
-        format!("blackchpok_version=1\nblackchpok_language={}\nblackchpok_theme={}\nblackchpok_visible={}\nblackchpok_panel_sizes={}\nblackchpok_window_size={}\nblackchpok_maximized={}\n",
-            self.language, self.theme.blackchpok_encode(), visible, sizes, window, self.maximized)
+        let mut encoded=format!("blackchpok_version=1\nblackchpok_language={}\nblackchpok_theme={}\nblackchpok_visible={}\nblackchpok_panel_sizes={}\nblackchpok_window_size={}\nblackchpok_maximized={}\n",
+            self.language, self.theme.blackchpok_encode(), visible, sizes, window, self.maximized);
+        if let Some(profile)=&self.host_profile{
+            encoded.push_str(&format!("blackchpok_host_profile={}\nblackchpok_host_digest={}\n",
+                profile.path,crate::blackchpok_os_sha256::blackchpok_hex_sha256(profile.digest)));
+        }
+        encoded
     }
 
     fn blackchpok_decode(source: &str) -> Option<Self> {
@@ -65,7 +87,13 @@ impl BlackChpokPreferences {
             let (key, value) = line.split_once('=')?;
             if fields.insert(key, value).is_some() { return None; }
         }
-        if fields.len() != 7 || fields.get("blackchpok_version") != Some(&"1") { return None; }
+        if !matches!(fields.len(),7|9)||fields.get("blackchpok_version")!=Some(&"1"){return None;}
+        let host_profile=match (fields.get("blackchpok_host_profile"),fields.get("blackchpok_host_digest")){
+            (None,None) if fields.len()==7=>None,
+            (Some(path),Some(digest)) if fields.len()==9=>Some(BlackChpokHostPreference::blackchpok_new(
+                (*path).to_owned(),crate::blackchpok_os_sha256::blackchpok_parse_sha256(digest)?)?),
+            _=>return None,
+        };
         let language = *fields.get("blackchpok_language")?;
         if !crate::blackchpok_language::blackchpok_valid_code(language) { return None; }
         let visible = *fields.get("blackchpok_visible")?;
@@ -77,6 +105,7 @@ impl BlackChpokPreferences {
             panel_sizes: blackchpok_parse_sizes(fields.get("blackchpok_panel_sizes")?, 44, 8192)?,
             window_size: blackchpok_parse_sizes(fields.get("blackchpok_window_size")?, 100, 16384)?,
             maximized: fields.get("blackchpok_maximized")?.parse().ok()?,
+            host_profile,
         })
     }
 }
@@ -267,6 +296,22 @@ mod blackchpok_tests {
         assert_eq!(BlackChpokPreferences::blackchpok_decode(&value.blackchpok_encode()), Some(value));
     }
 
+    #[test]
+    fn blackchpok_remembered_host_is_optional_and_exact(){
+        let mut value=BlackChpokPreferences::default();
+        let original=value.blackchpok_encode();
+        assert!(BlackChpokPreferences::blackchpok_decode(&original).unwrap().host_profile.is_none());
+        let path=std::env::temp_dir().join("blackchpok_agent_profile.txt").to_string_lossy().into_owned();
+        value.host_profile=BlackChpokHostPreference::blackchpok_new(path,[7;32]);
+        assert!(value.host_profile.is_some());
+        let encoded=value.blackchpok_encode();
+        assert_eq!(BlackChpokPreferences::blackchpok_decode(&encoded),Some(value));
+        let malformed=encoded.replace(&"07".repeat(32),&"00".repeat(32));
+        assert!(BlackChpokPreferences::blackchpok_decode(&malformed).is_none());
+        assert!(BlackChpokPreferences::blackchpok_decode(&format!("{original}blackchpok_host_profile=/tmp/profile\n")).is_none());
+        assert!(BlackChpokHostPreference::blackchpok_new("relative".into(),[7;32]).is_none());
+        assert!(BlackChpokHostPreference::blackchpok_new("/tmp/profile\nother".into(),[7;32]).is_none());
+    }
     #[test]
     fn blackchpok_invalid_snapshots_fail_closed() {
         let text = BlackChpokPreferences::default().blackchpok_encode();

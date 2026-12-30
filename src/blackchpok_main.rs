@@ -372,7 +372,7 @@ impl eframe::App for BlackChpokVisualFoundation {
             let response = egui::TopBottomPanel::bottom("queue").resizable(true).default_height(self.preferences.panel_sizes[4] as f32).show(ctx, |ui| { ui.heading(labels[4]); egui::ScrollArea::vertical().id_salt("blackchpok_queue_panel").show(ui,|ui|{
                 self.queue_panel.blackchpok_offer_workspace(ui,&locale,self.editor.blackchpok_workspace_draft());
                 self.queue_panel.blackchpok_show_model_review(ui,&locale,self.model_hub.blackchpok_review_observation());
-                self.queue_panel.blackchpok_show(ui,&locale,self.model_hub.blackchpok_shutdown_busy());
+                self.queue_panel.blackchpok_show(ui,&locale,self.model_hub.blackchpok_shutdown_busy(),&mut self.preferences.host_profile);
             }); });
             self.blackchpok_record_panel(4, response.response.rect.height());
         }
@@ -568,6 +568,12 @@ fn blackchpok_run(review_cabinet: BlackChpokReviewCabinet, review_open: bool,
         .and_then(|path| blackchpok_load_preferences(path));
     let load_failed = loaded.is_err();
     let preferences = loaded.unwrap_or_default();
+    #[cfg(all(windows,target_arch="x86_64"))]
+    if let Some(saved)=preferences.host_profile.as_ref(){
+        // A CLI selection takes priority. The remembered digest only
+        // narrows the independent build allowlist; no implicit Start.
+        queue_panel.blackchpok_restore_host_preference(saved);
+    }
     let window_size = preferences.window_size.map(|n| n as f32);
     let maximized = preferences.maximized;
     let options = eframe::NativeOptions {
@@ -589,7 +595,11 @@ fn blackchpok_run(review_cabinet: BlackChpokReviewCabinet, review_open: bool,
             review_cabinet, review_open,model_hub,editor:Default::default(),queue_panel,
             close_state:BlackChpokCloseState::Open,
         };
-        if app.queue_panel.blackchpok_has_prepared_agent()||app.queue_panel.blackchpok_has_host_profile(){app.preferences.visible[4]=true;}
+        if app.queue_panel.blackchpok_has_prepared_agent()||app.queue_panel.blackchpok_has_host_profile(){
+            app.preferences.visible[4]=true;
+            // Startup layout is a baseline, not a user preference edit.
+            app.save_policy=BlackChpokSavePolicy::blackchpok_new(&app.preferences);
+        }
         cc.egui_ctx.set_visuals(app.preferences.theme.blackchpok_visuals());
         Ok(Box::new(app))
     }))
