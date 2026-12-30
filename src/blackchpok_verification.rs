@@ -119,6 +119,75 @@ fn blackchpok_same_root(a: &Metadata, b: &Metadata) -> bool {
 #[cfg(not(any(unix, windows)))]
 fn blackchpok_same_root(_: &Metadata, _: &Metadata) -> bool { false }
 
+// Microsoft FILE_ID_INFO: volume serial + 128-bit object ID. Unlike
+// creation timestamps, these identify two open handles to the same
+// filesystem object. Keep an original directory handle alive; the
+// identity is process-local, not a persistent authorization credential.
+// https://learn.microsoft.com/windows/win32/api/winbase/ns-winbase-file_id_info
+// https://learn.microsoft.com/windows/win32/api/winbase/nf-winbase-getfileinformationbyhandleex
+#[cfg(windows)]
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+#[repr(C)]
+struct BlackChpokWindowsFileId{volume:u64,id:[u8;16]}
+#[cfg(windows)]
+const _:()={
+    assert!(std::mem::size_of::<BlackChpokWindowsFileId>()==24);
+    assert!(std::mem::offset_of!(BlackChpokWindowsFileId,id)==8);
+};
+#[cfg(windows)]
+#[allow(unsafe_code)] // Narrow synchronous Win32 identity query only.
+fn blackchpok_windows_file_id(file:&File)->io::Result<BlackChpokWindowsFileId>{
+    use std::{ffi::c_void,os::windows::io::AsRawHandle};
+    #[link(name="kernel32")]
+    extern "system"{
+        fn GetFileInformationByHandleEx(handle:*mut c_void,class:i32,info:*mut c_void,size:u32)->i32;
+    }
+    let mut info=std::mem::MaybeUninit::<BlackChpokWindowsFileId>::uninit();
+    // SAFETY: FILE_INFO_BY_HANDLE_CLASS::FileIdInfo (18), exact writable
+    // 24-byte FILE_ID_INFO, borrowed live handle for the synchronous call.
+    if unsafe{GetFileInformationByHandleEx(file.as_raw_handle(),18,info.as_mut_ptr().cast(),24)}==0{
+        return Err(io::Error::last_os_error());
+    }
+    let info=unsafe{info.assume_init()};
+    if info.id==[0;16]{return Err(io::ErrorKind::Unsupported.into());}
+    Ok(info)
+}
+#[cfg(windows)]
+fn blackchpok_open_root_handle(path:&Path)->io::Result<File>{
+    use std::os::windows::fs::OpenOptionsExt;
+    // FILE_READ_ATTRIBUTES; share read/write/delete so normal project
+    // edits remain possible. BACKUP_SEMANTICS | OPEN_REPARSE_POINT.
+    let file=OpenOptions::new().access_mode(0x80).share_mode(7)
+        .custom_flags(0x02000000|0x00200000).open(path)?;
+    let meta=file.metadata()?;
+    if !meta.is_dir()||blackchpok_linked(&meta){return Err(io::ErrorKind::PermissionDenied.into());}
+    Ok(file)
+}
+#[cfg(windows)]
+#[derive(Clone)]
+pub(crate) struct BlackChpokWindowsRootIdentity{
+    handle:std::sync::Arc<File>,
+    id:BlackChpokWindowsFileId,
+}
+#[cfg(windows)]
+impl BlackChpokWindowsRootIdentity{
+    pub(crate) fn blackchpok_capture(path:&Path)->io::Result<Self>{
+        let handle=blackchpok_open_root_handle(path)?;
+        let id=blackchpok_windows_file_id(&handle)?;
+        let identity=Self{handle:std::sync::Arc::new(handle),id};
+        identity.blackchpok_verify(path)?;
+        Ok(identity)
+    }
+    pub(crate) fn blackchpok_verify(&self,path:&Path)->io::Result<()>{
+        let current=blackchpok_open_root_handle(path)?;
+        if blackchpok_windows_file_id(&self.handle)?!=self.id
+            ||blackchpok_windows_file_id(&current)?!=self.id{
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        Ok(())
+    }
+}
+
 #[cfg(windows)]
 #[allow(unsafe_code)]
 pub(crate) fn blackchpok_single_link(file: &File) -> io::Result<bool> {
@@ -171,6 +240,8 @@ pub enum BlackChpokPermissionMode { ReadOnly, Workspace }
 pub struct BlackChpokWorkspaceTools {
     root: PathBuf,
     root_meta: Metadata,
+    #[cfg(windows)]
+    root_identity:BlackChpokWindowsRootIdentity,
     mode:BlackChpokPermissionMode,
 }
 impl BlackChpokWorkspaceTools {
@@ -187,7 +258,14 @@ impl BlackChpokWorkspaceTools {
         if root.parent().is_none() { return Err(BlackChpokToolCode::PermissionDenied); }
         let root_meta = fs::symlink_metadata(&root).map_err(blackchpok_unavailable)?;
         if !root_meta.is_dir() || blackchpok_linked(&root_meta) { return Err(BlackChpokToolCode::PermissionDenied); }
-        Ok(Self { root, root_meta,mode })
+        #[cfg(windows)]
+        let root_identity=BlackChpokWindowsRootIdentity::blackchpok_capture(&root).map_err(blackchpok_unavailable)?;
+        let tools=Self { root, root_meta,mode,
+            #[cfg(windows)]
+            root_identity,
+        };
+        tools.blackchpok_verify_root()?;
+        Ok(tools)
     }
     pub fn blackchpok_workspace(&self) -> &Path { &self.root }
     pub(crate) fn blackchpok_verify_root(&self) -> Result<(), BlackChpokToolCode> {
@@ -196,6 +274,8 @@ impl BlackChpokWorkspaceTools {
             || fs::canonicalize(&self.root).map_err(blackchpok_unavailable)? != self.root {
             return Err(BlackChpokToolCode::StaleRevision);
         }
+        #[cfg(windows)]
+        self.root_identity.blackchpok_verify(&self.root).map_err(|_|BlackChpokToolCode::StaleRevision)?;
         Ok(())
     }
 
@@ -679,6 +759,28 @@ mod blackchpok_tests {
         }
     }
     impl Drop for BlackChpokTemp {fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+    #[cfg(windows)]
+    #[test]
+    fn blackchpok_windows_root_object_identity_fences_replacement(){
+        let tmp=BlackChpokTemp::blackchpok_new();
+        let workspace=tmp.0.join("workspace");
+        let original=tmp.0.join("original");
+        fs::create_dir(&workspace).unwrap();
+        let tools=BlackChpokWorkspaceTools::blackchpok_new(&workspace).unwrap();
+        let retained=tools.clone();
+        fs::write(workspace.join("sample.rs"),b"original").unwrap();
+        tools.blackchpok_verify_root().unwrap();
+        fs::rename(&workspace,&original).unwrap();
+        fs::create_dir(&workspace).unwrap();
+        fs::write(workspace.join("sample.rs"),b"replacement").unwrap();
+        assert!(retained.root_identity.blackchpok_verify(&workspace).is_err());
+        assert_eq!(retained.blackchpok_verify_root(),Err(BlackChpokToolCode::StaleRevision));
+        assert!(matches!(retained.blackchpok_execute(BlackChpokRequest::ReadFile{path:"sample.rs"}),
+            Err(BlackChpokToolCode::StaleRevision)));
+        fs::remove_dir_all(&workspace).unwrap();
+        fs::rename(&original,&workspace).unwrap();
+        retained.blackchpok_verify_root().unwrap();
+    }
     #[test]
     fn blackchpok_read_preview_and_stale_revision() {
         let tmp=BlackChpokTemp::blackchpok_new();

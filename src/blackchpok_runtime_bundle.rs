@@ -76,6 +76,8 @@ fn blackchpok_check_digest(file:&mut File,path:&Path,expected:[u8;32],stop:Optio
 pub(crate) struct BlackChpokVerifiedBundle{
     root:PathBuf,digest:[u8;32],files:BTreeMap<String,([u8;32],File,fs::Metadata)>,manifest:File,
     manifest_revision:fs::Metadata,
+    #[cfg(windows)]
+    root_identity:crate::blackchpok_verification::BlackChpokWindowsRootIdentity,
 }
 impl BlackChpokVerifiedBundle{
     pub(crate) fn blackchpok_count(&self)->usize{self.files.len()}
@@ -95,8 +97,10 @@ impl BlackChpokVerifiedBundle{
     // Cheap retained-revision check after a potentially long GGUF hash.
     // Windows read handles fence cooperating writers; on Unix metadata
     // checks are observational, not hostile-storage attestation.
-    fn blackchpok_check_inventory_revision(&self,stop:Option<&AtomicBool>)->io::Result<()>{
+    pub(crate) fn blackchpok_check_inventory_revision(&self,stop:Option<&AtomicBool>)->io::Result<()>{
         if let Some(stop)=stop{blackchpok_hash_stop(stop)?;}
+        #[cfg(windows)]
+        self.root_identity.blackchpok_verify(&self.root)?;
         let expected=self.files.keys().cloned().chain(Some(BLACKCHPOK_MANIFEST.to_owned())).collect::<BTreeSet<_>>();
         if blackchpok_inventory(&self.root)?!=expected{return Err(blackchpok_invalid());}
         let check=|name:&str,file:&File,revision:&fs::Metadata|->io::Result<()>{
@@ -110,6 +114,8 @@ impl BlackChpokVerifiedBundle{
         check(BLACKCHPOK_MANIFEST,&self.manifest,&self.manifest_revision)?;
         for (name,(_,file,revision)) in &self.files{check(name,file,revision)?;}
         if blackchpok_inventory(&self.root)?!=expected{return Err(blackchpok_invalid());}
+        #[cfg(windows)]
+        self.root_identity.blackchpok_verify(&self.root)?;
         if let Some(stop)=stop{blackchpok_hash_stop(stop)?;}
         Ok(())
     }
@@ -145,6 +151,8 @@ fn blackchpok_verify_bundle_inner(root:&Path,pin:&str,stop:Option<&AtomicBool>)-
     if !meta.is_dir()||blackchpok_linked(&meta){return Err(blackchpok_denied());}
     let root=root.canonicalize()?;
     if root.parent().is_none(){return Err(blackchpok_denied());}
+    #[cfg(windows)]
+    let root_identity=crate::blackchpok_verification::BlackChpokWindowsRootIdentity::blackchpok_capture(&root)?;
     let path=root.join(BLACKCHPOK_MANIFEST);
     let mut manifest=blackchpok_open_exact(&path,BLACKCHPOK_MAX_MANIFEST)?;
     let manifest_revision=manifest.metadata()?;
@@ -167,7 +175,10 @@ fn blackchpok_verify_bundle_inner(root:&Path,pin:&str,stop:Option<&AtomicBool>)-
         files.insert(name,(digest,file,revision));
     }
     blackchpok_check_digest(&mut manifest,&root.join(BLACKCHPOK_MANIFEST),digest,stop)?;
-    let bundle=BlackChpokVerifiedBundle{root,digest,files,manifest,manifest_revision};
+    let bundle=BlackChpokVerifiedBundle{root,digest,files,manifest,manifest_revision,
+        #[cfg(windows)]
+        root_identity,
+    };
     bundle.blackchpok_check_inventory_revision(stop)?;
     Ok(bundle)
 }
@@ -175,7 +186,7 @@ pub(crate) struct BlackChpokVerifiedModel{path:PathBuf,digest:[u8;32],file:File,
 impl BlackChpokVerifiedModel{
     pub(crate) fn blackchpok_path(&self)->&Path{&self.path}
     pub(crate) fn blackchpok_digest(&self)->[u8;32]{self.digest}
-    fn blackchpok_check_revision(&self)->io::Result<()>{
+    pub(crate) fn blackchpok_check_revision(&self)->io::Result<()>{
         if !blackchpok_single_link(&self.file)?||
             !blackchpok_same_revision(&self.revision,&self.file.metadata()?)||
             !blackchpok_same_revision(&self.revision,&fs::symlink_metadata(&self.path)?){

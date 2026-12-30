@@ -301,6 +301,10 @@ unsafe fn blackchpok_open_admitted_session(mut bundle:BlackChpokVerifiedBundle,
     if !blackchpok_live_fits(){return Err(BlackChpokModelError::Unavailable);}
     let folder=blackchpok_cstr(bundle.blackchpok_root().to_str().ok_or(BlackChpokModelError::Unavailable)?)?;
     let model_name=blackchpok_cstr(model.blackchpok_path().to_str().ok_or(BlackChpokModelError::Unavailable)?)?;
+    // The GGUF hash may take minutes. Fence the complete originally
+    // admitted bundle again immediately before entering the native ABI.
+    bundle.blackchpok_check_inventory_revision(Some(stop)).map_err(blackchpok_hash_error)?;
+    model.blackchpok_check_revision().map_err(blackchpok_hash_error)?;
     blackchpok_check(stop)?;
     let library=unsafe{BlackChpokLibrary::blackchpok_open(&bundle.blackchpok_bridge())}?;
     let api=BlackChpokApi::blackchpok_bind(&library)?;
@@ -308,6 +312,9 @@ unsafe fn blackchpok_open_admitted_session(mut bundle:BlackChpokVerifiedBundle,
     // load if cancellation was requested while the library was opening.
     blackchpok_check(stop)?;
     if !blackchpok_live_fits(){return Err(BlackChpokModelError::Unavailable);}
+    bundle.blackchpok_check_inventory_revision(Some(stop)).map_err(blackchpok_hash_error)?;
+    model.blackchpok_check_revision().map_err(blackchpok_hash_error)?;
+    blackchpok_check(stop)?;
     let handle=unsafe{(api.open)(folder.as_ptr(),model_name.as_ptr(),context,0,0,0,1,false,0,false,0)};
     if handle.is_null(){return Err(BlackChpokModelError::Unavailable);}
     let window=unsafe{(api.context)(handle)};

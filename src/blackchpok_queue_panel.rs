@@ -1306,7 +1306,7 @@ mod blackchpok_tests{
         },None,None).unwrap();
         panel.blackchpok_discard_prepared_agent();
         assert_eq!(count.load(Ordering::SeqCst),0);
-        #[cfg(unix)]{
+        #[cfg(any(unix,windows))]{
             let replaced=count.clone();
             panel.blackchpok_stage_agent(workspace.clone(),"chat".into(),identity,move |_|{
                 replaced.fetch_add(1,Ordering::SeqCst);
