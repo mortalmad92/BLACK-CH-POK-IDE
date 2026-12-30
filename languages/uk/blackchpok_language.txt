@@ -368,3 +368,7 @@ blackchpok_queue_select_conversation=Продовжити цю розмову н
 blackchpok_model_standard_catalogs=Перевірити стандартні локальні папки моделей (лише читання)
 blackchpok_model_session_reserved=Модель закріплено за підготовленою або активною сесією агента. Зупиніть або відхиліть сесію, щоб змінити модель.
 blackchpok_queue_wait_model_inspection=Завершіть або скасуйте поточну перевірку Model Hub перед запуском.
+
+blackchpok_editor_draft_navigation=Явно відхиліть незбережену чернетку попереднього перегляду перед зміною файлу чи робочої папки.
+blackchpok_editor_discard_draft=Відхилити чернетку перегляду
+blackchpok_queue_draft_scope_locked=Чернетка завдання прив’язана до цієї папки й розмови. Збережіть або відхиліть її перед зміною області.

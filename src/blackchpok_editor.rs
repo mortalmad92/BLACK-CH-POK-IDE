@@ -114,6 +114,22 @@ fn blackchpok_search_context(text:&str,line:usize,query:&str,insensitive:bool)->
         .map(|(i,row)|(i+1,format!("{:?}",row))).collect())
 }
 struct BlackChpokSearchTarget{line:usize,query:String,insensitive:bool}
+struct BlackChpokScopedSearch{
+    tools:Arc<BlackChpokWorkspaceTools>,
+    result:BlackChpokSearchResult,
+}
+// Reuse the already observed root across navigation, never silently
+// recapture a different directory at the same pathname.
+fn blackchpok_editor_scope(root:PathBuf,retained:Option<Arc<BlackChpokWorkspaceTools>>)
+    ->Result<Arc<BlackChpokWorkspaceTools>,BlackChpokToolCode>{
+    if let Some(tools)=retained{
+        tools.blackchpok_verify_root()?;
+        if root.canonicalize().map_err(|_|BlackChpokToolCode::StaleRevision)?!=tools.blackchpok_workspace(){
+            return Err(BlackChpokToolCode::StaleRevision);
+        }
+        Ok(tools)
+    }else{Ok(Arc::new(BlackChpokWorkspaceTools::blackchpok_new(&root)?))}
+}
 
 struct BlackChpokEditorSnapshot {
     tools:Arc<BlackChpokWorkspaceTools>,
@@ -202,8 +218,9 @@ pub(crate) struct BlackChpokEditor{
     error:Option<BlackChpokToolCode>,
     search_query:String,
     search_insensitive:bool,
-    search_worker:Option<Receiver<Result<BlackChpokSearchResult,BlackChpokToolCode>>>,
-    search_result:Option<BlackChpokSearchResult>,
+    search_worker:Option<Receiver<Result<BlackChpokScopedSearch,BlackChpokToolCode>>>,
+    search_result:Option<BlackChpokScopedSearch>,
+    scope:Option<Arc<BlackChpokWorkspaceTools>>,
     search_error:Option<BlackChpokToolCode>,
     search_target:Option<BlackChpokSearchTarget>,
     browser:Option<BlackChpokBrowserListing>,
@@ -217,14 +234,27 @@ impl BlackChpokEditor {
     pub(crate) fn blackchpok_busy(&self)->bool{
         self.worker.is_some()||self.search_worker.is_some()||self.browser_worker.is_some()
     }
+    fn blackchpok_can_navigate(&self)->bool{
+        !self.blackchpok_busy()&&!self.blackchpok_shutdown_has_draft()
+    }
+    fn blackchpok_discard_preview_draft(&mut self){
+        self.old.clear();self.new.clear();
+        if let Some(view)=&mut self.view{view.proposed=None;view.delta=None;}
+    }
     fn blackchpok_reset_root(&mut self){
         self.path.clear();self.view=None;self.error=None;self.old.clear();self.new.clear();
         self.search_target=None;self.search_result=None;self.search_error=None;
-        self.browser=None;self.browser_error=None;
+        self.browser=None;self.browser_error=None;self.scope=None;
     }
-    pub(crate) fn blackchpok_workspace_draft(&self)->Option<&str>{
+    fn blackchpok_retained_scope(&self)->Option<Arc<BlackChpokWorkspaceTools>>{
+        self.scope.clone().or_else(||self.browser.as_ref().map(|v|v.tools.clone()))
+            .or_else(||self.view.as_ref().map(|v|v.snapshot.tools.clone()))
+    }
+    pub(crate) fn blackchpok_workspace_draft(&self)->Option<Arc<BlackChpokWorkspaceTools>>{
         if self.blackchpok_busy(){return None;}
-        self.browser.as_ref()?.tools.blackchpok_workspace().to_str().filter(|s|s.len()<=4096)
+        let scope=self.blackchpok_retained_scope()?;
+        scope.blackchpok_workspace().to_str().filter(|s|s.len()<=4096)?;
+        Some(scope)
     }
     pub(crate) fn blackchpok_model_folder_draft(&self)->Option<PathBuf>{
         if self.blackchpok_busy(){return None;}
@@ -236,16 +266,13 @@ impl BlackChpokEditor {
     }
     fn blackchpok_start_browser(&mut self,ctx:&egui::Context,folder:String){
         if self.blackchpok_busy(){return;}
-        let tools=self.browser.as_ref().map(|listing|Arc::clone(&listing.tools));
+        let tools=self.blackchpok_retained_scope();
         let root=PathBuf::from(&self.root);
         self.browser_error=None;
         let (send,receive)=mpsc::sync_channel(1);let ctx=ctx.clone();
         match std::thread::Builder::new().name("blackchpok_workspace_list".into()).spawn(move||{
-            let result=match tools{
-                Some(tools)=>blackchpok_browser_listing(tools,folder),
-                None=>BlackChpokWorkspaceTools::blackchpok_new(&root)
-                    .and_then(|tools|blackchpok_browser_listing(Arc::new(tools),folder)),
-            };
+            let result=blackchpok_editor_scope(root,tools)
+                .and_then(|tools|blackchpok_browser_listing(tools,folder));
             let _=send.send(result);ctx.request_repaint();
         }){
             Ok(_)=>self.browser_worker=Some(receive),
@@ -257,7 +284,10 @@ impl BlackChpokEditor {
         match worker.try_recv(){
             Ok(result)=>{
                 self.browser_worker=None;
-                match result{Ok(listing)=>self.browser=Some(listing),Err(error)=>{self.browser=None;self.browser_error=Some(error);}}
+                match result{
+                    Ok(listing)=>{self.scope=Some(listing.tools.clone());self.browser=Some(listing);}
+                    Err(error)=>{self.browser=None;self.browser_error=Some(error);}
+                }
             }
             Err(mpsc::TryRecvError::Empty)=>{}
             Err(mpsc::TryRecvError::Disconnected)=>{
@@ -271,8 +301,10 @@ impl BlackChpokEditor {
     pub(crate) fn blackchpok_show_files(&mut self,ui:&mut egui::Ui,language:&BlackChpokLanguage)->bool{
         let tr=|key:&str|language.blackchpok_text(key);
         let busy=self.blackchpok_busy();
+        let navigate=self.blackchpok_can_navigate();
         ui.weak(tr("blackchpok_files_notice"));
-        if ui.add_enabled(!busy,egui::TextEdit::singleline(&mut self.root)
+        if !navigate&&!busy{ui.weak(tr("blackchpok_editor_draft_navigation"));}
+        if ui.add_enabled(navigate,egui::TextEdit::singleline(&mut self.root)
             .hint_text(tr("blackchpok_editor_root")).char_limit(4096).desired_width(f32::INFINITY)).changed(){
             self.blackchpok_reset_root();
         }
@@ -300,7 +332,7 @@ impl BlackChpokEditor {
                     let is_dir=entry.kind==BlackChpokEntryKind::Directory;
                     let label=format!("{} {:?}",if is_dir{"▸"}else{"·"},entry.name);
                     let allowed=is_dir||blackchpok_searchable(&entry.name);
-                    if ui.add_enabled(!busy&&allowed,egui::Button::new(label)).clicked(){
+                    if ui.add_enabled(!busy&&allowed&&(is_dir||navigate),egui::Button::new(label)).clicked(){
                         if let Some(path)=blackchpok_browser_child(&listing.folder,&entry.name){
                             if is_dir{folder=Some(path);}
                             else{selected=Some((Arc::clone(&listing.tools),path));}
@@ -311,8 +343,8 @@ impl BlackChpokEditor {
         }
         if let Some(folder)=folder{self.blackchpok_start_browser(ui.ctx(),folder);}
         if let Some((tools,path))=selected{
-            if self.blackchpok_busy(){return false;}
-            self.path=path.clone();self.view=None;self.error=None;self.old.clear();self.new.clear();self.search_target=None;
+            if !self.blackchpok_can_navigate(){return false;}
+            self.path=path.clone();self.view=None;self.error=None;self.search_target=None;
             self.blackchpok_start(ui.ctx(),move||Ok(BlackChpokEditorResult{
                 snapshot:Arc::new(BlackChpokEditorSnapshot::blackchpok_read_scoped(tools,path)?),proposed:None,delta:None}));
             return true;
@@ -323,11 +355,15 @@ impl BlackChpokEditor {
         if self.blackchpok_busy(){return;}
         self.search_result=None;self.search_error=None;
         let query=self.search_query.clone();let insensitive=self.search_insensitive;
+        let retained=self.blackchpok_retained_scope();
         let(send,receive)=mpsc::sync_channel(1);
         let ctx=ctx.clone();
         match std::thread::Builder::new().name("blackchpok_editor_search".into()).spawn(move||{
-            let result=BlackChpokWorkspaceTools::blackchpok_new(&root)
-                .and_then(|tools|blackchpok_project_search(&tools,&query,insensitive));
+            let result=blackchpok_editor_scope(root,retained).and_then(|tools|{
+                let result=blackchpok_project_search(&tools,&query,insensitive)?;
+                tools.blackchpok_verify_root()?;
+                Ok(BlackChpokScopedSearch{tools,result})
+            });
             let _=send.send(result);ctx.request_repaint();
         }){
             Ok(_)=>self.search_worker=Some(receive),
@@ -339,7 +375,10 @@ impl BlackChpokEditor {
         match worker.try_recv(){
             Ok(result)=>{
                 self.search_worker=None;
-                match result{Ok(result)=>self.search_result=Some(result),Err(error)=>self.search_error=Some(error)}
+                match result{
+                    Ok(result)=>{self.scope=Some(result.tools.clone());self.search_result=Some(result);}
+                    Err(error)=>self.search_error=Some(error)
+                }
             }
             Err(mpsc::TryRecvError::Empty)=>{}
             Err(mpsc::TryRecvError::Disconnected)=>{
@@ -372,25 +411,26 @@ impl BlackChpokEditor {
                 }));
             }
             let mut selected=None;
-            if let Some(result)=&self.search_result{
+            if let Some(search)=&self.search_result{
+                let result=&search.result;
                 ui.label(format!("{}: {} · {}: {} · {}: {}",tr("blackchpok_editor_search_matches"),result.hits.len(),
                     tr("blackchpok_editor_search_files"),result.files,tr("blackchpok_editor_search_skipped"),result.skipped));
                 if result.limited{ui.weak(tr("blackchpok_editor_search_limited"));}
                 egui::ScrollArea::vertical().id_salt("blackchpok_editor_search_hits").max_height(240.).show(ui,|ui|{
                     for hit in &result.hits{
-                        if ui.add_enabled(!busy,egui::Button::new(format!("{:?}:{}",hit.path,hit.line))).clicked(){
-                            selected=Some((hit.path.clone(),hit.line));
+                        if ui.add_enabled(self.blackchpok_can_navigate(),egui::Button::new(format!("{:?}:{}",hit.path,hit.line))).clicked(){
+                            selected=Some((search.tools.clone(),hit.path.clone(),hit.line));
                         }
                         ui.add(egui::Label::new(egui::RichText::new(format!("{:?}",hit.preview)).monospace()).selectable(true));
                     }
                 });
             }
-            if let Some((path,line))=selected{
-                self.path=path.clone();self.view=None;self.error=None;self.old.clear();self.new.clear();
+            if let Some((tools,path,line))=selected{
+                if !self.blackchpok_can_navigate(){return;}
+                self.path=path.clone();self.view=None;self.error=None;
                 self.search_target=Some(BlackChpokSearchTarget{line,query:self.search_query.clone(),insensitive:self.search_insensitive});
-                let root=root.to_path_buf();
                 self.blackchpok_start(ui.ctx(),move||Ok(BlackChpokEditorResult{
-                    snapshot:Arc::new(BlackChpokEditorSnapshot::blackchpok_read(root,path)?),proposed:None,delta:None}));
+                    snapshot:Arc::new(BlackChpokEditorSnapshot::blackchpok_read_scoped(tools,path)?),proposed:None,delta:None}));
             }
         });
     }
@@ -412,7 +452,10 @@ impl BlackChpokEditor {
         match worker.try_recv(){
             Ok(result)=>{
                 self.worker=None;
-                match result{Ok(view)=>self.view=Some(view),Err(error)=>self.error=Some(error)}
+                match result{
+                    Ok(view)=>{self.scope=Some(view.snapshot.tools.clone());self.view=Some(view);}
+                    Err(error)=>self.error=Some(error)
+                }
             }
             Err(mpsc::TryRecvError::Empty)=>{}
             Err(mpsc::TryRecvError::Disconnected)=>{
@@ -427,17 +470,26 @@ impl BlackChpokEditor {
         ui.heading(tr("blackchpok_editor_preview_title"));
         ui.label(tr("blackchpok_editor_readonly_notice"));
         let busy=self.blackchpok_busy();
-        let root_changed=ui.add_enabled(!busy,egui::TextEdit::singleline(&mut self.root)
+        if self.blackchpok_shutdown_has_draft(){
+            ui.weak(tr("blackchpok_editor_draft_navigation"));
+            if ui.add_enabled(!busy,egui::Button::new(tr("blackchpok_editor_discard_draft"))).clicked(){
+                self.blackchpok_discard_preview_draft();
+            }
+        }
+        let navigate=self.blackchpok_can_navigate();
+        let root_changed=ui.add_enabled(navigate,egui::TextEdit::singleline(&mut self.root)
             .hint_text(tr("blackchpok_editor_root")).char_limit(4096).desired_width(f32::INFINITY)).changed();
-        let path_changed=ui.add_enabled(!busy,egui::TextEdit::singleline(&mut self.path)
+        let path_changed=ui.add_enabled(navigate,egui::TextEdit::singleline(&mut self.path)
             .hint_text(tr("blackchpok_editor_path")).char_limit(4096).desired_width(f32::INFINITY)).changed();
         if root_changed{self.blackchpok_reset_root();}
         else if path_changed{self.view=None;self.error=None;self.old.clear();self.new.clear();self.search_target=None;}
         let root=PathBuf::from(&self.root);
-        if ui.add_enabled(!busy&&root.is_absolute()&&!self.path.is_empty(),egui::Button::new(tr("blackchpok_editor_read"))).clicked(){
-            let path=self.path.clone();let root=root.clone();self.old.clear();self.new.clear();self.view=None;self.search_target=None;
+        if ui.add_enabled(navigate&&root.is_absolute()&&!self.path.is_empty(),egui::Button::new(tr("blackchpok_editor_read"))).clicked(){
+            let path=self.path.clone();let root=root.clone();let retained=self.blackchpok_retained_scope();
+            self.view=None;self.search_target=None;
             self.blackchpok_start(ui.ctx(),move||Ok(BlackChpokEditorResult{
-                snapshot:Arc::new(BlackChpokEditorSnapshot::blackchpok_read(root,path)?),proposed:None,delta:None}));
+                snapshot:Arc::new(BlackChpokEditorSnapshot::blackchpok_read_scoped(blackchpok_editor_scope(root,retained)?,path)?),
+                proposed:None,delta:None}));
         }
         if self.worker.is_some(){ui.label(tr("blackchpok_editor_busy"));}
         if let Some(error)=self.error{
@@ -506,7 +558,7 @@ impl BlackChpokEditor {
                 });
             }
         }
-        if ui.add_enabled(!busy&&(self.view.is_some()||self.error.is_some()),egui::Button::new(tr("blackchpok_editor_clear"))).clicked(){
+        if ui.add_enabled(self.blackchpok_can_navigate()&&(self.view.is_some()||self.error.is_some()),egui::Button::new(tr("blackchpok_editor_clear"))).clicked(){
             self.view=None;self.error=None;self.old.clear();self.new.clear();self.search_target=None;
         }
         self.blackchpok_show_search(ui,language,&root);
@@ -558,6 +610,34 @@ mod blackchpok_tests{
         let mut editor=BlackChpokEditor{browser:Some(listing),..Default::default()};
         assert!(editor.blackchpok_workspace_draft().is_some());
         editor.blackchpok_reset_root();assert!(editor.blackchpok_workspace_draft().is_none());
+    }
+    #[test]
+    fn blackchpok_editor_draft_protects_navigation_and_retained_scope(){
+        let root=std::env::temp_dir().canonicalize().unwrap().join(format!("blackchpok_editor_scope_{}_{}",
+            std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir(&root).unwrap();
+        struct BlackChpokTemp(PathBuf);
+        impl Drop for BlackChpokTemp{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+        let tmp=BlackChpokTemp(root);
+        let workspace=tmp.0.join("workspace");
+        std::fs::create_dir(&workspace).unwrap();
+        std::fs::write(workspace.join("source.rs"),"original").unwrap();
+        let tools=blackchpok_editor_scope(workspace.clone(),None).unwrap();
+        let mut editor=BlackChpokEditor{root:workspace.to_str().unwrap().into(),scope:Some(tools.clone()),..Default::default()};
+        editor.old="original".into();editor.new="draft".into();
+        assert!(!editor.blackchpok_can_navigate());
+        assert_eq!(editor.new,"draft");
+        editor.blackchpok_discard_preview_draft();assert!(editor.blackchpok_can_navigate());
+        let original=tmp.0.join("original");
+        std::fs::rename(&workspace,&original).unwrap();
+        std::fs::create_dir(&workspace).unwrap();
+        std::fs::write(workspace.join("source.rs"),"replacement").unwrap();
+        assert!(blackchpok_editor_scope(workspace.clone(),editor.blackchpok_retained_scope()).is_err());
+        assert!(BlackChpokEditorSnapshot::blackchpok_read_scoped(tools.clone(),"source.rs".into()).is_err());
+        assert!(blackchpok_project_search(&tools,"replacement",false).is_err());
+        assert_eq!(std::fs::read_to_string(workspace.join("source.rs")).unwrap(),"replacement");
+        editor.blackchpok_reset_root();
+        assert!(blackchpok_editor_scope(workspace,editor.blackchpok_retained_scope()).is_ok());
     }
     #[test]
     fn blackchpok_search_navigation_rechecks_fresh_unicode_line(){

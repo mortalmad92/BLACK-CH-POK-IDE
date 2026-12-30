@@ -132,6 +132,10 @@ fn blackchpok_confirm_profile_stage(review:BlackChpokStagedReview,confirmed:bool
 }
 fn blackchpok_enqueue_goal(queue:&mut BlackChpokNativeQueue,root:&Path,chat:String,goal:String)->io::Result<()>{
     let tools=BlackChpokWorkspaceTools::blackchpok_new(root).map_err(|_|io::ErrorKind::PermissionDenied)?;
+    blackchpok_enqueue_bound_goal(queue,&tools,chat,goal)
+}
+fn blackchpok_enqueue_bound_goal(queue:&mut BlackChpokNativeQueue,tools:&BlackChpokWorkspaceTools,chat:String,goal:String)->io::Result<()>{
+    tools.blackchpok_verify_root().map_err(|_|io::ErrorKind::PermissionDenied)?;
     let workspace=tools.blackchpok_workspace();
     let profile=queue.blackchpok_evidence_root();
     if workspace.starts_with(profile)||profile.starts_with(workspace){return Err(io::ErrorKind::PermissionDenied.into());}
@@ -144,6 +148,7 @@ fn blackchpok_enqueue_goal(queue:&mut BlackChpokNativeQueue,root:&Path,chat:Stri
         if !queue.blackchpok_task_exists(&id)?{break id;}
         number=number.checked_add(1).ok_or(io::ErrorKind::InvalidInput)?;
     };
+    tools.blackchpok_verify_root().map_err(|_|io::ErrorKind::PermissionDenied)?;
     queue.blackchpok_enqueue(BlackChpokNewTask{id,chat_id:chat,workspace,goal,from_user:true,dependencies:vec![]})
 }
 fn blackchpok_enqueue_scoped_goal(queue:&mut BlackChpokNativeQueue,root:&Path,chat:String,goal:String,
@@ -224,6 +229,7 @@ pub(crate) struct BlackChpokQueuePanel{
     prepared_agent:Option<BlackChpokPreparedAgent>,
     default_parent:Option<PathBuf>,
     parent:String,workspace:String,chat:String,goal:String,
+    workspace_scope:Option<std::sync::Arc<BlackChpokWorkspaceTools>>,
     pending_goal:Option<String>,
     goal_notice:Option<bool>,
     queue:Option<BlackChpokNativeQueue>,
@@ -281,7 +287,7 @@ impl BlackChpokQueuePanel{
         }
         // Selection is an inert draft, not admission. Enqueue and Start
         // still revalidate the current filesystem and exact queue scope.
-        self.workspace=ticket.workspace.clone();self.chat=ticket.chat_id.clone();
+        self.workspace=ticket.workspace.clone();self.chat=ticket.chat_id.clone();self.workspace_scope=None;
         self.goal_notice=None;self.error=false;true
     }
     // Closing the window must not drop an owned queue writer while a
@@ -474,6 +480,7 @@ impl BlackChpokQueuePanel{
             self.agent_resume=exit.resume;
             if let Some(scope)=&self.agent_resume{
                 self.workspace=scope.blackchpok_workspace().to_string_lossy().into_owned();
+                self.workspace_scope=None;
                 self.chat=scope.blackchpok_chat().to_owned();
             }
             match exit.result{
@@ -534,9 +541,17 @@ impl BlackChpokQueuePanel{
         }
         let root=PathBuf::from(&self.workspace);let chat=self.chat.trim().to_owned();
         let goal=self.goal.clone();let submitted=goal.clone();
-        let resume=self.agent_resume.clone();
+        let resume=self.agent_resume.clone();let retained=self.workspace_scope.clone();
         self.blackchpok_launch_queue(ctx,move|mut queue,_,_|{
-            let result=blackchpok_enqueue_scoped_goal(&mut queue,&root,chat,goal,resume.as_ref());
+            let result=if let Some(tools)=retained{
+                if tools.blackchpok_workspace()!=root.as_path(){
+                    Err(io::ErrorKind::PermissionDenied.into())
+                }else if let Some(scope)=resume.as_ref(){
+                    scope.blackchpok_check_queue_scope(&queue,&root,&chat)
+                        .map_err(|_|io::Error::from(io::ErrorKind::PermissionDenied))
+                        .and_then(|()|blackchpok_enqueue_bound_goal(&mut queue,&tools,chat,goal))
+                }else{blackchpok_enqueue_bound_goal(&mut queue,&tools,chat,goal)}
+            }else{blackchpok_enqueue_scoped_goal(&mut queue,&root,chat,goal,resume.as_ref())};
             (Some(queue),result,None,None,None,None)
         });
         if self.worker.is_some(){
@@ -603,13 +618,20 @@ impl BlackChpokQueuePanel{
             });
         }
     }
-    pub(crate) fn blackchpok_offer_workspace(&mut self,ui:&mut egui::Ui,language:&BlackChpokLanguage,root:Option<&str>){
-        if self.prepared_agent.is_some()||self.queue.is_none()||self.worker.is_some()||self.agent_worker.is_some()||self.staged.is_some(){return;}
-        let Some(root)=root else{return;};
-        if self.agent_resume.is_none()&&self.workspace!=root&&ui.button(language.blackchpok_text("blackchpok_queue_use_workspace")).clicked(){
-            // Draft only. Enqueue still validates scope and persists under
-            // the existing queue lease; this cannot start or admit a model.
-            self.workspace=root.to_owned();
+    fn blackchpok_select_editor_scope(&mut self,tools:std::sync::Arc<BlackChpokWorkspaceTools>)->bool{
+        if !self.blackchpok_can_select_history_scope(){return false;}
+        let Some(root)=tools.blackchpok_workspace().to_str().filter(|s|s.len()<=4096)else{return false;};
+        self.workspace=root.to_owned();self.workspace_scope=Some(tools);true
+    }
+    pub(crate) fn blackchpok_offer_workspace(&mut self,ui:&mut egui::Ui,language:&BlackChpokLanguage,scope:Option<std::sync::Arc<BlackChpokWorkspaceTools>>){
+        if !self.blackchpok_can_select_history_scope(){return;}
+        let Some(tools)=scope else{return;};
+        let Some(root)=tools.blackchpok_workspace().to_str()else{return;};
+        if (self.workspace!=root||self.workspace_scope.as_ref().is_none_or(|current|!std::sync::Arc::ptr_eq(current,&tools)))
+            &&ui.button(language.blackchpok_text("blackchpok_queue_use_workspace")).clicked(){
+            // Transfer the retained directory identity, not merely its
+            // name. The enqueue worker verifies it again before writing.
+            let _=self.blackchpok_select_editor_scope(tools);
         }
     }
     pub(crate) fn blackchpok_show(&mut self,ui:&mut egui::Ui,language:&BlackChpokLanguage,inspection_busy:bool){
@@ -787,7 +809,7 @@ impl BlackChpokQueuePanel{
             close=ui.add_enabled(self.agent_goal.trim().is_empty()&&self.goal.trim().is_empty(),
                 egui::Button::new(tr("blackchpok_queue_close"))).clicked();
         });
-        if close{self.queue=None;self.agent_status=None;self.agent_resume=None;self.agent_goal.clear();self.agent_goal_notice=None;self.goal_notice=None;self.inspection=None;self.history_view=None;self.inspection_pages.clear();self.display_rows=None;self.task_page=0;self.goal.clear();self.workspace.clear();self.chat.clear();return;}
+        if close{self.queue=None;self.agent_status=None;self.agent_resume=None;self.agent_goal.clear();self.agent_goal_notice=None;self.goal_notice=None;self.inspection=None;self.history_view=None;self.inspection_pages.clear();self.display_rows=None;self.task_page=0;self.goal.clear();self.workspace.clear();self.workspace_scope=None;self.chat.clear();return;}
         if pause{
             self.blackchpok_launch_queue(ui.ctx(),move|mut queue,_,_|{let result=queue.blackchpok_set_paused(!paused);(Some(queue),result,None,None,None,None)});
             return;
@@ -811,10 +833,13 @@ impl BlackChpokQueuePanel{
                 self.agent_resume=None;self.agent_status=None;
             }
         }
-        let scope_locked=self.agent_resume.is_some();
-        ui.add_enabled(!scope_locked,egui::TextEdit::singleline(&mut self.workspace).char_limit(4096).hint_text(tr("blackchpok_queue_workspace")).desired_width(f32::INFINITY));
+        let scope_locked=self.agent_resume.is_some()||!self.goal.trim().is_empty()||!self.agent_goal.trim().is_empty();
+        if scope_locked&&self.agent_resume.is_none(){ui.weak(tr("blackchpok_queue_draft_scope_locked"));}
+        if ui.add_enabled(!scope_locked,egui::TextEdit::singleline(&mut self.workspace).char_limit(4096)
+            .hint_text(tr("blackchpok_queue_workspace")).desired_width(f32::INFINITY)).changed(){self.workspace_scope=None;}
         ui.add_enabled(!scope_locked,egui::TextEdit::singleline(&mut self.chat).char_limit(64).hint_text(tr("blackchpok_queue_chat")).desired_width(f32::INFINITY));
-        if ui.add(egui::TextEdit::multiline(&mut self.goal).char_limit(8192).desired_rows(2)
+        let ready=Path::new(&self.workspace).is_absolute()&&!self.chat.trim().is_empty();
+        if ui.add_enabled(ready||!self.goal.is_empty(),egui::TextEdit::multiline(&mut self.goal).char_limit(8192).desired_rows(2)
             .hint_text(tr("blackchpok_queue_goal")).desired_width(f32::INFINITY)).changed(){
             self.goal_notice=None;
         }
@@ -1044,8 +1069,23 @@ mod blackchpok_tests{
         assert_eq!(panel.queue.as_ref().unwrap().blackchpok_tasks()[0].attempt,0);
         assert_eq!(panel.queue.as_ref().unwrap().blackchpok_task_count(),1);
         assert!(panel.agent_worker.is_none()&&panel.prepared_agent.is_none());
+        let retained=std::sync::Arc::new(BlackChpokWorkspaceTools::blackchpok_new(&workspace).unwrap());
+        assert!(panel.blackchpok_select_editor_scope(retained.clone()));
         panel.goal="next goal".into();
+        assert!(!panel.blackchpok_select_editor_scope(retained.clone()));
         let ctx=egui::Context::default();
+        let original=root.0.join("original_workspace");
+        fs::rename(&workspace,&original).unwrap();fs::create_dir(&workspace).unwrap();
+        assert!(panel.blackchpok_submit_draft(&ctx));
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(10);
+        while panel.worker.is_some(){
+            panel.blackchpok_poll();
+            assert!(std::time::Instant::now()<deadline);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(panel.goal_notice,Some(false));assert_eq!(panel.goal,"next goal");
+        assert_eq!(panel.queue.as_ref().unwrap().blackchpok_task_count(),1);
+        fs::remove_dir(&workspace).unwrap();fs::rename(&original,&workspace).unwrap();
         assert!(panel.blackchpok_submit_draft(&ctx));
         let deadline=std::time::Instant::now()+std::time::Duration::from_secs(10);
         while panel.worker.is_some(){

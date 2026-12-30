@@ -6,6 +6,18 @@ All notable product changes in BlackChpok IDE, BlackChpok Chain and BlackChpok L
 
 No additional changes recorded yet.
 
+## [0.1.0-dev.4] - 2026-12-30
+
+### Fixed
+
+- Preserve unsaved editor preview drafts when switching files, search results or workspaces; require explicit discard.
+- Keep the verified workspace directory identity across browsing, direct file reads, project search and transfer to the local AI task queue. Refuse replaced directories and retain failed task drafts.
+- Keep a drafted task bound to its selected conversation and workspace until it is saved or discarded.
+
+### Verification
+
+- New candidate CI pending; no native provider or live network admission implied.
+
 ## [0.1.0-dev.3] - 2026-12-30
 
 ### Added
@@ -15,7 +27,7 @@ No additional changes recorded yet.
 
 ### Verification
 
-- New candidate CI pending. Independent native provider and network admission remain open.
+- Chain, Platform and isolated TLS CI passed all five executed jobs. Independent native provider and network admission remain open.
 
 ## [0.1.0-dev.2] - 2026-12-30
 
