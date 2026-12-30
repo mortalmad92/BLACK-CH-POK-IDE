@@ -136,6 +136,29 @@ impl BlackChpokHistoryRequest {
         self.blackchpok_write_checked_bundles(output,bundles,||prepared.blackchpok_check().map_err(|_|io::ErrorKind::PermissionDenied.into()))
     }
 
+    /// Validate a preselected exact range against the leased source.
+    /// The caller independently provisions the network/configuration pin.
+    pub fn blackchpok_check_segmented_scope(&self,source:&BlackChpokVerifiedSegmentSource<'_>)->io::Result<()>{
+        let denied=|_|io::Error::from(io::ErrorKind::PermissionDenied);
+        if source.blackchpok_floor_at(self.prior.height).map_err(denied)?!=self.prior
+            ||source.blackchpok_floor_at(self.target.height).map_err(denied)?!=self.target{
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        Ok(())
+    }
+    /// Select only an independently provisioned exact request. A peer
+    /// can choose an allowed range, but cannot introduce new floors,
+    /// change network configuration or ask for arbitrary local data.
+    pub fn blackchpok_read_allowed_query<'a>(input:&mut impl Read,
+        allowed:&'a [Self])->io::Result<&'a Self>{
+        if allowed.is_empty()||allowed.len()>64{return Err(io::ErrorKind::InvalidInput.into());}
+        let bytes=Self::blackchpok_read_required(input,BLACKCHPOK_HISTORY_REQUEST_BYTES)?;
+        let mut matches=allowed.iter().filter(|r|r.bytes==bytes);
+        let request=matches.next().ok_or(io::ErrorKind::PermissionDenied)?;
+        if matches.next().is_some(){return Err(io::ErrorKind::InvalidInput.into());}
+        Ok(request)
+    }
+
     /// Direct serving from the leased segmented Chain source. Check both
     /// exact floors and retained tail before disclosure; keep the original
     /// optional reservation charged and revocable until the final flush.
@@ -143,10 +166,7 @@ impl BlackChpokHistoryRequest {
         source:&BlackChpokVerifiedSegmentSource<'_>)->io::Result<()>{
         let denied=|_|io::Error::from(io::ErrorKind::PermissionDenied);
         source.blackchpok_verify_retained_tail().map_err(denied)?;
-        if source.blackchpok_floor_at(self.prior.height).map_err(denied)?!=self.prior
-            ||source.blackchpok_floor_at(self.target.height).map_err(denied)?!=self.target{
-            return Err(io::ErrorKind::PermissionDenied.into());
-        }
+        self.blackchpok_check_segmented_scope(source)?;
         let bundles=source.blackchpok_export_range(self.prior,self.target.height).map_err(denied)?;
         source.blackchpok_verify_retained_tail().map_err(denied)?;
         self.blackchpok_write_checked_bundles(output,&bundles,||source.blackchpok_check_disclosure().map_err(denied))
@@ -1169,6 +1189,21 @@ mod blackchpok_tests {
     impl Write for BlackChpokDuplex {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> { self.output.write(bytes) }
         fn flush(&mut self) -> io::Result<()> { Ok(()) }
+    }
+    #[test]
+    fn blackchpok_allowed_history_query_cannot_expand_trust(){
+        let (request,_)=blackchpok_fixture();
+        let bytes=request.blackchpok_query_frame().unwrap();
+        let other=BlackChpokHistoryRequest::blackchpok_new([9;48],request.prior,request.target).unwrap();
+        let unknown=other.blackchpok_query_frame().unwrap();
+        let allowed=[request];
+        assert!(BlackChpokHistoryRequest::blackchpok_read_allowed_query(&mut bytes.as_slice(),&allowed).is_ok());
+        assert_eq!(BlackChpokHistoryRequest::blackchpok_read_allowed_query(&mut unknown.as_slice(),&allowed)
+            .err().unwrap().kind(),io::ErrorKind::PermissionDenied);
+        assert!(BlackChpokHistoryRequest::blackchpok_read_allowed_query(&mut bytes.as_slice(),&[]).is_err());
+        let duplicate=BlackChpokHistoryRequest::blackchpok_new([3;48],allowed[0].prior,allowed[0].target).unwrap();
+        assert!(BlackChpokHistoryRequest::blackchpok_read_allowed_query(&mut bytes.as_slice(),
+            &[duplicate,BlackChpokHistoryRequest::blackchpok_new([3;48],allowed[0].prior,allowed[0].target).unwrap()]).is_err());
     }
     #[test]
     fn blackchpok_checked_history_writer_fences_revoked_disclosure(){

@@ -20,6 +20,8 @@ Documentation consolidated without a product version increment; see the current 
 
 - Connect authenticated history transport to the existing leased segmented Chain source and retained Light Node cycle; share revocation-checked proof writing and durable synchronization, without duplicate storage or network activation.
 
+- Add bounded native-service loopback history listener and retained Light Node consumer, exact provisioned ranges, continuous resource revocation, stop and end-to-end scenario on real finalized fixture storage.
+
 ## [0.1.0-dev.20] - 2026-12-31
 
 - Add cooperative Windows SCM Stop for the exact provisioned offline Chain/Light Node, with retained executable pin, exact registration, running state, STOP capability and stable PID observation. No process termination or automatic retry.

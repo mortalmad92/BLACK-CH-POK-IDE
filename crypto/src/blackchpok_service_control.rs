@@ -25,6 +25,9 @@ impl<'a> BlackChpokServiceControl<'a>{
         Self{stop,ready}
     }
     pub fn blackchpok_stop_requested(&self)->bool{self.stop.load(Ordering::Acquire)}
+    /// Share the monotone native stop flag with a bounded transport.
+    /// It does not confer any role or peer authorization.
+    pub fn blackchpok_stop_flag(&self)->&'a AtomicBool{self.stop}
     pub fn blackchpok_ready(&mut self)->io::Result<()>{(self.ready)()}
 }
 type BlackChpokServiceWork=Box<dyn for<'a> FnOnce(BlackChpokServiceControl<'a>)->io::Result<()>+Send+'static>;

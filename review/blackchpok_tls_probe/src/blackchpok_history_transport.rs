@@ -3,10 +3,11 @@
 //! Reuse the exact existing TLS policy and native history envelope. No keys
 //! are generated, loaded from disk, published or enrolled here.
 #![forbid(unsafe_code)]
-use std::{io::{self,Read,Write},net::TcpStream,sync::{Arc,atomic::{AtomicBool,Ordering}},time::{Duration,Instant}};
+use std::{io::{self,Read,Write},net::{SocketAddr,TcpListener,TcpStream},sync::{Arc,atomic::{AtomicBool,Ordering}},time::{Duration,Instant}};
 use rustls::{Connection,sign::CertifiedKey,SignatureScheme};
 use blackchpok_crypto::{
     blackchpok_history_exchange::{BlackChpokHistoryRequest,BlackChpokRetainedRole,BlackChpokHistorySync},
+    blackchpok_service_control::BlackChpokServiceControl,
     blackchpok_storage_lease::{
         blackchpok_adaptive_archive::BlackChpokVerifiedSegmentSource,
         blackchpok_phase_block_store::BlackChpokPhaseBlockIdentity,
@@ -154,7 +155,8 @@ fn blackchpok_open_source<'a>(stream:TcpStream,key:Arc<CertifiedKey>,peer:Vec<u8
 pub fn blackchpok_serve_segmented_history(stream:TcpStream,key:Arc<CertifiedKey>,peer:Vec<u8>,
     request:&BlackChpokHistoryRequest,source:&BlackChpokVerifiedSegmentSource<'_>,
     deadline:Instant,stop:&AtomicBool,authorized:&dyn Fn()->bool)->io::Result<()>{
-    let mut link=blackchpok_open_source(stream,key,peer,request,deadline,stop,authorized)?;
+    let current=||authorized()&&source.blackchpok_check_disclosure().is_ok();
+    let mut link=blackchpok_open_source(stream,key,peer,request,deadline,stop,&current)?;
     request.blackchpok_write_segmented(&mut link,source)
 }
 /// Drive the actual retained Light Node's bounded synchronization cycle,
@@ -180,6 +182,123 @@ pub fn blackchpok_run_retained_history(role:&mut BlackChpokRetainedRole<'_>,
         |request,attempt|{
             blackchpok_check(deadline,stop,authorized)?;
             let socket=connect(request,attempt)?;
+            let envelope=blackchpok_fetch_history(socket,key.clone(),peer.clone(),request,deadline,stop,authorized)?;
+            blackchpok_check(deadline,stop,authorized)?;
+            Ok(envelope)
+        },publish)
+}
+
+
+// Literal loopback only; no name resolution, arbitrary dial, public
+// listener or discovery authority. Native service integration remains
+// isolated pending independent transport and host security admission.
+fn blackchpok_loopback(addr:SocketAddr)->bool{
+    addr.port()!=0&&addr.ip().is_loopback()&&match addr{
+        SocketAddr::V4(_)=>true,
+        SocketAddr::V6(a)=>a.scope_id()==0&&a.flowinfo()==0,
+    }
+}
+fn blackchpok_service_pause(stop:&AtomicBool,duration:Duration){
+    let until=Instant::now()+duration;
+    while !stop.load(Ordering::Acquire){
+        let remaining=until.saturating_duration_since(Instant::now());
+        if remaining.is_zero(){break;}
+        std::thread::park_timeout(remaining.min(Duration::from_millis(25)));
+    }
+}
+
+/// Own one already bound loopback listener and one immutable verified
+/// segmented source for the native service lifetime. At most one
+/// handshake and response are resident. Authorization and the original
+/// resource reservation fence every wire operation. Failed peers do not
+/// acquire a new trust pin or alter the archive; rate-limit new attempts.
+/// Readiness is local retained-service readiness, never live finality.
+pub fn blackchpok_serve_segmented_loopback(
+    listener:TcpListener,source:&BlackChpokVerifiedSegmentSource<'_>,
+    allowed:&[BlackChpokHistoryRequest],key:Arc<CertifiedKey>,peer:Vec<u8>,
+    mut control:BlackChpokServiceControl<'_>,authorized:&dyn Fn()->bool)->io::Result<()>{
+    let stop=control.blackchpok_stop_flag();
+    if !blackchpok_loopback(listener.local_addr()?)||allowed.is_empty()||allowed.len()>64{
+        return Err(K::InvalidInput.into());
+    }
+    blackchpok_key_check(&key,&peer)?;
+    if !authorized(){return Err(K::PermissionDenied.into());}
+    let mut seen=std::collections::BTreeSet::new();
+    for request in allowed{
+        request.blackchpok_check_segmented_scope(source)?;
+        if !seen.insert(request.blackchpok_query_frame()?){return Err(K::InvalidInput.into());}
+    }
+    let check_source=||source.blackchpok_verify_retained_tail().map_err(|_|io::Error::from(K::PermissionDenied));
+    check_source()?;
+    listener.set_nonblocking(true)?;
+    if stop.load(Ordering::Acquire){return Ok(());}
+    control.blackchpok_ready()?;
+    let mut next_check=Instant::now()+Duration::from_secs(30);
+    let current=||authorized()&&source.blackchpok_check_disclosure().is_ok();
+    while !stop.load(Ordering::Acquire){
+        if !current(){return Err(K::PermissionDenied.into());}
+        if Instant::now()>=next_check{
+            check_source()?;
+            next_check=Instant::now()+Duration::from_secs(30);
+        }
+        match listener.accept(){
+            Ok((socket,addr))=>{
+                if blackchpok_loopback(addr){
+                    let result=(||{
+                        let conn=Connection::Server(blackchpok_server(key.clone(),peer.clone()));
+                        let mut link=BlackChpokHistoryLink::blackchpok_open(conn,socket,peer.clone(),
+                            Instant::now()+Duration::from_secs(15),stop,&current)?;
+                        link.write_all(&[1])?;link.flush()?;
+                        let request=BlackChpokHistoryRequest::blackchpok_read_allowed_query(&mut link,allowed)?;
+                        request.blackchpok_write_segmented(&mut link,source)
+                    })();
+                    if stop.load(Ordering::Acquire){break;}
+                    if result.is_err(){
+                        // Do not treat revoked resources or a damaged
+                        // retained tail as an ordinary remote failure.
+                        if !current(){return Err(K::PermissionDenied.into());}
+                        check_source()?;
+                    }
+                }
+                // Bound admission churn even for fast failures. A queued
+                // client waits; no worker proliferation or retry storm.
+                blackchpok_service_pause(stop,Duration::from_millis(250));
+            }
+            Err(e) if matches!(e.kind(),K::WouldBlock|K::Interrupted)=>{
+                blackchpok_service_pause(stop,Duration::from_millis(25));
+            }
+            Err(e)=>return Err(e),
+        }
+    }
+    check_source()
+}
+
+/// Native service-managed retained Light Node over one preprovisioned
+/// loopback endpoint. No remote head is accepted as a plan; the trusted
+/// selector supplies independently verified identities. Reuse the
+/// existing read-only retry/backoff and durable commit/recovery cycle.
+pub fn blackchpok_serve_retained_loopback(
+    role:BlackChpokRetainedRole<'_>,sync:&mut BlackChpokHistorySync,
+    retention:&mut BlackChpokHistoryRetention,endpoint:SocketAddr,
+    key:Arc<CertifiedKey>,peer:Vec<u8>,control:BlackChpokServiceControl<'_>,
+    poll:Duration,max_steps:usize,authorized:&dyn Fn()->bool,
+    mut select:impl FnMut(BlackChpokHistoryReceipt,BlackChpokPhaseBlockIdentity)
+        ->io::Result<Option<Vec<BlackChpokPhaseBlockIdentity>>>,
+    publish:impl FnMut(BlackChpokHistoryReceipt,BlackChpokPhaseBlockIdentity,&[u8])->io::Result<()>
+    )->io::Result<()>{
+    if !blackchpok_loopback(endpoint){return Err(K::PermissionDenied.into());}
+    blackchpok_key_check(&key,&peer)?;
+    if !authorized(){return Err(K::PermissionDenied.into());}
+    let stop=control.blackchpok_stop_flag();
+    role.blackchpok_serve_managed(sync,retention,control,poll,max_steps,
+        |receipt,identity|{
+            if !authorized(){return Err(K::PermissionDenied.into());}
+            select(receipt,identity)
+        },
+        |request,_|{
+            let deadline=Instant::now()+Duration::from_secs(15);
+            blackchpok_check(deadline,stop,authorized)?;
+            let socket=TcpStream::connect_timeout(&endpoint,Duration::from_millis(500))?;
             let envelope=blackchpok_fetch_history(socket,key.clone(),peer.clone(),request,deadline,stop,authorized)?;
             blackchpok_check(deadline,stop,authorized)?;
             Ok(envelope)

@@ -652,10 +652,12 @@ impl BlackChpokVerifiedSegmentSource<'_>{
         if self.blackchpok_identity()?!=identity{return Err(E::Conflict);}
         Ok(())
     }
-    pub fn blackchpok_floor_at(&self,height:u64)->Result<BlackChpokPhaseArchiveFloor,E>{
+    pub fn blackchpok_identity_at(&self,height:u64)->Result<BlackChpokPhaseBlockIdentity,E>{
         self.blackchpok_identity()?;
-        self.history.get(usize::try_from(height).map_err(|_|E::Scope)?).copied()
-            .map(BlackChpokPhaseArchiveFloor::blackchpok_from_identity).ok_or(E::Scope)
+        self.history.get(usize::try_from(height).map_err(|_|E::Scope)?).copied().ok_or(E::Scope)
+    }
+    pub fn blackchpok_floor_at(&self,height:u64)->Result<BlackChpokPhaseArchiveFloor,E>{
+        self.blackchpok_identity_at(height).map(BlackChpokPhaseArchiveFloor::blackchpok_from_identity)
     }
     /// Keep the original optional resource reservation live throughout
     /// disclosure. This is a cheap revocation fence, not a disk replay.

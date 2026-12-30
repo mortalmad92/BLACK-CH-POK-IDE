@@ -3340,6 +3340,107 @@ mod blackchpok_tests {
         blackchpok_success(segment_call("segmented-head", &retained, None),
             std::str::from_utf8(&committed.stdout).unwrap());
         assert_eq!(std::fs::read_dir(&segment_root.0).unwrap().count(), 2);
+        // Exercise the native service controls and concrete TCP listener
+        // against the same real, independently pinned segmented archive.
+        // The fixture provisions the trusted identity plan locally, not
+        // from any peer message. A second retained consumer starts at genesis.
+        {
+            use blackchpok_crypto::{
+                blackchpok_storage_lease::{
+                    blackchpok_adaptive_archive::{BlackChpokChainAdaptiveArchive,BlackChpokAdaptiveHead,BLACKCHPOK_SEGMENT_WORK_BYTES},
+                    blackchpok_recovery_anchor_store::{BlackChpokHistoryRetention,BlackChpokHistoryReceipt},
+                },
+                blackchpok_resource_gate::{BlackChpokResourceGate,BlackChpokResourceLimit},
+                blackchpok_history_exchange::{BlackChpokRetainedRole,BlackChpokHistorySync},
+                blackchpok_service_control::BlackChpokServiceControl,
+            };
+            use super::blackchpok_history_transport::{blackchpok_serve_segmented_loopback,blackchpok_serve_retained_loopback,blackchpok_fetch_history};
+            use std::{net::{TcpListener,TcpStream,Ipv4Addr},sync::atomic::{AtomicBool,Ordering},time::{Instant,Duration}};
+            let config_bytes=std::fs::read(&roles.config).unwrap();
+            let genesis=||super::blackchpok_review_bootstrap::blackchpok_role_genesis(&config_bytes,hash).unwrap();
+            let head_text=retained[5].to_str().unwrap();
+            assert_eq!(head_text.len(),96);
+            let mut segment_digest=[0;48];
+            for (i,b) in segment_digest.iter_mut().enumerate(){*b=u8::from_str_radix(&head_text[i*2..i*2+2],16).unwrap();}
+            let gate=BlackChpokResourceGate::blackchpok_new(
+                BlackChpokResourceLimit{bytes:BLACKCHPOK_SEGMENT_WORK_BYTES+32*1024*1024,slots:2},
+                BlackChpokResourceLimit{bytes:32*1024*1024,slots:1}).unwrap();
+            gate.blackchpok_configure_optional(true).unwrap();
+            let archive=BlackChpokChainAdaptiveArchive::blackchpok_open(
+                &segment_root.0,&segment_anchor.0,prior,33554432,
+                BlackChpokAdaptiveHead{revision:1,floor:target,digest:segment_digest},&gate).unwrap();
+            let source=archive.blackchpok_verified_source(genesis(),&gate).unwrap();
+            let middle=source.blackchpok_identity_at(initial.head.height+1).unwrap();
+            let middle_floor=BlackChpokPhaseArchiveFloor::blackchpok_from_identity(middle);
+            let plan=[initial,middle,accepted];
+            let allowed=[
+                BlackChpokHistoryRequest::blackchpok_new(hash,prior,middle_floor).unwrap(),
+                BlackChpokHistoryRequest::blackchpok_new(hash,middle_floor,target).unwrap(),
+            ];
+            let consumer=BlackChpokPinTestDir::blackchpok_new();
+            let consumer_anchor=BlackChpokPinTestDir::blackchpok_new();
+            let native=BlackChpokPinTestDir::blackchpok_new();
+            let host=BlackChpokPinTestDir::blackchpok_new();
+            blackchpok_success(blackchpok_child_with_prefix(&roles.light,&["review"],"initialize",
+                &roles.config,&roles.hash,&consumer.0,&consumer_anchor.0,None,&[],None),&blackchpok_head(initial));
+            let native_profile=[31;48];let host_profile=[32;48];
+            drop(BlackChpokHistoryRetention::blackchpok_initialize(&native.0,&consumer.0,&consumer_anchor.0,
+                hash,native_profile,prior,true).unwrap());
+            let mut retention=BlackChpokHistoryRetention::blackchpok_initialize(&host.0,&consumer.0,&consumer_anchor.0,
+                hash,host_profile,prior,true).unwrap();
+            let (server_key,server_pin)=blackchpok_ephemeral_identity();
+            let (client_key,client_pin)=blackchpok_ephemeral_identity();
+            let listener=TcpListener::bind((Ipv4Addr::LOCALHOST,0)).unwrap();
+            let endpoint=listener.local_addr().unwrap();
+            let stop=AtomicBool::new(false);
+            let service_ready=AtomicBool::new(false);
+            let deadline=Instant::now()+Duration::from_secs(60);
+            let mut ready=||{service_ready.store(true,Ordering::Release);Ok(())};
+            let control=BlackChpokServiceControl::blackchpok_from_host(&stop,&mut ready);
+            std::thread::scope(|scope|{
+                let worker=scope.spawn(||{
+                    struct BlackChpokStopOnExit<'a>(&'a AtomicBool);
+                    impl Drop for BlackChpokStopOnExit<'_>{fn drop(&mut self){self.0.store(true,Ordering::Release);}}
+                    let _stop=BlackChpokStopOnExit(&stop);
+                    while !service_ready.load(Ordering::Acquire){
+                        assert!(Instant::now()<deadline,"source readiness deadline");
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    // Same authenticated peer, unprovisioned range. The
+                    // source must reject it without losing its next session.
+                    let unknown=BlackChpokHistoryRequest::blackchpok_new(hash,prior,target).unwrap();
+                    assert!(blackchpok_fetch_history(TcpStream::connect_timeout(&endpoint,Duration::from_secs(2)).unwrap(),
+                        client_key.clone(),server_pin.clone(),&unknown,Instant::now()+Duration::from_secs(10),
+                        &stop,&||true).is_err());
+                    let role=BlackChpokRetainedRole::blackchpok_open_direct(&roles.config,&consumer.0,&consumer_anchor.0,
+                        &native.0,None,hash,native_profile,genesis(),&retention,true).unwrap();
+                    let mut sync=BlackChpokHistorySync::blackchpok_new(hash,prior).unwrap();
+                    let views=std::cell::Cell::new(0);
+                    let mut ready=||{assert_eq!(views.get(),1);Ok(())};
+                    blackchpok_serve_retained_loopback(role,&mut sync,&mut retention,endpoint,client_key.clone(),
+                        server_pin.clone(),BlackChpokServiceControl::blackchpok_from_host(&stop,&mut ready),
+                        Duration::from_millis(250),2,&||Instant::now()<deadline,
+                        |_,_|Ok(Some(plan.to_vec())),
+                        |receipt,identity,snapshot|{
+                            assert!(std::str::from_utf8(snapshot).unwrap().contains("\"freshness\":\"retained-only\""));
+                            let index=views.get();
+                            assert_eq!(identity,plan[index]);
+                            assert_eq!(receipt.floor,BlackChpokPhaseArchiveFloor::blackchpok_from_identity(identity));
+                            views.set(index+1);
+                            if identity==accepted{stop.store(true,Ordering::Release);}
+                            Ok(())
+                        }).unwrap();
+                    assert_eq!(views.get(),3);
+                    assert_eq!(sync.blackchpok_retained(),Some(target));
+                    assert_eq!(retention.blackchpok_receipt(hash).unwrap(),BlackChpokHistoryReceipt{revision:4,floor:target});
+                });
+                let outcome=blackchpok_serve_segmented_loopback(listener,&source,&allowed,server_key,client_pin,
+                    control,&||Instant::now()<deadline);
+                stop.store(true,Ordering::Release);
+                worker.join().unwrap();
+                outcome.unwrap();
+            });
+        }
         // This Light Node missed the entire two-block history. It cannot
         // derive the target from the same peer; use the retained test receipt.
         let root = BlackChpokPinTestDir::blackchpok_new();
