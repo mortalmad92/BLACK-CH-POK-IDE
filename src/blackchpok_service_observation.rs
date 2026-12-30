@@ -95,6 +95,21 @@ fn blackchpok_control_allowed(start:bool,kind:u32,state:u32,accepted:u32,pid:u32
     kind==0x10&&if start{state==1&&pid==0}else{state==4&&accepted&1!=0&&pid!=0}
 }
 
+#[cfg(any(windows,test))]
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+enum BlackChpokServiceTransition{Reached,Request,Wait}
+#[cfg(any(windows,test))]
+fn blackchpok_service_transition(start:bool,state:BlackChpokServiceObservation)
+    ->Result<BlackChpokServiceTransition,BlackChpokQueryError>{
+    use BlackChpokServiceObservation as S;
+    use BlackChpokServiceTransition as T;
+    match (start,state){
+        (true,S::Running)|(false,S::Stopped)=>Ok(T::Reached),
+        (true,S::Stopped)|(false,S::Running)=>Ok(T::Request),
+        (true,S::Starting)|(false,S::Stopping)=>Ok(T::Wait),
+        _=>Err(BlackChpokQueryError::Scope),
+    }
+}
 #[cfg(windows)]
 #[allow(unsafe_code)] // Narrow documented local Win32 service APIs.
 mod blackchpok_scm{
@@ -202,6 +217,30 @@ mod blackchpok_scm{
     }
     fn blackchpok_exact_registration(service:&BlackChpokScmHandle,expected:&[u16])->bool{
         blackchpok_exact_start_type(service,expected).is_some()
+    }
+    // Inspect the exact registration, not merely a matching name.
+    // Query-only handle; callers retain the independently pinned executable.
+    pub(super) fn blackchpok_inspect_exact(chain:bool,expected:&[u16])
+        ->Result<BlackChpokServiceObservation,BlackChpokQueryError>{
+        use BlackChpokQueryError as E;
+        let manager=blackchpok_manager().map_err(|_|E::Launch)?;
+        let name=if chain{BLACKCHPOK_CHAIN_SERVICE_NAME}else{BLACKCHPOK_LIGHT_NODE_SERVICE_NAME};
+        let name:Vec<u16>=name.encode_utf16().chain(Some(0)).collect();
+        // SAFETY: fixed local identity and QUERY_CONFIG | QUERY_STATUS.
+        let raw=unsafe{OpenServiceW(manager.0,name.as_ptr(),5)};
+        if raw.is_null(){return Err(E::Launch);}
+        let service=BlackChpokScmHandle(raw);
+        if !blackchpok_exact_registration(&service,expected){return Err(E::Scope);}
+        let mut status=BlackChpokScmStatus::default();let mut needed=0;
+        // SAFETY: owned handle and exact writable status buffer.
+        if unsafe{QueryServiceStatusEx(service.0,0,(&mut status as *mut BlackChpokScmStatus).cast(),36,&mut needed)}==0{
+            return Err(E::Launch);
+        }
+        if !blackchpok_exact_registration(&service,expected){return Err(E::Scope);}
+        if (status.state==4&&status.process_id==0)||(status.state==1&&status.process_id!=0){
+            return Err(E::Scope);
+        }
+        Ok(blackchpok_decode_scm(status.service_type,status.state,status.win32_exit))
     }
     // Only the fixed service name, exact demand-start registration,
     // no additional service args or elevation. A trusted OS administrator
@@ -429,6 +468,81 @@ pub(crate) fn blackchpok_service_startup(args:&[OsString],automatic:Option<bool>
         Err(BlackChpokQueryError::Launch)
     }
 }
+/// Explicit idempotent desired-state operation. A successful receipt is
+/// only an exact SCM observation under the existing trusted installation
+/// assumption, not live network authentication. Never retry a control
+/// request, kill a PID, elevate, register implicitly, or change boot mode.
+pub(crate) fn blackchpok_ensure_service(args:&[OsString],start:bool,cancel:&AtomicBool)
+    ->Result<Vec<u8>,BlackChpokQueryError>{
+    #[cfg(windows)]{
+        use BlackChpokQueryError as E;
+        use BlackChpokServiceTransition as T;
+        use std::{sync::atomic::Ordering,time::{Duration,Instant}};
+        let check=blackchpok_service_check_expected(args)?;
+        let expected=blackchpok_registered_command(args).ok_or(E::Arguments)?;
+        let exe=Path::new(&args[1]);
+        let pin=blackchpok_review_pin(args[0].to_str().ok_or(E::Arguments)?)?;
+        let held=BlackChpokPinnedReviewExecutable::blackchpok_open(exe,pin,cancel)?;
+        let chain=args.len()==14;
+        let inspect=||blackchpok_scm::blackchpok_inspect_exact(chain,&expected);
+        let initial=blackchpok_service_transition(start,inspect()?)?;
+        if initial==T::Request{
+            if start{blackchpok_service_check_held(args,cancel,&held,check)?;}
+            blackchpok_scm::blackchpok_control_exact(chain,&expected,start,||held.blackchpok_verify(exe,cancel))?;
+        }
+        // No cancellation or repeat request after dispatch. Bound the
+        // observation window; a timeout leaves the real state uncertain.
+        let deadline=Instant::now()+Duration::from_secs(30);
+        let mut requested=initial==T::Request;
+        loop{
+            let state=inspect()?;
+            match blackchpok_service_transition(start,state)?{
+                T::Reached=>{
+                    held.blackchpok_verify(exe,&AtomicBool::new(false))?;
+                    if blackchpok_service_transition(start,inspect()?)?!=T::Reached{return Err(E::Scope);}
+                    let name=if chain{"chain"}else{"light-node"};
+                    let state=if start{"running"}else{"stopped"};
+                    return Ok(format!("BLACKCHPOK_SERVICE_STATE_V1 {name} {state} scm-observed\n").into_bytes());
+                }
+                T::Wait=>{requested=false;}
+                T::Request if requested=>{},
+                T::Request=>return Err(E::Scope),
+            }
+            if !requested&&initial!=T::Request&&cancel.load(Ordering::Acquire){return Err(E::Cancelled);}
+            if Instant::now()>=deadline{return Err(E::Timeout);}
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+    #[cfg(not(windows))]{
+        let _=(args,start,cancel);
+        Err(BlackChpokQueryError::Launch)
+    }
+}
+
+/// Both profiles are validated before the first OS effect. Each role
+/// is independent: a refused/unavailable role cannot hide the other
+/// result. Stop in reverse dependency order; never roll back a service
+/// or retry an uncertain result automatically.
+pub(crate) fn blackchpok_ensure_service_pair(chain:&[OsString],light:&[OsString],start:bool,cancel:&AtomicBool)
+    ->Result<Vec<u8>,BlackChpokQueryError>{
+    use BlackChpokQueryError as E;
+    crate::blackchpok_readonly_client::blackchpok_service_check_expected(chain)?;
+    crate::blackchpok_readonly_client::blackchpok_service_check_expected(light)?;
+    if chain.len()!=14||light.len()!=16{return Err(E::Arguments);}
+    #[cfg(windows)]{
+        blackchpok_registered_command(chain).ok_or(E::Arguments)?;
+        blackchpok_registered_command(light).ok_or(E::Arguments)?;
+    }
+    let roles=if start{[(chain,"chain"),(light,"light-node")]}else{[(light,"light-node"),(chain,"chain")]};
+    let mut report=b"BLACKCHPOK_SERVICE_PAIR_V1\n".to_vec();
+    for (args,name) in roles{
+        match blackchpok_ensure_service(args,start,cancel){
+            Ok(bytes)=>report.extend_from_slice(&bytes),
+            Err(error)=>report.extend_from_slice(format!("{name} not-confirmed {error:?}\n").as_bytes()),
+        }
+    }
+    Ok(report)
+}
 pub(crate) fn blackchpok_observe_services()->[BlackChpokServiceObservation;2]{
     #[cfg(windows)]
     {blackchpok_scm::blackchpok_observe()}
@@ -489,6 +603,22 @@ impl BlackChpokServiceOverview{
 mod blackchpok_tests{
     use super::*;
     use BlackChpokServiceObservation as S;
+    #[test]
+    fn blackchpok_desired_state_never_retries_or_controls_unexpected_service(){
+        use BlackChpokServiceTransition as T;
+        assert_eq!(blackchpok_service_transition(true,S::Running),Ok(T::Reached));
+        assert_eq!(blackchpok_service_transition(false,S::Stopped),Ok(T::Reached));
+        assert_eq!(blackchpok_service_transition(true,S::Stopped),Ok(T::Request));
+        assert_eq!(blackchpok_service_transition(false,S::Running),Ok(T::Request));
+        assert_eq!(blackchpok_service_transition(true,S::Starting),Ok(T::Wait));
+        assert_eq!(blackchpok_service_transition(false,S::Stopping),Ok(T::Wait));
+        for state in [S::Failed,S::Missing,S::Denied,S::Paused,S::Unexpected]{
+            assert!(blackchpok_service_transition(true,state).is_err());
+            assert!(blackchpok_service_transition(false,state).is_err());
+        }
+        assert!(blackchpok_service_transition(true,S::Stopping).is_err());
+        assert!(blackchpok_service_transition(false,S::Starting).is_err());
+    }
     #[test]
     fn blackchpok_scm_command_rejects_ambiguous_registration(){
         use std::ffi::OsString;

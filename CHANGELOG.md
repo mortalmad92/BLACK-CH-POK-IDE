@@ -24,6 +24,8 @@ Documentation consolidated without a product version increment; see the current 
 
 - Remember exact admitted Engine/Guardian profile in IDE preferences and prepare once on next launch, with retained digest fence, cancellation and explicit Start. No trust elevation or idle save.
 
+- Add explicit paired Chain/Light Node Start/Stop, independent exact SCM desired-state observations with bounded readiness wait and per-role results; no implicit registration or retry.
+
 ## [0.1.0-dev.20] - 2026-12-31
 
 - Add cooperative Windows SCM Stop for the exact provisioned offline Chain/Light Node, with retained executable pin, exact registration, running state, STOP capability and stable PID observation. No process termination or automatic retry.

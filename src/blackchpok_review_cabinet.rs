@@ -86,7 +86,7 @@ struct BlackChpokCacheJob{
     worker:JoinHandle<Result<crate::blackchpok_retained_cache::BlackChpokCacheObservation,E>>,
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum BlackChpokServiceAction{Check,Register,Start,Stop,StartupInspect,StartupEnable,StartupDisable}
+enum BlackChpokServiceAction{Check,Register,Start,Stop,StartupInspect,StartupEnable,StartupDisable,StartBoth,StopBoth}
 impl BlackChpokServiceAction{
     fn blackchpok_effect(self)->bool{!matches!(self,Self::Check|Self::StartupInspect)}
 }
@@ -114,6 +114,8 @@ pub(crate) struct BlackChpokReviewCabinet {
     session_draft_error:bool,
     service_overview:crate::blackchpok_service_observation::BlackChpokServiceOverview,
     service_check_draft:String,
+    service_other_draft:String,
+    service_light_selected:bool,
     service_check_confirmed:bool,
     service_check_job:Option<BlackChpokServiceCheckJob>,
     service_check_result:Option<Result<Vec<u8>,E>>,
@@ -215,6 +217,13 @@ impl BlackChpokReviewCabinet {
         let args=match blackchpok_service_check_draft(&self.service_check_draft){
             Ok(args)=>args,Err(e)=>{self.service_check_result=Some(Err(e));return;}
         };
+        let pair=if matches!(action,BlackChpokServiceAction::StartBoth|BlackChpokServiceAction::StopBoth){
+            let other=match blackchpok_service_check_draft(&self.service_other_draft){
+                Ok(args)=>args,Err(e)=>{self.service_check_result=Some(Err(e));return;}
+            };
+            if args.len()==other.len(){self.service_check_result=Some(Err(E::Arguments));return;}
+            Some(other)
+        }else{None};
         let cancel=Arc::new(AtomicBool::new(false));let flag=cancel.clone();let ctx=ctx.clone();
         match std::thread::Builder::new().name("blackchpok_service_check".into()).spawn(move||{
             use crate::blackchpok_readonly_client as client;
@@ -226,6 +235,13 @@ impl BlackChpokReviewCabinet {
                 BlackChpokServiceAction::StartupInspect=>crate::blackchpok_service_observation::blackchpok_service_startup(&args,None,&flag),
                 BlackChpokServiceAction::StartupEnable=>crate::blackchpok_service_observation::blackchpok_service_startup(&args,Some(true),&flag),
                 BlackChpokServiceAction::StartupDisable=>crate::blackchpok_service_observation::blackchpok_service_startup(&args,Some(false),&flag),
+                BlackChpokServiceAction::StartBoth|BlackChpokServiceAction::StopBoth=>{
+                    let other=pair.as_ref().ok_or(E::Arguments)?;
+                    let (chain,light)=if args.len()==14{(&args,other)}else{(other,&args)};
+                    crate::blackchpok_service_observation::blackchpok_ensure_service_pair(chain,light,
+                        action==BlackChpokServiceAction::StartBoth,&flag)
+                }
+
             };
             ctx.request_repaint();result
         }){
@@ -243,6 +259,18 @@ impl BlackChpokReviewCabinet {
                 ui.monospace("SHA256\nEXE\nretained-offline\nCONFIG\nCONFIG_SHA384\nARCHIVE\nANCHOR\nHEIGHT\nFLOOR_SHA384\nNATIVE_ROOT\nNATIVE_PROFILE\nREVISION\nHOST_ROOT\nHOST_PROFILE\nCACHE\nconfirm-retained-offline");
             });
             let idle=self.service_check_job.is_none();
+            if cfg!(windows){
+                let mut light=self.service_light_selected;
+                ui.add_enabled_ui(idle,|ui|ui.horizontal(|ui|{
+                    ui.selectable_value(&mut light,false,"BlackChpok Chain");
+                    ui.selectable_value(&mut light,true,"BlackChpok Light Node");
+                }));
+                if light!=self.service_light_selected{
+                    std::mem::swap(&mut self.service_check_draft,&mut self.service_other_draft);
+                    self.service_light_selected=light;
+                    self.service_check_confirmed=false;self.service_check_result=None;
+                }
+            }
             if ui.add_enabled(idle,egui::TextEdit::multiline(&mut self.service_check_draft)
                 .char_limit(65536).desired_rows(5).desired_width(f32::INFINITY)).changed(){
                 self.service_check_confirmed=false;self.service_check_result=None;
@@ -269,6 +297,20 @@ impl BlackChpokReviewCabinet {
                         self.blackchpok_service_action(ui.ctx(),BlackChpokServiceAction::Stop);
                     }
                 });
+                ui.weak(tr("blackchpok_service_pair_notice"));
+                ui.horizontal_wrapped(|ui|{
+                    let pair_ready=blackchpok_service_check_draft(&self.service_check_draft).ok()
+                        .zip(blackchpok_service_check_draft(&self.service_other_draft).ok())
+                        .is_some_and(|(a,b)|a.len()!=b.len());
+                    let enabled=pair_ready&&self.service_check_job.is_none()&&self.job.is_none()&&self.cache_job.is_none()
+                        &&!self.device.blackchpok_shutdown_busy()&&self.service_check_confirmed;
+                    if ui.add_enabled(enabled,egui::Button::new(tr("blackchpok_service_pair_start"))).clicked(){
+                        self.blackchpok_service_action(ui.ctx(),BlackChpokServiceAction::StartBoth);
+                    }
+                    if ui.add_enabled(enabled&&self.service_check_job.is_none(),egui::Button::new(tr("blackchpok_service_pair_stop"))).clicked(){
+                        self.blackchpok_service_action(ui.ctx(),BlackChpokServiceAction::StopBoth);
+                    }
+                });
                 ui.weak(tr("blackchpok_service_startup_notice"));
                 ui.horizontal_wrapped(|ui|{
                     for (action,key) in [
@@ -289,7 +331,9 @@ impl BlackChpokReviewCabinet {
             }
             match &self.service_check_result{
                 Some(Ok(bytes))=>{
-                    ui.label(tr(if bytes.starts_with(b"BLACKCHPOK_SERVICE_START_V1 "){
+                    ui.label(tr(if bytes.starts_with(b"BLACKCHPOK_SERVICE_PAIR_V1\n"){
+                        "blackchpok_service_pair_result"
+                    }else if bytes.starts_with(b"BLACKCHPOK_SERVICE_START_V1 "){
                         "blackchpok_service_start_requested"
                     }else if bytes.starts_with(b"BLACKCHPOK_SERVICE_STOP_V1 "){
                         "blackchpok_service_stop_requested"

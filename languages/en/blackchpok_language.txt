@@ -453,3 +453,7 @@ blackchpok_host_remember=Remember verified profile
 blackchpok_host_forget=Forget saved profile
 blackchpok_host_remembered=Saved profile (exact digest checked on launch)
 blackchpok_host_remember_notice=Prepare automatically next launch; Start remains explicit. Changed profile bytes are rejected.
+blackchpok_service_pair_notice=Enter both exact role configurations once per session. Start/Stop both verifies each separately; no retry or rollback after an uncertain request.
+blackchpok_service_pair_start=Start both nodes
+blackchpok_service_pair_stop=Stop both nodes
+blackchpok_service_pair_result=Per-node SCM results (not network readiness)

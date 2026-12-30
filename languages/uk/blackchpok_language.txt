@@ -453,3 +453,7 @@ blackchpok_host_remember=Запам’ятати перевірений проф
 blackchpok_host_forget=Забути збережений профіль
 blackchpok_host_remembered=Збережений профіль (точний хеш перевіряється під час запуску)
 blackchpok_host_remember_notice=Автоматична підготовка під час наступного запуску; Start залишається явним. Змінені байти профілю відхиляються.
+blackchpok_service_pair_notice=Введіть обидві точні конфігурації ролей один раз за сеанс. Спільний запуск/зупинка перевіряє кожну окремо, без повтору чи відкату непевної операції.
+blackchpok_service_pair_start=Запустити обидва вузли
+blackchpok_service_pair_stop=Зупинити обидва вузли
+blackchpok_service_pair_result=Результати SCM для кожного вузла (не готовність мережі)
