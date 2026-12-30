@@ -321,3 +321,8 @@ blackchpok_queue_agent_research_documents=Документів публічно�
 blackchpok_queue_agent_resource_released=Модель вивантажено через тривалу нестачу RAM. Задачі й історію збережено; потрібен новий незалежно допущений сеанс.
 blackchpok_queue_agent_model_loading=Відкриття незалежно допущеної моделі
 blackchpok_queue_agent_model_resident=Модель залишається в пам'яті цього сеансу
+
+blackchpok_queue_resume_scope_notice=Збережено область попереднього сеансу. Для продовження потрібен новий незалежний допуск із тією ж робочою областю, чатом і режимом дозволів.
+blackchpok_queue_resume_scope_discard=Скинути область сеансу (зберегти всі задачі)
+blackchpok_queue_resume_unsaved_notice=Остання оперативна задача не отримала підтвердження. Перевірте її перед повторним додаванням; не вважайте її втраченою.
+blackchpok_queue_resume_unsaved_copy=Скопіювати непідтверджену задачу в чернетку

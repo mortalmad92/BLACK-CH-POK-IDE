@@ -6,7 +6,7 @@
 //! Provenance: STABLE 40d155931fb66121775cc0b65c0cdcb255c8cdd8, blackchpok_ide/autonomous.py.
 #![forbid(unsafe_code)]
 use crate::{blackchpok_agent::{BlackChpokAgent,BlackChpokAgentError as E,BlackChpokAgentStep,
-    BlackChpokLocalModel,BlackChpokModelError,BlackChpokModelMetrics},blackchpok_queue::BlackChpokNativeQueue,
+    BlackChpokLocalModel,BlackChpokModelError,BlackChpokModelMetrics,BlackChpokResumeScope},blackchpok_queue::BlackChpokNativeQueue,
     blackchpok_verification::BlackChpokPermissionMode,
     blackchpok_verification_compiler::{BlackChpokCompilerBackend,BlackChpokCompilerError,blackchpok_valid_compiler_profile}};
 use std::{io,path::PathBuf,sync::{Arc,Mutex,atomic::{AtomicBool,Ordering},
@@ -103,6 +103,7 @@ pub(crate) enum BlackChpokWorkerStatus{Accepted,Stopped,NoTask,ResourceReleased}
 pub(crate) struct BlackChpokWorkerExit{
     pub(crate) queue:Option<BlackChpokNativeQueue>,
     pub(crate) result:Result<BlackChpokWorkerStatus,E>,
+    pub(crate) resume:Option<BlackChpokResumeScope>,
 }
 
 /// Common one-task host review boundary. No edit is accepted here, even
@@ -245,28 +246,36 @@ impl BlackChpokAgentWorker{
         ->io::Result<Self>
     where M:BlackChpokLocalModel+'static,
           F:FnOnce(&AtomicBool)->Result<M,BlackChpokModelError>+Send+'static{
-        Self::blackchpok_spawn(queue,workspace,chat,factory,false,None,None)
+        Self::blackchpok_spawn(queue,workspace,chat,factory,false,None,None,None)
     }
     pub(crate) fn blackchpok_start_continuous<M,F>(queue:BlackChpokNativeQueue,workspace:PathBuf,chat:String,factory:F)
         ->io::Result<Self>
     where M:BlackChpokLocalModel+'static,
           F:FnOnce(&AtomicBool)->Result<M,BlackChpokModelError>+Send+'static{
-        Self::blackchpok_spawn(queue,workspace,chat,factory,true,None,None)
+        Self::blackchpok_spawn(queue,workspace,chat,factory,true,None,None,None)
     }
     pub(crate) fn blackchpok_start_guardian<M,F>(queue:BlackChpokNativeQueue,workspace:PathBuf,chat:String,factory:F,
         compiler:BlackChpokWorkerCompiler)->io::Result<Self>
     where M:BlackChpokLocalModel+'static,
           F:FnOnce(&AtomicBool)->Result<M,BlackChpokModelError>+Send+'static{
-        Self::blackchpok_spawn(queue,workspace,chat,factory,true,Some(compiler),None)
+        Self::blackchpok_spawn(queue,workspace,chat,factory,true,Some(compiler),None,None)
     }
     pub(crate) fn blackchpok_start_guardian_research<M,F>(queue:BlackChpokNativeQueue,workspace:PathBuf,chat:String,factory:F,
         compiler:BlackChpokWorkerCompiler,research:crate::blackchpok_public_research::BlackChpokPublicResearch)->io::Result<Self>
     where M:BlackChpokLocalModel+'static,
           F:FnOnce(&AtomicBool)->Result<M,BlackChpokModelError>+Send+'static{
-        Self::blackchpok_spawn(queue,workspace,chat,factory,true,Some(compiler),Some(research))
+        Self::blackchpok_spawn(queue,workspace,chat,factory,true,Some(compiler),Some(research),None)
+    }
+    pub(crate) fn blackchpok_start_resumed<M,F>(queue:BlackChpokNativeQueue,workspace:PathBuf,chat:String,factory:F,
+        compiler:Option<BlackChpokWorkerCompiler>,research:Option<crate::blackchpok_public_research::BlackChpokPublicResearch>,
+        resume:BlackChpokResumeScope)->io::Result<Self>
+    where M:BlackChpokLocalModel+'static,
+          F:FnOnce(&AtomicBool)->Result<M,BlackChpokModelError>+Send+'static{
+        Self::blackchpok_spawn(queue,workspace,chat,factory,true,compiler,research,Some(resume))
     }
     fn blackchpok_spawn<M,F>(queue:BlackChpokNativeQueue,workspace:PathBuf,chat:String,factory:F,continuous:bool,
-        mut compiler:Option<BlackChpokWorkerCompiler>,mut research:Option<crate::blackchpok_public_research::BlackChpokPublicResearch>)
+        mut compiler:Option<BlackChpokWorkerCompiler>,mut research:Option<crate::blackchpok_public_research::BlackChpokPublicResearch>,
+        resume:Option<BlackChpokResumeScope>)
         ->io::Result<Self>
     where M:BlackChpokLocalModel+'static,
           F:FnOnce(&AtomicBool)->Result<M,BlackChpokModelError>+Send+'static{
@@ -281,10 +290,10 @@ impl BlackChpokAgentWorker{
         let (decision,decision_rx)=mpsc::sync_channel::<BlackChpokSequencedDecision>(1);
         let thread=thread::Builder::new().name("blackchpok_agent_worker".into()).spawn(move||{
             // No reservation or model load on a pre-cancelled launch.
-            if flag.load(Ordering::Acquire){return BlackChpokWorkerExit{queue:Some(queue),result:Ok(BlackChpokWorkerStatus::Stopped)};}
+            if flag.load(Ordering::Acquire){return BlackChpokWorkerExit{queue:Some(queue),result:Ok(BlackChpokWorkerStatus::Stopped),resume};}
             let mode=if compiler.is_some(){BlackChpokPermissionMode::Workspace}else{BlackChpokPermissionMode::ReadOnly};
-            let mut agent=match BlackChpokAgent::blackchpok_from_queue(queue,&workspace,mode){
-                Ok(a)=>a,Err(e)=>return BlackChpokWorkerExit{queue:None,result:Err(e)},
+            let mut agent=match BlackChpokAgent::blackchpok_from_queue_checked(queue,&workspace,mode,Some(&chat),resume.as_ref()){
+                Ok(a)=>a,Err((queue,e))=>return BlackChpokWorkerExit{queue:Some(queue),result:Err(e),resume},
             };
             let result=(||{
                 if let Some(compiler)=compiler.as_ref(){
@@ -450,9 +459,14 @@ impl BlackChpokAgentWorker{
             if let Ok(mut stats)=measured.lock(){stats.model_loading=false;stats.model_resident=false;}
             // Preserve the single lease; a failed durable fence takes
             // precedence over model/approval errors. Never reopen silently.
+            let (result,resume)=if result==Ok(BlackChpokWorkerStatus::ResourceReleased){
+                match agent.blackchpok_resume_scope(&chat){
+                    Ok(scope)=>(result,Some(scope)),Err(e)=>(Err(e),None),
+                }
+            }else{(result,None)};
             match agent.blackchpok_release_queue(){
-                Ok(queue)=>BlackChpokWorkerExit{queue:Some(queue),result},
-                Err(e)=>BlackChpokWorkerExit{queue:None,result:Err(e)},
+                Ok(queue)=>BlackChpokWorkerExit{queue:Some(queue),result,resume},
+                Err(e)=>BlackChpokWorkerExit{queue:None,result:Err(e),resume:None},
             }
         })?;
         Ok(Self{stop,reviews,decision,thread:Some(thread),review:None,decided:false,
@@ -469,7 +483,7 @@ impl BlackChpokAgentWorker{
         if self.thread.as_ref().is_some_and(|t|t.is_finished()){
             self.review=None;
             let exit=self.thread.take().unwrap().join().unwrap_or(
-                BlackChpokWorkerExit{queue:None,result:Err(E::Storage)});
+                BlackChpokWorkerExit{queue:None,result:Err(E::Storage),resume:None});
             self.blackchpok_poll_goal_ack();
             if self.goal_pending{self.goal_pending=false;self.goal_ack=Some(Err(E::Cancelled));}
             return Some(exit);

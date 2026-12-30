@@ -167,6 +167,7 @@ fn blackchpok_unavailable(_: io::Error) -> BlackChpokToolCode { BlackChpokToolCo
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum BlackChpokPermissionMode { ReadOnly, Workspace }
+#[derive(Clone)]
 pub struct BlackChpokWorkspaceTools {
     root: PathBuf,
     root_meta: Metadata,
@@ -189,7 +190,7 @@ impl BlackChpokWorkspaceTools {
         Ok(Self { root, root_meta,mode })
     }
     pub fn blackchpok_workspace(&self) -> &Path { &self.root }
-    fn blackchpok_verify_root(&self) -> Result<(), BlackChpokToolCode> {
+    pub(crate) fn blackchpok_verify_root(&self) -> Result<(), BlackChpokToolCode> {
         let m = fs::symlink_metadata(&self.root).map_err(blackchpok_unavailable)?;
         if !m.is_dir() || blackchpok_linked(&m) || !blackchpok_same_root(&self.root_meta, &m)
             || fs::canonicalize(&self.root).map_err(blackchpok_unavailable)? != self.root {

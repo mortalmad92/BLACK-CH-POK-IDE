@@ -114,6 +114,27 @@ struct BlackChpokAgentActive {
     // Reuse only the last guarded read, never model-supplied preimage bytes.
     last_read: Option<(String, Vec<u8>)>,
 }
+/// In-memory continuation identity only. No model, task ticket, compiler,
+/// network grant, or uncommitted context survives resource release.
+#[derive(Clone)]
+pub(crate) struct BlackChpokResumeScope{
+    tools:BlackChpokWorkspaceTools,
+    profile:std::path::PathBuf,
+    chat:String,
+}
+impl BlackChpokResumeScope{
+    pub(crate) fn blackchpok_workspace(&self)->&Path{self.tools.blackchpok_workspace()}
+    pub(crate) fn blackchpok_chat(&self)->&str{&self.chat}
+    fn blackchpok_validate(&self,queue:&BlackChpokNativeQueue,tools:&BlackChpokWorkspaceTools,chat:&str)
+        ->Result<(),BlackChpokAgentError>{
+        if self.chat!=chat||self.profile!=queue.blackchpok_evidence_root()
+            ||self.tools.blackchpok_workspace()!=tools.blackchpok_workspace()
+            ||self.tools.blackchpok_mode()!=tools.blackchpok_mode(){
+            return Err(BlackChpokAgentError::Tool(BlackChpokToolCode::PermissionDenied));
+        }
+        self.tools.blackchpok_verify_root().map_err(BlackChpokAgentError::Tool)
+    }
+}
 pub struct BlackChpokAgent {
     queue: BlackChpokNativeQueue,
     tools: BlackChpokWorkspaceTools,
@@ -141,15 +162,47 @@ impl BlackChpokAgent {
     }
     /// Move the existing IDE queue lease into the agent. No second writer.
     pub(crate) fn blackchpok_from_queue(queue:BlackChpokNativeQueue,workspace:&Path,mode:BlackChpokPermissionMode)->Result<Self,BlackChpokAgentError>{
-        let tools=BlackChpokWorkspaceTools::blackchpok_new_with_mode(workspace,mode).map_err(BlackChpokAgentError::Tool)?;
-        let root=queue.blackchpok_evidence_root();
-        if root.starts_with(tools.blackchpok_workspace())||tools.blackchpok_workspace().starts_with(root){
-            return Err(BlackChpokAgentError::Tool(BlackChpokToolCode::PermissionDenied));
-        }
+        Self::blackchpok_from_queue_checked(queue,workspace,mode,None,None).map_err(|(_,error)|error)
+    }
+    /// Validate before moving the queue into an agent. On a rejected
+    /// preflight the unchanged writer lease returns to its host.
+    pub(crate) fn blackchpok_from_queue_checked(queue:BlackChpokNativeQueue,workspace:&Path,mode:BlackChpokPermissionMode,
+        chat:Option<&str>,resume:Option<&BlackChpokResumeScope>)->Result<Self,(BlackChpokNativeQueue,BlackChpokAgentError)>{
+        let validated=(||{
+            let tools=BlackChpokWorkspaceTools::blackchpok_new_with_mode(workspace,mode).map_err(BlackChpokAgentError::Tool)?;
+            let root=queue.blackchpok_evidence_root();
+            if root.starts_with(tools.blackchpok_workspace())||tools.blackchpok_workspace().starts_with(root){
+                return Err(BlackChpokAgentError::Tool(BlackChpokToolCode::PermissionDenied));
+            }
+            if let Some(chat)=chat{
+                let workspace=tools.blackchpok_workspace().to_str().ok_or(BlackChpokAgentError::InvalidState)?;
+                if chat.trim().is_empty()||queue.blackchpok_scope_conflict(chat,workspace)
+                    ||queue.blackchpok_paused()||queue.blackchpok_storage_fault()
+                    ||queue.blackchpok_active_tasks().iter().any(|t|t.recovery_required||t.status==BlackChpokTaskStatus::Active){
+                    return Err(BlackChpokAgentError::InvalidState);
+                }
+                if let Some(resume)=resume{resume.blackchpok_validate(&queue,&tools,chat)?;}
+            }else if resume.is_some(){return Err(BlackChpokAgentError::InvalidState);}
+            Ok(tools)
+        })();
+        let tools=match validated{Ok(tools)=>tools,Err(error)=>return Err((queue,error))};
         let phase = if queue.blackchpok_paused() || queue.blackchpok_active_tasks().iter().any(|t| t.recovery_required) {
             BlackChpokAgentPhase::Fenced
         } else { BlackChpokAgentPhase::Idle };
         Ok(Self { queue, tools, phase, active: None, review: None, final_text: None,final_plan:None,compiler_profile:None,compiler_attempts:0,history_enabled:false })
+    }
+    pub(crate) fn blackchpok_resume_scope(&self,chat:&str)->Result<BlackChpokResumeScope,BlackChpokAgentError>{
+        if self.phase!=BlackChpokAgentPhase::Idle||self.active.is_some()||self.review.is_some()
+            ||self.queue.blackchpok_paused()||self.queue.blackchpok_storage_fault()
+            ||self.queue.blackchpok_active_tasks().iter().any(|t|t.recovery_required||t.status==BlackChpokTaskStatus::Active){
+            return Err(BlackChpokAgentError::InvalidState);
+        }
+        self.tools.blackchpok_verify_root().map_err(BlackChpokAgentError::Tool)?;
+        let workspace=self.tools.blackchpok_workspace().to_str().ok_or(BlackChpokAgentError::InvalidState)?;
+        if chat.trim().is_empty()||self.queue.blackchpok_scope_conflict(chat,workspace){
+            return Err(BlackChpokAgentError::InvalidState);
+        }
+        Ok(BlackChpokResumeScope{tools:self.tools.clone(),profile:self.queue.blackchpok_evidence_root().to_path_buf(),chat:chat.to_owned()})
     }
     pub(crate) fn blackchpok_enable_history(&mut self)->Result<(),BlackChpokAgentError>{
         if self.phase!=BlackChpokAgentPhase::Idle{return Err(BlackChpokAgentError::InvalidState);}
@@ -946,6 +999,55 @@ mod blackchpok_tests {
         assert!(agent.blackchpok_edit_review().is_none());
         assert_eq!(fs::read(w.0.join("a.rs")).unwrap(),b"one\r\ntwo\r\n");
         assert!(agent.blackchpok_release_queue().unwrap().blackchpok_tasks()[1].recovery_required);
+    }
+    #[test]
+    fn blackchpok_resume_scope_retains_queue_and_verified_history(){
+        let (p,w,mut agent)=blackchpok_setup(BlackChpokPermissionMode::ReadOnly);
+        let stop=AtomicBool::new(false);
+        agent.blackchpok_enqueue("child".into(),"chat".into(),"next".into(),false,vec!["job".into()]).unwrap();
+        let mut model=BlackChpokScript::blackchpok_new(vec![BlackChpokAgentAction::Final{text:"accepted context".into()}]);
+        assert!(agent.blackchpok_resume_scope("chat").is_err());
+        assert_eq!(agent.blackchpok_run_to_review(&mut model,100,8,&stop),Ok(BlackChpokAgentStep::ResultReview));
+        agent.blackchpok_review_result_cancellable(true,&stop).unwrap();
+        let scope=agent.blackchpok_resume_scope("chat").unwrap();
+        let queue=agent.blackchpok_release_queue().unwrap();
+        let queue=match BlackChpokAgent::blackchpok_from_queue_checked(queue,&w.0,BlackChpokPermissionMode::ReadOnly,Some("other"),Some(&scope)){
+            Err((queue,_))=>queue,Ok(_)=>panic!("foreign chat resumed"),
+        };
+        let queue=match BlackChpokAgent::blackchpok_from_queue_checked(queue,&w.0,BlackChpokPermissionMode::Workspace,Some("chat"),Some(&scope)){
+            Err((queue,_))=>queue,Ok(_)=>panic!("permission changed on resume"),
+        };
+        let foreign=BlackChpokTemp::blackchpok_new();
+        let queue=match BlackChpokAgent::blackchpok_from_queue_checked(queue,&foreign.0,BlackChpokPermissionMode::ReadOnly,Some("chat"),Some(&scope)){
+            Err((queue,_))=>queue,Ok(_)=>panic!("foreign workspace resumed"),
+        };
+        assert!(BlackChpokNativeQueue::blackchpok_open_indexed(&p.0).is_err());
+        let mut agent=match BlackChpokAgent::blackchpok_from_queue_checked(queue,&w.0,BlackChpokPermissionMode::ReadOnly,Some("chat"),Some(&scope)){
+            Ok(agent)=>agent,Err(_)=>panic!("valid resume rejected"),
+        };
+        agent.blackchpok_enable_history().unwrap();
+        assert!(agent.blackchpok_start_next("chat").unwrap());
+        assert!(matches!(agent.blackchpok_events(),[BlackChpokAgentEvent::PriorResult{task_id,result,..}]
+            if task_id=="job"&&result=="accepted context"));
+        let mut model=BlackChpokScript::blackchpok_new(vec![BlackChpokAgentAction::Final{text:"next result".into()}]);
+        assert_eq!(agent.blackchpok_run_to_review(&mut model,100,8,&stop),Ok(BlackChpokAgentStep::ResultReview));
+        agent.blackchpok_review_result_cancellable(true,&stop).unwrap();
+        assert!(!agent.blackchpok_start_next("chat").unwrap());
+        let queue=agent.blackchpok_release_queue().unwrap();
+        assert_eq!(queue.blackchpok_task_count(),2);
+        assert!(queue.blackchpok_tasks().iter().all(|t|t.status==BlackChpokTaskStatus::Done&&!t.recovery_required));
+        // Retaining an old scope must not authorize a replacement directory
+        // at the same spelling. Unix identity uses device/inode.
+        #[cfg(unix)]{
+            let old=w.0.with_extension("blackchpok_old");
+            fs::rename(&w.0,&old).unwrap();let old=BlackChpokTemp(old);
+            fs::create_dir(&w.0).unwrap();
+            match BlackChpokAgent::blackchpok_from_queue_checked(queue,&w.0,BlackChpokPermissionMode::ReadOnly,Some("chat"),Some(&scope)){
+                Err((queue,_))=>assert_eq!(queue.blackchpok_task_count(),2),
+                Ok(_)=>panic!("replaced workspace resumed"),
+            }
+            drop(old);
+        }
     }
     #[test]
     fn blackchpok_segmented_recall_refills_after_corrupt_top_candidates(){

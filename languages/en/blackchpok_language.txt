@@ -321,3 +321,8 @@ blackchpok_queue_agent_research_documents=Public research documents in latest co
 blackchpok_queue_agent_resource_released=Model released under sustained RAM pressure. Tasks and history retained; a fresh independently admitted session is required.
 blackchpok_queue_agent_model_loading=Opening independently admitted model
 blackchpok_queue_agent_model_resident=Model retained in this session
+
+blackchpok_queue_resume_scope_notice=Previous session scope retained. Resume requires fresh independent admission with the same workspace, chat and permission mode.
+blackchpok_queue_resume_scope_discard=Discard session scope (keep all tasks)
+blackchpok_queue_resume_unsaved_notice=Last hot goal was not acknowledged. Review it before adding it again; do not assume it was lost.
+blackchpok_queue_resume_unsaved_copy=Copy unacknowledged goal to draft
