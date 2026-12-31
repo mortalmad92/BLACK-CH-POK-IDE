@@ -82,3 +82,5 @@ Older exact verification, original S81 calibration and full historical workstrea
 - Independent real V5/provider, Guardian/compiler/LPAC and Rustls security/legal/ABI acceptance; no self-authorized pins, no ignored physical credit.
 - Real operational role and authenticated networking acceptance, signer/independent retention, wallet, storage/device/power-loss recovery, measured CPU/GPU/RAM, high-refresh UI and platform compatibility as applicable. Explicit human consent for activation or actual data/funds.
 - Update exact evidence and blockers when a gate changes. Documentation alone earns no maturity credit; the Engine recalibration above records already executed product evidence.
+
+- `2d83e82cc4dae61e037b9d7c995e069c21b97476`: Platform 52879450989 Linux IDE/crypto PASS; TLS 52879451006 Linux probe and advisory PASS. Hosted LPAC at prior review returned process status `0xC0000142` with no output after effective-access validation. Candidate pins child PATH to toolchain/bin + System32 and adds a restricted `rustc --version` startup gate before real Guardian compile. Pending Windows hosted proof; no maturity change.

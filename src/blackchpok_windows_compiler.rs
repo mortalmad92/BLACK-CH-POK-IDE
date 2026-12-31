@@ -477,19 +477,26 @@ fn blackchpok_uncertain_io(stage:&'static str,error:std::io::Error)->BlackChpokC
     let _=(stage,error);
     BlackChpokCompilerError::Uncertain
 }
-fn blackchpok_environment(scratch:&Path,local:&Path)->BlackChpokResult<Vec<u16>>{
+fn blackchpok_environment(scratch:&Path,local:&Path,sysroot:&Path)->BlackChpokResult<Vec<u16>>{
     let mut buffer=vec![0u16;32768];
     let n=unsafe{GetWindowsDirectoryW(buffer.as_mut_ptr(),buffer.len() as u32)} as usize;
     if n==0||n>=buffer.len(){return Err(BlackChpokCompilerError::Unavailable);}
     let system=String::from_utf16(&buffer[..n]).map_err(|_|BlackChpokCompilerError::Approval)?;
+    let system32=Path::new(&system).join("System32");
+    let compiler_bin=sysroot.join("bin");
+    if !system32.is_dir()||!compiler_bin.is_dir(){return Err(BlackChpokCompilerError::Approval);}
     let scratch=scratch.to_str().ok_or(BlackChpokCompilerError::Approval)?;
     let local=local.to_str().ok_or(BlackChpokCompilerError::Approval)?;
-    if [scratch,local,system.as_str()].iter().any(|v|v.chars().any(char::is_control)){
+    let system32=system32.to_str().ok_or(BlackChpokCompilerError::Approval)?;
+    let compiler_bin=compiler_bin.to_str().ok_or(BlackChpokCompilerError::Approval)?;
+    if [scratch,local,system.as_str(),system32,compiler_bin].iter().any(|v|v.chars().any(char::is_control)){
         return Err(BlackChpokCompilerError::Approval);
     }
-    // Sorted, minimal Unicode environment; keep the independently
-    // reviewed dedicated scratch as TEMP/TMP, not a user directory.
-    let mut block=format!("LOCALAPPDATA={local}\0SystemRoot={system}\0TEMP={scratch}\0TMP={scratch}\0\0").encode_utf16().collect::<Vec<_>>();
+    // Explicit, deterministic DLL/tool lookup: only the digest-pinned
+    // toolchain directory and Windows System32. Never inherit the host PATH.
+    // Sorted Unicode environment; scratch remains the only writable temp.
+    let path=format!("{compiler_bin};{system32}");
+    let mut block=format!("LOCALAPPDATA={local}\0PATH={path}\0SystemRoot={system}\0TEMP={scratch}\0TMP={scratch}\0\0").encode_utf16().collect::<Vec<_>>();
     if block.len()>32767{return Err(BlackChpokCompilerError::Approval);}block.shrink_to_fit();Ok(block)
 }
 fn blackchpok_stop_child(process:BlackChpokHandle,job:BlackChpokHandle)->BlackChpokResult<()>{
@@ -592,6 +599,14 @@ impl BlackChpokWindowsCompiler{
         result
     }
     fn blackchpok_spawn(&self,input:&File,stop:&AtomicBool)->BlackChpokResult<(i32,Vec<u8>,bool)>{
+        self.blackchpok_spawn_mode(input,stop,false)
+    }
+    #[cfg(test)]
+    fn blackchpok_probe_startup(&self,stop:&AtomicBool)->BlackChpokResult<(i32,Vec<u8>,bool)>{
+        let input=self.blackchpok_pinned_file(None)?;
+        self.blackchpok_spawn_mode(&input,stop,true)
+    }
+    fn blackchpok_spawn_mode(&self,input:&File,stop:&AtomicBool,startup_probe:bool)->BlackChpokResult<(i32,Vec<u8>,bool)>{
         let job=blackchpok_job().map_err(|e|{
             #[cfg(test)]
             eprintln!("BLACKCHPOK_LPAC_STAGE job-creation {e:?}");
@@ -619,9 +634,13 @@ impl BlackChpokWindowsCompiler{
         }
         let application=blackchpok_wide(self.rustc.as_os_str())?;
         let work=blackchpok_wide(self.scratch.as_os_str())?;
-        let mut command=blackchpok_wide(std::ffi::OsStr::new(&format!(
-            "\"{}\" --sysroot \"{}\" --crate-name blackchpok_candidate --crate-type=lib --edition=2021 --emit=metadata --error-format=json -o candidate.rmeta -",
-            self.rustc.display(),self.sysroot.display())))?;
+        let command_text=if startup_probe{
+            format!("\"{}\" --version",self.rustc.display())
+        }else{
+            format!("\"{}\" --sysroot \"{}\" --crate-name blackchpok_candidate --crate-type=lib --edition=2021 --emit=metadata --error-format=json -o candidate.rmeta -",
+                self.rustc.display(),self.sysroot.display())
+        };
+        let mut command=blackchpok_wide(std::ffi::OsStr::new(&command_text))?;
         let local=blackchpok_appcontainer_local(&sid)?;
         let canonical=blackchpok_directory(&local)?;
         for path in [&self.root,&self.scratch,&self.sysroot,self.workspace_scope.blackchpok_workspace()]{
@@ -629,7 +648,7 @@ impl BlackChpokWindowsCompiler{
                 return Err(blackchpok_approval_stage("profile-folder-overlap"));
             }
         }
-        let env=blackchpok_environment(&self.scratch,&local)?;
+        let env=blackchpok_environment(&self.scratch,&local,&self.sysroot)?;
         let mut startup:BlackChpokStartupEx=unsafe{std::mem::zeroed()};
         startup.startup.cb=std::mem::size_of::<BlackChpokStartupEx>() as u32;
         startup.startup.flags=0x100;startup.startup.stdin=handles[0];startup.startup.stdout=handles[1];startup.startup.stderr=handles[1];
@@ -721,7 +740,11 @@ impl BlackChpokWindowsCompiler{
             }
         };
         let artifact=self.scratch.join(BLACKCHPOK_OUTPUT);
-        let compiled=exit==0&&fs::symlink_metadata(&artifact).is_ok_and(|m|m.is_file()&&!blackchpok_linked(&m)&&m.len()>0&&m.len()<=16*1024*1024);
+        let compiled=if startup_probe{
+            exit==0&&!raw.is_empty()&&raw.starts_with(b"rustc 1.88.0")
+        }else{
+            exit==0&&fs::symlink_metadata(&artifact).is_ok_and(|m|m.is_file()&&!blackchpok_linked(&m)&&m.len()>0&&m.len()<=16*1024*1024)
+        };
         Ok((exit,raw,compiled))
     }
 }
@@ -863,7 +886,7 @@ mod blackchpok_tests{
         let mut command=blackchpok_wide(std::ffi::OsStr::new(&format!(
             "\"{}\" --version",compiler.rustc.display()))).unwrap();
         let local=blackchpok_appcontainer_local(&sid).unwrap();
-        let env=blackchpok_environment(&compiler.scratch,&local).unwrap();
+        let env=blackchpok_environment(&compiler.scratch,&local,&compiler.sysroot).unwrap();
         let mut startup:BlackChpokStartupEx=unsafe{std::mem::zeroed()};
         startup.startup.cb=std::mem::size_of::<BlackChpokStartupEx>() as u32;
         startup.attributes=attrs.storage.as_mut_ptr().cast();
@@ -890,6 +913,13 @@ mod blackchpok_tests{
         let (fixture,mut compiler,profile)=BlackChpokHostedCompilerFixture::blackchpok_create();
         blackchpok_reject_ordinary_container(&compiler);
         let stop=AtomicBool::new(false);
+        // Isolate Windows loader startup from rustc's metadata pipeline.
+        // A successful version probe proves the pinned executable and its
+        // runtime DLL initialization work before any Guardian candidate.
+        let (exit,raw,started)=compiler.blackchpok_probe_startup(&stop).unwrap();
+        assert_eq!(exit,0,"restricted rustc startup exit {:#010x}",exit as u32);
+        assert!(started,"restricted rustc startup returned no version: {} bytes",raw.len());
+        println!("BLACKCHPOK_LPAC_RUSTC_STARTUP_OK");
         use crate::blackchpok_verification_compiler::{blackchpok_verify_candidate,BlackChpokCompilerState};
         let secret=fixture.workspace.join("blackchpok_fixture_private.rs");
         fs::write(&secret,b"pub const FIXTURE:u32=42;").unwrap();
@@ -907,15 +937,19 @@ mod blackchpok_tests{
     fn blackchpok_lpac_environment_contains_only_scoped_variables(){
         let local=Path::new(r"C:\fixture\AC");
         let scratch=Path::new(r"D:\fixture\scratch");
-        let encoded=blackchpok_environment(scratch,local).unwrap();
+        let sysroot=Path::new(r"E:\fixture\sysroot");
+        let encoded=blackchpok_environment(scratch,local,sysroot).unwrap();
         assert!(encoded.ends_with(&[0,0]));
         let decoded=String::from_utf16(&encoded[..encoded.len()-2]).unwrap();
         let entries=decoded.split('\0').collect::<Vec<_>>();
-        assert_eq!(entries.len(),4);
+        assert_eq!(entries.len(),5);
         assert_eq!(entries[0],r"LOCALAPPDATA=C:\fixture\AC");
-        assert!(entries[1].starts_with("SystemRoot="));
-        assert_eq!(entries[2],r"TEMP=D:\fixture\scratch");
-        assert_eq!(entries[3],r"TMP=D:\fixture\scratch");
+        assert_eq!(entries[1],r"PATH=E:\fixture\sysroot\bin;") .split(';').next().unwrap_or(entries[1]);
+        assert!(entries[1].starts_with(r"PATH=E:\fixture\sysroot\bin;"));
+        assert!(entries[1].ends_with(r"\System32"));
+        assert!(entries[2].starts_with("SystemRoot="));
+        assert_eq!(entries[3],r"TEMP=D:\fixture\scratch");
+        assert_eq!(entries[4],r"TMP=D:\fixture\scratch");
     }
     #[test]
     fn blackchpok_windows_x64_sdk_layout_and_job_limits(){
