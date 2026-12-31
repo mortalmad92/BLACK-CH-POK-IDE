@@ -40,6 +40,8 @@ Documentation consolidated without a product version increment; see the current 
 
 - Resume a previously interrupted native Light Node history intent through bounded authenticated loopback exchange, retaining the original role/receipt fences and continuing the same managed synchronization path after verified recovery.
 
+- Add suspended-child package access comparison to Guardian's Windows LPAC gate, retaining fail-closed checks and adding a real ordinary AppContainer negative rehearsal.
+
 ## [0.1.0-dev.20] - 2026-12-31
 
 - Add cooperative Windows SCM Stop for the exact provisioned offline Chain/Light Node, with retained executable pin, exact registration, running state, STOP capability and stable PID observation. No process termination or automatic retry.

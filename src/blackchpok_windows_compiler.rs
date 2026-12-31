@@ -93,6 +93,12 @@ extern "system"{
     fn OpenProcessToken(process:BlackChpokHandle,access:u32,token:*mut BlackChpokHandle)->i32;
     fn GetTokenInformation(token:BlackChpokHandle,class:i32,out:*mut c_void,len:u32,returned:*mut u32)->i32;
     fn EqualSid(a:*const c_void,b:*const c_void)->i32;
+    fn DuplicateToken(token:BlackChpokHandle,level:i32,out:*mut BlackChpokHandle)->i32;
+    fn ConvertStringSecurityDescriptorToSecurityDescriptorW(text:*const u16,revision:u32,
+        descriptor:*mut *mut c_void,size:*mut u32)->i32;
+    fn AccessCheck(descriptor:*const c_void,token:BlackChpokHandle,desired:u32,
+        mapping:*mut BlackChpokGenericMapping,privileges:*mut c_void,privilege_bytes:*mut u32,
+        granted:*mut u32,status:*mut i32)->i32;
     fn IsValidSid(sid:*const c_void)->i32;
     fn FreeSid(sid:*mut c_void)->*mut c_void;
     fn ConvertSidToStringSidW(sid:*const c_void,text:*mut *mut u16)->i32;
@@ -319,34 +325,112 @@ fn blackchpok_token_dword(token:BlackChpokHandle,class:i32)->BlackChpokResult<u3
     }
     Ok(value)
 }
+#[repr(C)]
+struct BlackChpokGenericMapping{read:u32,write:u32,execute:u32,all:u32}
+struct BlackChpokLocalAllocation(*mut c_void);
+impl Drop for BlackChpokLocalAllocation{
+    fn drop(&mut self){if !self.0.is_null(){unsafe{LocalFree(self.0);}}}
+}
+// Check actual access semantics using an in-memory descriptor; no object
+// ACLs are modified and no thread adopts the child's identity.
+fn blackchpok_access_probe(token:BlackChpokHandle,package:&str)->BlackChpokResult<bool>{
+    let sddl=blackchpok_wide(std::ffi::OsStr::new(&format!(
+        "O:SYG:SYD:(A;;0x1;;;WD)(A;;0x1;;;{package})")))?;
+    let mut descriptor=BlackChpokLocalAllocation(null_mut());
+    if unsafe{ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.as_ptr(),1,&mut descriptor.0,null_mut())}==0
+        ||descriptor.0.is_null(){return Err(blackchpok_approval_stage("access-descriptor"));}
+    let mut mapping=BlackChpokGenericMapping{read:1,write:2,execute:4,all:7};
+    // PRIVILEGE_SET is DWORD-aligned. The requested private read bit
+    // requires no privilege; reject any privilege-assisted result.
+    let mut privileges=[0u32;256];
+    let mut size=std::mem::size_of_val(&privileges) as u32;
+    let mut granted=0;let mut status=0;
+    let ok=unsafe{AccessCheck(descriptor.0,token,1,&mut mapping,privileges.as_mut_ptr().cast(),
+        &mut size,&mut granted,&mut status)};
+    if ok==0||size<8||size as usize>std::mem::size_of_val(&privileges)||privileges[0]!=0{
+        return Err(blackchpok_approval_stage("access-check-api"));
+    }
+    match (status!=0,granted){
+        (true,1)=>Ok(true),
+        (false,0)=>Ok(false),
+        _=>Err(blackchpok_approval_stage("access-check-mask")),
+    }
+}
+fn blackchpok_package_access(token:BlackChpokHandle,sid:&BlackChpokSid)->BlackChpokResult<(bool,bool)>{
+    let mut raw=null_mut();
+    // SecurityIdentification: inspect the token, never impersonate it.
+    if unsafe{DuplicateToken(token,1,&mut raw)}==0{
+        return Err(blackchpok_approval_stage("access-token-duplicate"));
+    }
+    let identification=blackchpok_handle(raw)?;
+    let mut text=null_mut();
+    let ok=unsafe{ConvertSidToStringSidW(sid.0,&mut text)};
+    let allocation=BlackChpokLocalAllocation(text.cast());
+    if ok==0||allocation.0.is_null(){return Err(blackchpok_approval_stage("access-sid-text"));}
+    let mut len=0usize;
+    while len<184&&unsafe{*text.add(len)}!=0{len+=1;}
+    if len==0||len==184{return Err(blackchpok_approval_stage("access-sid-length"));}
+    let package=String::from_utf16(unsafe{std::slice::from_raw_parts(text,len)})
+        .map_err(|_|blackchpok_approval_stage("access-sid-encoding"))?;
+    if !package.starts_with("S-1-15-2-")||!package[2..].bytes().all(|b|b==b'-'||b.is_ascii_digit()){
+        return Err(blackchpok_approval_stage("access-sid-format"));
+    }
+    let control=blackchpok_access_probe(identification.as_raw_handle(),&package)?;
+    let ordinary=blackchpok_access_probe(identification.as_raw_handle(),"AC")?;
+    Ok((control,ordinary))
+}
+fn blackchpok_require_lpac(token:BlackChpokHandle,sid:&BlackChpokSid)->BlackChpokResult<()>{
+    // Class 46 is not implemented by GetTokenInformation on the hosted
+    // Windows runner (ERROR_INVALID_PARAMETER). Its error is NOT a grant.
+    // A successful negative or malformed class result always rejects.
+    let mut value=0u32;let mut bytes=0u32;
+    let result=unsafe{GetTokenInformation(token,46,(&mut value as *mut u32).cast(),4,&mut bytes)};
+    if result!=0{
+        if bytes!=4||value==0{return Err(blackchpok_approval_stage("child-not-lpac"));}
+    }else{
+        let error=unsafe{GetLastError()};
+        if error!=87||bytes!=0{return Err(blackchpok_approval_stage("lpac-class-query"));}
+        #[cfg(test)]
+        eprintln!("BLACKCHPOK_LPAC_STAGE class-46-unavailable; checking actual package access");
+    }
+    // Independent effective-access gate: the exact package must grant
+    // the private read bit and ALL APPLICATION PACKAGES must not.
+    // Both descriptors have the same user/group grant. Any ambiguous
+    // outcome or Win32 error fails closed before ResumeThread.
+    // This is a candidate behavioral check, not a Microsoft-certified
+    // LPAC identity API; independent host admission is still required.
+    match blackchpok_package_access(token,sid)?{
+        (true,false)=>{
+            #[cfg(test)]
+            eprintln!("BLACKCHPOK_LPAC_ACCESS_DIFFERENTIAL_OK");
+            Ok(())
+        },
+        _=>Err(blackchpok_approval_stage("lpac-access-differential")),
+    }
+}
 fn blackchpok_validate_child(process:BlackChpokHandle,job:BlackChpokHandle,sid:&BlackChpokSid)->BlackChpokResult<()>{
     let mut member=0;
     if unsafe{IsProcessInJob(process,job,&mut member)}==0||member==0{
         return Err(blackchpok_approval_stage("child-job-membership"));
     }
     let mut token=null_mut();
-    if unsafe{OpenProcessToken(process,8,&mut token)}==0{
+    if unsafe{OpenProcessToken(process,8|2,&mut token)}==0{
         return Err(blackchpok_approval_stage("child-open-token"));
     }
     let token=blackchpok_handle(token)?;
-    // The documented Win32 contract is a NONZERO DWORD, not exactly
-    // one. Zero remains an unconditional rejection for both queries.
-    // https://learn.microsoft.com/windows/win32/api/winnt/ne-winnt-token_information_class
+    // TokenIsAppContainer has a documented nonzero DWORD contract.
     if blackchpok_token_dword(token.as_raw_handle(),29)?==0{
         return Err(blackchpok_approval_stage("child-not-appcontainer"));
-    }
-    if blackchpok_token_dword(token.as_raw_handle(),46)?==0{
-        return Err(blackchpok_approval_stage("child-not-lpac"));
     }
     let capabilities=blackchpok_token_buffer(token.as_raw_handle(),30)?;
     // TOKEN_GROUPS.GroupCount is first DWORD.
     if capabilities[0] as u32!=0{return Err(blackchpok_approval_stage("child-capabilities-present"));}
     let data=blackchpok_token_buffer(token.as_raw_handle(),31)?;
     let actual=data[0] as *const c_void;
-    if actual.is_null()||unsafe{EqualSid(actual,sid.0)}==0{
+    if actual.is_null()||unsafe{IsValidSid(actual)}==0||unsafe{EqualSid(actual,sid.0)}==0{
         return Err(blackchpok_approval_stage("child-sid-mismatch"));
     }
-    Ok(())
+    blackchpok_require_lpac(token.as_raw_handle(),sid)
 }
 // Microsoft documents LOCALAPPDATA as the AppContainer's own
 // local folder (GetAppContainerFolderPath), not the broker's directory.
@@ -722,10 +806,50 @@ impl BlackChpokHostedCompilerFixture{
 mod blackchpok_tests{
 
     use super::*;
+    // The negative control uses a real ordinary AppContainer with the
+    // same package, zero capabilities and a Job Object. Never resume it.
+    fn blackchpok_reject_ordinary_container(compiler:&BlackChpokWindowsCompiler){
+        let job=blackchpok_job().unwrap();
+        let sid=blackchpok_sid().unwrap();
+        let mut caps=BlackChpokSecurityCapabilities{sid:sid.0,capabilities:null_mut(),count:0,reserved:0};
+        let mut jobs=[job.as_raw_handle()];let mut child_policy=1u32;
+        let mut attrs=BlackChpokAttributes::blackchpok_new().unwrap();
+        unsafe{
+            attrs.blackchpok_add(BLACKCHPOK_ATTR_SECURITY,&mut caps).unwrap();
+            attrs.blackchpok_add(BLACKCHPOK_ATTR_JOB,&mut jobs).unwrap();
+            attrs.blackchpok_add(BLACKCHPOK_ATTR_CHILD,&mut child_policy).unwrap();
+        }
+        let application=blackchpok_wide(compiler.rustc.as_os_str()).unwrap();
+        let work=blackchpok_wide(compiler.scratch.as_os_str()).unwrap();
+        let mut command=blackchpok_wide(std::ffi::OsStr::new(&format!(
+            "\"{}\" --version",compiler.rustc.display()))).unwrap();
+        let local=blackchpok_appcontainer_local(&sid).unwrap();
+        let env=blackchpok_environment(&compiler.scratch,&local).unwrap();
+        let mut startup:BlackChpokStartupEx=unsafe{std::mem::zeroed()};
+        startup.startup.cb=std::mem::size_of::<BlackChpokStartupEx>() as u32;
+        startup.attributes=attrs.storage.as_mut_ptr().cast();
+        let mut info:BlackChpokProcessInfo=unsafe{std::mem::zeroed()};
+        let ok=unsafe{CreateProcessW(application.as_ptr(),command.as_mut_ptr(),null(),null(),0,
+            0x00080000|0x4|0x400|0x08000000,env.as_ptr().cast(),work.as_ptr(),&mut startup.startup,&mut info)};
+        assert_ne!(ok,0,"ordinary suspended AppContainer: {}",unsafe{GetLastError()});
+        let process=blackchpok_handle(info.process).unwrap();
+        let _primary=blackchpok_handle(info.thread).unwrap();
+        let mut raw=null_mut();
+        assert_ne!(unsafe{OpenProcessToken(process.as_raw_handle(),8|2,&mut raw)},0);
+        let token=blackchpok_handle(raw).unwrap();
+        assert_ne!(blackchpok_token_dword(token.as_raw_handle(),29).unwrap(),0);
+        let observed=blackchpok_package_access(token.as_raw_handle(),&sid);
+        let rejected=blackchpok_validate_child(process.as_raw_handle(),job.as_raw_handle(),&sid);
+        blackchpok_stop_child(process.as_raw_handle(),job.as_raw_handle()).unwrap();
+        assert_eq!(observed.unwrap(),(true,true),"ordinary AppContainer must retain package-group access");
+        assert!(matches!(rejected,Err(BlackChpokCompilerError::Approval)));
+        println!("BLACKCHPOK_LPAC_ORDINARY_CONTAINER_REJECTED");
+    }
     #[test]
     #[ignore="disposable hosted Windows x64 LPAC fixture only"]
     fn blackchpok_windows_lpac_hosted_rehearsal(){
         let (fixture,mut compiler,profile)=BlackChpokHostedCompilerFixture::blackchpok_create();
+        blackchpok_reject_ordinary_container(&compiler);
         let stop=AtomicBool::new(false);
         use crate::blackchpok_verification_compiler::{blackchpok_verify_candidate,BlackChpokCompilerState};
         let secret=fixture.workspace.join("blackchpok_fixture_private.rs");
