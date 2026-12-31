@@ -20,7 +20,7 @@ mod blackchpok_host_lease;
 use blackchpok_host_lease::{BlackChpokHostLease,BlackChpokHostRole};
 use crate::{blackchpok_explorer_cache,
     blackchpok_service_control::{BlackChpokServiceControl,blackchpok_serve_retained_idle},
-    blackchpok_history_exchange::{BlackChpokHistorySync,BlackChpokRetainedRole},
+    blackchpok_history_exchange::{BlackChpokHistoryRequest,BlackChpokHistorySync,BlackChpokRetainedRole},
     blackchpok_storage_lease::{
         blackchpok_adaptive_archive::BlackChpokVerifiedSegmentSource,
         blackchpok_phase_block_store::BlackChpokPhaseArchiveFloor,
@@ -129,11 +129,35 @@ pub fn blackchpok_native_retained_service_with(args:&[OsString],
     serve:impl FnOnce(BlackChpokRetainedRole<'_>,&mut BlackChpokHistorySync,&mut BlackChpokHistoryRetention,
         [u8;48],BlackChpokServiceControl<'_>)->io::Result<()>
     )->io::Result<()>{
+    blackchpok_native_retained_service_inner(args,control,check_only,None,serve)
+}
+
+/// Explicit authenticated pre-publication resume. Offline service
+/// entrypoints cannot select this mode. The host must already own the
+/// exact independent target and peer admission; the supplied exchange
+/// can read proof bytes only. Existing canonical replay and separate
+/// retention journals decide whether a mutation is still necessary.
+pub fn blackchpok_native_resume_service_with(args:&[OsString],
+    control:BlackChpokServiceControl<'_>,
+    mut exchange:impl FnMut(&BlackChpokHistoryRequest,usize)->io::Result<Vec<u8>>,
+    serve:impl FnOnce(BlackChpokRetainedRole<'_>,&mut BlackChpokHistorySync,&mut BlackChpokHistoryRetention,
+        [u8;48],BlackChpokServiceControl<'_>)->io::Result<()>
+    )->io::Result<()>{
+    if args.len()!=17||args[14]!="resume-target"{return Err(io::ErrorKind::InvalidInput.into());}
+    blackchpok_native_retained_service_inner(args,control,false,Some(&mut exchange),serve)
+}
+fn blackchpok_native_retained_service_inner(args:&[OsString],
+    control:BlackChpokServiceControl<'_>,check_only:bool,
+    mut resume:Option<&mut dyn FnMut(&BlackChpokHistoryRequest,usize)->io::Result<Vec<u8>>>,
+    serve:impl FnOnce(BlackChpokRetainedRole<'_>,&mut BlackChpokHistorySync,&mut BlackChpokHistoryRetention,
+        [u8;48],BlackChpokServiceControl<'_>)->io::Result<()>
+    )->io::Result<()>{
     use blackchpok_crypto::blackchpok_storage_lease::{blackchpok_phase_block_store::BlackChpokPhaseBlockStore,
         blackchpok_recovery_anchor_store::BlackChpokHistoryReceipt};
     use io::ErrorKind as I;
     if !matches!(args.len(),14|17)||args[0]!="retained-offline"||args[13]!="confirm-retained-offline"
-        ||(args.len()==17&&args[14]!="recover-target")||(check_only&&args.len()!=14){
+        ||(args.len()==17&&args[14]!=if resume.is_some(){"resume-target"}else{"recover-target"})
+        ||(check_only&&args.len()!=14)||(resume.is_some()&&args.len()!=17){
         return Err(I::InvalidInput.into());
     }
     let _role=BlackChpokHostLease::blackchpok_claim(BlackChpokHostRole::LightNode)?;
@@ -164,8 +188,21 @@ pub fn blackchpok_native_retained_service_with(args:&[OsString],
         let target=BlackChpokPhaseArchiveFloor{
             height:blackchpok_number(text(15)?).map_err(|_|I::InvalidInput)?,
             record_digest:blackchpok_hex(text(16)?).map_err(|_|I::InvalidInput)?};
-        BlackChpokRetainedRole::blackchpok_recover_direct(config,archive,anchor,native,Some(cache),
-            hash,native_profile,host,host_profile,genesis,receipt,target,true)?
+        if let Some(exchange)=resume.take(){
+            let stop=control.blackchpok_stop_flag();
+            BlackChpokRetainedRole::blackchpok_resume_direct(config,archive,anchor,native,Some(cache),
+                hash,native_profile,host,host_profile,genesis,receipt,target,true,
+                |request,attempt|{
+                    use std::sync::atomic::Ordering;
+                    if stop.load(Ordering::Acquire){return Err(I::Interrupted.into());}
+                    let bytes=exchange(request,attempt)?;
+                    if stop.load(Ordering::Acquire){return Err(I::Interrupted.into());}
+                    Ok(bytes)
+                })?
+        }else{
+            BlackChpokRetainedRole::blackchpok_recover_direct(config,archive,anchor,native,Some(cache),
+                hash,native_profile,host,host_profile,genesis,receipt,target,true)?
+        }
     }else{
         let retention=BlackChpokHistoryRetention::blackchpok_claim(host,archive,anchor,hash,host_profile,
             BlackChpokPhaseArchiveFloor::blackchpok_from_identity(initial),receipt).map_err(|_|I::PermissionDenied)?;

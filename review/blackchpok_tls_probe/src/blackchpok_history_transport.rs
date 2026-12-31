@@ -8,6 +8,7 @@ use rustls::{Connection,sign::CertifiedKey,SignatureScheme};
 use blackchpok_crypto::{
     blackchpok_history_exchange::{BlackChpokHistoryRequest,BlackChpokRetainedRole,BlackChpokHistorySync},
     blackchpok_service_control::BlackChpokServiceControl,
+    blackchpok_native_role_service::blackchpok_native_resume_service_with,
     blackchpok_storage_lease::{
         blackchpok_adaptive_archive::BlackChpokVerifiedSegmentSource,
         blackchpok_phase_block_store::BlackChpokPhaseBlockIdentity,
@@ -303,4 +304,45 @@ pub fn blackchpok_serve_retained_loopback(
             blackchpok_check(deadline,stop,authorized)?;
             Ok(envelope)
         },publish)
+}
+
+
+/// Reopen the native Light Node's existing interrupted receipt, fetch
+/// only the independently provisioned successor if still pending, and
+/// continue with the same managed role and leases. A completed intent
+/// never causes another dial or application. This isolated entrypoint
+/// accepts literal loopback only and creates no trust or keys.
+pub fn blackchpok_resume_retained_loopback(
+    args:&[std::ffi::OsString],endpoint:SocketAddr,
+    key:Arc<CertifiedKey>,peer:Vec<u8>,control:BlackChpokServiceControl<'_>,
+    poll:Duration,max_steps:usize,authorized:&dyn Fn()->bool,
+    select:impl FnMut(BlackChpokHistoryReceipt,BlackChpokPhaseBlockIdentity)
+        ->io::Result<Option<Vec<BlackChpokPhaseBlockIdentity>>>,
+    publish:impl FnMut(BlackChpokHistoryReceipt,BlackChpokPhaseBlockIdentity,&[u8])->io::Result<()>
+    )->io::Result<()>{
+    if !blackchpok_loopback(endpoint){return Err(K::PermissionDenied.into());}
+    if !(Duration::from_millis(250)..=Duration::from_secs(60)).contains(&poll)
+        ||!(1..=64).contains(&max_steps){return Err(K::InvalidInput.into());}
+    blackchpok_key_check(&key,&peer)?;
+    let stop=control.blackchpok_stop_flag();
+    if !authorized(){return Err(K::PermissionDenied.into());}
+    let deadline=Instant::now()+Duration::from_secs(60);
+    let recovery_key=key.clone();let recovery_peer=peer.clone();
+    blackchpok_native_resume_service_with(args,control,
+        |request,attempt|{
+            blackchpok_check(deadline,stop,authorized)?;
+            if attempt>0{
+                blackchpok_service_pause(stop,Duration::from_millis(250u64<<attempt.saturating_sub(1).min(2)));
+            }
+            blackchpok_check(deadline,stop,authorized)?;
+            let socket=TcpStream::connect_timeout(&endpoint,Duration::from_millis(500))?;
+            let envelope=blackchpok_fetch_history(socket,recovery_key.clone(),recovery_peer.clone(),request,
+                deadline.min(Instant::now()+Duration::from_secs(15)),stop,authorized)?;
+            blackchpok_check(deadline,stop,authorized)?;
+            Ok(envelope)
+        },
+        move|role,sync,retention,_,control|{
+            blackchpok_serve_retained_loopback(role,sync,retention,endpoint,key,peer,control,poll,max_steps,
+                authorized,select,publish)
+        })
 }

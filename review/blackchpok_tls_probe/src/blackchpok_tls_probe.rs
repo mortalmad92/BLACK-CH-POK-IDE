@@ -3349,7 +3349,8 @@ mod blackchpok_tests {
                 blackchpok_native_role_service::{blackchpok_native_segmented_service_with,blackchpok_native_retained_service_with},
                 blackchpok_service_control::BlackChpokServiceControl,
             };
-            use super::blackchpok_history_transport::{blackchpok_serve_segmented_loopback,blackchpok_serve_retained_loopback,blackchpok_fetch_history};
+            use super::blackchpok_history_transport::{blackchpok_serve_segmented_loopback,blackchpok_serve_retained_loopback,
+                blackchpok_resume_retained_loopback,blackchpok_fetch_history};
             use std::{net::{TcpListener,TcpStream,Ipv4Addr},sync::atomic::{AtomicBool,Ordering},time::{Instant,Duration}};
             let mut chain_args=vec!["segmented-offline".into(),roles.config.clone().into_os_string(),roles.hash.clone().into(),
                 segment_root.0.clone().into_os_string(),segment_anchor.0.clone().into_os_string()];
@@ -3374,6 +3375,17 @@ mod blackchpok_tests {
                 prior.height.to_string().into(),blackchpok_hex(&prior.record_digest).into(),native.0.clone().into_os_string(),
                 blackchpok_hex(&native_profile).into(),revision.to_string().into(),host.0.clone().into_os_string(),
                 blackchpok_hex(&host_profile).into(),cache.0.clone().into_os_string(),"confirm-retained-offline".into()];
+            // A second independent retained fixture starts with both
+            // durable intents recorded but no successor block published.
+            // It must resume through TLS, then continue without duplicate
+            // application or implicit authority adoption.
+            let interrupted=BlackChpokPinTestDir::blackchpok_new();
+            let interrupted_anchor=BlackChpokPinTestDir::blackchpok_new();
+            let interrupted_native=BlackChpokPinTestDir::blackchpok_new();
+            let interrupted_host=BlackChpokPinTestDir::blackchpok_new();
+            let interrupted_cache=BlackChpokPinTestDir::blackchpok_new();
+            blackchpok_success(blackchpok_child_with_prefix(&roles.light,&["review"],"initialize",
+                &roles.config,&roles.hash,&interrupted.0,&interrupted_anchor.0,None,&[],None),&blackchpok_head(initial));
             let (server_key,server_pin)=blackchpok_ephemeral_identity();
             let (client_key,client_pin)=blackchpok_ephemeral_identity();
             let listener=TcpListener::bind((Ipv4Addr::LOCALHOST,0)).unwrap();
@@ -3387,6 +3399,9 @@ mod blackchpok_tests {
             let control=BlackChpokServiceControl::blackchpok_from_host(&stop,&mut ready);
             std::thread::scope(|scope|{
                 let stop_ref=&stop;let ready_ref=&service_ready;
+                let interrupted_ref=&interrupted.0;let interrupted_anchor_ref=&interrupted_anchor.0;
+                let interrupted_native_ref=&interrupted_native.0;let interrupted_host_ref=&interrupted_host.0;
+                let interrupted_cache_ref=&interrupted_cache.0;
                 let worker=scope.spawn(move||{
                     struct BlackChpokStopOnExit<'a>(&'a AtomicBool);
                     impl Drop for BlackChpokStopOnExit<'_>{fn drop(&mut self){self.0.store(true,Ordering::Release);}}
@@ -3400,6 +3415,38 @@ mod blackchpok_tests {
                     assert!(blackchpok_fetch_history(TcpStream::connect_timeout(&endpoint,Duration::from_secs(2)).unwrap(),
                         client_key.clone(),server_pin.clone(),&unknown,Instant::now()+Duration::from_secs(10),
                         stop_ref,&||true).is_err());
+                    let middle_floor=BlackChpokPhaseArchiveFloor::blackchpok_from_identity(plan[1]);
+                    for (root,pin) in [(interrupted_native_ref,native_profile),(interrupted_host_ref,host_profile)]{
+                        let mut retained=BlackChpokHistoryRetention::blackchpok_initialize(root,interrupted_ref,
+                            interrupted_anchor_ref,hash,pin,prior,true).unwrap();
+                        assert_eq!(retained.blackchpok_receipt(hash).unwrap().revision,revision);
+                        retained.blackchpok_begin(hash,middle_floor).unwrap();
+                    }
+                    let mut resume_args=light_args.clone();
+                    resume_args[3]=interrupted_ref.clone().into_os_string();
+                    resume_args[4]=interrupted_anchor_ref.clone().into_os_string();
+                    resume_args[7]=interrupted_native_ref.clone().into_os_string();
+                    resume_args[10]=interrupted_host_ref.clone().into_os_string();
+                    resume_args[12]=interrupted_cache_ref.clone().into_os_string();
+                    resume_args.extend(["resume-target".into(),middle_floor.height.to_string().into(),
+                        blackchpok_hex(&middle_floor.record_digest).into()]);
+                    let interrupted_stop=AtomicBool::new(false);
+                    let recovered_views=std::cell::Cell::new(0);
+                    let mut recovered_ready=||{assert_eq!(recovered_views.get(),1);Ok(())};
+                    blackchpok_resume_retained_loopback(&resume_args,endpoint,client_key.clone(),server_pin.clone(),
+                        BlackChpokServiceControl::blackchpok_from_host(&interrupted_stop,&mut recovered_ready),
+                        Duration::from_millis(250),2,&||Instant::now()<deadline,
+                        |_,_|Ok(Some(plan.to_vec())),
+                        |receipt,identity,snapshot|{
+                            let index=recovered_views.get();
+                            assert_eq!(identity,plan[index+1]);
+                            assert_eq!(receipt.revision,revision+2*(index as u64+1));
+                            assert!(std::str::from_utf8(snapshot).unwrap().contains("\"freshness\":\"retained-only\""));
+                            recovered_views.set(index+1);
+                            if identity==accepted{interrupted_stop.store(true,Ordering::Release);}
+                            Ok(())
+                        }).unwrap();
+                    assert_eq!(recovered_views.get(),2);
                     let views=std::cell::Cell::new(0);
                     let mut ready=||{assert_eq!(views.get(),1);Ok(())};
                     blackchpok_native_retained_service_with(&light_args,
@@ -3448,6 +3495,8 @@ mod blackchpok_tests {
                 std::str::from_utf8(&committed.stdout).unwrap());
             blackchpok_success(blackchpok_child_with_prefix(&roles.light,&["review"],"head",
                 &roles.config,&roles.hash,&consumer.0,&consumer_anchor.0,Some(target),&[],None),&blackchpok_head(accepted));
+            blackchpok_success(blackchpok_child_with_prefix(&roles.light,&["review"],"head",
+                &roles.config,&roles.hash,&interrupted.0,&interrupted_anchor.0,Some(target),&[],None),&blackchpok_head(accepted));
         }
         // This Light Node missed the entire two-block history. It cannot
         // derive the target from the same peer; use the retained test receipt.

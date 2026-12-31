@@ -38,6 +38,8 @@ Documentation consolidated without a product version increment; see the current 
 
 - Resolve LPAC's own local application directory via Win32, retain exact scratch and isolation, capture immediate launch error/stage in hosted review, and trigger review for real Rust entrypoint changes.
 
+- Resume a previously interrupted native Light Node history intent through bounded authenticated loopback exchange, retaining the original role/receipt fences and continuing the same managed synchronization path after verified recovery.
+
 ## [0.1.0-dev.20] - 2026-12-31
 
 - Add cooperative Windows SCM Stop for the exact provisioned offline Chain/Light Node, with retained executable pin, exact registration, running state, STOP capability and stable PID observation. No process termination or automatic retry.
