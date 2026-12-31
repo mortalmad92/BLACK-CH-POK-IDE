@@ -273,7 +273,35 @@ try {
     foreach ($gate in $gates) {
         $log = Join-Path $evidence $gate[2]
         cargo +1.88.0-x86_64-pc-windows-msvc test --locked --target x86_64-pc-windows-msvc --bin blackchpok --target-dir (Join-Path $root 'rust-target') $gate[0] -- --ignored --exact --nocapture --test-threads=1 2>&1 | Tee-Object -FilePath $log
-        if ($LASTEXITCODE -ne 0) { throw "Hosted gate failed: $($gate[0])" }
+        if ($LASTEXITCODE -ne 0) {
+            if ($gate[0] -like '*windows_lpac_hosted_rehearsal') {
+                # STATUS_DLL_INIT_FAILED can occur before rustc emits any
+                # diagnostics. Capture only safe Windows loader event fields;
+                # never include executable paths, user data or raw messages.
+                try {
+                    $events = Get-WinEvent -FilterHashtable @{
+                        LogName = 'Application'
+                        StartTime = (Get-Date).AddMinutes(-15)
+                    } -ErrorAction Stop | Where-Object {
+                        $_.ProviderName -in @('Application Error','Windows Error Reporting','SideBySide') -and
+                        $_.Message -match 'rustc\.exe'
+                    } | Select-Object -First 8
+                    foreach ($event in $events) {
+                        $xml = [xml]$event.ToXml()
+                        $fields = [ordered]@{}
+                        foreach ($item in $xml.Event.EventData.Data) {
+                            $name = [string]$item.Name
+                            if ($name -in @('AppName','ModuleName','ExceptionCode','FaultingOffset','ProcessId')) {
+                                $fields[$name] = [string]$item.'#text'
+                            }
+                        }
+                        [ordered]@{ EventId = $event.Id; Provider = $event.ProviderName; Fields = $fields } |
+                            ConvertTo-Json -Compress -Depth 3 | Add-Content -LiteralPath $log
+                    }
+                } catch {}
+            }
+            throw "Hosted gate failed: $($gate[0])"
+        }
         $lines = Get-Content -LiteralPath $log
         if (@($lines | Where-Object { $_ -match [regex]::Escape($gate[1]) }).Count -ne 1 -or -not ($lines -match 'test result: ok\. 1 passed; 0 failed; 0 ignored;')) { throw "Missing exact hosted gate result: $($gate[0])" }
         if ($gate[0] -like '*windows_lpac_hosted_rehearsal' -and @($lines | Where-Object { $_ -ceq 'BLACKCHPOK_LPAC_RUSTC_STARTUP_OK' }).Count -ne 1) {
