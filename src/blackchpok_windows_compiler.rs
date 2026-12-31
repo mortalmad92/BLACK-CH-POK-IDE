@@ -946,14 +946,87 @@ mod blackchpok_tests{
         assert!(matches!(rejected,Err(BlackChpokCompilerError::Approval)));
         println!("BLACKCHPOK_LPAC_ORDINARY_CONTAINER_REJECTED");
     }
+    fn blackchpok_probe_minimal_startup(
+        compiler:&BlackChpokWindowsCompiler,executable:&Path,arguments:&str,lpac:bool,
+    )->BlackChpokResult<i32>{
+        use BlackChpokCompilerError as E;
+        let sid=blackchpok_sid()?;
+        blackchpok_require_no_loopback(&sid)?;
+        let local=blackchpok_appcontainer_local(&sid)?;
+        let env=blackchpok_environment(&compiler.scratch,&local,&compiler.sysroot)?;
+        let application=blackchpok_wide(executable.as_os_str())?;
+        let mut command=blackchpok_wide(std::ffi::OsStr::new(&format!(
+            "\"{}\" {arguments}",executable.display())))?;
+        let work=blackchpok_wide(compiler.scratch.as_os_str())?;
+        let mut caps=BlackChpokSecurityCapabilities{
+            sid:sid.0,capabilities:null_mut(),count:0,reserved:0};
+        let mut attrs=BlackChpokAttributes::blackchpok_new()?;
+        let mut lpac_policy=1u32;
+        unsafe{
+            attrs.blackchpok_add(BLACKCHPOK_ATTR_SECURITY,&mut caps)?;
+            if lpac{attrs.blackchpok_add(BLACKCHPOK_ATTR_LPAC,&mut lpac_policy)?;}
+        }
+        let mut startup:BlackChpokStartupEx=unsafe{std::mem::zeroed()};
+        startup.startup.cb=std::mem::size_of::<BlackChpokStartupEx>() as u32;
+        startup.attributes=attrs.storage.as_mut_ptr().cast();
+        let mut info:BlackChpokProcessInfo=unsafe{std::mem::zeroed()};
+        let flags=0x00080000|0x4|0x400|0x08000000;
+        let created=unsafe{CreateProcessW(application.as_ptr(),command.as_mut_ptr(),null(),null(),0,
+            flags,env.as_ptr().cast(),work.as_ptr(),&mut startup.startup,&mut info)};
+        if created==0{return Err(blackchpok_approval_stage("minimal-container-create"));}
+        let process=blackchpok_handle(info.process)?;
+        let thread=blackchpok_handle(info.thread)?;
+        let result=(||{
+            let mut raw=null_mut();
+            if unsafe{OpenProcessToken(process.as_raw_handle(),8|2,&mut raw)}==0{
+                return Err(blackchpok_approval_stage("minimal-container-token"));
+            }
+            let token=blackchpok_handle(raw)?;
+            if blackchpok_token_dword(token.as_raw_handle(),29)?==0{
+                return Err(blackchpok_approval_stage("minimal-container-token-type"));
+            }
+            if lpac{
+                blackchpok_require_lpac(token.as_raw_handle(),&sid)?;
+            }else if blackchpok_package_access(token.as_raw_handle(),&sid)?!=(true,true){
+                return Err(blackchpok_approval_stage("minimal-container-access"));
+            }
+            if unsafe{ResumeThread(thread.as_raw_handle())}==u32::MAX{
+                return Err(blackchpok_approval_stage("minimal-container-resume"));
+            }
+            if unsafe{WaitForSingleObject(process.as_raw_handle(),10_000)}!=0{
+                return Err(blackchpok_approval_stage("minimal-container-timeout"));
+            }
+            let mut exit=0u32;
+            if unsafe{GetExitCodeProcess(process.as_raw_handle(),&mut exit)}==0{
+                return Err(blackchpok_approval_stage("minimal-container-exit"));
+            }
+            Ok(exit as i32)
+        })();
+        if result.is_err(){unsafe{TerminateProcess(process.as_raw_handle(),1);}}
+        result
+    }
     #[test]
     #[ignore="disposable hosted Windows x64 LPAC fixture only"]
     fn blackchpok_windows_lpac_hosted_rehearsal(){
         let (fixture,mut compiler,profile)=BlackChpokHostedCompilerFixture::blackchpok_create();
         blackchpok_reject_ordinary_container(&compiler);
         let stop=AtomicBool::new(false);
-        // Compare identical copied rustc + sanitized environment on the
-        // host, in a regular AppContainer and in LPAC before compiler entry.
+        // First isolate the security token from Job Object, inherited
+        // handles and child-process attributes. These four probes launch
+        // only trusted system/rustc binaries, with no inherited handles.
+        let system=PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
+        for (label,executable,arguments,lpac) in [
+            ("WHOAMI_APPCONTAINER",system.join("whoami.exe"),"/all",false),
+            ("WHOAMI_LPAC",system.join("whoami.exe"),"/all",true),
+            ("RUSTC_APPCONTAINER",compiler.rustc.clone(),"--version",false),
+            ("RUSTC_LPAC",compiler.rustc.clone(),"--version",true),
+        ]{
+            match blackchpok_probe_minimal_startup(&compiler,&executable,arguments,lpac){
+                Ok(exit)=>println!("BLACKCHPOK_LPAC_MINIMAL_{label} exit={:#010x}",exit as u32),
+                Err(error)=>println!("BLACKCHPOK_LPAC_MINIMAL_{label} error={error:?}"),
+            }
+        }
+        // Compare the complete production launch attributes separately.
         let host=compiler.blackchpok_probe_host_startup();
         let ordinary=compiler.blackchpok_probe_ordinary_startup(&stop);
         let restricted=compiler.blackchpok_probe_startup(&stop);
