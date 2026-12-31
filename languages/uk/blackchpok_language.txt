@@ -466,3 +466,5 @@ blackchpok_v5_cpu_compatible=Набір інструкцій CPU відпові�
 blackchpok_v5_cpu_incompatible=Ця збірка Engine для Windows x64 AVX2 несумісна з обладнанням. На вузли це не впливає.
 blackchpok_v5_worker_threads=Автоматична кількість потоків інференсу
 blackchpok_host_ram_unavailable=Недостатньо доступних ресурсів для точного контексту. Менший контекст не підставлено.
+blackchpok_host_use_selected_model=Підготувати модель, вибрану в Model Hub
+blackchpok_host_model_selection_notice=Запуск доступний лише для моделей, явно дозволених незалежно допущеним профілем. Збережений сеанс відновлюється з тією самою моделлю.

@@ -34,16 +34,21 @@ pub(crate) struct BlackChpokHostPreference{
     pub(crate) path:String,
     pub(crate) digest:[u8;32],
     pub(crate) context:Option<u32>,
+    pub(crate) model_digest:Option<[u8;32]>,
 }
 impl BlackChpokHostPreference{
     pub(crate) fn blackchpok_new(path:String,digest:[u8;32])->Option<Self>{
         if path.len()>2048||path.trim()!=path||path.chars().any(char::is_control)
             ||!Path::new(&path).is_absolute()||digest==[0;32]{return None;}
-        Some(Self{path,digest,context:None})
+        Some(Self{path,digest,context:None,model_digest:None})
     }
     pub(crate) fn blackchpok_with_context(mut self,context:u32)->Option<Self>{
         if !(512..=131072).contains(&context){return None;}
         self.context=Some(context);Some(self)
+    }
+    pub(crate) fn blackchpok_with_model(mut self,digest:[u8;32])->Option<Self>{
+        if digest==[0;32]{return None;}
+        self.model_digest=Some(digest);Some(self)
     }
 }
 
@@ -120,6 +125,9 @@ impl BlackChpokPreferences {
             encoded.push_str(&format!("blackchpok_host_profile={}\nblackchpok_host_digest={}\n",
                 profile.path,crate::blackchpok_os_sha256::blackchpok_hex_sha256(profile.digest)));
             if let Some(context)=profile.context{encoded.push_str(&format!("blackchpok_host_context={context}\n"));}
+            if let Some(digest)=profile.model_digest{
+                encoded.push_str(&format!("blackchpok_host_model={}\n",crate::blackchpok_os_sha256::blackchpok_hex_sha256(digest)));
+            }
         }
         for (key,profile) in ["blackchpok_chain_service","blackchpok_light_service"].into_iter().zip(&self.service_profiles){
             if let Some(profile)=profile{encoded.push_str(&format!("{key}={}\n",profile.blackchpok_encode()));}
@@ -139,12 +147,17 @@ impl BlackChpokPreferences {
         let light=fields.remove("blackchpok_light_service").map(|text|BlackChpokServicePreference::blackchpok_decode(text,true));
         let service_profiles=[match chain{Some(value)=>Some(value?),None=>None},match light{Some(value)=>Some(value?),None=>None}];
         let context=fields.remove("blackchpok_host_context").map(str::parse::<u32>).transpose().ok()?;
+        let model_digest=match fields.remove("blackchpok_host_model"){
+            Some(value)=>Some(crate::blackchpok_os_sha256::blackchpok_parse_sha256(value)?),
+            None=>None,
+        };
         let host_profile=match (fields.get("blackchpok_host_profile"),fields.get("blackchpok_host_digest")){
-            (None,None) if fields.len()==7&&context.is_none()=>None,
+            (None,None) if fields.len()==7&&context.is_none()&&model_digest.is_none()=>None,
             (Some(path),Some(digest)) if fields.len()==9=>{
                 let saved=BlackChpokHostPreference::blackchpok_new(
                     (*path).to_owned(),crate::blackchpok_os_sha256::blackchpok_parse_sha256(digest)?)?;
-                Some(if let Some(context)=context{saved.blackchpok_with_context(context)?}else{saved})
+                let saved=if let Some(context)=context{saved.blackchpok_with_context(context)?}else{saved};
+                Some(if let Some(digest)=model_digest{saved.blackchpok_with_model(digest)?}else{saved})
             }
             _=>return None,
         };
@@ -375,7 +388,7 @@ mod blackchpok_tests {
         let path=std::env::temp_dir().join("profile.txt").to_string_lossy().into_owned();
         let saved=BlackChpokHostPreference::blackchpok_new(path,[7;32]).unwrap();
         assert!(saved.clone().blackchpok_with_context(0).is_none());
-        value.host_profile=saved.blackchpok_with_context(8192);
+        value.host_profile=saved.blackchpok_with_context(8192).and_then(|p|p.blackchpok_with_model([9;32]));
         let encoded=value.blackchpok_encode();
         assert_eq!(BlackChpokPreferences::blackchpok_decode(&encoded),Some(value));
         assert!(BlackChpokPreferences::blackchpok_decode(&encoded.replace("context=8192","context=131073")).is_none());

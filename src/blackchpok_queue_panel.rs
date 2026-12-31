@@ -309,7 +309,7 @@ impl BlackChpokQueuePanel{
     }
     #[cfg(all(windows,target_arch="x86_64"))]
     fn blackchpok_start_host_preparation(&mut self,ctx:&egui::Context,
-        expected:Option<crate::blackchpok_preferences::BlackChpokHostPreference>){
+        expected:Option<crate::blackchpok_preferences::BlackChpokHostPreference>,selected_model:Option<PathBuf>){
         if self.blackchpok_host_busy()||self.worker.is_some()||self.agent_worker.is_some()||self.prepared_agent.is_some()
             ||self.staged.is_some()||self.pending_goal.is_some()||!self.blackchpok_bound_first_draft()
             ||!blackchpok_draft_allows_start(&self.agent_goal,self.agent_resume.is_some())
@@ -323,7 +323,8 @@ impl BlackChpokQueuePanel{
         self.host_error=None;self.host_preference_candidate=None;
         match std::thread::Builder::new().name("blackchpok_host_prepare".into()).spawn(move||{
             let result=crate::blackchpok_host_admission::blackchpok_prepare_host(&path,root.as_deref(),resume,
-                expected.as_ref().map(|p|p.digest),expected.as_ref().and_then(|p|p.context),&flag);
+                expected.as_ref().map(|p|p.digest),expected.as_ref().and_then(|p|p.context),
+                expected.as_ref().and_then(|p|p.model_digest),selected_model.as_deref(),&flag);
             ctx.request_repaint();result
         }){
             Ok(worker)=>self.host_job=Some(BlackChpokHostJob{stop,worker}),
@@ -704,7 +705,7 @@ impl BlackChpokQueuePanel{
         if let Some(expected)=self.host_restore.take(){
             // One preparation per explicit remembered preference and app
             // launch. Never load the model or dispatch a task implicitly.
-            self.blackchpok_start_host_preparation(ctx,Some(expected));
+            self.blackchpok_start_host_preparation(ctx,Some(expected),None);
         }
         if self.agent_worker.is_some()||self.worker.is_some()||self.blackchpok_host_busy(){ctx.request_repaint_after(std::time::Duration::from_millis(100));}
     }
@@ -770,9 +771,9 @@ impl BlackChpokQueuePanel{
         }
     }
     pub(crate) fn blackchpok_show(&mut self,ui:&mut egui::Ui,language:&BlackChpokLanguage,inspection_busy:bool,
-        remembered:&mut Option<crate::blackchpok_preferences::BlackChpokHostPreference>){
+        remembered:&mut Option<crate::blackchpok_preferences::BlackChpokHostPreference>,selected_model:Option<PathBuf>){
         #[cfg(not(all(windows,target_arch="x86_64")))]
-        let _=remembered;
+        let _=(remembered,selected_model);
         self.blackchpok_poll();
         self.blackchpok_poll_agent();self.blackchpok_poll_host();
         let tr=|key:&str|language.blackchpok_text(key);
@@ -798,7 +799,15 @@ impl BlackChpokQueuePanel{
                         &&(self.goal.trim().is_empty()||self.agent_goal.trim().is_empty());
                     if ui.add_enabled(ready,egui::Button::new(tr("blackchpok_host_prepare"))).clicked(){
                         let expected=remembered.as_ref().filter(|p|p.path==self.host_profile).cloned();
-                        self.blackchpok_start_host_preparation(ui.ctx(),expected);
+                        self.blackchpok_start_host_preparation(ui.ctx(),expected,None);
+                    }
+                    if let Some(path)=selected_model.as_ref(){
+                        if ui.add_enabled(ready&&!self.blackchpok_host_busy()&&self.agent_resume.is_none(),
+                            egui::Button::new(tr("blackchpok_host_use_selected_model"))).clicked(){
+                            let expected=remembered.as_ref().filter(|p|p.path==self.host_profile).cloned();
+                            self.blackchpok_start_host_preparation(ui.ctx(),expected,Some(path.clone()));
+                        }
+                        ui.weak(tr("blackchpok_host_model_selection_notice"));
                     }
                     if let Some(error)=self.host_error{
                         ui.label(tr(if error==io::ErrorKind::PermissionDenied{"blackchpok_host_not_admitted"}

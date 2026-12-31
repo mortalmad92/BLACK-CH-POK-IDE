@@ -372,7 +372,8 @@ impl eframe::App for BlackChpokVisualFoundation {
             let response = egui::TopBottomPanel::bottom("queue").resizable(true).default_height(self.preferences.panel_sizes[4] as f32).show(ctx, |ui| { ui.heading(labels[4]); egui::ScrollArea::vertical().id_salt("blackchpok_queue_panel").show(ui,|ui|{
                 self.queue_panel.blackchpok_offer_workspace(ui,&locale,self.editor.blackchpok_workspace_draft());
                 self.queue_panel.blackchpok_show_model_review(ui,&locale,self.model_hub.blackchpok_review_observation());
-                self.queue_panel.blackchpok_show(ui,&locale,self.model_hub.blackchpok_shutdown_busy(),&mut self.preferences.host_profile);
+                self.queue_panel.blackchpok_show(ui,&locale,self.model_hub.blackchpok_shutdown_busy(),&mut self.preferences.host_profile,
+                    self.model_hub.blackchpok_selected_model());
             }); });
             self.blackchpok_record_panel(4, response.response.rect.height());
         }

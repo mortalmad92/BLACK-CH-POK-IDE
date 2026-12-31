@@ -29,7 +29,7 @@ struct BlackChpokCompilerAdmission{
 #[derive(Debug)]
 struct BlackChpokHostAdmission{
     workspace:PathBuf,queue:PathBuf,chat:String,bundle:PathBuf,bundle_pin:String,
-    model:PathBuf,model_pin:String,ram:u64,context:u32,embeddings:bool,
+    model:PathBuf,model_pin:String,alternates:Vec<(PathBuf,String)>,ram:u64,context:u32,embeddings:bool,
     compiler:Option<BlackChpokCompilerAdmission>,
     research:Option<BlackChpokResearchAdmission>,
 }
@@ -76,6 +76,25 @@ fn blackchpok_path(s:&str)->io::Result<PathBuf>{
     if !p.is_absolute()||p.parent().is_none()||s.len()>4096{return Err(blackchpok_invalid());}
     Ok(p)
 }
+impl BlackChpokHostAdmission{
+    // Path and digest are selectors, never independent grants. A saved
+    // digest uniquely names one entry of the exact previously pinned
+    // profile. Explicit selection has no silent fallback to the default.
+    fn blackchpok_select_model(&mut self,requested:Option<&Path>,remembered:Option<[u8;32]>)->io::Result<()>{
+        let mut entries=std::iter::once((&self.model,&self.model_pin)).chain(
+            self.alternates.iter().map(|(path,pin)|(path,pin)));
+        let chosen=if let Some(path)=requested{
+            entries.find(|(candidate,_)|candidate.as_path()==path)
+        }else if let Some(pin)=remembered{
+            entries.find(|(_,candidate)|blackchpok_parse_sha256(candidate)==Some(pin))
+        }else{
+            entries.next()
+        }.ok_or_else(blackchpok_denied)?;
+        let (path,pin)=(chosen.0.clone(),chosen.1.clone());
+        self.model=path;self.model_pin=pin;
+        Ok(())
+    }
+}
 fn blackchpok_parse_admission(bytes:&[u8])->io::Result<BlackChpokHostAdmission>{
     if bytes.is_empty()||bytes.len()>BLACKCHPOK_ADMISSION_MAX||!bytes.ends_with(b"\n"){return Err(blackchpok_invalid());}
     let raw=std::str::from_utf8(bytes).map_err(|_|blackchpok_invalid())?;
@@ -85,7 +104,7 @@ fn blackchpok_parse_admission(bytes:&[u8])->io::Result<BlackChpokHostAdmission>{
     let mut fields=BTreeMap::new();
     for line in lines{
         let (key,value)=line.split_once('=').ok_or_else(blackchpok_invalid)?;
-        if key.is_empty()||value.is_empty()||value.trim()!=value||fields.len()>=52
+        if key.is_empty()||value.is_empty()||value.trim()!=value||fields.len()>=60
             ||fields.insert(key,value).is_some(){return Err(blackchpok_invalid());}
     }
     let workspace=blackchpok_path(blackchpok_take(&mut fields,"workspace")?)?;
@@ -95,6 +114,19 @@ fn blackchpok_parse_admission(bytes:&[u8])->io::Result<BlackChpokHostAdmission>{
     let bundle_pin=blackchpok_take(&mut fields,"bundle_sha256")?.to_owned();
     let model_pin=blackchpok_take(&mut fields,"model_sha256")?.to_owned();
     blackchpok_pin(&bundle_pin)?;blackchpok_pin(&model_pin)?;
+    let mut alternates=Vec::new();
+    let mut paths=BTreeSet::from([model.to_string_lossy().to_ascii_lowercase()]);
+    let mut pins=BTreeSet::from([model_pin.clone()]);
+    for index in 1..=8{
+        let name=format!("model_option_{index}");
+        let Some(value)=fields.remove(name.as_str())else{break;};
+        let (path,pin)=value.split_once('|').ok_or_else(blackchpok_invalid)?;
+        let path=blackchpok_path(path)?;blackchpok_pin(pin)?;
+        if !paths.insert(path.to_string_lossy().to_ascii_lowercase())||!pins.insert(pin.to_owned()){
+            return Err(blackchpok_invalid());
+        }
+        alternates.push((path,pin.to_owned()));
+    }
     let chat=blackchpok_take(&mut fields,"chat")?.to_owned();
     if chat.len()>64{return Err(blackchpok_invalid());}
     let ram=blackchpok_take(&mut fields,"ram_bytes")?.parse::<u64>().map_err(|_|blackchpok_invalid())?;
@@ -118,7 +150,7 @@ fn blackchpok_parse_admission(bytes:&[u8])->io::Result<BlackChpokHostAdmission>{
     };
     let research=blackchpok_research_admission(&mut fields,compiler.is_some())?;
     if !fields.is_empty(){return Err(blackchpok_invalid());}
-    Ok(BlackChpokHostAdmission{workspace,queue,chat,bundle,bundle_pin,model,model_pin,ram,context,embeddings,compiler,research})
+    Ok(BlackChpokHostAdmission{workspace,queue,chat,bundle,bundle_pin,model,model_pin,alternates,ram,context,embeddings,compiler,research})
 }
 fn blackchpok_separate(a:&Path,b:&Path)->bool{
     let a=PathBuf::from(a.to_string_lossy().to_ascii_lowercase());
@@ -192,8 +224,20 @@ mod blackchpok_host{
     }
     pub(crate) fn blackchpok_prepare_host(path:&Path,open_root:Option<&Path>,
         resume:Option<BlackChpokV5SessionIdentity>,expected:Option<[u8;32]>,remembered_context:Option<u32>,
+        remembered_model:Option<[u8;32]>,selected_model:Option<&Path>,
         stop:&AtomicBool)->io::Result<BlackChpokPreparedHost>{
-        let (grant,digest)=blackchpok_load_admission(path,expected,stop)?;
+        let (mut grant,digest)=blackchpok_load_admission(path,expected,stop)?;
+        if remembered_model.is_some()&&expected.is_none(){return Err(blackchpok_denied());}
+        let selection=selected_model.map(Path::canonicalize).transpose()?;
+        let selector=remembered_model.or_else(||resume.map(|identity|identity.model_digest));
+        grant.blackchpok_select_model(selection.as_deref(),selector)?;
+        let selected_digest=blackchpok_pin(&grant.model_pin)?;
+        // A context remembered for another model is not a resource
+        // guarantee for this explicitly chosen model. Exact resume still
+        // requires the old model identity and cannot switch implicitly.
+        let remembered_context=if selection.is_some()&&remembered_model!=Some(selected_digest){
+            None
+        }else{remembered_context};
         if !crate::blackchpok_native_profile::blackchpok_v5_cpu_supported(){return Err(io::ErrorKind::Unsupported.into());}
         if remembered_context.is_some_and(|n|expected.is_none()||!(512..=131072).contains(&n)
             ||(grant.context!=0&&grant.context!=n)||resume.is_some_and(|identity|identity.context!=n)){
@@ -238,7 +282,8 @@ mod blackchpok_host{
         let identity=BlackChpokV5SessionIdentity{bundle_digest:bundle.blackchpok_digest(),model_digest:model.blackchpok_digest(),
             context,allow_embeddings:grant.embeddings};
         let preference=path.to_str().and_then(|p|crate::blackchpok_preferences::BlackChpokHostPreference::blackchpok_new(p.to_owned(),digest))
-            .and_then(|saved|saved.blackchpok_with_context(context));
+            .and_then(|saved|saved.blackchpok_with_context(context))
+            .and_then(|saved|saved.blackchpok_with_model(identity.model_digest));
         blackchpok_hash_stop(stop)?;
         workspace_scope.blackchpok_verify_root().map_err(|_|blackchpok_denied())?;
         let compiler=match grant.compiler{
@@ -321,6 +366,31 @@ mod blackchpok_tests{
         fields.insert("research_source_3","docs.rust-lang.org|/book|1.1.1.1");
         assert!(blackchpok_research_admission(&mut fields,true).unwrap().is_some());
         assert!(!fields.is_empty()); // Full profile rejects skipped indexes.
+    }
+    #[test]
+    fn blackchpok_alternate_models_only_narrow_exact_profile(){
+        let fixture=blackchpok_fixture();
+        let path=std::env::temp_dir().join("alternative.gguf");
+        let extra=format!("model_option_1={}|{}\n",path.display(),"c".repeat(64));
+        let source=format!("{fixture}{extra}");
+        let mut profile=blackchpok_parse_admission(source.as_bytes()).unwrap();
+        assert_eq!(profile.alternates.len(),1);
+        profile.blackchpok_select_model(Some(&path),None).unwrap();
+        assert_eq!(profile.model_pin,"c".repeat(64));
+        let mut profile=blackchpok_parse_admission(source.as_bytes()).unwrap();
+        profile.blackchpok_select_model(None,Some([0xcc;32])).unwrap();
+        assert_eq!(profile.model,path);
+        let mut profile=blackchpok_parse_admission(source.as_bytes()).unwrap();
+        assert!(profile.blackchpok_select_model(None,Some([0xdd;32])).is_err());
+        assert!(profile.blackchpok_select_model(Some(&path.with_file_name("unknown.gguf")),None).is_err());
+        for invalid in [
+            extra.replace("model_option_1","model_option_2"),
+            extra.replace(&"c".repeat(64),&"b".repeat(64)),
+            extra.replace(&"c".repeat(64),&"0".repeat(64)),
+            format!("{extra}{}",extra.replace("model_option_1","model_option_2")),
+        ]{
+            assert!(blackchpok_parse_admission(format!("{fixture}{invalid}").as_bytes()).is_err());
+        }
     }
     #[test]
     fn blackchpok_exact_host_profile_rejects_ambiguous_inputs(){

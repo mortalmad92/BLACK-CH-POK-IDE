@@ -466,3 +466,5 @@ blackchpok_v5_cpu_compatible=CPU instruction set matches the Windows x64 V5 lane
 blackchpok_v5_cpu_incompatible=This Windows x64 AVX2 Engine build cannot run on this host. Node roles are unaffected.
 blackchpok_v5_worker_threads=Automatic inference worker threads
 blackchpok_host_ram_unavailable=Insufficient available resources for the exact context. No smaller context was substituted.
+blackchpok_host_use_selected_model=Prepare selected Model Hub model
+blackchpok_host_model_selection_notice=Only models explicitly listed in the independently admitted host profile can run. A retained session resumes its exact model.

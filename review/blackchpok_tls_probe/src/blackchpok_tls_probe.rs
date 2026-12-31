@@ -3381,7 +3381,8 @@ mod blackchpok_tests {
             let stop=AtomicBool::new(false);
             let service_ready=AtomicBool::new(false);
             let deadline=Instant::now()+Duration::from_secs(60);
-            let (send,receive)=std::sync::mpsc::sync_channel(1);
+            let (send,receive)=std::sync::mpsc::sync_channel::<[
+                blackchpok_crypto::blackchpok_storage_lease::blackchpok_phase_block_store::BlackChpokPhaseBlockIdentity;3]>(1);
             let mut ready=||{service_ready.store(true,Ordering::Release);Ok(())};
             let control=BlackChpokServiceControl::blackchpok_from_host(&stop,&mut ready);
             std::thread::scope(|scope|{

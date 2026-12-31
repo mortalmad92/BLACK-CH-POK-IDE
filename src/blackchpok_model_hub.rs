@@ -207,6 +207,10 @@ impl BlackChpokModelHub{
         });
         ui.weak(tr("blackchpok_model_auto_notice"));
     }
+    pub(crate) fn blackchpok_selected_model(&self)->Option<PathBuf>{
+        let path=PathBuf::from(&self.path);
+        blackchpok_model_path(&path).then_some(path)
+    }
     fn blackchpok_select_catalog_path(&mut self,path:String){
         if self.path!=path{
             self.path=path;self.model_pin.clear();self.result=None;self.profile=None;self.pair_result=None;

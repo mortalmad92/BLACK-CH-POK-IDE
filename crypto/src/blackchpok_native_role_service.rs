@@ -151,6 +151,9 @@ pub fn blackchpok_native_retained_service_with(args:&[OsString],
     blackchpok_explorer_cache::blackchpok_check_paths(host,archive,anchor,config)?;
     blackchpok_explorer_cache::blackchpok_check_paths(native,archive,anchor,host)?;
     blackchpok_explorer_cache::blackchpok_check_paths(cache,archive,anchor,host)?;
+    blackchpok_explorer_cache::blackchpok_check_paths(native,archive,anchor,config)?;
+    blackchpok_explorer_cache::blackchpok_check_paths(cache,archive,anchor,config)?;
+    blackchpok_explorer_cache::blackchpok_check_paths(cache,archive,anchor,native)?;
     let bytes=blackchpok_read_file(config,BLACKCHPOK_BOOTSTRAP_MAX).map_err(|_|I::InvalidData)?;
     let genesis=blackchpok_role_genesis(&bytes,hash).map_err(|_|I::InvalidData)?;
     let initial=BlackChpokPhaseBlockStore::blackchpok_initial(&genesis).map_err(|_|I::InvalidData)?;

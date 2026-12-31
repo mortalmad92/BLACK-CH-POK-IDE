@@ -17,6 +17,8 @@
 
 ## Exact CI ledger
 
+- `bf05adc49ebd945e213d5d6962a9050788fbad19`: Platform Windows x64 IDE job 163676222246 PASS; TLS Linux job 163676220501 failed E0282 (identity channel type), corrected in successor. Native hosted joint review and remaining jobs incomplete at inspection. No readiness credit.
+
 - `ad7533813dc2b33c9dd0e9079c8b835c240fe299`: [Platform 52868423077](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/52868423077) PASS. Current 1A/1B integration authored, targeted CI pending; maturity unchanged.
 
 - `f3b179e49dc068e366fe5275e61de8b0a848d1be`: [native bridge review 52867707404](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/52867707404) PASS; exact hosted job 163665027707 emitted actual `BLACKCHPOK_V5_HOSTED_CPU_INFERENCE_REVIEW_OK tokens=7 bytes=27 elapsed_ms=74 embedding_dim=576` and 1 passed, 0 failed/ignored. [Platform 52867707394](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/52867707394) PASS. Representative Engine evidence only, not a benchmark on the owner's hardware or independent admission. Current product `ad7533813dc2b33c9dd0e9079c8b835c240fe299` Platform 52868423077 in progress at initial inspection. No other score change. See [execution roadmap](blackchpok_roadmap.md).
