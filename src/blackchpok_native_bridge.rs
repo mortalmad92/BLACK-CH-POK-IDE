@@ -288,7 +288,17 @@ pub(crate) unsafe fn blackchpok_resume_admitted_guardian_agent(
 
 // Same trusted-host gate and exclusive lease for the physical ABI rehearsal.
 // Private: no new caller authority, unchecked constructor or second model load.
-unsafe fn blackchpok_open_admitted_session(mut bundle:BlackChpokVerifiedBundle,
+unsafe fn blackchpok_open_admitted_session(bundle:BlackChpokVerifiedBundle,
+    model:BlackChpokVerifiedModel,available_ram:u64,context:u32,allow_embeddings:bool,
+    stop:&AtomicBool)->BlackChpokResult<BlackChpokBridgeSession>{
+    // SAFETY: independent product admission remains the caller's obligation.
+    unsafe{blackchpok_open_checked_session(bundle,model,available_ram,context,allow_embeddings,stop)}
+}
+// Private shared execution path. All product callers must pass through
+// admitted_session. The separately compiled test harness can exercise the
+// same loader in an isolated disposable review environment, without
+// creating an admission record or granting authority to a product build.
+unsafe fn blackchpok_open_checked_session(mut bundle:BlackChpokVerifiedBundle,
     mut model:BlackChpokVerifiedModel,available_ram:u64,context:u32,allow_embeddings:bool,
     stop:&AtomicBool)->BlackChpokResult<BlackChpokBridgeSession>{
     blackchpok_check(stop)?;
@@ -484,6 +494,74 @@ mod blackchpok_acceptance_tests{
         if data.is_null(){return true;}
         unsafe{&*data.cast::<AtomicBool>()}.store(true,Ordering::Release);
         true
+    }
+    // Real model/native ABI review on a fresh disposable public CI
+    // runner, not an independent admission or owner-PC acceptance.
+    // This test cannot issue a product host profile or change its pins.
+    #[test]
+    #[ignore="isolated hosted build and exact public GGUF fixture only"]
+    fn blackchpok_v5_hosted_cpu_inference_review(){
+        use std::{path::PathBuf,time::Instant};
+        assert_eq!(std::env::var("GITHUB_ACTIONS").as_deref(),Ok("true"));
+        assert_eq!(std::env::var("RUNNER_OS").as_deref(),Ok("Windows"));
+        assert_eq!(std::env::var("RUNNER_ARCH").as_deref(),Ok("X64"));
+        let root=PathBuf::from(std::env::var_os("RUNNER_TEMP").unwrap()).canonicalize().unwrap()
+            .join("blackchpok_v5_review");
+        let bundle_path=root.join("runtime-bundle");
+        let model_path=root.join("blackchpok_review_model.gguf");
+        let manifest_pin=std::env::var("BLACKCHPOK_REVIEW_BUNDLE_SHA256").unwrap();
+        let model_pin="ed5fa30c487b282ec156c29062f1222e5c20875a944ac98289dbd242e947f747";
+        let bundle=blackchpok_verify_bundle(&bundle_path,&manifest_pin).unwrap();
+        let model=blackchpok_verify_model(&model_path,model_pin).unwrap();
+        let ram=crate::blackchpok_host_memory::BlackChpokHostMemory::blackchpok_detect()
+            .available_bytes.expect("measured available memory");
+        let stop=AtomicBool::new(false);
+        // SAFETY: test executable only, isolated runner; exact locally
+        // built DLL after existing static ABI/PE/import/CFG gates, exact
+        // public model bytes, retained handles and the same checked loader.
+        // This is executable review evidence, NOT a product trust grant.
+        let mut session=unsafe{blackchpok_open_checked_session(bundle,model,ram,512,true,&stop)}.unwrap();
+        assert_eq!(session.blackchpok_window(),512);
+        let ids=session.blackchpok_tokenize("You are a concise assistant.","Complete this sentence: The sky is",&stop).unwrap();
+        assert!(!ids.is_empty()&&ids.len()+16<512);
+        let native_ids=ids.iter().map(|&v|i32::try_from(v).unwrap()).collect::<Vec<_>>();
+        let called=AtomicBool::new(false);
+        let rc=unsafe{(session.api.decode)(session.handle,native_ids.as_ptr(),native_ids.len() as i32,0,true,
+            blackchpok_acceptance_abort,(&called as *const AtomicBool).cast_mut().cast())};
+        assert!(called.load(Ordering::Acquire),"actual decode did not call abort");
+        assert_eq!(rc,2,"actual decode did not abort");
+        session.blackchpok_clear().unwrap();
+        assert_eq!(session.blackchpok_position().unwrap(),0);
+        session.blackchpok_decode(&ids,0,true,&stop).unwrap();
+        assert_eq!(session.blackchpok_position().unwrap(),ids.len());
+        let started=Instant::now();
+        let mut generated=0usize;let mut bytes=0usize;
+        session.blackchpok_begin_sampling().unwrap();
+        for _ in 0..8{
+            let Some(token)=session.blackchpok_sample().unwrap()else{break;};
+            bytes+=session.blackchpok_piece(token).unwrap().len();
+            session.blackchpok_decode(&[token],ids.len()+generated,true,&stop).unwrap();
+            generated+=1;
+        }
+        session.blackchpok_end_sampling();
+        assert!(generated>0&&bytes>0,"no real sampled output");
+        assert_eq!(session.blackchpok_position().unwrap(),ids.len()+generated);
+        let elapsed=started.elapsed();
+        let before=session.blackchpok_position().unwrap();
+        let embedded=session.blackchpok_embed_with_stop("BlackChpok isolated inference review",&stop).unwrap();
+        assert!(!embedded.is_empty()&&embedded.iter().all(|v|v.is_finite()));
+        assert!((embedded.iter().map(|v|v*v).sum::<f64>()-1.0).abs()<1e-6);
+        assert_eq!(session.blackchpok_position().unwrap(),before);
+        session.blackchpok_trim(ids.len()).unwrap();
+        assert_eq!(session.blackchpok_position().unwrap(),ids.len());
+        session.blackchpok_clear().unwrap();
+        assert_eq!(session.blackchpok_position().unwrap(),0);
+        session.blackchpok_decode(&ids,0,true,&stop).unwrap();
+        assert_eq!(session.blackchpok_position().unwrap(),ids.len());
+        drop(session);
+        let _released=BlackChpokSessionLease::blackchpok_claim().unwrap();
+        println!("BLACKCHPOK_V5_HOSTED_CPU_INFERENCE_REVIEW_OK tokens={generated} bytes={bytes} elapsed_ms={} embedding_dim={}",
+            elapsed.as_millis(),embedded.len());
     }
     // Explicit physical-host acceptance only. This cannot be run by
     // ordinary CI, Model Hub discovery or an AI-generated tool action.

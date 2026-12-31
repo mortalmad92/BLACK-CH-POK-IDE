@@ -277,6 +277,11 @@ impl BlackChpokQueuePanel{
         #[cfg(all(windows,target_arch="x86_64"))]{!self.host_profile.is_empty()}
         #[cfg(not(all(windows,target_arch="x86_64")))]{false}
     }
+    fn blackchpok_bound_first_draft(&self)->bool{
+        self.goal.trim().is_empty()||(self.goal.len()<=8192&&!self.chat.trim().is_empty()
+            &&self.workspace_scope.as_ref().is_some_and(|scope|
+                scope.blackchpok_workspace()==Path::new(&self.workspace)&&scope.blackchpok_verify_root().is_ok()))
+    }
     fn blackchpok_host_busy(&self)->bool{
         #[cfg(all(windows,target_arch="x86_64"))]{self.host_job.is_some()}
         #[cfg(not(all(windows,target_arch="x86_64")))]{false}
@@ -305,7 +310,9 @@ impl BlackChpokQueuePanel{
     #[cfg(all(windows,target_arch="x86_64"))]
     fn blackchpok_start_host_preparation(&mut self,ctx:&egui::Context,expected:Option<[u8;32]>){
         if self.blackchpok_host_busy()||self.worker.is_some()||self.agent_worker.is_some()||self.prepared_agent.is_some()
-            ||self.staged.is_some()||self.pending_goal.is_some()||!self.goal.trim().is_empty()||!self.agent_goal.trim().is_empty(){return;}
+            ||self.staged.is_some()||self.pending_goal.is_some()||!self.blackchpok_bound_first_draft()
+            ||!blackchpok_draft_allows_start(&self.agent_goal,self.agent_resume.is_some())
+            ||(!self.goal.trim().is_empty()&&!self.agent_goal.trim().is_empty()){return;}
         let path=PathBuf::from(&self.host_profile);
         if !path.is_absolute(){self.host_error=Some(io::ErrorKind::InvalidInput);return;}
         let root=self.queue.as_ref().map(|q|q.blackchpok_evidence_root().to_path_buf());
@@ -404,7 +411,9 @@ impl BlackChpokQueuePanel{
         if !guardian&&research.is_some(){return Err(io::ErrorKind::PermissionDenied.into());}
         if self.prepared_agent.is_some()||self.agent_worker.is_some()||self.worker.is_some()
             ||self.staged.is_some()||self.pending_goal.is_some()
-            ||!self.goal.trim().is_empty()||!self.agent_goal.trim().is_empty()
+            ||!self.blackchpok_bound_first_draft()
+            ||!blackchpok_draft_allows_start(&self.agent_goal,self.agent_resume.is_some())
+            ||(!self.goal.trim().is_empty()&&!self.agent_goal.trim().is_empty())
             ||!workspace.is_absolute()||chat.trim().is_empty(){
             return Err(io::ErrorKind::PermissionDenied.into());
         }
@@ -416,6 +425,13 @@ impl BlackChpokQueuePanel{
         let mode=if guardian{BlackChpokPermissionMode::Workspace}else{BlackChpokPermissionMode::ReadOnly};
         if tools.blackchpok_workspace()!=workspace.as_path()||tools.blackchpok_mode()!=mode
             ||tools.blackchpok_verify_root().is_err(){return Err(io::ErrorKind::PermissionDenied.into());}
+        // A draft left after a discarded or failed Start belongs to the
+        // original retained workspace/chat, not a newly selected profile.
+        if !self.goal.trim().is_empty()&&(self.workspace!=workspace.to_string_lossy()
+            ||self.chat!=chat||self.workspace_scope.as_ref().is_none_or(|old|
+                old.blackchpok_mode()!=mode||old.blackchpok_verify_root().is_err())){
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
         let profile=queue.blackchpok_evidence_root();
         if workspace.starts_with(profile)||profile.starts_with(&workspace){return Err(io::ErrorKind::PermissionDenied.into());}
         let workspace_text=workspace.to_str().ok_or(io::ErrorKind::InvalidInput)?;
@@ -775,7 +791,9 @@ impl BlackChpokQueuePanel{
                     ui.add(egui::TextEdit::singleline(&mut self.host_profile).char_limit(4096)
                         .hint_text(tr("blackchpok_host_profile_path")).desired_width(f32::INFINITY));
                     let ready=!inspection_busy&&Path::new(&self.host_profile).is_absolute()
-                        &&self.pending_goal.is_none()&&self.goal.trim().is_empty()&&self.agent_goal.trim().is_empty();
+                        &&self.pending_goal.is_none()&&self.blackchpok_bound_first_draft()
+                        &&blackchpok_draft_allows_start(&self.agent_goal,self.agent_resume.is_some())
+                        &&(self.goal.trim().is_empty()||self.agent_goal.trim().is_empty());
                     if ui.add_enabled(ready,egui::Button::new(tr("blackchpok_host_prepare"))).clicked(){
                         self.blackchpok_start_host_preparation(ui.ctx(),None);
                     }
@@ -803,8 +821,13 @@ impl BlackChpokQueuePanel{
                 }
                 ui.weak(tr("blackchpok_host_remember_notice"));
             }
-            ui.add(egui::TextEdit::multiline(&mut self.goal).char_limit(8192).desired_rows(2)
-                .hint_text(tr("blackchpok_host_initial_goal")).desired_width(f32::INFINITY));
+            if self.agent_goal.trim().is_empty(){
+                ui.add(egui::TextEdit::multiline(&mut self.goal).char_limit(8192).desired_rows(2)
+                    .hint_text(tr("blackchpok_host_initial_goal")).desired_width(f32::INFINITY));
+            }else{
+                ui.weak(tr("blackchpok_queue_resume_unsaved_notice"));
+                ui.add(egui::Label::new(self.agent_goal.as_str()).selectable(true));
+            }
             if inspection_busy{ui.label(tr("blackchpok_queue_wait_model_inspection"));}
             let start=ui.add_enabled(!inspection_busy&&self.goal.len()<=8192,egui::Button::new(tr("blackchpok_queue_prepared_start"))).clicked();
             let discard=ui.button(tr("blackchpok_queue_prepared_discard")).clicked();

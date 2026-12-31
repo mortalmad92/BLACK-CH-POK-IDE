@@ -16,7 +16,7 @@ jobs:
   blackchpok_v5_cpu_review:
     if: github.ref == 'refs/heads/RUST' && github.event.repository.private == false
     runs-on: windows-2025
-    timeout-minutes: 55
+    timeout-minutes: 75
     steps:
       - name: Fetch exact public source without credentials
         shell: bash

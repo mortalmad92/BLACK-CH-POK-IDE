@@ -239,3 +239,33 @@ try {
 blackchpok_check_gate_report $report
 Write-Output 'BLACKCHPOK_V5_CFG_IMAGE_REVIEW_OK'
 Write-Output 'BLACKCHPOK_V5_CI_REVIEW_ONLY_OK'
+
+
+# Actual hosted inference (not product admission). Use one fixed public
+# Apache-2.0 fixture; never a private model or a mutable download source.
+$modelUri = 'https://huggingface.co/unsloth/SmolLM2-135M-Instruct-GGUF/resolve/8637628433dc3df4a2d363adc89e4c3917f299dc/SmolLM2-135M-Instruct-Q4_K_M.gguf'
+$modelPin = 'ed5fa30c487b282ec156c29062f1222e5c20875a944ac98289dbd242e947f747'
+$model = Join-Path $root 'blackchpok_review_model.gguf'
+& curl.exe --disable --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 180 --max-filesize 125829120 --retry 1 --output $model $modelUri
+if ((Get-FileHash -LiteralPath $model -Algorithm SHA256).Hash.ToLowerInvariant() -cne $modelPin) { throw 'Public review model digest mismatch' }
+$runtime = Join-Path $root 'runtime-bundle'
+New-Item -ItemType Directory -Path $runtime | Out-Null
+Copy-Item -LiteralPath $dll -Destination $runtime
+$manifest = Join-Path $runtime 'blackchpok_runtime.sha256'
+$runtimeDll = Join-Path $runtime 'blackchpok_native_bridge.dll'
+$runtimePin = (Get-FileHash -LiteralPath $runtimeDll -Algorithm SHA256).Hash.ToLowerInvariant()
+if ($runtimePin -cne (Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash.ToLowerInvariant()) { throw 'Review DLL copy differs' }
+[IO.File]::WriteAllText($manifest,($runtimePin+'  blackchpok_native_bridge.dll'+[char]10),[Text.UTF8Encoding]::new($false))
+$env:BLACKCHPOK_REVIEW_BUNDLE_SHA256 = (Get-FileHash -LiteralPath $manifest -Algorithm SHA256).Hash.ToLowerInvariant()
+@("Model source: $modelUri","Model SHA256: $modelPin","License metadata: Apache-2.0","Bundle SHA256: $env:BLACKCHPOK_REVIEW_BUNDLE_SHA256","Status: isolated hosted review only; not independent admission") | Set-Content -Encoding utf8 (Join-Path $evidence 'blackchpok_inference_provenance.txt')
+rustup toolchain install 1.88.0-x86_64-pc-windows-msvc --profile minimal
+$reviewLog = Join-Path $evidence 'blackchpok_hosted_inference.txt'
+try {
+    cargo +1.88.0-x86_64-pc-windows-msvc test --locked --target x86_64-pc-windows-msvc --bin blackchpok --target-dir (Join-Path $root 'rust-target') blackchpok_native_bridge::blackchpok_acceptance_tests::blackchpok_v5_hosted_cpu_inference_review -- --ignored --exact --nocapture --test-threads=1 2>&1 | Tee-Object -FilePath $reviewLog
+    if ($LASTEXITCODE -ne 0) { throw 'Actual hosted inference failed' }
+    $lines = Get-Content -LiteralPath $reviewLog
+    if (@($lines | Where-Object { $_ -match 'BLACKCHPOK_V5_HOSTED_CPU_INFERENCE_REVIEW_OK tokens=[1-8] bytes=[1-9][0-9]* elapsed_ms=[0-9]+ embedding_dim=[1-9][0-9]*' }).Count -ne 1 -or -not ($lines -match 'test result: ok\. 1 passed; 0 failed; 0 ignored;')) { throw 'Missing exact real inference result' }
+} finally {
+    Remove-Item Env:BLACKCHPOK_REVIEW_BUNDLE_SHA256 -ErrorAction SilentlyContinue
+}
+Write-Output 'BLACKCHPOK_V5_HOSTED_REVIEW_ONLY_OK'
