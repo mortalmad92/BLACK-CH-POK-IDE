@@ -34,6 +34,7 @@ version = "0.1.0-dev.21"
 dependencies = [
  "aws-lc-rs",
  "blackchpok-chain-core",
+ "rustls",
 ]
 
 [[package]]
