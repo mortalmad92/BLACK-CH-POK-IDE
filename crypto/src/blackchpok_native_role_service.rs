@@ -229,7 +229,7 @@ pub fn blackchpok_native_segmented_tls_service_with(
     peer:Vec<u8>,
     authorized:&dyn Fn()->bool,
 )->io::Result<()>{
-    crate::blackchpok_native_segmented_service_with(args,control,check_only,|source,_,control|
+    blackchpok_native_segmented_service_with(args,control,check_only,|source,_,control|
         crate::blackchpok_history_transport::blackchpok_serve_segmented_loopback(
             listener,source,allowed,identity.blackchpok_certified_key(),peer,control,authorized))
 }
