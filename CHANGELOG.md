@@ -36,6 +36,8 @@ Documentation consolidated without a product version increment; see the current 
 
 - Select exact independently admitted models from Model Hub without rebuilding for each listed model, retain selected model identity and context, and strengthen native retained-service path separation. Correct typed TLS plan handoff.
 
+- Resolve LPAC's own local application directory via Win32, retain exact scratch and isolation, capture immediate launch error/stage in hosted review, and trigger review for real Rust entrypoint changes.
+
 ## [0.1.0-dev.20] - 2026-12-31
 
 - Add cooperative Windows SCM Stop for the exact provisioned offline Chain/Light Node, with retained executable pin, exact registration, running state, STOP capability and stable PID observation. No process termination or automatic retry.

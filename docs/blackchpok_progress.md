@@ -17,6 +17,8 @@
 
 ## Exact CI ledger
 
+- `bf05adc49ebd945e213d5d6962a9050788fbad19` native hosted 52871024032 job 163676220124: actual inference PASS, first LPAC compile returned Uncertain, joint agent not run. Correct explicit AppContainer environment and capture actual failure stage without weakening security. `bb1c52ed4ac1281377ebf2ba8cbb2641924bd5c5` Model Hub/TLS correction queued/running at inspection. No weighted maturity change.
+
 - `bf05adc49ebd945e213d5d6962a9050788fbad19`: Platform Windows x64 IDE job 163676222246 PASS; TLS Linux job 163676220501 failed E0282 (identity channel type), corrected in successor. Native hosted joint review and remaining jobs incomplete at inspection. No readiness credit.
 
 - `ad7533813dc2b33c9dd0e9079c8b835c240fe299`: [Platform 52868423077](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/52868423077) PASS. Current 1A/1B integration authored, targeted CI pending; maturity unchanged.

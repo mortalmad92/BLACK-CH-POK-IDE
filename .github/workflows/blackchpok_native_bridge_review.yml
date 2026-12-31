@@ -4,6 +4,9 @@ on:
     branches: [RUST]
     paths:
       - 'native/blackchpok_native_bridge/**'
+      - 'src/blackchpok_windows_compiler.rs'
+      - 'src/blackchpok_native_bridge.rs'
+      - 'src/blackchpok_native_model.rs'
       - '.github/workflows/blackchpok_native_bridge_review.yml'
       - 'docs/blackchpok_acceptance_candidate.md'
   workflow_dispatch:

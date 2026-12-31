@@ -86,6 +86,7 @@ extern "system"{
     fn FreeLibrary(module:BlackChpokHandle)->i32;
     fn GetProcessHeap()->BlackChpokHandle;
     fn HeapFree(heap:BlackChpokHandle,flags:u32,memory:*mut c_void)->i32;
+    fn LocalFree(memory:*mut c_void)->*mut c_void;
 }
 #[link(name="advapi32")]
 extern "system"{
@@ -94,10 +95,16 @@ extern "system"{
     fn EqualSid(a:*const c_void,b:*const c_void)->i32;
     fn IsValidSid(sid:*const c_void)->i32;
     fn FreeSid(sid:*mut c_void)->*mut c_void;
+    fn ConvertSidToStringSidW(sid:*const c_void,text:*mut *mut u16)->i32;
 }
 #[link(name="userenv")]
 extern "system"{
     fn DeriveAppContainerSidFromAppContainerName(name:*const u16,sid:*mut *mut c_void)->i32;
+    fn GetAppContainerFolderPath(sid:*const u16,path:*mut *mut u16)->i32;
+}
+#[link(name="ole32")]
+extern "system"{
+    fn CoTaskMemFree(memory:*mut c_void);
 }
 fn blackchpok_unavailable(_:std::io::Error)->BlackChpokCompilerError{BlackChpokCompilerError::Unavailable}
 fn blackchpok_handle(raw:BlackChpokHandle)->BlackChpokResult<OwnedHandle>{
@@ -304,13 +311,60 @@ fn blackchpok_validate_child(process:BlackChpokHandle,job:BlackChpokHandle,sid:&
     if actual.is_null()||unsafe{EqualSid(actual,sid.0)}==0{return Err(BlackChpokCompilerError::Approval);}
     Ok(())
 }
-fn blackchpok_environment(scratch:&Path)->BlackChpokResult<Vec<u16>>{
+// Microsoft documents LOCALAPPDATA as the AppContainer's own
+// local folder (GetAppContainerFolderPath), not the broker's directory.
+// An explicit environment block must not inherit the broker's secrets.
+// https://learn.microsoft.com/windows/win32/secauthz/implementing-an-appcontainer
+fn blackchpok_appcontainer_local(sid:&BlackChpokSid)->BlackChpokResult<PathBuf>{
+    let mut sid_text=null_mut();
+    if unsafe{ConvertSidToStringSidW(sid.0,&mut sid_text)}==0||sid_text.is_null(){
+        return Err(BlackChpokCompilerError::Approval);
+    }
+    let mut path=null_mut();
+    // SAFETY: ConvertSidToStringSidW returned a live terminated SID string.
+    // The system allocates the output; release each allocation with its
+    // documented allocator on success and failure.
+    let hr=unsafe{GetAppContainerFolderPath(sid_text,&mut path)};
+    unsafe{LocalFree(sid_text.cast());}
+    if hr!=0||path.is_null(){
+        if !path.is_null(){unsafe{CoTaskMemFree(path.cast());}}
+        #[cfg(test)]
+        eprintln!("BLACKCHPOK_LPAC_STAGE profile-folder hresult={hr:#x}");
+        return Err(BlackChpokCompilerError::Approval);
+    }
+    let mut len=0usize;
+    while len<32767&&unsafe{*path.add(len)}!=0{len+=1;}
+    let value=if len>0&&len<32767{
+        String::from_utf16(unsafe{std::slice::from_raw_parts(path,len)}).ok()
+    }else{None};
+    unsafe{CoTaskMemFree(path.cast());}
+    let value=value.ok_or(BlackChpokCompilerError::Approval)?;
+    if value.chars().any(char::is_control){return Err(BlackChpokCompilerError::Approval);}
+    blackchpok_directory(Path::new(&value))?;
+    Ok(PathBuf::from(value))
+}
+fn blackchpok_uncertain_io(stage:&'static str,error:std::io::Error)->BlackChpokCompilerError{
+    // Diagnostic codes only, never the source, path, environment or raw
+    // compiler stderr. Production continues to expose the typed fence.
+    #[cfg(test)]
+    eprintln!("BLACKCHPOK_LPAC_STAGE {stage} io={:?} win32={:?}",error.kind(),error.raw_os_error());
+    #[cfg(not(test))]
+    let _=(stage,error);
+    BlackChpokCompilerError::Uncertain
+}
+fn blackchpok_environment(scratch:&Path,local:&Path)->BlackChpokResult<Vec<u16>>{
     let mut buffer=vec![0u16;32768];
     let n=unsafe{GetWindowsDirectoryW(buffer.as_mut_ptr(),buffer.len() as u32)} as usize;
     if n==0||n>=buffer.len(){return Err(BlackChpokCompilerError::Unavailable);}
     let system=String::from_utf16(&buffer[..n]).map_err(|_|BlackChpokCompilerError::Approval)?;
     let scratch=scratch.to_str().ok_or(BlackChpokCompilerError::Approval)?;
-    let mut block=format!("SystemRoot={system}\0TEMP={scratch}\0TMP={scratch}\0\0").encode_utf16().collect::<Vec<_>>();
+    let local=local.to_str().ok_or(BlackChpokCompilerError::Approval)?;
+    if [scratch,local,system.as_str()].iter().any(|v|v.chars().any(char::is_control)){
+        return Err(BlackChpokCompilerError::Approval);
+    }
+    // Sorted, minimal Unicode environment; keep the independently
+    // reviewed dedicated scratch as TEMP/TMP, not a user directory.
+    let mut block=format!("LOCALAPPDATA={local}\0SystemRoot={system}\0TEMP={scratch}\0TMP={scratch}\0\0").encode_utf16().collect::<Vec<_>>();
     if block.len()>32767{return Err(BlackChpokCompilerError::Approval);}block.shrink_to_fit();Ok(block)
 }
 fn blackchpok_stop_child(process:BlackChpokHandle,job:BlackChpokHandle)->BlackChpokResult<()>{
@@ -373,20 +427,30 @@ impl BlackChpokWindowsCompiler{
         }
         // Stop after pin verification, before publishing compiler intent.
         if stop.load(Ordering::Acquire){return Err(BlackChpokCompilerError::Cancelled);}
-        let mut marker=OpenOptions::new().write(true).create_new(true).open(&fence).map_err(|_|BlackChpokCompilerError::Uncertain)?;
-        marker.write_all(b"BLACKCHPOK-WINDOWS-COMPILER-1\n").and_then(|_|marker.sync_all()).map_err(|_|BlackChpokCompilerError::Uncertain)?;
-        drop(marker);blackchpok_sync_directory(&self.root).map_err(|_|BlackChpokCompilerError::Uncertain)?;
-        let mut source_file=OpenOptions::new().write(true).create_new(true).open(&input).map_err(|_|BlackChpokCompilerError::Uncertain)?;
-        source_file.write_all(source.as_bytes()).and_then(|_|source_file.sync_all()).map_err(|_|BlackChpokCompilerError::Uncertain)?;
+        let mut marker=OpenOptions::new().write(true).create_new(true).open(&fence).map_err(|e|blackchpok_uncertain_io("create-intent",e))?;
+        marker.write_all(b"BLACKCHPOK-WINDOWS-COMPILER-1\n").and_then(|_|marker.sync_all()).map_err(|e|blackchpok_uncertain_io("sync-intent",e))?;
+        drop(marker);blackchpok_sync_directory(&self.root).map_err(|e|blackchpok_uncertain_io("sync-control",e))?;
+        let mut source_file=OpenOptions::new().write(true).create_new(true).open(&input).map_err(|e|blackchpok_uncertain_io("create-input",e))?;
+        source_file.write_all(source.as_bytes()).and_then(|_|source_file.sync_all()).map_err(|e|blackchpok_uncertain_io("sync-input",e))?;
         drop(source_file);
-        let file=blackchpok_read_candidate(&input,source.as_bytes())?;
+        let file=blackchpok_read_candidate(&input,source.as_bytes()).map_err(|e|{
+            #[cfg(test)]
+            eprintln!("BLACKCHPOK_LPAC_STAGE exact-input {e:?}");
+            e
+        })?;
         let result=self.blackchpok_spawn(&file,stop);drop(file);
+        #[cfg(test)]
+        if let Err(e)=&result{eprintln!("BLACKCHPOK_LPAC_STAGE child {e:?}");}
         if matches!(&result,Err(BlackChpokCompilerError::Uncertain)){return result;}
         // Never recursively delete a provisioned profile or unknown output.
         let artifact=self.scratch.join(BLACKCHPOK_OUTPUT);
         for entry in fs::read_dir(&self.scratch).map_err(|_|BlackChpokCompilerError::Uncertain)?{
             let entry=entry.map_err(|_|BlackChpokCompilerError::Uncertain)?;
-            if entry.path()!=artifact{return Err(BlackChpokCompilerError::Uncertain);}
+            if entry.path()!=artifact{
+                #[cfg(test)]
+                eprintln!("BLACKCHPOK_LPAC_STAGE unexpected-scratch-entry");
+                return Err(BlackChpokCompilerError::Uncertain);
+            }
             let meta=fs::symlink_metadata(&artifact).map_err(|_|BlackChpokCompilerError::Uncertain)?;
             if !meta.is_file()||blackchpok_linked(&meta){return Err(BlackChpokCompilerError::Uncertain);}
             let file=blackchpok_open_read(&artifact).map_err(|_|BlackChpokCompilerError::Uncertain)?;
@@ -399,7 +463,7 @@ impl BlackChpokWindowsCompiler{
         }
         fs::remove_file(&input).and_then(|_|blackchpok_sync_directory(&self.root))
             .and_then(|_|fs::remove_file(&fence)).and_then(|_|blackchpok_sync_directory(&self.root))
-            .map_err(|_|BlackChpokCompilerError::Uncertain)?;
+            .map_err(|e|blackchpok_uncertain_io("cleanup-intent",e))?;
         result
     }
     fn blackchpok_spawn(&self,input:&File,stop:&AtomicBool)->BlackChpokResult<(i32,Vec<u8>,bool)>{
@@ -424,7 +488,12 @@ impl BlackChpokWindowsCompiler{
         let mut command=blackchpok_wide(std::ffi::OsStr::new(&format!(
             "\"{}\" --sysroot \"{}\" --crate-name blackchpok_candidate --crate-type=lib --edition=2021 --emit=metadata --error-format=json -o candidate.rmeta -",
             self.rustc.display(),self.sysroot.display())))?;
-        let env=blackchpok_environment(&self.scratch)?;
+        let local=blackchpok_appcontainer_local(&sid)?;
+        let canonical=blackchpok_directory(&local)?;
+        for path in [&self.root,&self.scratch,&self.sysroot,self.workspace_scope.blackchpok_workspace()]{
+            if !blackchpok_separate(&canonical,path){return Err(BlackChpokCompilerError::Approval);}
+        }
+        let env=blackchpok_environment(&self.scratch,&local)?;
         let mut startup:BlackChpokStartupEx=unsafe{std::mem::zeroed()};
         startup.startup.cb=std::mem::size_of::<BlackChpokStartupEx>() as u32;
         startup.startup.flags=0x100;startup.startup.stdin=handles[0];startup.startup.stdout=handles[1];startup.startup.stderr=handles[1];
@@ -434,8 +503,11 @@ impl BlackChpokWindowsCompiler{
         // Atomic job assignment and suspended start. No fallback creation flags.
         let ok=unsafe{CreateProcessW(application.as_ptr(),command.as_mut_ptr(),null(),null(),1,0x00080000|0x4|0x400|0x08000000,
             env.as_ptr().cast(),work.as_ptr(),&mut startup.startup,&mut info)};
+        // Capture the error immediately; destructors may call Win32
+        // and overwrite GetLastError. Never retry without confinement.
+        let launch_error=if ok==0{Some(std::io::Error::last_os_error())}else{None};
         drop(attrs);drop(stdin);drop(writer);
-        if ok==0{return Err(BlackChpokCompilerError::Uncertain);}
+        if let Some(error)=launch_error{return Err(blackchpok_uncertain_io("CreateProcessW",error));}
         let process=blackchpok_handle(info.process).map_err(|_|BlackChpokCompilerError::Uncertain)?;
         let primary=blackchpok_handle(info.thread).map_err(|_|BlackChpokCompilerError::Uncertain)?;
         // Recheck after suspended creation. A trusted host must still
@@ -505,16 +577,6 @@ extern "system"{
     fn CreateAppContainerProfile(name:*const u16,display:*const u16,description:*const u16,
         capabilities:*const c_void,count:u32,sid:*mut *mut c_void)->i32;
     fn DeleteAppContainerProfile(name:*const u16)->i32;
-}
-#[cfg(test)]
-#[link(name="advapi32")]
-extern "system"{
-    fn ConvertSidToStringSidW(sid:*const c_void,text:*mut *mut u16)->i32;
-}
-#[cfg(test)]
-#[link(name="kernel32")]
-extern "system"{
-    fn LocalFree(memory:*mut c_void)->*mut c_void;
 }
 #[cfg(test)]
 impl Drop for BlackChpokHostedCompilerFixture{
@@ -619,6 +681,20 @@ mod blackchpok_tests{
         crate::blackchpok_native_model::blackchpok_tests::blackchpok_guardian_worker_rehearsal(
             compiler,&profile,&fixture.queue,&fixture.workspace);
         println!("BLACKCHPOK_LPAC_HOSTED_REAL_COMPILER_AND_WORKER_OK");
+    }
+    #[test]
+    fn blackchpok_lpac_environment_contains_only_scoped_variables(){
+        let local=Path::new(r"C:\fixture\AC");
+        let scratch=Path::new(r"D:\fixture\scratch");
+        let encoded=blackchpok_environment(scratch,local).unwrap();
+        assert!(encoded.ends_with(&[0,0]));
+        let decoded=String::from_utf16(&encoded[..encoded.len()-2]).unwrap();
+        let entries=decoded.split('\0').collect::<Vec<_>>();
+        assert_eq!(entries.len(),4);
+        assert_eq!(entries[0],r"LOCALAPPDATA=C:\fixture\AC");
+        assert!(entries[1].starts_with("SystemRoot="));
+        assert_eq!(entries[2],r"TEMP=D:\fixture\scratch");
+        assert_eq!(entries[3],r"TMP=D:\fixture\scratch");
     }
     #[test]
     fn blackchpok_windows_x64_sdk_layout_and_job_limits(){
