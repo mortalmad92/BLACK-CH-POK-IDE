@@ -276,15 +276,7 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "Hosted gate failed: $($gate[0])" }
         $lines = Get-Content -LiteralPath $log
         if (@($lines | Where-Object { $_ -match [regex]::Escape($gate[1]) }).Count -ne 1 -or -not ($lines -match 'test result: ok\. 1 passed; 0 failed; 0 ignored;')) { throw "Missing exact hosted gate result: $($gate[0])" }
-        if ($gate[0] -like '*windows_lpac_hosted_rehearsal' -and
-            @($lines | Where-Object { $_ -match '^BLACKCHPOK_LPAC_RUSTC_STARTUP_OK
-    }
-} finally {
-    Remove-Item Env:BLACKCHPOK_REVIEW_RUSTC_SYSROOT -ErrorAction SilentlyContinue
-    Remove-Item Env:BLACKCHPOK_REVIEW_BUNDLE_SHA256 -ErrorAction SilentlyContinue
-}
-Write-Output 'BLACKCHPOK_V5_HOSTED_REVIEW_ONLY_OK'
- }).Count -ne 1) {
+        if ($gate[0] -like '*windows_lpac_hosted_rehearsal' -and @($lines | Where-Object { $_ -ceq 'BLACKCHPOK_LPAC_RUSTC_STARTUP_OK' }).Count -ne 1) {
             throw 'Missing restricted rustc loader-startup proof'
         }
     }
