@@ -11,11 +11,12 @@ path = "src/blackchpok_crypto.rs"
 
 [features]
 default = []
-chain-admission = ["dep:blackchpok-chain-core"]
+chain-admission = ["dep:blackchpok-chain-core", "dep:rustls"]
 
 [dependencies]
 aws-lc-rs = { version = "=1.20.0", default-features = false, features = ["non-fips", "alloc"] }
 blackchpok-chain-core = { path = "../chain", optional = true }
+rustls = { version = "=0.23.49", default-features = false, features = ["std", "aws_lc_rs"], optional = true }
 
 # Isolated offline review executable; not an installed product role.
 [[bin]]

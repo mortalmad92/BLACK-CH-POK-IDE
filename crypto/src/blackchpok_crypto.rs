@@ -98,6 +98,13 @@ pub mod blackchpok_service_control;
 #[cfg(all(feature="chain-admission",any(windows,target_os="linux",target_os="macos")))]
 pub mod blackchpok_native_role_service;
 
+#[cfg(all(feature="chain-admission",any(windows,target_os="linux",target_os="macos")))]
+pub mod blackchpok_tls_channel;
+#[cfg(all(feature="chain-admission",any(windows,target_os="linux",target_os="macos")))]
+pub mod blackchpok_history_transport;
+#[cfg(all(feature="chain-admission",any(windows,target_os="linux",target_os="macos")))]
+pub mod blackchpok_tls_identity;
+
 #[cfg(feature = "chain-admission")]
 pub mod blackchpok_explorer_attestation;
 

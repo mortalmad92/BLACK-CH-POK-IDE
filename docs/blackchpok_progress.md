@@ -84,3 +84,5 @@ Older exact verification, original S81 calibration and full historical workstrea
 - Update exact evidence and blockers when a gate changes. Documentation alone earns no maturity credit; the Engine recalibration above records already executed product evidence.
 
 - `2d83e82cc4dae61e037b9d7c995e069c21b97476`: Platform 52879450989 Linux IDE/crypto PASS; TLS 52879451006 Linux probe and advisory PASS. Hosted LPAC at prior review returned process status `0xC0000142` with no output after effective-access validation. Candidate pins child PATH to toolchain/bin + System32 and adds a restricted `rustc --version` startup gate before real Guardian compile. Pending Windows hosted proof; no maturity change.
+
+- TLS product integration candidate from c4f86efb42d21a067c0745dcdf886639f571d1c8: move the reviewed bounded Rustls channel/history transport into the feature-gated product crypto crate; replace review copies with re-exports. Add OS-vault-backed ML-DSA-65 Rustls signing (signature-only boundary; no seed export) and native Chain/Light Node host wrappers. Windows DPAPI handshake test pending; external network remains unadmitted; no readiness increase.

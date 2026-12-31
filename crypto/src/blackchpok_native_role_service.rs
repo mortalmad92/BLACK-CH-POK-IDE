@@ -215,6 +215,48 @@ fn blackchpok_native_retained_service_inner(args:&[OsString],
 }
 
 
+/// Installed Chain host adapter: the same native role admission and
+/// retained canonical source, served only over an authenticated loopback
+/// TLS channel. The identity is backed by the OS key vault; peer pin and
+/// authorization remain independently provisioned by the trusted host.
+pub fn blackchpok_native_segmented_tls_service_with(
+    args:&[OsString],
+    control:BlackChpokServiceControl<'_>,
+    check_only:bool,
+    listener:std::net::TcpListener,
+    allowed:&[BlackChpokHistoryRequest],
+    identity:&crate::blackchpok_tls_identity::BlackChpokTlsIdentity,
+    peer:Vec<u8>,
+    authorized:&dyn Fn()->bool,
+)->io::Result<()>{
+    crate::blackchpok_native_segmented_service_with(args,control,check_only,|source,_,control|
+        crate::blackchpok_history_transport::blackchpok_serve_segmented_loopback(
+            listener,source,allowed,identity.blackchpok_certified_key(),peer,control,authorized))
+}
+
+/// Installed Light Node host adapter: exact native resume/replay followed
+/// by the existing managed retained service, with the same OS-vault TLS
+/// identity and explicit loopback endpoint. No network/head authority is
+/// inferred from peer data.
+pub fn blackchpok_native_resume_tls_service_with(
+    args:&[OsString],
+    endpoint:std::net::SocketAddr,
+    identity:&crate::blackchpok_tls_identity::BlackChpokTlsIdentity,
+    peer:Vec<u8>,
+    control:BlackChpokServiceControl<'_>,
+    poll:std::time::Duration,
+    max_steps:usize,
+    authorized:&dyn Fn()->bool,
+    select:impl FnMut(crate::blackchpok_storage_lease::blackchpok_recovery_anchor_store::BlackChpokHistoryReceipt,
+        crate::blackchpok_storage_lease::blackchpok_phase_block_store::BlackChpokPhaseBlockIdentity)
+        ->io::Result<Option<Vec<crate::blackchpok_storage_lease::blackchpok_phase_block_store::BlackChpokPhaseBlockIdentity>>>,
+    publish:impl FnMut(crate::blackchpok_storage_lease::blackchpok_recovery_anchor_store::BlackChpokHistoryReceipt,
+        crate::blackchpok_storage_lease::blackchpok_phase_block_store::BlackChpokPhaseBlockIdentity,&[u8])->io::Result<()>,
+)->io::Result<()>{
+    crate::blackchpok_history_transport::blackchpok_resume_retained_loopback(
+        args,endpoint,identity.blackchpok_certified_key(),peer,control,poll,max_steps,authorized,select,publish)
+}
+
 pub fn blackchpok_native_segmented_service(args:&[OsString],control:BlackChpokServiceControl<'_>,
     check_only:bool)->io::Result<()>{
     blackchpok_native_segmented_service_with(args,control,check_only,|source,_,control|

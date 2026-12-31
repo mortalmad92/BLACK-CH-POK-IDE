@@ -88,6 +88,16 @@ pub mod blackchpok_device_manager;
 #[path = "blackchpok_device_key_vault.rs"]
 pub mod blackchpok_device_key_vault;
 
+/// The Rustls ML-DSA signer uses the OS vault directly. This narrow crate
+/// boundary exposes signatures only; seed material never leaves the vault.
+pub(crate) fn blackchpok_sign_tls_message(
+    root: &std::path::Path,
+    expected: &[u8; crate::BLACKCHPOK_ML_DSA_PUBLIC_BYTES],
+    message: &[u8],
+) -> std::io::Result<[u8; crate::BLACKCHPOK_ML_DSA_SIGNATURE_BYTES]> {
+    blackchpok_device_key_vault::blackchpok_sign_device(root, expected, message)
+}
+
 #[path = "blackchpok_adaptive_archive.rs"]
 pub mod blackchpok_adaptive_archive;
 
