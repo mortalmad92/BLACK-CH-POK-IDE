@@ -944,10 +944,8 @@ mod blackchpok_tests{
         let entries=decoded.split('\0').collect::<Vec<_>>();
         assert_eq!(entries.len(),5);
         assert_eq!(entries[0],r"LOCALAPPDATA=C:\fixture\AC");
-        assert_eq!(entries[1],r"PATH=E:\fixture\sysroot\bin;") .split(';').next().unwrap_or(entries[1]);
-        assert!(entries[1].starts_with(r"PATH=E:\fixture\sysroot\bin;"));
-        assert!(entries[1].ends_with(r"\System32"));
-        assert!(entries[2].starts_with("SystemRoot="));
+        let system_root=entries[2].strip_prefix("SystemRoot=").unwrap();
+        assert_eq!(entries[1],format!(r"PATH=E:\fixture\sysroot\bin;{system_root}\System32"));
         assert_eq!(entries[3],r"TEMP=D:\fixture\scratch");
         assert_eq!(entries[4],r"TMP=D:\fixture\scratch");
     }
