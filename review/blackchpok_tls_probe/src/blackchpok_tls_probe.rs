@@ -3456,6 +3456,75 @@ mod blackchpok_tests {
             let interrupted_cache=BlackChpokPinTestDir::blackchpok_new();
             blackchpok_success(blackchpok_child_with_prefix(&roles.light,&["review"],"initialize",
                 &roles.config,&roles.hash,&interrupted.0,&interrupted_anchor.0,None,&[],None),&blackchpok_head(initial));
+            // Post-publication restart must never re-fetch or apply the
+            // same block. Exercise archive-only, archive+anchor and native
+            // completion with the supervisor intent still pending.
+            {
+                use blackchpok_crypto::{
+                    blackchpok_native_role_service::blackchpok_native_resume_service_with,
+                    blackchpok_public_archive::BlackChpokPublicBundle,
+                    blackchpok_storage_lease::blackchpok_phase_block_store::BlackChpokPhaseBlockStore,
+                };
+                let middle=BlackChpokPhaseArchiveFloor::blackchpok_from_identity(checkpoint);
+                let range=[prior.height.to_string().into(),blackchpok_hex(&prior.record_digest).into(),
+                    middle.height.to_string().into()];
+                let first=roles.blackchpok_call(true,"export-range",Some(target),&range,None);
+                assert!(first.status.success()&&first.stderr.is_empty());
+                let length=u32::from_be_bytes(first.stdout[..4].try_into().unwrap()) as usize;
+                assert_eq!(first.stdout.len(),4+length);
+                let bundle=BlackChpokPublicBundle::blackchpok_decode(&first.stdout[4..]).unwrap();
+                for stage in 0..3{
+                    let a=BlackChpokPinTestDir::blackchpok_new();
+                    let b=BlackChpokPinTestDir::blackchpok_new();
+                    let n=BlackChpokPinTestDir::blackchpok_new();
+                    let h=BlackChpokPinTestDir::blackchpok_new();
+                    let v=BlackChpokPinTestDir::blackchpok_new();
+                    blackchpok_success(blackchpok_child_with_prefix(&roles.light,&["review"],"initialize",
+                        &roles.config,&roles.hash,&a.0,&b.0,None,&[],None),&blackchpok_head(initial));
+                    let mut native_retention=BlackChpokHistoryRetention::blackchpok_initialize(
+                        &n.0,&a.0,&b.0,hash,native_profile,prior,true).unwrap();
+                    let mut supervisor=BlackChpokHistoryRetention::blackchpok_initialize(
+                        &h.0,&a.0,&b.0,hash,host_profile,prior,true).unwrap();
+                    supervisor.blackchpok_begin(hash,middle).unwrap();
+                    native_retention.blackchpok_begin(hash,middle).unwrap();
+                    if stage==0{
+                        let config=std::fs::read(&roles.config).unwrap();
+                        let genesis=super::blackchpok_review_bootstrap::blackchpok_genesis(&config,hash,None).unwrap();
+                        let mut archive=BlackChpokPhaseBlockStore::blackchpok_claim(&a.0,genesis,initial).unwrap();
+                        let receipt=archive.blackchpok_publish(initial,bundle.proposal,bundle.round,bundle.prevote,bundle.precommit).unwrap();
+                        assert_eq!(receipt.identity,checkpoint);
+                    }else{
+                        let args=[middle.height.to_string().into(),blackchpok_hex(&middle.record_digest).into()];
+                        blackchpok_success(blackchpok_child_with_prefix(&roles.light,&["review"],"catch-up-stdin",
+                            &roles.config,&roles.hash,&a.0,&b.0,Some(prior),&args,Some(&first.stdout)),&blackchpok_head(checkpoint));
+                    }
+                    if stage==2{native_retention.blackchpok_complete(middle).unwrap();}
+                    drop(native_retention);drop(supervisor);
+                    let mut args=light_args.clone();
+                    args[3]=a.0.clone().into_os_string();args[4]=b.0.clone().into_os_string();
+                    args[7]=n.0.clone().into_os_string();args[10]=h.0.clone().into_os_string();
+                    args[12]=v.0.clone().into_os_string();
+                    args.extend(["resume-target".into(),middle.height.to_string().into(),
+                        blackchpok_hex(&middle.record_digest).into()]);
+                    // Exercise the same native transport-host entrypoint;
+                    // any network access at this recovery boundary is a bug.
+                    for _ in 0..2{
+                        let stop=AtomicBool::new(false);
+                        let mut ready=||Ok(());
+                        blackchpok_native_resume_service_with(&args,BlackChpokServiceControl::blackchpok_from_host(&stop,&mut ready),
+                            |_,_|panic!("published block must not be fetched again"),
+                            |role,sync,retention,config,_|{
+                                assert_eq!(config,hash);
+                                assert_eq!(sync.blackchpok_retained(),Some(middle));
+                                assert_eq!(retention.blackchpok_receipt(hash).unwrap(),
+                                    BlackChpokHistoryReceipt{revision:revision+2,floor:middle});
+                                role.blackchpok_verify_direct_readiness(retention)
+                            }).unwrap();
+                    }
+                    blackchpok_success(blackchpok_child_with_prefix(&roles.light,&["review"],"head",
+                        &roles.config,&roles.hash,&a.0,&b.0,Some(middle),&[],None),&blackchpok_head(checkpoint));
+                }
+            }
             // The independent consensus observer, not the TLS source,
             // supplies every identity including the intermediate checkpoint.
             let plan=[initial,checkpoint,accepted];

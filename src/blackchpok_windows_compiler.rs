@@ -672,13 +672,30 @@ impl BlackChpokWindowsCompiler{
             }
             let mut available=0u32;
             let ok=unsafe{PeekNamedPipe(reader.as_raw_handle(),null_mut(),0,null_mut(),&mut available,null_mut())};
-            if ok==0&&unsafe{GetLastError()}!=109{
-                blackchpok_stop_child(process.as_raw_handle(),job.as_raw_handle())?;return Err(BlackChpokCompilerError::Unavailable);
+            if ok==0{
+                let error=unsafe{GetLastError()};
+                // A broken pipe means the inherited writer has closed;
+                // wait for the process itself before interpreting status.
+                if error!=109{
+                    #[cfg(test)]
+                    eprintln!("BLACKCHPOK_LPAC_STAGE peek-pipe win32={error}");
+                    blackchpok_stop_child(process.as_raw_handle(),job.as_raw_handle())?;
+                    return Err(BlackChpokCompilerError::Unavailable);
+                }
             }
             if available>0{
                 let mut buffer=[0u8;8192];let take=buffer.len().min(available as usize);
                 let n=match reader.read(&mut buffer[..take]){
-                    Ok(n) if n>0=>n,_=>{blackchpok_stop_child(process.as_raw_handle(),job.as_raw_handle())?;return Err(BlackChpokCompilerError::Unavailable);}
+                    Ok(n) if n>0=>n,
+                    result=>{
+                        #[cfg(test)]
+                        eprintln!("BLACKCHPOK_LPAC_STAGE read-pipe win32={:?}",
+                            result.as_ref().err().and_then(std::io::Error::raw_os_error));
+                        #[cfg(not(test))]
+                        let _=result;
+                        blackchpok_stop_child(process.as_raw_handle(),job.as_raw_handle())?;
+                        return Err(BlackChpokCompilerError::Unavailable);
+                    }
                 };
                 if raw.len()+n>BLACKCHPOK_DIAGNOSTICS{
                     blackchpok_stop_child(process.as_raw_handle(),job.as_raw_handle())?;return Err(BlackChpokCompilerError::Unavailable);
@@ -686,8 +703,21 @@ impl BlackChpokWindowsCompiler{
                 raw.extend_from_slice(&buffer[..n]);continue;
             }
             match unsafe{WaitForSingleObject(process.as_raw_handle(),10)}{
-                0 if ok==0=>{let mut code=0u32;if unsafe{GetExitCodeProcess(process.as_raw_handle(),&mut code)}==0{return Err(BlackChpokCompilerError::Uncertain);}break code as i32;}
-                0|258=>(),_=>{blackchpok_stop_child(process.as_raw_handle(),job.as_raw_handle())?;return Err(BlackChpokCompilerError::Uncertain);}
+                0 if ok==0=>{
+                    let mut code=0u32;
+                    if unsafe{GetExitCodeProcess(process.as_raw_handle(),&mut code)}==0{
+                        return Err(blackchpok_uncertain_io("GetExitCodeProcess",std::io::Error::last_os_error()));
+                    }
+                    break code as i32;
+                }
+                0=>{
+                    // The process may have exited between peek and wait.
+                    // Re-peek before considering the stream complete; an
+                    // unexplained remaining writer is never a valid receipt.
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                258=>(),
+                _=>{blackchpok_stop_child(process.as_raw_handle(),job.as_raw_handle())?;return Err(BlackChpokCompilerError::Uncertain);}
             }
         };
         let artifact=self.scratch.join(BLACKCHPOK_OUTPUT);
@@ -702,7 +732,16 @@ impl BlackChpokCompilerBackend for BlackChpokWindowsCompiler{
     }
     fn blackchpok_check_metadata(&mut self,source:&str,stop:&AtomicBool)->BlackChpokResult<Vec<u8>>{
         let (exit,raw,compiled)=self.blackchpok_run(source,stop)?;
-        blackchpok_native_receipt(&self.profile,source,Some(exit),&raw,compiled)
+        // Distinguish a loader/exception termination from a source
+        // diagnostic or a missing artifact. No raw stderr, source, path
+        // or environment is emitted, including in hosted review.
+        #[cfg(test)]
+        eprintln!("BLACKCHPOK_LPAC_COMPILER_EXIT status={:#010x} bytes={} artifact={compiled}",exit as u32,raw.len());
+        blackchpok_native_receipt(&self.profile,source,Some(exit),&raw,compiled).map_err(|error|{
+            #[cfg(test)]
+            eprintln!("BLACKCHPOK_LPAC_STAGE compiler-receipt {error:?}");
+            error
+        })
     }
 }
 

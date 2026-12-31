@@ -450,11 +450,12 @@ impl BlackChpokHistoryRetention{
         Ok((retention,observer))
     }
 
-    /// Resume only an unchanged canonical predecessor. The native
-    /// authority may still be at the exact completed predecessor or at
-    /// the exact already-persisted intent. Inspect both under one lease;
-    /// never fall back after an uncertain write.
-    pub(crate) fn blackchpok_claim_resume_prior(root:&Path,archive:&Path,anchor:&Path,
+    /// Resume the exact independently retained supervisor intent.
+    /// Under the native journal and archive leases, distinguish the
+    /// unchanged predecessor, a published successor with pending native
+    /// CAS, and the completed native receipt. Never retry a mutation.
+    /// The returned flag means a fetch/apply still needs to occur.
+    pub(crate) fn blackchpok_claim_resume_transition(root:&Path,archive:&Path,anchor:&Path,
         config:[u8;48],profile:[u8;48],genesis:BlackChpokReviewBlocks,
         prior:BlackChpokHistoryReceipt,target:BlackChpokPhaseArchiveFloor)
         ->Result<(Self,crate::blackchpok_public_archive::BlackChpokPublicObserver,bool),BlackChpokAnchorStoreError>{
@@ -469,22 +470,31 @@ impl BlackChpokHistoryRetention{
         }
         let scope=blackchpok_history_scope(config,profile,genesis_floor)?;
         blackchpok_history_validate_receipt(genesis_floor,prior)?;
-        let (intent,_)=blackchpok_history_transition(prior,target)?;
+        let (intent,next)=blackchpok_history_transition(prior,target)?;
         let initial=blackchpok_history_stable(BlackChpokHistoryReceipt{revision:0,floor:genesis_floor});
         let stable=blackchpok_history_stable(prior);
         let pin=BlackChpokRecoveryAnchorStore::blackchpok_claim_scoped(&root,scope,initial,stable)?;
         let observed=pin.blackchpok_head(&scope)?;
-        let pending=if observed==stable{false}else if observed==intent{true}
-            else{return Err(E::FloorMismatch);};
-        let observer=BlackChpokPublicObserver::blackchpok_claim_existing(archive,anchor,genesis,prior.floor)
-            .map_err(|_|E::FloorMismatch)?;
-        if BlackChpokPhaseArchiveFloor::blackchpok_from_identity(
-            observer.blackchpok_identity().map_err(|_|E::FloorMismatch)?)!=prior.floor{
-            return Err(E::FloorMismatch);
+        let complete=blackchpok_history_stable(next);
+        if observed!=stable&&observed!=intent&&observed!=complete{return Err(E::FloorMismatch);}
+        let observer=if observed==intent{
+            BlackChpokPublicObserver::blackchpok_resume_public_transition(archive,anchor,genesis,prior.floor,target)
+        }else{
+            let expected=if observed==stable{prior.floor}else{target};
+            BlackChpokPublicObserver::blackchpok_claim_existing(archive,anchor,genesis,expected)
+        }.map_err(|_|E::FloorMismatch)?;
+        let floor=BlackChpokPhaseArchiveFloor::blackchpok_from_identity(
+            observer.blackchpok_identity().map_err(|_|E::FloorMismatch)?);
+        let mut retention=Self{anchor:pin,scope,config,
+            retained:if observed==stable{Some(prior)}else if observed==complete{Some(next)}else{None},
+            pending:(observed==intent).then_some((prior,target))};
+        if floor==prior.floor&&observed!=complete{
+            return Ok((retention,observer,true));
         }
-        let retention=Self{anchor:pin,scope,config,retained:(!pending).then_some(prior),
-            pending:pending.then_some((prior,target))};
-        Ok((retention,observer,pending))
+        if floor!=target||observed==stable{return Err(E::FloorMismatch);}
+        if observed==intent{retention.blackchpok_complete(target)?;}
+        if retention.blackchpok_receipt(config)?!=next{return Err(E::FloorMismatch);}
+        Ok((retention,observer,false))
     }
 
     /// Recover an independently pinned intent, never a disk-selected head.

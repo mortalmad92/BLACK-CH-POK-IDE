@@ -42,6 +42,8 @@ Documentation consolidated without a product version increment; see the current 
 
 - Add suspended-child package access comparison to Guardian's Windows LPAC gate, retaining fail-closed checks and adding a real ordinary AppContainer negative rehearsal.
 
+- Resume exact partially published Light Node history without fetching or applying the same block twice; reconcile only missing durable receipts after canonical replay.
+
 ## [0.1.0-dev.20] - 2026-12-31
 
 - Add cooperative Windows SCM Stop for the exact provisioned offline Chain/Light Node, with retained executable pin, exact registration, running state, STOP capability and stable PID observation. No process termination or automatic retry.

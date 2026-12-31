@@ -171,11 +171,21 @@ impl BlackChpokPhaseBlockStore {
         height: u64, digest: [u8;48],provision:bool) -> Result<Self, BlackChpokPhaseBlockStoreError> {
         use BlackChpokPhaseBlockStoreError as E;
         if height > BLACKCHPOK_PHASE_STORE_MAX_HEIGHT { return Err(E::Capacity); }
-        let mut identity = Self::blackchpok_initial(&blocks)?;
-        let scope = identity.record_digest;
-        let mut review = BlackChpokPhaseReview::blackchpok_new(blocks)?;
         let lease = if provision&&height==0{BlackChpokStorageLease::blackchpok_claim(root)}
             else{BlackChpokStorageLease::blackchpok_claim_existing(root)}.map_err(|e| E::Io(e.kind()))?;
+        Self::blackchpok_replay_retained(lease,blocks,height,digest)
+    }
+
+    // The caller retains the same archive lease from observation through
+    // exact replay and any subsequent repair. Never release and reacquire
+    // ownership merely to distinguish two interrupted publication states.
+    fn blackchpok_replay_retained(lease:BlackChpokStorageLease,blocks:BlackChpokReviewBlocks,
+        height:u64,digest:[u8;48])->Result<Self,BlackChpokPhaseBlockStoreError>{
+        use BlackChpokPhaseBlockStoreError as E;
+        if height>BLACKCHPOK_PHASE_STORE_MAX_HEIGHT{return Err(E::Capacity);}
+        let mut identity=Self::blackchpok_initial(&blocks)?;
+        let scope=identity.record_digest;
+        let mut review=BlackChpokPhaseReview::blackchpok_new(blocks)?;
         let count = blackchpok_candidate_count(&lease.root, BLACKCHPOK_PHASE_STORE_MAX_HEIGHT).map_err(E::Directory)?;
         if count != height { return Err(E::IdentityMismatch); }
         let mut history = vec![identity];
@@ -449,7 +459,20 @@ impl BlackChpokLegacyPhaseArchiveAuthority {
     fn blackchpok_recover_public_target(root:&Path,anchor:&Path,blocks:BlackChpokReviewBlocks,
         prior:BlackChpokPhaseArchiveFloor,target:BlackChpokPhaseArchiveFloor,allow_repair:bool)
         ->Result<Self,BlackChpokPhaseArchiveError>{
+        Self::blackchpok_recover_public_transition(root,anchor,blocks,prior,target,allow_repair,false)
+    }
+
+    // A separately retained exact intent permits precisely two states:
+    // the original predecessor, or the independently pinned successor.
+    // The archive count chooses only which of those pins to replay, not
+    // a new authority. A torn record or unknown suffix never triggers fetch.
+    fn blackchpok_recover_public_transition(root:&Path,anchor:&Path,blocks:BlackChpokReviewBlocks,
+        prior:BlackChpokPhaseArchiveFloor,target:BlackChpokPhaseArchiveFloor,allow_repair:bool,allow_prior:bool)
+        ->Result<Self,BlackChpokPhaseArchiveError>{
         use BlackChpokPhaseArchiveError as E;
+        if allow_prior&&(!allow_repair||prior.height.checked_add(1)!=Some(target.height)){
+            return Err(E::AnchorMismatch);
+        }
         if target.height<=prior.height||target.height>BLACKCHPOK_PHASE_STORE_MAX_HEIGHT{return Err(E::Capacity);}
         let (root,anchor_root)=blackchpok_phase_roots(root,anchor)?;
         for path in [&root,&anchor_root]{
@@ -465,7 +488,17 @@ impl BlackChpokLegacyPhaseArchiveAuthority {
         let repair=observed!=next;
         if repair&&(!allow_repair||observed!=prior.blackchpok_retained()
             ||prior.height.checked_add(1)!=Some(target.height)){return Err(E::AnchorMismatch);}
-        let archive=BlackChpokPhaseBlockStore::blackchpok_claim_retained(&root,blocks,target.height,target.record_digest,false)
+        let lease=BlackChpokStorageLease::blackchpok_claim_existing(&root)
+            .map_err(|e|E::Root(e.kind()))?;
+        let count=blackchpok_candidate_count(&lease.root,BLACKCHPOK_PHASE_STORE_MAX_HEIGHT)
+            .map_err(|e|E::Archive(BlackChpokPhaseBlockStoreError::Directory(e)))?;
+        if allow_prior&&count==prior.height&&observed==prior.blackchpok_retained(){
+            let archive=BlackChpokPhaseBlockStore::blackchpok_replay_retained(lease,blocks,
+                prior.height,prior.record_digest).map_err(E::Archive)?;
+            return Ok(Self{archive,anchor,scope,poisoned:false});
+        }
+        if count!=target.height{return Err(E::AnchorMismatch);}
+        let archive=BlackChpokPhaseBlockStore::blackchpok_replay_retained(lease,blocks,target.height,target.record_digest)
             .map_err(E::Archive)?;
         if BlackChpokPhaseArchiveFloor::blackchpok_from_identity(
             archive.blackchpok_history_identity(prior.height).map_err(E::Archive)?)!=prior{return Err(E::AnchorMismatch);}
@@ -555,6 +588,13 @@ impl BlackChpokPhaseArchiveAuthority{
         ->Result<Self,BlackChpokPhaseArchiveError>{
         Ok(Self{backend:BlackChpokPhaseArchiveBackend::Legacy(
             BlackChpokLegacyPhaseArchiveAuthority::blackchpok_recover_public_target(root,anchor,blocks,prior,target,allow_repair)?)})
+    }
+    pub(crate) fn blackchpok_resume_public_transition(root:&Path,anchor:&Path,blocks:BlackChpokReviewBlocks,
+        prior:BlackChpokPhaseArchiveFloor,target:BlackChpokPhaseArchiveFloor)
+        ->Result<Self,BlackChpokPhaseArchiveError>{
+        Ok(Self{backend:BlackChpokPhaseArchiveBackend::Legacy(
+            BlackChpokLegacyPhaseArchiveAuthority::blackchpok_recover_public_transition(
+                root,anchor,blocks,prior,target,true,true)?)})
     }
     /// New, separately provisioned validator roots only; no migration.
     pub fn blackchpok_initialize_segmented(root:&Path,anchor:&Path,blocks:BlackChpokReviewBlocks,

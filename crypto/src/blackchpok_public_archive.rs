@@ -218,6 +218,12 @@ impl BlackChpokPublicObserver {
             root,anchor,genesis,prior,target,allow_repair).map_err(BlackChpokPublicError::Archive)?})
     }
 
+    pub(crate) fn blackchpok_resume_public_transition(root:&Path,anchor:&Path,genesis:BlackChpokReviewBlocks,
+        prior:BlackChpokPhaseArchiveFloor,target:BlackChpokPhaseArchiveFloor)->Result<Self,BlackChpokPublicError>{
+        Ok(Self{archive:BlackChpokPhaseArchiveAuthority::blackchpok_resume_public_transition(
+            root,anchor,genesis,prior,target).map_err(BlackChpokPublicError::Archive)?})
+    }
+
     pub fn blackchpok_ingest(&mut self, bytes: &[u8])
         -> Result<BlackChpokPhaseBlockIdentity, BlackChpokPublicError> {
         let bundle = BlackChpokPublicBundle::blackchpok_decode(bytes)?;
