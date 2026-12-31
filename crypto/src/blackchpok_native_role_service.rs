@@ -141,7 +141,7 @@ fn blackchpok_new_output_path(path:&Path,roots:&[&Path])->io::Result<PathBuf>{
     }
     for root in roots{
         let canonical=root.canonicalize()?;
-        if output.starts_with(&canonical)||canonical.starts_with(&parent){
+        if output.starts_with(&canonical)||canonical.starts_with(&output){
             return Err(E::InvalidInput.into());
         }
     }
