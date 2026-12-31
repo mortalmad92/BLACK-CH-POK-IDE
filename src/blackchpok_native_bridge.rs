@@ -302,6 +302,9 @@ unsafe fn blackchpok_open_checked_session(mut bundle:BlackChpokVerifiedBundle,
     mut model:BlackChpokVerifiedModel,available_ram:u64,context:u32,allow_embeddings:bool,
     stop:&AtomicBool)->BlackChpokResult<BlackChpokBridgeSession>{
     blackchpok_check(stop)?;
+    if !crate::blackchpok_native_profile::blackchpok_v5_cpu_supported(){
+        return Err(BlackChpokModelError::Unavailable);
+    }
     let lease=BlackChpokSessionLease::blackchpok_claim()?;
     let blackchpok_hash_error=|error:std::io::Error|if error.kind()==std::io::ErrorKind::Interrupted&&stop.load(Ordering::Acquire){
         BlackChpokModelError::Cancelled
@@ -337,7 +340,8 @@ unsafe fn blackchpok_open_checked_session(mut bundle:BlackChpokVerifiedBundle,
     bundle.blackchpok_check_inventory_revision(Some(stop)).map_err(blackchpok_hash_error)?;
     model.blackchpok_check_revision().map_err(blackchpok_hash_error)?;
     blackchpok_check(stop)?;
-    let handle=unsafe{(api.open)(folder.as_ptr(),model_name.as_ptr(),context,0,0,0,1,false,0,false,0)};
+    let threads=crate::blackchpok_native_profile::blackchpok_v5_threads();
+    let handle=unsafe{(api.open)(folder.as_ptr(),model_name.as_ptr(),context,0,0,0,1,false,0,false,threads)};
     if handle.is_null(){return Err(BlackChpokModelError::Unavailable);}
     let window=unsafe{(api.context)(handle)};
     let mut scope=[0u8;48];scope[..32].copy_from_slice(&model.blackchpok_digest());scope[32..].copy_from_slice(&bundle.blackchpok_digest()[..16]);

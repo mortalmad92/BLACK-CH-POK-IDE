@@ -30,6 +30,8 @@ Documentation consolidated without a product version increment; see the current 
 
 - Exercise real CPU inference, abort, sampled tokens, embedding and context reuse in the isolated native bridge review using a pinned public fixture; restore exact first-goal draft staging and resume unsaved worker drafts without resubmission.
 
+- Reject unsupported CPU instruction sets before V5 loading, reserve host CPU capacity for IDE/Guardian/node roles, expose actual compatibility, and preserve exact remembered model context across restarts.
+
 ## [0.1.0-dev.20] - 2026-12-31
 
 - Add cooperative Windows SCM Stop for the exact provisioned offline Chain/Light Node, with retained executable pin, exact registration, running state, STOP capability and stable PID observation. No process termination or automatic retry.

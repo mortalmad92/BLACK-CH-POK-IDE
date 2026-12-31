@@ -462,3 +462,7 @@ blackchpok_service_forget=Забути збережену конфігураці
 blackchpok_service_remember_notice=Зберігається лише локальна чернетка; кожний запуск перевіряє точний виконуваний файл, реєстрацію та необхідні передумови. Дозвіл не зберігається.
 blackchpok_service_exact_status=Перевірити точну зареєстровану службу
 blackchpok_service_exact_status_result=Перевірено точну реєстрацію та стан SCM (не готовність мережі)
+blackchpok_v5_cpu_compatible=Набір інструкцій CPU відповідає Windows x64 V5 (не допуск).
+blackchpok_v5_cpu_incompatible=Ця збірка Engine для Windows x64 AVX2 несумісна з обладнанням. На вузли це не впливає.
+blackchpok_v5_worker_threads=Автоматична кількість потоків інференсу
+blackchpok_host_ram_unavailable=Недостатньо доступних ресурсів для точного контексту. Менший контекст не підставлено.

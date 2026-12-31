@@ -196,6 +196,8 @@ impl BlackChpokModelHub{
             mib(review.memory.available_bytes),mib(review.memory.total_bytes)));
         ui.label(format!("{}: {} MiB",tr("blackchpok_model_ram_reserve"),mib(review.memory.blackchpok_model_ram_reserve())));
         ui.label(format!("{}: {} MiB",tr("blackchpok_model_ram_budget"),mib(review.memory.blackchpok_model_ram_budget())));
+        ui.label(tr(if review.cpu_supported{"blackchpok_v5_cpu_compatible"}else{"blackchpok_v5_cpu_incompatible"}));
+        if review.cpu_supported{ui.label(format!("{}: {}",tr("blackchpok_v5_worker_threads"),review.cpu_threads));}
         ui.label(format!("{}: {}",tr("blackchpok_model_auto_generation"),blackchpok_context_label(review.generation_context,language)));
         ui.label(format!("{}: {}",tr("blackchpok_model_auto_embedding"),blackchpok_context_label(review.embedding_context,language)));
         ui.collapsing(tr("blackchpok_model_pair_identity"),|ui|{

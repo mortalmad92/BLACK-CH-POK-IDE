@@ -126,6 +126,31 @@ impl BlackChpokV5SessionIdentity{
         self.bundle_digest==bundle&&self.model_digest==model
     }
 }
+/// Necessary CPU features of the exact static Windows x64 V5 lane.
+/// Check before DLL loading, not after executing native instructions.
+pub(crate) fn blackchpok_v5_cpu_supported()->bool{
+    #[cfg(all(windows,target_arch="x86_64"))]{
+        std::is_x86_feature_detected!("avx")&&std::is_x86_feature_detected!("avx2")
+            &&std::is_x86_feature_detected!("bmi2")&&std::is_x86_feature_detected!("fma")
+            &&std::is_x86_feature_detected!("f16c")&&std::is_x86_feature_detected!("sse4.2")
+    }
+    #[cfg(not(all(windows,target_arch="x86_64")))]{false}
+}
+fn blackchpok_v5_threads_for(logical:usize)->u32{
+    logical.saturating_sub((logical/4).max(1)).clamp(1,32) as u32
+}
+pub(crate) fn blackchpok_v5_threads()->u32{
+    blackchpok_v5_threads_for(std::thread::available_parallelism().map_or(1,|n|n.get()))
+}
+#[test]
+fn blackchpok_v5_threads_preserve_host_capacity(){
+    for (available,expected) in [(0,1),(1,1),(2,1),(4,3),(8,6),(12,9),(16,12),(64,32),(usize::MAX,32)]{
+        assert_eq!(blackchpok_v5_threads_for(available),expected);
+    }
+    #[cfg(not(all(windows,target_arch="x86_64")))]
+    assert!(!blackchpok_v5_cpu_supported());
+}
+
 /// Shared conservative CPU/F16 requirements for the first V5 lane.
 pub(crate) const BLACKCHPOK_V5_REVIEW_CONTEXT:u32=2048;
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]

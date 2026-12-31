@@ -226,6 +226,8 @@ pub(crate) struct BlackChpokV5PairReview{
     pub(crate) model_bytes:u64,
     pub(crate) budget:crate::blackchpok_native_profile::BlackChpokV5Budget,
     pub(crate) memory:crate::blackchpok_host_memory::BlackChpokHostMemory,
+    pub(crate) cpu_supported:bool,
+    pub(crate) cpu_threads:u32,
     pub(crate) generation_context:crate::blackchpok_native_profile::BlackChpokV5ContextEstimate,
     pub(crate) embedding_context:crate::blackchpok_native_profile::BlackChpokV5ContextEstimate,
 }
@@ -251,7 +253,9 @@ pub(crate) fn blackchpok_review_v5_pair_cancellable(root:&Path,bundle_pin:&str,p
     bundle.blackchpok_check_inventory_revision(Some(stop))?;
     blackchpok_hash_stop(stop)?;
     Ok(BlackChpokV5PairReview{bundle_files:bundle.blackchpok_count(),bundle_digest:bundle.blackchpok_digest(),model_digest:model.blackchpok_digest(),
-        bridge_digest,bridge_bytes,model_bytes:model.revision.len(),budget,memory,generation_context,embedding_context})
+        bridge_digest,bridge_bytes,model_bytes:model.revision.len(),budget,memory,
+        cpu_supported:crate::blackchpok_native_profile::blackchpok_v5_cpu_supported(),
+        cpu_threads:crate::blackchpok_native_profile::blackchpok_v5_threads(),generation_context,embedding_context})
 }
 /// Fresh pinned handles for review or independently authorized host
 /// admission. This function never confers native execution authority.

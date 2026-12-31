@@ -33,12 +33,17 @@ impl BlackChpokTheme {
 pub(crate) struct BlackChpokHostPreference{
     pub(crate) path:String,
     pub(crate) digest:[u8;32],
+    pub(crate) context:Option<u32>,
 }
 impl BlackChpokHostPreference{
     pub(crate) fn blackchpok_new(path:String,digest:[u8;32])->Option<Self>{
         if path.len()>2048||path.trim()!=path||path.chars().any(char::is_control)
             ||!Path::new(&path).is_absolute()||digest==[0;32]{return None;}
-        Some(Self{path,digest})
+        Some(Self{path,digest,context:None})
+    }
+    pub(crate) fn blackchpok_with_context(mut self,context:u32)->Option<Self>{
+        if !(512..=131072).contains(&context){return None;}
+        self.context=Some(context);Some(self)
     }
 }
 
@@ -114,6 +119,7 @@ impl BlackChpokPreferences {
         if let Some(profile)=&self.host_profile{
             encoded.push_str(&format!("blackchpok_host_profile={}\nblackchpok_host_digest={}\n",
                 profile.path,crate::blackchpok_os_sha256::blackchpok_hex_sha256(profile.digest)));
+            if let Some(context)=profile.context{encoded.push_str(&format!("blackchpok_host_context={context}\n"));}
         }
         for (key,profile) in ["blackchpok_chain_service","blackchpok_light_service"].into_iter().zip(&self.service_profiles){
             if let Some(profile)=profile{encoded.push_str(&format!("{key}={}\n",profile.blackchpok_encode()));}
@@ -132,10 +138,14 @@ impl BlackChpokPreferences {
         let chain=fields.remove("blackchpok_chain_service").map(|text|BlackChpokServicePreference::blackchpok_decode(text,false));
         let light=fields.remove("blackchpok_light_service").map(|text|BlackChpokServicePreference::blackchpok_decode(text,true));
         let service_profiles=[match chain{Some(value)=>Some(value?),None=>None},match light{Some(value)=>Some(value?),None=>None}];
+        let context=fields.remove("blackchpok_host_context").map(str::parse::<u32>).transpose().ok()?;
         let host_profile=match (fields.get("blackchpok_host_profile"),fields.get("blackchpok_host_digest")){
-            (None,None) if fields.len()==7=>None,
-            (Some(path),Some(digest)) if fields.len()==9=>Some(BlackChpokHostPreference::blackchpok_new(
-                (*path).to_owned(),crate::blackchpok_os_sha256::blackchpok_parse_sha256(digest)?)?),
+            (None,None) if fields.len()==7&&context.is_none()=>None,
+            (Some(path),Some(digest)) if fields.len()==9=>{
+                let saved=BlackChpokHostPreference::blackchpok_new(
+                    (*path).to_owned(),crate::blackchpok_os_sha256::blackchpok_parse_sha256(digest)?)?;
+                Some(if let Some(context)=context{saved.blackchpok_with_context(context)?}else{saved})
+            }
             _=>return None,
         };
         let language = *fields.get("blackchpok_language")?;
@@ -356,6 +366,19 @@ mod blackchpok_tests {
         assert_eq!(BlackChpokPreferences::blackchpok_decode(&encoded),Some(prefs));
         assert!(BlackChpokPreferences::blackchpok_decode(&encoded.replace("blackchpok_chain_service=","blackchpok_light_service=")).is_none());
         assert!(BlackChpokPreferences::blackchpok_decode(&encoded.replace("blackchpok_chain_service=","blackchpok_chain_service=z")).is_none());
+    }
+    #[test]
+    fn blackchpok_remembered_context_is_optional_bounded_and_profile_bound(){
+        let mut value=BlackChpokPreferences::default();
+        let original=value.blackchpok_encode();
+        assert!(BlackChpokPreferences::blackchpok_decode(&(original+"blackchpok_host_context=2048\n")).is_none());
+        let path=std::env::temp_dir().join("profile.txt").to_string_lossy().into_owned();
+        let saved=BlackChpokHostPreference::blackchpok_new(path,[7;32]).unwrap();
+        assert!(saved.clone().blackchpok_with_context(0).is_none());
+        value.host_profile=saved.blackchpok_with_context(8192);
+        let encoded=value.blackchpok_encode();
+        assert_eq!(BlackChpokPreferences::blackchpok_decode(&encoded),Some(value));
+        assert!(BlackChpokPreferences::blackchpok_decode(&encoded.replace("context=8192","context=131073")).is_none());
     }
     #[test]
     fn blackchpok_remembered_host_is_optional_and_exact(){

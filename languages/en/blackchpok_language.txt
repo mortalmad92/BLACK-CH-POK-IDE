@@ -462,3 +462,7 @@ blackchpok_service_forget=Forget saved configuration
 blackchpok_service_remember_notice=Saved local draft only; every execution still checks the exact executable, registration and applicable preflight. No saved authorization.
 blackchpok_service_exact_status=Inspect exact registered service
 blackchpok_service_exact_status_result=Exact registration and SCM state observed (not network readiness)
+blackchpok_v5_cpu_compatible=CPU instruction set matches the Windows x64 V5 lane (not admission).
+blackchpok_v5_cpu_incompatible=This Windows x64 AVX2 Engine build cannot run on this host. Node roles are unaffected.
+blackchpok_v5_worker_threads=Automatic inference worker threads
+blackchpok_host_ram_unavailable=Insufficient available resources for the exact context. No smaller context was substituted.

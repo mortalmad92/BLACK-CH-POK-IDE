@@ -191,9 +191,14 @@ mod blackchpok_host{
         }
     }
     pub(crate) fn blackchpok_prepare_host(path:&Path,open_root:Option<&Path>,
-        resume:Option<BlackChpokV5SessionIdentity>,expected:Option<[u8;32]>,stop:&AtomicBool)->io::Result<BlackChpokPreparedHost>{
+        resume:Option<BlackChpokV5SessionIdentity>,expected:Option<[u8;32]>,remembered_context:Option<u32>,
+        stop:&AtomicBool)->io::Result<BlackChpokPreparedHost>{
         let (grant,digest)=blackchpok_load_admission(path,expected,stop)?;
-        let preference=path.to_str().and_then(|p|crate::blackchpok_preferences::BlackChpokHostPreference::blackchpok_new(p.to_owned(),digest));
+        if !crate::blackchpok_native_profile::blackchpok_v5_cpu_supported(){return Err(io::ErrorKind::Unsupported.into());}
+        if remembered_context.is_some_and(|n|expected.is_none()||!(512..=131072).contains(&n)
+            ||(grant.context!=0&&grant.context!=n)||resume.is_some_and(|identity|identity.context!=n)){
+            return Err(blackchpok_denied());
+        }
         if open_root.is_some_and(|root|root!=grant.queue.as_path()){return Err(blackchpok_denied());}
         for dir in [&grant.workspace,&grant.queue,&grant.bundle]{blackchpok_exact_directory(dir)?;}
         if grant.model.canonicalize()?!=grant.model||blackchpok_linked(&fs::symlink_metadata(&grant.model)?){
@@ -226,12 +231,14 @@ mod blackchpok_host{
                 return Err(blackchpok_denied());
             }
             identity.context
-        }else{grant.context};
+        }else{remembered_context.unwrap_or(grant.context)};
         let layout=model.blackchpok_inspect_layout()?;
         let context=crate::blackchpok_native_profile::blackchpok_v5_select_initial_context(&layout,grant.ram,
             crate::blackchpok_host_memory::BlackChpokHostMemory::blackchpok_detect(),requested,grant.embeddings)?;
         let identity=BlackChpokV5SessionIdentity{bundle_digest:bundle.blackchpok_digest(),model_digest:model.blackchpok_digest(),
             context,allow_embeddings:grant.embeddings};
+        let preference=path.to_str().and_then(|p|crate::blackchpok_preferences::BlackChpokHostPreference::blackchpok_new(p.to_owned(),digest))
+            .and_then(|saved|saved.blackchpok_with_context(context));
         blackchpok_hash_stop(stop)?;
         workspace_scope.blackchpok_verify_root().map_err(|_|blackchpok_denied())?;
         let compiler=match grant.compiler{
