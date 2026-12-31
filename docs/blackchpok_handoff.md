@@ -68,3 +68,9 @@ The existing real finalized two-block fixture now starts the native segmented Ch
 - Previous Windows x64 hosted candidate passed package-access differential and rejected the ordinary AppContainer control, but pinned rustc exited before entry with `0xC0000142`. The status alone does not identify the failing module. Next single Windows review compares the same copied rustc and sanitized environment on host, regular AppContainer and LPAC; controls run only `--version`. Product compile remains LPAC-only. Safe Application Error, SideBySide and Code Integrity event fields are collected on failure.
 - Product TLS uses the already reviewed Rustls 0.23.49 package. The legal baseline checker permits only the added direct `blackchpok-crypto -> rustls` edge; all package versions, sources, checksums and notice bytes remain pinned.
 - Environment unit fixture now creates a real temporary sysroot/bin directory rather than a nonexistent Windows path.
+
+## Offline partial-publication recovery adapter (pending acceptance)
+
+- Chain exposes a one-shot `export-history` operation that exports exactly one successor from the independently pinned retained source into a create-new bounded envelope. The source revalidates its retained tail while encoding; existing files are never overwritten.
+- Light Node accepts `resume-target` plus a host-selected absolute envelope path. It rejects symlinks, oversized/changed files and path overlap with config/archive/anchor/native/host/cache. The envelope request must match the exact local config hash, predecessor and target; only then does the existing native resume/replay fence apply it. After recovery the existing managed retained service starts. No external network or peer-supplied filesystem path is enabled.
+- A hosted integration scenario exercises supervisor intent before native intent through the file adapter. Pending Windows LPAC and combined platform/TLS CI.

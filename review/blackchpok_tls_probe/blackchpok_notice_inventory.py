@@ -435,20 +435,24 @@ def blackchpok_self_test():
         # evidence, and ensure every non-version mutation stays fenced.
         baseline = (
             'version = 4\n[[package]]\nname = "blackchpok-chain-core"\nversion = "0.1.0"\n'
-            '[[package]]\nname = "blackchpok-crypto"\nversion = "0.1.0"\n'
-            '[[package]]\nname = "blackchpok-tls-probe"\nversion = "0.1.0"\ndependencies = [\n "rustls",\n]\n'
+            '[[package]]\nname = "blackchpok-crypto"\nversion = "0.1.0"\ndependencies = [\n "aws-lc-rs",\n "blackchpok-chain-core",\n]\n'
+            '[[package]]\nname = "blackchpok-tls-probe"\nversion = "0.1.0"\ndependencies = [\n "aws-lc-rs",\n "blackchpok-crypto",\n "rustls",\n]\n'
             '[[package]]\nname = "rustls"\nversion = "0.23.49"\n'
             f'source = "{BLACKCHPOK_REGISTRY}"\nchecksum = "{"b" * 64}"\n'
             '[[package]]\nname = "fixture"\nversion = "1.0.0"\n'
             f'source = "{BLACKCHPOK_REGISTRY}"\nchecksum = "{"a" * 64}"\n'
         ).encode()
-        current = baseline.replace(b'version = "0.1.0"', b'version = "0.1.0-dev.2"')
+        current = baseline
+        for name in ("blackchpok-chain-core", "blackchpok-crypto"):
+            old_version = f'name = "{name}"\nversion = "0.1.0"\n'.encode()
+            new_version = f'name = "{name}"\nversion = "0.1.0-dev.2"\n'.encode()
+            current = current.replace(old_version, new_version, 1)
         crypto_start = current.index(b'name = "blackchpok-crypto"\n')
         crypto_end = current.find(b"\n[[package]]", crypto_start)
         crypto_block = current[crypto_start:crypto_end]
         crypto_block = crypto_block.replace(
-            b'version = "0.1.0-dev.2"\n',
-            b'version = "0.1.0-dev.2"\ndependencies = [\n "rustls",\n]\n')
+            b' "blackchpok-chain-core",\n]',
+            b' "blackchpok-chain-core",\n "rustls",\n]')
         current = current[:crypto_start] + crypto_block + current[crypto_end:]
         pin = blackchpok_digest(baseline)
         old_inventory = json.dumps({"lock_sha256": pin, "files": ["exact"]}).encode()

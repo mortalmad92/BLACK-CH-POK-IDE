@@ -38,7 +38,7 @@ fn blackchpok_read_file(path: &Path, max: usize) -> Result<Vec<u8>, BlackChpokPr
     let mut bytes=Vec::new();
     file.take(max as u64+1).read_to_end(&mut bytes).map_err(|_|E::Input)?;
     let after=fs::symlink_metadata(path).map_err(|_|E::Input)?;
-    if bytes.len()>max||bytes.len() as u64!=before.len()||after.len()!=before.len()
+    if bytes.len()>max||bytes.len() as u64!=before.len()||!after.is_file()||after.len()!=before.len()
         ||after.file_type().is_symlink()||after.modified().ok()!=before.modified().ok(){
         return Err(E::Input);
     }

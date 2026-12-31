@@ -89,3 +89,5 @@ Older exact verification, original S81 calibration and full historical workstrea
 
 - LPAC root-cause gate: compare copied rustc with identical sanitized environment on host, ordinary AppContainer and LPAC; only --version in controls. Capture safe Application Error / SideBySide / Code Integrity module fields. No unconfined compile, AppContainer fallback, capability expansion or relaxation. Fix Windows environment fixture to use a real temporary sysroot.
 - Product TLS advisory gate normalizes only the new direct blackchpok-crypto -> already reviewed rustls 0.23.49 edge. Third-party package versions, sources, checksums and notice bytes remain pinned.
+
+- Product 1B adapter candidate: add Chain `export-history` and Light Node `resume-target <height> <digest> <absolute-envelope-path>` for one authenticated successor. The Light Node reuses the same native recovery fence and starts the retained managed service only after exact request/predecessor/target validation. File import is offline; no external networking or peer-selected paths. Hosted acceptance pending.

@@ -3570,49 +3570,45 @@ mod blackchpok_tests {
                     assert_eq!(fetches.get(),usize::from(stage==6));
                     blackchpok_success(blackchpok_child_with_prefix(&roles.light,&["review"],"head",
                         &roles.config,&roles.hash,&a.0,&b.0,Some(middle),&[],None),&blackchpok_head(checkpoint));
+                    if stage==6{
+                        use blackchpok_crypto::blackchpok_native_role_service::blackchpok_native_resume_file_with;
+                        let a=BlackChpokPinTestDir::blackchpok_new();
+                        let b=BlackChpokPinTestDir::blackchpok_new();
+                        let n=BlackChpokPinTestDir::blackchpok_new();
+                        let h=BlackChpokPinTestDir::blackchpok_new();
+                        let v=BlackChpokPinTestDir::blackchpok_new();
+                        let proof=BlackChpokPinTestDir::blackchpok_new();
+                        let proof_path=proof.0.join("blackchpok_history_resume_envelope.bin");
+                        std::fs::write(&proof_path,&first_envelope).unwrap();
+                        blackchpok_success(blackchpok_child_with_prefix(&roles.light,&["review"],"initialize",
+                            &roles.config,&roles.hash,&a.0,&b.0,None,&[],None),&blackchpok_head(initial));
+                        let native_retention=BlackChpokHistoryRetention::blackchpok_initialize(
+                            &n.0,&a.0,&b.0,hash,native_profile,prior,true).unwrap();
+                        let mut supervisor=BlackChpokHistoryRetention::blackchpok_initialize(
+                            &h.0,&a.0,&b.0,hash,host_profile,prior,true).unwrap();
+                        supervisor.blackchpok_begin(hash,middle).unwrap();
+                        drop(native_retention);drop(supervisor);
+                        let mut file_args=light_args.clone();
+                        file_args[3]=a.0.clone().into_os_string();file_args[4]=b.0.clone().into_os_string();
+                        file_args[7]=n.0.clone().into_os_string();file_args[10]=h.0.clone().into_os_string();
+                        file_args[12]=v.0.clone().into_os_string();
+                        file_args.extend(["resume-target".into(),middle.height.to_string().into(),
+                            blackchpok_hex(&middle.record_digest).into()]);
+                        let stop=AtomicBool::new(false);
+                        let mut ready=||Ok(());
+                        blackchpok_native_resume_file_with(&file_args,&proof_path,
+                            BlackChpokServiceControl::blackchpok_from_host(&stop,&mut ready),
+                            |role,sync,retention,config,_|{
+                                assert_eq!(config,hash);
+                                assert_eq!(sync.blackchpok_retained(),Some(middle));
+                                assert_eq!(retention.blackchpok_receipt(hash).unwrap(),
+                                    BlackChpokHistoryReceipt{revision:revision+2,floor:middle});
+                                role.blackchpok_verify_direct_readiness(retention)
+                            }).unwrap();
+                        blackchpok_success(blackchpok_child_with_prefix(&roles.light,&["review"],"head",
+                            &roles.config,&roles.hash,&a.0,&b.0,Some(middle),&[],None),&blackchpok_head(checkpoint));
+                    }
                 }
-            }
-            // Exercise the installed file-resume adapter with the same
-            // exact supervisor-before-native interruption. The staged file
-            // is only transport; local predecessor/target receipts decide
-            // whether the proof can be applied.
-            {
-                use blackchpok_crypto::blackchpok_native_role_service::blackchpok_native_resume_file_with;
-                let a=BlackChpokPinTestDir::blackchpok_new();
-                let b=BlackChpokPinTestDir::blackchpok_new();
-                let n=BlackChpokPinTestDir::blackchpok_new();
-                let h=BlackChpokPinTestDir::blackchpok_new();
-                let v=BlackChpokPinTestDir::blackchpok_new();
-                let proof=BlackChpokPinTestDir::blackchpok_new();
-                let proof_path=proof.0.join("blackchpok_history_resume_envelope.bin");
-                std::fs::write(&proof_path,&first_envelope).unwrap();
-                blackchpok_success(blackchpok_child_with_prefix(&roles.light,&["review"],"initialize",
-                    &roles.config,&roles.hash,&a.0,&b.0,None,&[],None),&blackchpok_head(initial));
-                let native_retention=BlackChpokHistoryRetention::blackchpok_initialize(
-                    &n.0,&a.0,&b.0,hash,native_profile,prior,true).unwrap();
-                let mut supervisor=BlackChpokHistoryRetention::blackchpok_initialize(
-                    &h.0,&a.0,&b.0,hash,host_profile,prior,true).unwrap();
-                supervisor.blackchpok_begin(hash,middle).unwrap();
-                drop(native_retention);drop(supervisor);
-                let mut args=light_args.clone();
-                args[3]=a.0.clone().into_os_string();args[4]=b.0.clone().into_os_string();
-                args[7]=n.0.clone().into_os_string();args[10]=h.0.clone().into_os_string();
-                args[12]=v.0.clone().into_os_string();
-                args.extend(["resume-target".into(),middle.height.to_string().into(),
-                    blackchpok_hex(&middle.record_digest).into()]);
-                let stop=AtomicBool::new(false);
-                let mut ready=||Ok(());
-                blackchpok_native_resume_file_with(&args,&proof_path,
-                    BlackChpokServiceControl::blackchpok_from_host(&stop,&mut ready),
-                    |role,sync,retention,config,_|{
-                        assert_eq!(config,hash);
-                        assert_eq!(sync.blackchpok_retained(),Some(middle));
-                        assert_eq!(retention.blackchpok_receipt(hash).unwrap(),
-                            BlackChpokHistoryReceipt{revision:revision+2,floor:middle});
-                        role.blackchpok_verify_direct_readiness(retention)
-                    }).unwrap();
-                blackchpok_success(blackchpok_child_with_prefix(&roles.light,&["review"],"head",
-                    &roles.config,&roles.hash,&a.0,&b.0,Some(middle),&[],None),&blackchpok_head(checkpoint));
             }
             // The independent consensus observer, not the TLS source,
             // supplies every identity including the intermediate checkpoint.
