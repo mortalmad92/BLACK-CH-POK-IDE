@@ -17,6 +17,8 @@
 
 ## Exact CI ledger
 
+- `bb1c52ed4ac1281377ebf2ba8cbb2641924bd5c5` TLS 52872094749 PASS all 4 jobs. `fd3e51c587edcf2f49139df752da83e400bb14df` Platform 52872580634 executed jobs PASS; hosted 52872580639 inference PASS, LPAC Approval refusal, no joint run. `dd88081fa416a356b2a0e1105402c7c57a487ecb` native resume pending targeted Platform/TLS. No maturity change.
+
 - `bb1c52ed4ac1281377ebf2ba8cbb2641924bd5c5`: Platform [52872094751](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/52872094751) PASS; TLS Linux job 163679820013 PASS, other TLS jobs incomplete at inspection. New authenticated native resume authored, pending verification. No maturity change.
 
 - `bf05adc49ebd945e213d5d6962a9050788fbad19` native hosted 52871024032 job 163676220124: actual inference PASS, first LPAC compile returned Uncertain, joint agent not run. Correct explicit AppContainer environment and capture actual failure stage without weakening security. `bb1c52ed4ac1281377ebf2ba8cbb2641924bd5c5` Model Hub/TLS correction queued/running at inspection. No weighted maturity change.

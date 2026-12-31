@@ -223,6 +223,8 @@ impl BlackChpokAttributes{
     // Values must stay alive until this attribute list is dropped.
     unsafe fn blackchpok_add<T>(&mut self,key:usize,value:&mut T)->BlackChpokResult<()>{
         if unsafe{UpdateProcThreadAttribute(self.storage.as_mut_ptr().cast(),0,key,(value as *mut T).cast(),std::mem::size_of::<T>(),null_mut(),null_mut())}==0{
+            #[cfg(test)]
+            eprintln!("BLACKCHPOK_LPAC_STAGE startup-attribute key={key:#x} win32={}",unsafe{GetLastError()});
             return Err(BlackChpokCompilerError::Approval);
         }
         Ok(())
@@ -279,36 +281,71 @@ fn blackchpok_pipe()->BlackChpokResult<(OwnedHandle,OwnedHandle)>{
     if unsafe{SetHandleInformation(read.as_raw_handle(),1,0)}==0{return Err(BlackChpokCompilerError::Unavailable);}
     Ok((read,write))
 }
+// Keep the public failure type fail-closed; record only numerical
+// Win32 status and static stage names in the hosted review build.
+fn blackchpok_approval_stage(stage:&'static str)->BlackChpokCompilerError{
+    #[cfg(test)]
+    eprintln!("BLACKCHPOK_LPAC_STAGE {stage}");
+    #[cfg(not(test))]
+    let _=stage;
+    BlackChpokCompilerError::Approval
+}
 fn blackchpok_token_buffer(token:BlackChpokHandle,class:i32)->BlackChpokResult<Vec<usize>>{
     let mut bytes=0u32;
     unsafe{GetTokenInformation(token,class,null_mut(),0,&mut bytes);}
-    if bytes==0||bytes>65536{return Err(BlackChpokCompilerError::Approval);}
+    if bytes==0||bytes>65536{
+        #[cfg(test)]
+        eprintln!("BLACKCHPOK_LPAC_STAGE token-size class={class} bytes={bytes}");
+        return Err(BlackChpokCompilerError::Approval);
+    }
     let mut data=vec![0usize;(bytes as usize).div_ceil(std::mem::size_of::<usize>())];
-    if unsafe{GetTokenInformation(token,class,data.as_mut_ptr().cast(),bytes,&mut bytes)}==0{return Err(BlackChpokCompilerError::Approval);}
+    if unsafe{GetTokenInformation(token,class,data.as_mut_ptr().cast(),bytes,&mut bytes)}==0{
+        #[cfg(test)]
+        eprintln!("BLACKCHPOK_LPAC_STAGE token-read class={class} win32={}",unsafe{GetLastError()});
+        return Err(BlackChpokCompilerError::Approval);
+    }
+    if bytes==0||bytes as usize>data.len()*std::mem::size_of::<usize>(){
+        return Err(blackchpok_approval_stage("token-buffer-length"));
+    }
     Ok(data)
 }
 fn blackchpok_token_dword(token:BlackChpokHandle,class:i32)->BlackChpokResult<u32>{
     let mut value=0u32;let mut bytes=0;
-    if unsafe{GetTokenInformation(token,class,(&mut value as *mut u32).cast(),4,&mut bytes)}==0||bytes!=4{
+    let ok=unsafe{GetTokenInformation(token,class,(&mut value as *mut u32).cast(),4,&mut bytes)};
+    if ok==0||bytes!=4{
+        #[cfg(test)]
+        eprintln!("BLACKCHPOK_LPAC_STAGE token-dword class={class} returned={bytes} win32={}",unsafe{GetLastError()});
         return Err(BlackChpokCompilerError::Approval);
     }
     Ok(value)
 }
 fn blackchpok_validate_child(process:BlackChpokHandle,job:BlackChpokHandle,sid:&BlackChpokSid)->BlackChpokResult<()>{
     let mut member=0;
-    if unsafe{IsProcessInJob(process,job,&mut member)}==0||member==0{return Err(BlackChpokCompilerError::Approval);}
+    if unsafe{IsProcessInJob(process,job,&mut member)}==0||member==0{
+        return Err(blackchpok_approval_stage("child-job-membership"));
+    }
     let mut token=null_mut();
-    if unsafe{OpenProcessToken(process,8,&mut token)}==0{return Err(BlackChpokCompilerError::Approval);}
+    if unsafe{OpenProcessToken(process,8,&mut token)}==0{
+        return Err(blackchpok_approval_stage("child-open-token"));
+    }
     let token=blackchpok_handle(token)?;
-    if blackchpok_token_dword(token.as_raw_handle(),29)?!=1||blackchpok_token_dword(token.as_raw_handle(),46)?!=1{
-        return Err(BlackChpokCompilerError::Approval);
+    // The documented Win32 contract is a NONZERO DWORD, not exactly
+    // one. Zero remains an unconditional rejection for both queries.
+    // https://learn.microsoft.com/windows/win32/api/winnt/ne-winnt-token_information_class
+    if blackchpok_token_dword(token.as_raw_handle(),29)?==0{
+        return Err(blackchpok_approval_stage("child-not-appcontainer"));
+    }
+    if blackchpok_token_dword(token.as_raw_handle(),46)?==0{
+        return Err(blackchpok_approval_stage("child-not-lpac"));
     }
     let capabilities=blackchpok_token_buffer(token.as_raw_handle(),30)?;
     // TOKEN_GROUPS.GroupCount is first DWORD.
-    if capabilities[0] as u32!=0{return Err(BlackChpokCompilerError::Approval);}
+    if capabilities[0] as u32!=0{return Err(blackchpok_approval_stage("child-capabilities-present"));}
     let data=blackchpok_token_buffer(token.as_raw_handle(),31)?;
     let actual=data[0] as *const c_void;
-    if actual.is_null()||unsafe{EqualSid(actual,sid.0)}==0{return Err(BlackChpokCompilerError::Approval);}
+    if actual.is_null()||unsafe{EqualSid(actual,sid.0)}==0{
+        return Err(blackchpok_approval_stage("child-sid-mismatch"));
+    }
     Ok(())
 }
 // Microsoft documents LOCALAPPDATA as the AppContainer's own
@@ -340,7 +377,11 @@ fn blackchpok_appcontainer_local(sid:&BlackChpokSid)->BlackChpokResult<PathBuf>{
     unsafe{CoTaskMemFree(path.cast());}
     let value=value.ok_or(BlackChpokCompilerError::Approval)?;
     if value.chars().any(char::is_control){return Err(BlackChpokCompilerError::Approval);}
-    blackchpok_directory(Path::new(&value))?;
+    blackchpok_directory(Path::new(&value)).map_err(|e|{
+        #[cfg(test)]
+        eprintln!("BLACKCHPOK_LPAC_STAGE profile-folder-validation {e:?}");
+        e
+    })?;
     Ok(PathBuf::from(value))
 }
 fn blackchpok_uncertain_io(stage:&'static str,error:std::io::Error)->BlackChpokCompilerError{
@@ -467,8 +508,17 @@ impl BlackChpokWindowsCompiler{
         result
     }
     fn blackchpok_spawn(&self,input:&File,stop:&AtomicBool)->BlackChpokResult<(i32,Vec<u8>,bool)>{
-        let job=blackchpok_job()?;let sid=blackchpok_sid()?;
-        blackchpok_require_no_loopback(&sid)?;
+        let job=blackchpok_job().map_err(|e|{
+            #[cfg(test)]
+            eprintln!("BLACKCHPOK_LPAC_STAGE job-creation {e:?}");
+            e
+        })?;
+        let sid=blackchpok_sid()?;
+        blackchpok_require_no_loopback(&sid).map_err(|e|{
+            #[cfg(test)]
+            eprintln!("BLACKCHPOK_LPAC_STAGE prelaunch-loopback {e:?}");
+            e
+        })?;
         let stdin=blackchpok_inherit_read(input)?;let (reader,writer)=blackchpok_pipe()?;
         let mut handles=[stdin.as_raw_handle(),writer.as_raw_handle()];
         let mut jobs=[job.as_raw_handle()];
@@ -491,7 +541,9 @@ impl BlackChpokWindowsCompiler{
         let local=blackchpok_appcontainer_local(&sid)?;
         let canonical=blackchpok_directory(&local)?;
         for path in [&self.root,&self.scratch,&self.sysroot,self.workspace_scope.blackchpok_workspace()]{
-            if !blackchpok_separate(&canonical,path){return Err(BlackChpokCompilerError::Approval);}
+            if !blackchpok_separate(&canonical,path){
+                return Err(blackchpok_approval_stage("profile-folder-overlap"));
+            }
         }
         let env=blackchpok_environment(&self.scratch,&local)?;
         let mut startup:BlackChpokStartupEx=unsafe{std::mem::zeroed()};
@@ -512,9 +564,15 @@ impl BlackChpokWindowsCompiler{
         let primary=blackchpok_handle(info.thread).map_err(|_|BlackChpokCompilerError::Uncertain)?;
         // Recheck after suspended creation. A trusted host must still
         // prevent concurrent policy changes during the compiler lifetime.
-        if blackchpok_validate_child(process.as_raw_handle(),job.as_raw_handle(),&sid).is_err()||
-            blackchpok_require_no_loopback(&sid).is_err(){
-            blackchpok_stop_child(process.as_raw_handle(),job.as_raw_handle())?;return Err(BlackChpokCompilerError::Approval);
+        let confined=blackchpok_validate_child(process.as_raw_handle(),job.as_raw_handle(),&sid)
+            .and_then(|_|blackchpok_require_no_loopback(&sid).map_err(|e|{
+                #[cfg(test)]
+                eprintln!("BLACKCHPOK_LPAC_STAGE postlaunch-loopback {e:?}");
+                e
+            }));
+        if confined.is_err(){
+            blackchpok_stop_child(process.as_raw_handle(),job.as_raw_handle())?;
+            return Err(BlackChpokCompilerError::Approval);
         }
         if stop.load(Ordering::Acquire){
             blackchpok_stop_child(process.as_raw_handle(),job.as_raw_handle())?;return Err(BlackChpokCompilerError::Cancelled);
