@@ -46,16 +46,17 @@ pub(crate) fn blackchpok_entry(role: BlackChpokArchiveRole) -> std::process::Exi
     if args.first().is_some_and(|arg|arg=="service"||arg=="service-check"){
         let check_only=args[0]=="service-check";
         use blackchpok_crypto::blackchpok_service_control::{blackchpok_run_system_service,BlackChpokSystemRole};
-        use blackchpok_host_lease::{BlackChpokHostLease,BlackChpokHostRole};
-        let (system,host)=match role{
+        use blackchpok_crypto::blackchpok_native_role_service::{
+            blackchpok_native_segmented_service,blackchpok_native_retained_service};
+        let system=match role{
             BlackChpokArchiveRole::LightNode if matches!(args.len(),15|18)
                 &&args[1]=="retained-offline"&&args[14]=="confirm-retained-offline"
                 &&(args.len()==15||args[15]=="recover-target")=>
-                (BlackChpokSystemRole::LightNode,BlackChpokHostRole::LightNode),
+                BlackChpokSystemRole::LightNode,
             BlackChpokArchiveRole::Chain if matches!(args.len(),13|16)
                 &&args[1]=="segmented-offline"&&args[12]=="confirm-segmented-offline"
                 &&(args.len()==13||args[13]=="recover-target")=>
-                (BlackChpokSystemRole::Chain,BlackChpokHostRole::Chain),
+                BlackChpokSystemRole::Chain,
             _=>{eprintln!("BLACKCHPOK_SERVICE_ERROR_V1 2");return ExitCode::from(2);}
         };
         // A preflight is a bounded one-shot local admission, never an
@@ -64,10 +65,9 @@ pub(crate) fn blackchpok_entry(role: BlackChpokArchiveRole) -> std::process::Exi
             eprintln!("BLACKCHPOK_SERVICE_ERROR_V1 2");return ExitCode::from(2);
         }
         let work=move|control:blackchpok_crypto::blackchpok_service_control::BlackChpokServiceControl<'_>|{
-            let _lease=BlackChpokHostLease::blackchpok_claim(host)?;
             match system{
-                BlackChpokSystemRole::Chain=>blackchpok_archive_command::blackchpok_native_segmented_service(&args[1..],control,check_only),
-                BlackChpokSystemRole::LightNode=>blackchpok_archive_command::blackchpok_native_retained_service(&args[1..],control,check_only),
+                BlackChpokSystemRole::Chain=>blackchpok_native_segmented_service(&args[1..],control,check_only),
+                BlackChpokSystemRole::LightNode=>blackchpok_native_retained_service(&args[1..],control,check_only),
             }
         };
         let result=if check_only{

@@ -94,12 +94,25 @@ fn blackchpok_compact_memory(event:&BlackChpokAgentEvent,query:&str,limit:usize)
         result.len(),&result[start..end]))
 }
 pub(crate) struct BlackChpokNativeModel<S:BlackChpokNativeSession>{
-    engine:BlackChpokNativeEngine<S>,prepared:Option<(String,Vec<u32>)>,
+    engine:BlackChpokNativeEngine<S>,prepared:Option<(String,Vec<u32>,String)>,
     metrics:BlackChpokModelMetrics,
 }
 impl<S:BlackChpokNativeSession> BlackChpokNativeModel<S>{
     pub(crate) fn blackchpok_new(session:S)->BlackChpokResult<Self>{
         Ok(Self{engine:BlackChpokNativeEngine::blackchpok_new(session)?,prepared:None,metrics:BlackChpokModelMetrics::default()})
+    }
+    fn blackchpok_complete(&mut self,ids:&[u32],max:u32,stop:&AtomicBool)
+        ->BlackChpokResult<crate::blackchpok_native_engine::BlackChpokCompletion>{
+        let started=std::time::Instant::now();
+        let result=self.engine.blackchpok_generate(ids,max,stop)?;
+        let elapsed=u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        self.metrics.completed_generation_ns=self.metrics.completed_generation_ns.saturating_add(elapsed);
+        // Count actual completed generations, including rejected formats.
+        self.metrics.completions=self.metrics.completions.saturating_add(1);
+        self.metrics.prompt_tokens=self.metrics.prompt_tokens.saturating_add(u64::from(result.prompt_tokens));
+        self.metrics.generated_tokens=self.metrics.generated_tokens.saturating_add(u64::from(result.generated_tokens));
+        self.metrics.cached_tokens=self.metrics.cached_tokens.saturating_add(u64::from(result.cached_tokens));
+        Ok(result)
     }
 }
 impl<S:BlackChpokNativeSession> BlackChpokLocalModel for BlackChpokNativeModel<S>{
@@ -221,22 +234,30 @@ impl<S:BlackChpokNativeSession> BlackChpokLocalModel for BlackChpokNativeModel<S
         }
         let identity=blackchpok_identity(prompt);
         if stop.load(Ordering::Acquire){return Err(BlackChpokModelError::Cancelled);}
-        let count=ids.len() as u32;self.prepared=Some((identity,ids));Ok(count)
+        let count=ids.len() as u32;self.prepared=Some((identity,ids,base));Ok(count)
     }
     fn blackchpok_generate(&mut self,prompt:&BlackChpokAgentPrompt<'_>,max:u32,stop:&AtomicBool)->BlackChpokResult<BlackChpokAgentAction>{
-        let (identity,ids)=self.prepared.take().ok_or(BlackChpokModelError::ContextUnavailable)?;
+        let (identity,ids,base)=self.prepared.take().ok_or(BlackChpokModelError::ContextUnavailable)?;
         if identity!=blackchpok_identity(prompt){return Err(BlackChpokModelError::ContextUnavailable);}
-        let started=std::time::Instant::now();
-        let result=self.engine.blackchpok_generate(&ids,max,stop)?;
-        let elapsed=u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
-        self.metrics.completed_generation_ns=self.metrics.completed_generation_ns.saturating_add(elapsed);
-        // Native completions, including invalid JSON. Partial failed or
-        // cancelled generation has no completion record.
-        self.metrics.completions=self.metrics.completions.saturating_add(1);
-        self.metrics.prompt_tokens=self.metrics.prompt_tokens.saturating_add(u64::from(result.prompt_tokens));
-        self.metrics.generated_tokens=self.metrics.generated_tokens.saturating_add(u64::from(result.generated_tokens));
-        self.metrics.cached_tokens=self.metrics.cached_tokens.saturating_add(u64::from(result.cached_tokens));
-        blackchpok_action(&result.text)
+        let result=self.blackchpok_complete(&ids,max,stop)?;
+        match blackchpok_action(&result.text){
+            Ok(action)=>Ok(action),
+            Err(BlackChpokModelError::InvalidResponse)=>{
+                // A single local format retry, only after a COMPLETE
+                // invalid response. Never repair or execute its contents.
+                // Preserve the exact measured observations and permissions.
+                let remaining=max.saturating_sub(result.generated_tokens);
+                if remaining<64{return Err(BlackChpokModelError::InvalidResponse);}
+                if stop.load(Ordering::Acquire){return Err(BlackChpokModelError::Cancelled);}
+                let correction=format!("{base}\nHost format check: previous response was rejected without any action. Return one valid JSON action object only. No markdown, explanation, extra fields or trailing text. Follow the original goal and permission mode.");
+                let retry=self.engine.blackchpok_prepare(BLACKCHPOK_SYSTEM,&correction,stop)?;
+                let cap=remaining.min(self.engine.blackchpok_window().saturating_sub(retry.len() as u32));
+                if cap<64{return Err(BlackChpokModelError::InvalidResponse);}
+                let result=self.blackchpok_complete(&retry,cap,stop)?;
+                blackchpok_action(&result.text)
+            }
+            Err(error)=>Err(error),
+        }
     }
 }
 #[cfg(test)]
@@ -758,6 +779,34 @@ pub(crate) mod blackchpok_tests{
             r#"{"action":"edit_lines","path":"a","start":-1,"end":2,"replacement":"x"}"#]{
             assert!(blackchpok_action(raw).is_err(),"{raw}");
         }
+    }
+    #[test]
+    fn blackchpok_malformed_action_retries_once_without_reusing_untrusted_output(){
+        let prompt=BlackChpokAgentPrompt{goal:"inspect",events:&[],mode:BlackChpokPermissionMode::ReadOnly};
+        let stop=AtomicBool::new(false);
+        let seen=std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut fixture=blackchpok_fixture();
+        fixture.observed_prompts=Some(seen.clone());
+        fixture.script=Some([b"INVALID_UNTRUSTED_OUTPUT".to_vec(),br#"{"action":"final","text":"ok"}"#.to_vec()].into());
+        let mut model=BlackChpokNativeModel::blackchpok_new(fixture).unwrap();
+        model.blackchpok_prompt_tokens(&prompt).unwrap();
+        assert!(matches!(model.blackchpok_generate(&prompt,128,&stop),Ok(BlackChpokAgentAction::Final{text}) if text=="ok"));
+        let metrics=model.blackchpok_metrics().unwrap();
+        assert_eq!(metrics.completions,2);
+        assert_eq!(metrics.generated_tokens,2);
+        let prompts=seen.lock().unwrap();
+        assert_eq!(prompts.len(),2);
+        assert!(prompts[1].starts_with(&prompts[0]));
+        assert!(!prompts[1].contains("INVALID_UNTRUSTED_OUTPUT"));
+        drop(prompts);
+        let mut model=blackchpok_fixture_sequence(&["invalid","still invalid",r#"{"action":"final","text":"unused"}"#]);
+        model.blackchpok_prompt_tokens(&prompt).unwrap();
+        assert!(matches!(model.blackchpok_generate(&prompt,128,&stop),Err(BlackChpokModelError::InvalidResponse)));
+        assert_eq!(model.blackchpok_metrics().unwrap().completions,2);
+        let mut model=blackchpok_fixture_sequence(&["invalid",r#"{"action":"final","text":"unused"}"#]);
+        model.blackchpok_prompt_tokens(&prompt).unwrap();
+        assert!(matches!(model.blackchpok_generate(&prompt,32,&stop),Err(BlackChpokModelError::InvalidResponse)));
+        assert_eq!(model.blackchpok_metrics().unwrap().completions,1);
     }
     #[test]
     fn blackchpok_measured_identity_and_one_use(){

@@ -32,6 +32,8 @@ Documentation consolidated without a product version increment; see the current 
 
 - Reject unsupported CPU instruction sets before V5 loading, reserve host CPU capacity for IDE/Guardian/node roles, expose actual compatibility, and preserve exact remembered model context across restarts.
 
+- Reuse the native role admission and host-wide leases for isolated TLS-managed Chain/Light Node synchronization and Explorer. Add bounded native action-format regeneration and real hosted LPAC/compiler/agent integration gates with the existing public model fixture. No independent admission or live activation.
+
 ## [0.1.0-dev.20] - 2026-12-31
 
 - Add cooperative Windows SCM Stop for the exact provisioned offline Chain/Light Node, with retained executable pin, exact registration, running state, STOP capability and stable PID observation. No process termination or automatic retry.

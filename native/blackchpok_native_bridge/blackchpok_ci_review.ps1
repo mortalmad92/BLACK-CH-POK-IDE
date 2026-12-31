@@ -265,7 +265,20 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Actual hosted inference failed' }
     $lines = Get-Content -LiteralPath $reviewLog
     if (@($lines | Where-Object { $_ -match 'BLACKCHPOK_V5_HOSTED_CPU_INFERENCE_REVIEW_OK tokens=[1-8] bytes=[1-9][0-9]* elapsed_ms=[0-9]+ embedding_dim=[1-9][0-9]*' }).Count -ne 1 -or -not ($lines -match 'test result: ok\. 1 passed; 0 failed; 0 ignored;')) { throw 'Missing exact real inference result' }
+    $env:BLACKCHPOK_REVIEW_RUSTC_SYSROOT = (rustc +1.88.0-x86_64-pc-windows-msvc --print sysroot).Trim()
+    $gates = @(
+        @('blackchpok_windows_compiler::blackchpok_tests::blackchpok_windows_lpac_hosted_rehearsal','BLACKCHPOK_LPAC_HOSTED_REAL_COMPILER_AND_WORKER_OK','blackchpok_hosted_lpac.txt'),
+        @('blackchpok_native_bridge::blackchpok_acceptance_tests::blackchpok_v5_hosted_guardian_integration','BLACKCHPOK_HOSTED_REAL_MODEL_GUARDIAN_DURABLE_EDIT_OK','blackchpok_hosted_joint.txt')
+    )
+    foreach ($gate in $gates) {
+        $log = Join-Path $evidence $gate[2]
+        cargo +1.88.0-x86_64-pc-windows-msvc test --locked --target x86_64-pc-windows-msvc --bin blackchpok --target-dir (Join-Path $root 'rust-target') $gate[0] -- --ignored --exact --nocapture --test-threads=1 2>&1 | Tee-Object -FilePath $log
+        if ($LASTEXITCODE -ne 0) { throw "Hosted gate failed: $($gate[0])" }
+        $lines = Get-Content -LiteralPath $log
+        if (@($lines | Where-Object { $_ -match [regex]::Escape($gate[1]) }).Count -ne 1 -or -not ($lines -match 'test result: ok\. 1 passed; 0 failed; 0 ignored;')) { throw "Missing exact hosted gate result: $($gate[0])" }
+    }
 } finally {
+    Remove-Item Env:BLACKCHPOK_REVIEW_RUSTC_SYSROOT -ErrorAction SilentlyContinue
     Remove-Item Env:BLACKCHPOK_REVIEW_BUNDLE_SHA256 -ErrorAction SilentlyContinue
 }
 Write-Output 'BLACKCHPOK_V5_HOSTED_REVIEW_ONLY_OK'

@@ -567,6 +567,80 @@ mod blackchpok_acceptance_tests{
         println!("BLACKCHPOK_V5_HOSTED_CPU_INFERENCE_REVIEW_OK tokens={generated} bytes={bytes} elapsed_ms={} embedding_dim={}",
             elapsed.as_millis(),embedded.len());
     }
+    #[cfg(target_arch="x86_64")]
+    #[test]
+    #[ignore="disposable hosted model and LPAC compiler fixture only"]
+    fn blackchpok_v5_hosted_guardian_integration(){
+        use crate::{blackchpok_agent_worker::{BlackChpokWorkerCompiler,BlackChpokAgentWorker,BlackChpokWorkerStatus},
+            blackchpok_queue::{BlackChpokNativeQueue,BlackChpokNewTask},
+            blackchpok_windows_compiler::BlackChpokHostedCompilerFixture,
+            blackchpok_autonomous_policy::BlackChpokTaskStatus};
+        use std::{fs,path::PathBuf,time::{Duration,Instant}};
+        assert_eq!(std::env::var("GITHUB_ACTIONS").as_deref(),Ok("true"));
+        assert_eq!(std::env::var("RUNNER_OS").as_deref(),Ok("Windows"));
+        assert_eq!(std::env::var("RUNNER_ARCH").as_deref(),Ok("X64"));
+        let root=PathBuf::from(std::env::var_os("RUNNER_TEMP").unwrap()).canonicalize().unwrap().join("blackchpok_v5_review");
+        let bundle=blackchpok_verify_bundle(&root.join("runtime-bundle"),
+            &std::env::var("BLACKCHPOK_REVIEW_BUNDLE_SHA256").unwrap()).unwrap();
+        let model=blackchpok_verify_model(&root.join("blackchpok_review_model.gguf"),
+            "ed5fa30c487b282ec156c29062f1222e5c20875a944ac98289dbd242e947f747").unwrap();
+        let ram=crate::blackchpok_host_memory::BlackChpokHostMemory::blackchpok_detect().available_bytes.unwrap();
+        let (fixture,compiler,profile)=BlackChpokHostedCompilerFixture::blackchpok_create();
+        let compiler=BlackChpokWorkerCompiler::blackchpok_new(profile,compiler).unwrap();
+        let file=fixture.workspace.join("sample.rs");
+        fs::write(&file,b"pub fn f()->u32{1}").unwrap();
+        let mut queue=BlackChpokNativeQueue::blackchpok_open_indexed(&fixture.queue).unwrap();
+        queue.blackchpok_enqueue(BlackChpokNewTask{id:"hosted-guardian".into(),chat_id:"hosted-guardian".into(),
+            workspace:fixture.workspace.to_str().unwrap().into(),from_user:true,dependencies:vec![],
+            goal:r#"Change sample.rs from pub fn f()->u32{1} to pub fn f()->u32{2}. First output {"action":"read","path":"sample.rs"}. Then output {"action":"edit_exact","path":"sample.rs","old":"{1}","new":"{2}","replace_all":false}. After approved edit output {"action":"final","text":"BLACKCHPOK_HOSTED_OK"}. Return one action at a time."#.into()}).unwrap();
+        // SAFETY: exact public CI fixture after the existing native
+        // static/ABI review, actual isolated LPAC compiler; the private
+        // checked loader is compiled here only for the hosted test.
+        let factory=move|stop:&AtomicBool|{
+            let session=unsafe{blackchpok_open_checked_session(bundle,model,ram,2048,false,stop)}?;
+            BlackChpokNativeModel::blackchpok_new(session)
+        };
+        let mut worker=BlackChpokAgentWorker::blackchpok_start_guardian(queue,fixture.workspace.clone(),
+            "hosted-guardian".into(),factory,compiler).unwrap();
+        let wait=|worker:&mut BlackChpokAgentWorker,condition:fn(&BlackChpokAgentWorker)->bool|{
+            let deadline=Instant::now()+Duration::from_secs(180);
+            loop{
+                if let Some(exit)=worker.blackchpok_poll(){panic!("Real hosted agent exited: {:?}",exit.result);}
+                if condition(worker){return;}
+                assert!(Instant::now()<deadline,"Real hosted agent deadline");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        wait(&mut worker,|w|w.blackchpok_review().is_some());
+        assert!(worker.blackchpok_review_is_edit());
+        assert_eq!(worker.blackchpok_review(),Some("Path: \"sample.rs\"\nCompiler receipt: verified\nBefore: \"pub fn f()->u32{1}\"\nAfter: \"pub fn f()->u32{2}\""));
+        assert_eq!(fs::read(&file).unwrap(),b"pub fn f()->u32{1}");
+        assert!(worker.blackchpok_accept());
+        wait(&mut worker,|w|w.blackchpok_review().is_some());
+        assert!(!worker.blackchpok_review_is_edit());
+        assert_eq!(worker.blackchpok_review(),Some("BLACKCHPOK_HOSTED_OK"));
+        assert_eq!(fs::read(&file).unwrap(),b"pub fn f()->u32{2}");
+        assert!(worker.blackchpok_accept());
+        wait(&mut worker,|w|w.blackchpok_idle());
+        let stats=worker.blackchpok_metrics().unwrap();
+        assert_eq!((stats.model_loads,stats.accepted_tasks),(1,1));
+        assert!(stats.model.is_some());
+        worker.blackchpok_stop();
+        let deadline=Instant::now()+Duration::from_secs(30);
+        let exit=loop{
+            if let Some(exit)=worker.blackchpok_poll(){break exit;}
+            assert!(Instant::now()<deadline,"Real hosted worker stop deadline");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(exit.result,Ok(BlackChpokWorkerStatus::Stopped));
+        drop(exit.queue.unwrap());
+        assert!(!BLACKCHPOK_SESSION_ACTIVE.load(Ordering::Acquire));
+        let queue=BlackChpokNativeQueue::blackchpok_open_indexed(&fixture.queue).unwrap();
+        assert_eq!(queue.blackchpok_tasks()[0].status,BlackChpokTaskStatus::Done);
+        assert_eq!(queue.blackchpok_tasks()[0].result,"BLACKCHPOK_HOSTED_OK");
+        assert!(!queue.blackchpok_tasks()[0].blackchpok_receipts().unwrap().is_empty());
+        println!("BLACKCHPOK_HOSTED_REAL_MODEL_GUARDIAN_DURABLE_EDIT_OK");
+    }
     // Explicit physical-host acceptance only. This cannot be run by
     // ordinary CI, Model Hub discovery or an AI-generated tool action.
     #[test]

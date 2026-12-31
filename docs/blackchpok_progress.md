@@ -17,6 +17,8 @@
 
 ## Exact CI ledger
 
+- `ad7533813dc2b33c9dd0e9079c8b835c240fe299`: [Platform 52868423077](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/52868423077) PASS. Current 1A/1B integration authored, targeted CI pending; maturity unchanged.
+
 - `f3b179e49dc068e366fe5275e61de8b0a848d1be`: [native bridge review 52867707404](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/52867707404) PASS; exact hosted job 163665027707 emitted actual `BLACKCHPOK_V5_HOSTED_CPU_INFERENCE_REVIEW_OK tokens=7 bytes=27 elapsed_ms=74 embedding_dim=576` and 1 passed, 0 failed/ignored. [Platform 52867707394](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/52867707394) PASS. Representative Engine evidence only, not a benchmark on the owner's hardware or independent admission. Current product `ad7533813dc2b33c9dd0e9079c8b835c240fe299` Platform 52868423077 in progress at initial inspection. No other score change. See [execution roadmap](blackchpok_roadmap.md).
 
 - `55e84e3f76f5fee4d833e5cd571c04075d767c14`: [Platform 52866639470](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/52866639470) PASS. `f3b179e49dc068e366fe5275e61de8b0a848d1be`: BlackChpok native bridge review 52867707404: completed/success; BlackChpok platform verification 52867707394: completed/success. No additional maturity credit.

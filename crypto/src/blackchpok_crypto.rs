@@ -95,6 +95,9 @@ pub mod blackchpok_explorer_cache;
 #[allow(unsafe_code)] // Narrow native service-control FFI, no transport or storage authority.
 pub mod blackchpok_service_control;
 
+#[cfg(all(feature="chain-admission",any(windows,target_os="linux",target_os="macos")))]
+pub mod blackchpok_native_role_service;
+
 #[cfg(feature = "chain-admission")]
 pub mod blackchpok_explorer_attestation;
 

@@ -491,9 +491,135 @@ impl BlackChpokCompilerBackend for BlackChpokWindowsCompiler{
         blackchpok_native_receipt(&self.profile,source,Some(exit),&raw,compiled)
     }
 }
+
+#[cfg(test)]
+pub(crate) struct BlackChpokHostedCompilerFixture{
+    base:PathBuf,
+    pub(crate) workspace:PathBuf,
+    pub(crate) queue:PathBuf,
+    profile_created:bool,
+}
+#[cfg(test)]
+#[link(name="userenv")]
+extern "system"{
+    fn CreateAppContainerProfile(name:*const u16,display:*const u16,description:*const u16,
+        capabilities:*const c_void,count:u32,sid:*mut *mut c_void)->i32;
+    fn DeleteAppContainerProfile(name:*const u16)->i32;
+}
+#[cfg(test)]
+#[link(name="advapi32")]
+extern "system"{
+    fn ConvertSidToStringSidW(sid:*const c_void,text:*mut *mut u16)->i32;
+}
+#[cfg(test)]
+#[link(name="kernel32")]
+extern "system"{
+    fn LocalFree(memory:*mut c_void)->*mut c_void;
+}
+#[cfg(test)]
+impl Drop for BlackChpokHostedCompilerFixture{
+    fn drop(&mut self){
+        if self.profile_created{
+            if let Ok(name)=blackchpok_wide(std::ffi::OsStr::new(BLACKCHPOK_MONIKER)){
+                // SAFETY: only a profile created by this disposable fixture.
+                unsafe{DeleteAppContainerProfile(name.as_ptr());}
+            }
+        }
+        let _=fs::remove_dir_all(&self.base);
+    }
+}
+#[cfg(test)]
+impl BlackChpokHostedCompilerFixture{
+    pub(crate) fn blackchpok_create()->(Self,BlackChpokWindowsCompiler,String){
+        use std::{ffi::OsString,process::Command};
+        assert_eq!(std::env::var("GITHUB_ACTIONS").as_deref(),Ok("true"));
+        assert_eq!(std::env::var("RUNNER_OS").as_deref(),Ok("Windows"));
+        assert_eq!(std::env::var("RUNNER_ARCH").as_deref(),Ok("X64"));
+        let temp=PathBuf::from(std::env::var_os("RUNNER_TEMP").unwrap());
+        assert!(temp.is_absolute()&&temp.is_dir());
+        let base=temp.join(format!("blackchpok_hosted_lpac_{}",std::process::id()));
+        fs::create_dir(&base).unwrap();
+        let mut fixture=Self{workspace:base.join("workspace"),queue:base.join("queue"),base,profile_created:false};
+        let root=fixture.base.join("control");let scratch=fixture.base.join("scratch");
+        let sysroot=fixture.base.join("sysroot");
+        for dir in [&fixture.workspace,&fixture.queue,&root,&scratch,&sysroot]{fs::create_dir(dir).unwrap();}
+        let source=PathBuf::from(std::env::var_os("BLACKCHPOK_REVIEW_RUSTC_SYSROOT").unwrap());
+        assert!(source.is_absolute()&&source.join("bin/rustc.exe").is_file());
+        assert!(!source.starts_with(&fixture.base));
+        let system=PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
+        // No ACL change to the installed toolchain or the runner's normal
+        // workspace. Copy only into the newly created fixture.
+        let copy=Command::new(system.join("robocopy.exe")).arg(&source).arg(&sysroot)
+            .args(["/E","/COPY:DAT","/DCOPY:DAT","/XJ","/R:0","/W:0","/NFL","/NDL","/NJH","/NJS","/NP"])
+            .status().unwrap();
+        assert!(copy.code().is_some_and(|n|(0..8).contains(&n)),"toolchain copy failed: {copy:?}");
+        let mut source_file=File::open(source.join("bin/rustc.exe")).unwrap();
+        let pin=blackchpok_sha256(&mut source_file).unwrap();
+        assert_eq!(blackchpok_sha256(&mut File::open(sysroot.join("bin/rustc.exe")).unwrap()).unwrap(),pin);
+        let name=blackchpok_wide(std::ffi::OsStr::new(BLACKCHPOK_MONIKER)).unwrap();
+        let mut raw=null_mut();
+        // Never reuse, alter or delete a pre-existing profile.
+        let hr=unsafe{CreateAppContainerProfile(name.as_ptr(),name.as_ptr(),name.as_ptr(),null(),0,&mut raw)};
+        assert_eq!(hr,0,"fresh hosted LPAC profile creation: {hr:#x}");
+        fixture.profile_created=true;
+        assert!(!raw.is_null());
+        let sid=BlackChpokSid(raw);
+        let expected=blackchpok_sid().unwrap();
+        assert_ne!(unsafe{EqualSid(sid.0,expected.0)},0);
+        blackchpok_require_no_loopback(&sid).unwrap();
+        let mut text=null_mut();
+        assert_ne!(unsafe{ConvertSidToStringSidW(sid.0,&mut text)},0);
+        assert!(!text.is_null());
+        let mut len=0;
+        while len<184&&unsafe{*text.add(len)}!=0{len+=1;}
+        let value=if len<184{String::from_utf16(unsafe{std::slice::from_raw_parts(text,len)}).ok()}else{None};
+        unsafe{LocalFree(text.cast());}
+        let value=value.expect("bounded SID");
+        assert!(value.starts_with("S-1-15-2-")&&value.bytes().all(|b|b==b'S'||b==b'-'||b.is_ascii_digit()));
+        let acl=|path:&Path,args:&[OsString]|{
+            let status=Command::new(system.join("icacls.exe")).arg(path).args(args).status().unwrap();
+            assert!(status.success(),"fixture ACL provisioning failed");
+        };
+        acl(&fixture.base,&["/grant:r".into(),format!("*{value}:RX").into()]);
+        acl(&sysroot,&["/grant:r".into(),format!("*{value}:(OI)(CI)RX").into(),"/T".into()]);
+        acl(&scratch,&["/grant:r".into(),format!("*{value}:(OI)(CI)M").into()]);
+        acl(&scratch,&["/setintegritylevel".into(),"(OI)(CI)L".into()]);
+        for path in [&fixture.workspace,&fixture.queue,&root]{
+            acl(path,&["/deny".into(),format!("*{value}:(OI)(CI)F").into()]);
+        }
+        let profile=format!("sha256:{}",crate::blackchpok_os_sha256::blackchpok_hex_sha256(pin));
+        // SAFETY: only this isolated hosted test owns these temporary
+        // paths, copied pinned toolchain and fresh confined profile.
+        // This is not independent review or authority for a product host.
+        let compiler=unsafe{BlackChpokWindowsCompiler::blackchpok_open(&root,&fixture.workspace,&sysroot,&scratch,pin,&profile)}.unwrap();
+        fixture.workspace=fixture.workspace.canonicalize().unwrap();
+        fixture.queue=fixture.queue.canonicalize().unwrap();
+        (fixture,compiler,profile)
+    }
+}
+
 #[cfg(test)]
 mod blackchpok_tests{
+
     use super::*;
+    #[test]
+    #[ignore="disposable hosted Windows x64 LPAC fixture only"]
+    fn blackchpok_windows_lpac_hosted_rehearsal(){
+        let (fixture,mut compiler,profile)=BlackChpokHostedCompilerFixture::blackchpok_create();
+        let stop=AtomicBool::new(false);
+        use crate::blackchpok_verification_compiler::{blackchpok_verify_candidate,BlackChpokCompilerState};
+        let secret=fixture.workspace.join("blackchpok_fixture_private.rs");
+        fs::write(&secret,b"pub const FIXTURE:u32=42;").unwrap();
+        assert_eq!(blackchpok_verify_candidate(&mut compiler,&profile,"pub fn f()->u32{42}",&stop).unwrap().blackchpok_state(),BlackChpokCompilerState::Compiled);
+        assert_eq!(blackchpok_verify_candidate(&mut compiler,&profile,"pub fn f()->u32{false}",&stop).unwrap().blackchpok_state(),BlackChpokCompilerState::Failed);
+        let denied=format!("#[path={:?}] mod private; pub fn f()->u32{{private::FIXTURE}}",secret.to_str().unwrap());
+        assert_eq!(blackchpok_verify_candidate(&mut compiler,&profile,&denied,&stop).unwrap().blackchpok_state(),BlackChpokCompilerState::Failed);
+        crate::blackchpok_native_model::blackchpok_tests::blackchpok_guardian_compiler_rehearsal(
+            &mut compiler,&profile,&fixture.queue,&fixture.workspace);
+        crate::blackchpok_native_model::blackchpok_tests::blackchpok_guardian_worker_rehearsal(
+            compiler,&profile,&fixture.queue,&fixture.workspace);
+        println!("BLACKCHPOK_LPAC_HOSTED_REAL_COMPILER_AND_WORKER_OK");
+    }
     #[test]
     fn blackchpok_windows_x64_sdk_layout_and_job_limits(){
         assert_eq!(std::mem::size_of::<BlackChpokStartupInfo>(),104);

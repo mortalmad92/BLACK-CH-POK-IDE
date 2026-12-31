@@ -1,0 +1,189 @@
+//! First-party material under BCCL-1.0; see LICENSE. Third-party rights are preserved.
+//! Shared native role admission and exclusive ownership for installed services
+//! and independently authorized transport hosts. The normal installed
+//! binaries remain retained-only. Transport callers cannot bypass replay,
+//! exact floor/receipt checks, role leases or stop/recovery fences.
+//! No key provisioning, remote paths, signer grant or production activation.
+#![deny(unsafe_code)]
+use std::{ffi::OsString,fs::File,io::{self,Read},path::Path};
+#[path="blackchpok_review_bootstrap.rs"]
+mod blackchpok_review_bootstrap;
+use blackchpok_review_bootstrap::{blackchpok_role_genesis,BlackChpokProcessError,BLACKCHPOK_BOOTSTRAP_MAX};
+#[cfg(windows)]
+#[allow(unsafe_code)]
+#[path="../../src/blackchpok_host_lease.rs"]
+mod blackchpok_host_lease;
+#[cfg(any(target_os="linux",target_os="macos"))]
+#[allow(unsafe_code)]
+#[path="../../src/blackchpok_unix_host_lease.rs"]
+mod blackchpok_host_lease;
+use blackchpok_host_lease::{BlackChpokHostLease,BlackChpokHostRole};
+use crate::{blackchpok_explorer_cache,
+    blackchpok_service_control::{BlackChpokServiceControl,blackchpok_serve_retained_idle},
+    blackchpok_history_exchange::{BlackChpokHistorySync,BlackChpokRetainedRole},
+    blackchpok_storage_lease::{
+        blackchpok_adaptive_archive::BlackChpokVerifiedSegmentSource,
+        blackchpok_phase_block_store::BlackChpokPhaseArchiveFloor,
+        blackchpok_recovery_anchor_store::BlackChpokHistoryRetention}};
+fn blackchpok_read_file(path: &Path, max: usize) -> Result<Vec<u8>, BlackChpokProcessError> {
+    use BlackChpokProcessError as E;
+    // Host-provisioned local paths only; no peer-selected file paths.
+    let file = File::open(path).map_err(|_| E::Input)?;
+    let meta = file.metadata().map_err(|_| E::Input)?;
+    if !meta.is_file() || meta.len() > max as u64 { return Err(E::Input); }
+    let mut bytes = Vec::new();
+    file.take(max as u64 + 1).read_to_end(&mut bytes).map_err(|_| E::Input)?;
+    if bytes.len() > max || bytes.len() as u64 != meta.len() { return Err(E::Input); }
+    Ok(bytes)
+}
+
+fn blackchpok_hex<const N: usize>(value: &str) -> Result<[u8; N], BlackChpokProcessError> {
+    use BlackChpokProcessError as E;
+    fn blackchpok_nibble(byte: u8) -> Result<u8, BlackChpokProcessError> {
+        match byte {
+            b'0'..=b'9' => Ok(byte - b'0'),
+            b'a'..=b'f' => Ok(byte - b'a' + 10),
+            _ => Err(BlackChpokProcessError::Arguments),
+        }
+    }
+    if value.len() != 2 * N { return Err(E::Arguments); }
+    let mut out = [0; N];
+    for (slot, pair) in out.iter_mut().zip(value.as_bytes().chunks_exact(2)) {
+        *slot = blackchpok_nibble(pair[0])? * 16 + blackchpok_nibble(pair[1])?;
+    }
+    Ok(out)
+}
+
+
+fn blackchpok_number(value: &str) -> Result<u64, BlackChpokProcessError> {
+    if value.is_empty() || value.len() > 20 || !value.bytes().all(|b| b.is_ascii_digit())
+        || (value.len() > 1 && value.starts_with('0')) {
+        return Err(BlackChpokProcessError::Arguments);
+    }
+    value.parse().map_err(|_| BlackChpokProcessError::Arguments)
+}
+
+/// Explicit segmented Chain service. The existing canonical verifier,
+/// independent anchor and native role lease remain the authority.
+/// No validator, signer, network listener or implicit initialization.
+pub fn blackchpok_native_segmented_service_with(args:&[OsString],
+    control:BlackChpokServiceControl<'_>,check_only:bool,
+    serve:impl FnOnce(&BlackChpokVerifiedSegmentSource<'_>,[u8;48],BlackChpokServiceControl<'_>)->io::Result<()>
+    )->io::Result<()>{
+    use blackchpok_crypto::{blackchpok_storage_lease::{
+        blackchpok_adaptive_archive::{BlackChpokChainAdaptiveArchive,BlackChpokAdaptiveHead,BLACKCHPOK_SEGMENT_WORK_BYTES},
+        blackchpok_phase_block_store::BlackChpokPhaseBlockStore},
+        blackchpok_resource_gate::{BlackChpokResourceGate,BlackChpokResourceLimit},
+        blackchpok_host_storage::BlackChpokHostStorageLease};
+    use io::ErrorKind as I;
+    if !matches!(args.len(),12|15)||args[0]!="segmented-offline"||args[11]!="confirm-segmented-offline"
+        ||(args.len()==15&&args[12]!="recover-target")||(check_only&&args.len()!=12){return Err(I::InvalidInput.into());}
+    let _role=BlackChpokHostLease::blackchpok_claim(BlackChpokHostRole::Chain)?;
+    let number=|i:usize|blackchpok_number(args[i].to_str().ok_or(I::InvalidInput)?).map_err(|_|I::InvalidInput);
+    let hash=|i:usize|blackchpok_hex::<48>(args[i].to_str().ok_or(I::InvalidInput)?).map_err(|_|I::InvalidInput);
+    let config=Path::new(&args[1]);let root=Path::new(&args[3]);let anchor=Path::new(&args[4]);
+    blackchpok_explorer_cache::blackchpok_check_paths(root,anchor,config,config)?;
+    blackchpok_explorer_cache::blackchpok_check_paths(anchor,root,config,config)?;
+    for path in [root,anchor]{std::fs::symlink_metadata(path.join("blackchpok_storage.lock"))?;}
+    let budget=number(5)?;let reserve=number(6)?;
+    if budget==0||reserve==0{return Err(I::InvalidInput.into());}
+    let pin=hash(2)?;
+    let expected=BlackChpokAdaptiveHead{revision:number(7)?,floor:BlackChpokPhaseArchiveFloor{
+        height:number(8)?,record_digest:hash(9)?},digest:hash(10)?};
+    let bytes=blackchpok_read_file(config,BLACKCHPOK_BOOTSTRAP_MAX).map_err(|_|I::InvalidData)?;
+    let genesis=blackchpok_role_genesis(&bytes,pin).map_err(|_|I::InvalidData)?;
+    let initial=BlackChpokPhaseBlockStore::blackchpok_initial(&genesis).map_err(|_|I::InvalidData)?;
+    let gate=BlackChpokResourceGate::blackchpok_new(
+        BlackChpokResourceLimit{bytes:BLACKCHPOK_SEGMENT_WORK_BYTES+32*1024*1024,slots:2},
+        BlackChpokResourceLimit{bytes:32*1024*1024,slots:1}).map_err(|_|I::InvalidData)?;
+    gate.blackchpok_configure_optional(true).map_err(|_|I::PermissionDenied)?;
+    if control.blackchpok_stop_requested(){return Ok(());}
+    // Hold the shared maintenance slot only during admission/recovery,
+    // not during idle retained service. The role and archive leases stay.
+    let admission=BlackChpokHostStorageLease::blackchpok_claim()?;
+    // Cancellation remains cooperative. Do not begin a new recovery
+    // after STOP while admission was being prepared or the slot acquired.
+    if control.blackchpok_stop_requested(){return Ok(());}
+    let archive=if args.len()==15{
+        let target=BlackChpokPhaseArchiveFloor{height:number(13)?,record_digest:hash(14)?};
+        BlackChpokChainAdaptiveArchive::blackchpok_canonical_recover(root,anchor,
+            blackchpok_role_genesis(&bytes,pin).map_err(|_|I::InvalidData)?,budget,reserve,expected,target,&gate)
+            .map_err(|_|I::InvalidData)?
+    }else{
+        BlackChpokChainAdaptiveArchive::blackchpok_open(root,anchor,
+            BlackChpokPhaseArchiveFloor::blackchpok_from_identity(initial),budget,expected,&gate)
+            .map_err(|_|I::InvalidData)?
+    };
+    let source=archive.blackchpok_verified_source(genesis,&gate).map_err(|_|I::InvalidData)?;
+    drop(admission);
+    if check_only{return source.blackchpok_verify_retained_tail().map_err(|_|I::InvalidData.into());}
+    serve(&source,pin,control)
+}
+
+/// Explicit retained-only native service admission. No network endpoint
+/// until the existing transport approval gate is satisfied. This is the
+/// same direct retained-role engine and managed loop, not a second
+/// synchronization implementation or a fake online readiness report.
+pub fn blackchpok_native_retained_service_with(args:&[OsString],
+    control:BlackChpokServiceControl<'_>,check_only:bool,
+    serve:impl FnOnce(BlackChpokRetainedRole<'_>,&mut BlackChpokHistorySync,&mut BlackChpokHistoryRetention,
+        [u8;48],BlackChpokServiceControl<'_>)->io::Result<()>
+    )->io::Result<()>{
+    use blackchpok_crypto::blackchpok_storage_lease::{blackchpok_phase_block_store::BlackChpokPhaseBlockStore,
+        blackchpok_recovery_anchor_store::BlackChpokHistoryReceipt};
+    use io::ErrorKind as I;
+    if !matches!(args.len(),14|17)||args[0]!="retained-offline"||args[13]!="confirm-retained-offline"
+        ||(args.len()==17&&args[14]!="recover-target")||(check_only&&args.len()!=14){
+        return Err(I::InvalidInput.into());
+    }
+    let _role=BlackChpokHostLease::blackchpok_claim(BlackChpokHostRole::LightNode)?;
+    let text=|index:usize|args[index].to_str().ok_or(I::InvalidInput);
+    let hash=blackchpok_hex::<48>(text(2)?).map_err(|_|I::InvalidInput)?;
+    let floor=BlackChpokPhaseArchiveFloor{
+        height:blackchpok_number(text(5)?).map_err(|_|I::InvalidInput)?,
+        record_digest:blackchpok_hex(text(6)?).map_err(|_|I::InvalidInput)?};
+    let native_profile=blackchpok_hex::<48>(text(8)?).map_err(|_|I::InvalidInput)?;
+    let receipt=BlackChpokHistoryReceipt{revision:blackchpok_number(text(9)?).map_err(|_|I::InvalidInput)?,floor};
+    let host_profile=blackchpok_hex::<48>(text(11)?).map_err(|_|I::InvalidInput)?;
+    if native_profile==host_profile{return Err(I::PermissionDenied.into());}
+    let config=Path::new(&args[1]);let archive=Path::new(&args[3]);let anchor=Path::new(&args[4]);
+    let native=Path::new(&args[7]);let host=Path::new(&args[10]);let cache=Path::new(&args[12]);
+    blackchpok_explorer_cache::blackchpok_check_paths(host,archive,anchor,config)?;
+    blackchpok_explorer_cache::blackchpok_check_paths(native,archive,anchor,host)?;
+    blackchpok_explorer_cache::blackchpok_check_paths(cache,archive,anchor,host)?;
+    let bytes=blackchpok_read_file(config,BLACKCHPOK_BOOTSTRAP_MAX).map_err(|_|I::InvalidData)?;
+    let genesis=blackchpok_role_genesis(&bytes,hash).map_err(|_|I::InvalidData)?;
+    let initial=BlackChpokPhaseBlockStore::blackchpok_initial(&genesis).map_err(|_|I::InvalidData)?;
+    // Stop before opening authority stores or beginning explicit recovery.
+    // Once a recovery mutation starts, the existing completion fence owns it.
+    if control.blackchpok_stop_requested(){return Ok(());}
+    let (role,mut sync,mut retention)=if args.len()==17{
+        let target=BlackChpokPhaseArchiveFloor{
+            height:blackchpok_number(text(15)?).map_err(|_|I::InvalidInput)?,
+            record_digest:blackchpok_hex(text(16)?).map_err(|_|I::InvalidInput)?};
+        BlackChpokRetainedRole::blackchpok_recover_direct(config,archive,anchor,native,Some(cache),
+            hash,native_profile,host,host_profile,genesis,receipt,target,true)?
+    }else{
+        let retention=BlackChpokHistoryRetention::blackchpok_claim(host,archive,anchor,hash,host_profile,
+            BlackChpokPhaseArchiveFloor::blackchpok_from_identity(initial),receipt).map_err(|_|I::PermissionDenied)?;
+        let role=BlackChpokRetainedRole::blackchpok_open_direct(config,archive,anchor,native,Some(cache),
+            hash,native_profile,genesis,&retention,true)?;
+        (role,BlackChpokHistorySync::blackchpok_new(hash,floor)?,retention)
+    };
+    if check_only{return role.blackchpok_verify_direct_readiness(&retention);}
+    serve(role,&mut sync,&mut retention,hash,control)
+}
+
+
+pub fn blackchpok_native_segmented_service(args:&[OsString],control:BlackChpokServiceControl<'_>,
+    check_only:bool)->io::Result<()>{
+    blackchpok_native_segmented_service_with(args,control,check_only,|source,_,control|
+        blackchpok_serve_retained_idle(control,std::time::Duration::from_secs(30),||
+            source.blackchpok_verify_retained_tail().map_err(|_|io::ErrorKind::InvalidData.into())))
+}
+pub fn blackchpok_native_retained_service(args:&[OsString],control:BlackChpokServiceControl<'_>,
+    check_only:bool)->io::Result<()>{
+    blackchpok_native_retained_service_with(args,control,check_only,|role,sync,retention,_,control|
+        role.blackchpok_serve_managed(sync,retention,control,std::time::Duration::from_secs(1),1,
+            |_,_|Ok(None),|_,_|Err(io::ErrorKind::Unsupported.into()),|_,_,_|Ok(())))
+}
