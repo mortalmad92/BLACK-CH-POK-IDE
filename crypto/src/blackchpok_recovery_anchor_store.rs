@@ -246,6 +246,15 @@ pub struct BlackChpokHistoryReceipt{
     pub floor:BlackChpokPhaseArchiveFloor,
 }
 
+/// Exact recovery classification obtained while all authority leases are
+/// held. A failed receipt query is never interpreted as permission to
+/// fetch or apply a block.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub(crate) enum BlackChpokHistoryResume{
+    Fetch{native_pending:bool},
+    Published,
+}
+
 /// Trusted host-owned independent commitment store, not a remote API or
 /// freshness oracle. Exact receipts must still be independently pinned.
 /// Separate physical/administrative failure domains are host requirements.
@@ -454,11 +463,11 @@ impl BlackChpokHistoryRetention{
     /// Under the native journal and archive leases, distinguish the
     /// unchanged predecessor, a published successor with pending native
     /// CAS, and the completed native receipt. Never retry a mutation.
-    /// The returned flag means a fetch/apply still needs to occur.
+    /// Only the explicit Fetch variant authorizes a read-only exchange.
     pub(crate) fn blackchpok_claim_resume_transition(root:&Path,archive:&Path,anchor:&Path,
         config:[u8;48],profile:[u8;48],genesis:BlackChpokReviewBlocks,
         prior:BlackChpokHistoryReceipt,target:BlackChpokPhaseArchiveFloor)
-        ->Result<(Self,crate::blackchpok_public_archive::BlackChpokPublicObserver,bool),BlackChpokAnchorStoreError>{
+        ->Result<(Self,crate::blackchpok_public_archive::BlackChpokPublicObserver,BlackChpokHistoryResume),BlackChpokAnchorStoreError>{
         use BlackChpokAnchorStoreError as E;
         use super::blackchpok_phase_block_store::BlackChpokPhaseBlockStore;
         use crate::blackchpok_public_archive::BlackChpokPublicObserver;
@@ -485,16 +494,21 @@ impl BlackChpokHistoryRetention{
         }.map_err(|_|E::FloorMismatch)?;
         let floor=BlackChpokPhaseArchiveFloor::blackchpok_from_identity(
             observer.blackchpok_identity().map_err(|_|E::FloorMismatch)?);
+        // Even an already completed native receipt must be bound to the
+        // exact independently retained predecessor, not just the target.
+        if observer.blackchpok_floor_at(prior.floor.height).map_err(|_|E::FloorMismatch)?!=prior.floor{
+            return Err(E::FloorMismatch);
+        }
         let mut retention=Self{anchor:pin,scope,config,
             retained:if observed==stable{Some(prior)}else if observed==complete{Some(next)}else{None},
             pending:(observed==intent).then_some((prior,target))};
         if floor==prior.floor&&observed!=complete{
-            return Ok((retention,observer,true));
+            return Ok((retention,observer,BlackChpokHistoryResume::Fetch{native_pending:observed==intent}));
         }
         if floor!=target||observed==stable{return Err(E::FloorMismatch);}
         if observed==intent{retention.blackchpok_complete(target)?;}
         if retention.blackchpok_receipt(config)?!=next{return Err(E::FloorMismatch);}
-        Ok((retention,observer,false))
+        Ok((retention,observer,BlackChpokHistoryResume::Published))
     }
 
     /// Recover an independently pinned intent, never a disk-selected head.

@@ -697,10 +697,10 @@ impl<'a> BlackChpokRetainedRole<'a>{
             genesis_floor,prior,target,consent,|next,pending|{
                 let pair=if pending{
                     if let Some(exchange)=resume{
-                        let (mut native,mut observer,needs_fetch)=BlackChpokHistoryRetention::blackchpok_claim_resume_transition(
+                        let (mut native,mut observer,resume_state)=BlackChpokHistoryRetention::blackchpok_claim_resume_transition(
                             native_root,archive,anchor,config,native_profile,genesis,prior,target).map_err(|_|())?;
-                        if needs_fetch{
-                            let native_pending=native.blackchpok_receipt(config).is_err();
+                        if let blackchpok_crypto::blackchpok_storage_lease::blackchpok_recovery_anchor_store::
+                            BlackChpokHistoryResume::Fetch{native_pending}=resume_state{
                             let mut sync=BlackChpokHistorySync::blackchpok_new(config,prior.floor).map_err(|_|())?;
                             sync.blackchpok_advance(target,exchange,|payload|{
                                 let (pinned,bundles)=BlackChpokHistoryRequest::blackchpok_decode_apply(config,prior.floor,payload)?;
@@ -726,7 +726,8 @@ impl<'a> BlackChpokRetainedRole<'a>{
                 let (native,observer)=pair;
                 let identity=observer.blackchpok_identity().map_err(|_|())?;
                 if native.blackchpok_receipt(config).map_err(|_|())?!=next
-                    ||BlackChpokPhaseArchiveFloor::blackchpok_from_identity(identity)!=target{
+                    ||BlackChpokPhaseArchiveFloor::blackchpok_from_identity(identity)!=target
+                    ||observer.blackchpok_floor_at(prior.floor.height).map_err(|_|())?!=prior.floor{
                     return Err(());
                 }
                 current=Some((next,identity));

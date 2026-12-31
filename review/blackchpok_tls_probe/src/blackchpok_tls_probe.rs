@@ -3473,7 +3473,13 @@ mod blackchpok_tests {
                 let length=u32::from_be_bytes(first.stdout[..4].try_into().unwrap()) as usize;
                 assert_eq!(first.stdout.len(),4+length);
                 let bundle=BlackChpokPublicBundle::blackchpok_decode(&first.stdout[4..]).unwrap();
-                for stage in 0..3{
+                let request=BlackChpokHistoryRequest::blackchpok_new(hash,prior,middle).unwrap();
+                let mut first_envelope=Vec::new();
+                request.blackchpok_write_response(&mut first_envelope,&first.stdout).unwrap();
+                // 0..2: published exact target; 3: damaged publication;
+                // 4: valid but unauthorized suffix; 5: publication
+                // without native intent; 6: host intent before native.
+                for stage in 0..7{
                     let a=BlackChpokPinTestDir::blackchpok_new();
                     let b=BlackChpokPinTestDir::blackchpok_new();
                     let n=BlackChpokPinTestDir::blackchpok_new();
@@ -3486,17 +3492,24 @@ mod blackchpok_tests {
                     let mut supervisor=BlackChpokHistoryRetention::blackchpok_initialize(
                         &h.0,&a.0,&b.0,hash,host_profile,prior,true).unwrap();
                     supervisor.blackchpok_begin(hash,middle).unwrap();
-                    native_retention.blackchpok_begin(hash,middle).unwrap();
+                    if !matches!(stage,5|6){native_retention.blackchpok_begin(hash,middle).unwrap();}
                     if stage==0{
                         let config=std::fs::read(&roles.config).unwrap();
                         let genesis=super::blackchpok_review_bootstrap::blackchpok_genesis(&config,hash,None).unwrap();
                         let mut archive=BlackChpokPhaseBlockStore::blackchpok_claim(&a.0,genesis,initial).unwrap();
                         let receipt=archive.blackchpok_publish(initial,bundle.proposal,bundle.round,bundle.prevote,bundle.precommit).unwrap();
                         assert_eq!(receipt.identity,checkpoint);
-                    }else{
-                        let args=[middle.height.to_string().into(),blackchpok_hex(&middle.record_digest).into()];
+                    }else if stage!=6{
+                        let (floor,bytes,identity)=if stage==4{(target,finalized.stdout.as_slice(),accepted)}
+                            else{(middle,first.stdout.as_slice(),checkpoint)};
+                        let args=[floor.height.to_string().into(),blackchpok_hex(&floor.record_digest).into()];
                         blackchpok_success(blackchpok_child_with_prefix(&roles.light,&["review"],"catch-up-stdin",
-                            &roles.config,&roles.hash,&a.0,&b.0,Some(prior),&args,Some(&first.stdout)),&blackchpok_head(checkpoint));
+                            &roles.config,&roles.hash,&a.0,&b.0,Some(prior),&args,Some(bytes)),&blackchpok_head(identity));
+                    }
+                    if stage==3{
+                        let path=a.0.join("blackchpok_review_0000000000000001.bin");
+                        let mut bytes=std::fs::read(&path).unwrap();
+                        bytes[0]^=1;std::fs::write(path,bytes).unwrap();
                     }
                     if stage==2{native_retention.blackchpok_complete(middle).unwrap();}
                     drop(native_retention);drop(supervisor);
@@ -3506,13 +3519,46 @@ mod blackchpok_tests {
                     args[12]=v.0.clone().into_os_string();
                     args.extend(["resume-target".into(),middle.height.to_string().into(),
                         blackchpok_hex(&middle.record_digest).into()]);
-                    // Exercise the same native transport-host entrypoint;
-                    // any network access at this recovery boundary is a bug.
-                    for _ in 0..2{
+                    // Invalid states must leave all canonical records and
+                    // both journals byte-for-byte intact, without dialing.
+                    if matches!(stage,3|4|5){
+                        let snapshot=||{
+                            let mut records=std::collections::BTreeMap::new();
+                            for root in [&a.0,&b.0,&n.0,&h.0]{
+                                for entry in std::fs::read_dir(root).unwrap(){
+                                    let path=entry.unwrap().path();
+                                    if path.extension().is_some_and(|s|s=="bin"){
+                                        records.insert(path.clone(),std::fs::read(path).unwrap());
+                                    }
+                                }
+                            }
+                            records
+                        };
+                        let before=snapshot();
+                        assert!(!before.is_empty());
+                        let stop=AtomicBool::new(false);
+                        let mut ready=||panic!("invalid recovery became ready");
+                        assert!(blackchpok_native_resume_service_with(&args,
+                            BlackChpokServiceControl::blackchpok_from_host(&stop,&mut ready),
+                            |_,_|panic!("invalid publication must not fetch"),
+                            |_,_,_,_,_|panic!("invalid publication escaped recovery")).is_err());
+                        assert_eq!(snapshot(),before);
+                        continue;
+                    }
+                    // A pre-native crash needs exactly one read; all
+                    // already-published states and repeats need none.
+                    let fetches=std::cell::Cell::new(0usize);
+                    for attempt in 0..2{
                         let stop=AtomicBool::new(false);
                         let mut ready=||Ok(());
                         blackchpok_native_resume_service_with(&args,BlackChpokServiceControl::blackchpok_from_host(&stop,&mut ready),
-                            |_,_|panic!("published block must not be fetched again"),
+                            |query,_|{
+                                assert_eq!(stage,6,"published block must not be fetched again");
+                                assert_eq!(attempt,0);
+                                assert_eq!(query.blackchpok_query_frame().unwrap(),request.blackchpok_query_frame().unwrap());
+                                fetches.set(fetches.get()+1);
+                                Ok(first_envelope.clone())
+                            },
                             |role,sync,retention,config,_|{
                                 assert_eq!(config,hash);
                                 assert_eq!(sync.blackchpok_retained(),Some(middle));
@@ -3521,6 +3567,7 @@ mod blackchpok_tests {
                                 role.blackchpok_verify_direct_readiness(retention)
                             }).unwrap();
                     }
+                    assert_eq!(fetches.get(),usize::from(stage==6));
                     blackchpok_success(blackchpok_child_with_prefix(&roles.light,&["review"],"head",
                         &roles.config,&roles.hash,&a.0,&b.0,Some(middle),&[],None),&blackchpok_head(checkpoint));
                 }
