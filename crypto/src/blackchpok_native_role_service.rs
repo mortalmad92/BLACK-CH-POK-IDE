@@ -5,7 +5,7 @@
 //! exact floor/receipt checks, role leases or stop/recovery fences.
 //! No key provisioning, remote paths, signer grant or production activation.
 #![deny(unsafe_code)]
-use std::{ffi::OsString,fs::File,io::{self,Read},path::Path};
+use std::{ffi::OsString,fs::{self,File,OpenOptions},io::{self,Read,Write},path::{Path,PathBuf}};
 #[path="blackchpok_review_bootstrap.rs"]
 mod blackchpok_review_bootstrap;
 use blackchpok_review_bootstrap::{blackchpok_role_genesis,BlackChpokProcessError,BLACKCHPOK_BOOTSTRAP_MAX};
@@ -24,16 +24,24 @@ use crate::{blackchpok_explorer_cache,
     blackchpok_storage_lease::{
         blackchpok_adaptive_archive::BlackChpokVerifiedSegmentSource,
         blackchpok_phase_block_store::BlackChpokPhaseArchiveFloor,
-        blackchpok_recovery_anchor_store::BlackChpokHistoryRetention}};
+        blackchpok_recovery_anchor_store::BlackChpokHistoryRetention},
+    blackchpok_public_archive::BLACKCHPOK_PUBLIC_MAX_BYTES};
 fn blackchpok_read_file(path: &Path, max: usize) -> Result<Vec<u8>, BlackChpokProcessError> {
     use BlackChpokProcessError as E;
-    // Host-provisioned local paths only; no peer-selected file paths.
-    let file = File::open(path).map_err(|_| E::Input)?;
-    let meta = file.metadata().map_err(|_| E::Input)?;
-    if !meta.is_file() || meta.len() > max as u64 { return Err(E::Input); }
-    let mut bytes = Vec::new();
-    file.take(max as u64 + 1).read_to_end(&mut bytes).map_err(|_| E::Input)?;
-    if bytes.len() > max || bytes.len() as u64 != meta.len() { return Err(E::Input); }
+    // Host-provisioned local paths only; reject links and concurrent
+    // replacement. Cryptographic request/bundle checks remain authoritative.
+    let before=fs::symlink_metadata(path).map_err(|_|E::Input)?;
+    if !before.is_file()||before.file_type().is_symlink()||before.len()>max as u64{return Err(E::Input);}
+    let file=File::open(path).map_err(|_|E::Input)?;
+    let opened=file.metadata().map_err(|_|E::Input)?;
+    if !opened.is_file()||opened.len()!=before.len(){return Err(E::Input);}
+    let mut bytes=Vec::new();
+    file.take(max as u64+1).read_to_end(&mut bytes).map_err(|_|E::Input)?;
+    let after=fs::symlink_metadata(path).map_err(|_|E::Input)?;
+    if bytes.len()>max||bytes.len() as u64!=before.len()||after.len()!=before.len()
+        ||after.file_type().is_symlink()||after.modified().ok()!=before.modified().ok(){
+        return Err(E::Input);
+    }
     Ok(bytes)
 }
 
@@ -118,6 +126,110 @@ pub fn blackchpok_native_segmented_service_with(args:&[OsString],
     drop(admission);
     if check_only{return source.blackchpok_verify_retained_tail().map_err(|_|I::InvalidData.into());}
     serve(&source,pin,control)
+}
+
+fn blackchpok_new_output_path(path:&Path,roots:&[&Path])->io::Result<PathBuf>{
+    use io::ErrorKind as E;
+    if !path.is_absolute(){return Err(E::InvalidInput.into());}
+    let name=path.file_name().ok_or(E::InvalidInput)?;
+    let parent=path.parent().ok_or(E::InvalidInput)?.canonicalize()?;
+    let output=parent.join(name);
+    match fs::symlink_metadata(&output){
+        Ok(_)=>return Err(E::AlreadyExists.into()),
+        Err(error) if error.kind()==E::NotFound=>{},
+        Err(error)=>return Err(error),
+    }
+    for root in roots{
+        let canonical=root.canonicalize()?;
+        if output.starts_with(&canonical)||canonical.starts_with(&parent){
+            return Err(E::InvalidInput.into());
+        }
+    }
+    Ok(output)
+}
+
+/// Export one independently pinned successor as a bounded, authenticated
+/// offline envelope. The source rechecks its retained tail before every
+/// frame; the output is create-new and never overwrites an existing file.
+pub fn blackchpok_native_export_history_file(
+    args:&[OsString],prior_height:&str,prior_digest:&str,output_path:&Path,
+    control:BlackChpokServiceControl<'_>,
+)->io::Result<()>{
+    use io::ErrorKind as E;
+    if args.len()!=12||args[0]!="segmented-offline"||args[11]!="confirm-segmented-offline"{
+        return Err(E::InvalidInput.into());
+    }
+    let prior=BlackChpokPhaseArchiveFloor{
+        height:blackchpok_number(prior_height).map_err(|_|E::InvalidInput)?,
+        record_digest:blackchpok_hex(prior_digest).map_err(|_|E::InvalidInput)?};
+    let target=BlackChpokPhaseArchiveFloor{
+        height:blackchpok_number(args[8].to_str().ok_or(E::InvalidInput)?).map_err(|_|E::InvalidInput)?,
+        record_digest:blackchpok_hex(args[9].to_str().ok_or(E::InvalidInput)?).map_err(|_|E::InvalidInput)?};
+    if prior.height.checked_add(1)!=Some(target.height){return Err(E::InvalidInput.into());}
+    let output=blackchpok_new_output_path(output_path,&[
+        Path::new(&args[1]),Path::new(&args[3]),Path::new(&args[4])])?;
+    blackchpok_native_segmented_service_with(args,control,false,|source,pin,control|{
+        if control.blackchpok_stop_requested(){return Ok(());}
+        let request=BlackChpokHistoryRequest::blackchpok_new(pin,prior,target)?;
+        let mut envelope=Vec::new();
+        request.blackchpok_write_segmented(&mut envelope,source)?;
+        if envelope.len()>BLACKCHPOK_PUBLIC_MAX_BYTES+4096{return Err(E::InvalidData.into());}
+        let mut file=OpenOptions::new().write(true).create_new(true).open(&output)?;
+        file.write_all(&envelope)?;
+        file.sync_all()?;
+        #[cfg(unix)]
+        File::open(output.parent().ok_or(E::InvalidInput)?)?.sync_all()?;
+        Ok(())
+    })
+}
+
+/// Import a pre-staged authenticated successor through the same native
+/// resume/replay fence as the TLS transport. The file path is host-selected;
+/// its envelope must match the exact local config, predecessor and target.
+pub fn blackchpok_native_resume_file_with(
+    args:&[OsString],proof_path:&Path,control:BlackChpokServiceControl<'_>,
+    serve:impl FnOnce(BlackChpokRetainedRole<'_>,&mut BlackChpokHistorySync,
+        &mut BlackChpokHistoryRetention,[u8;48],BlackChpokServiceControl<'_>)->io::Result<()>,
+)->io::Result<()>{
+    use io::ErrorKind as E;
+    let max=BLACKCHPOK_PUBLIC_MAX_BYTES+4096;
+    if args.len()!=17||args[14]!="resume-target"||!proof_path.is_absolute(){
+        return Err(E::InvalidInput.into());
+    }
+    let metadata=fs::symlink_metadata(proof_path)?;
+    if !metadata.is_file()||metadata.file_type().is_symlink()||metadata.len()>max as u64{
+        return Err(E::InvalidInput.into());
+    }
+    let archive=Path::new(&args[3]);let anchor=Path::new(&args[4]);
+    blackchpok_explorer_cache::blackchpok_check_paths(proof_path,archive,anchor,Path::new(&args[1]))?;
+    blackchpok_explorer_cache::blackchpok_check_paths(proof_path,archive,anchor,Path::new(&args[7]))?;
+    blackchpok_explorer_cache::blackchpok_check_paths(proof_path,archive,anchor,Path::new(&args[10]))?;
+    blackchpok_explorer_cache::blackchpok_check_paths(proof_path,archive,anchor,Path::new(&args[12]))?;
+    blackchpok_native_resume_service_with(args,control,|request,_attempt|{
+        let bytes=blackchpok_read_file(proof_path,max).map_err(|_|E::InvalidData)?;
+        let mut input=bytes.as_slice();
+        let bundles=request.blackchpok_read_local_response(&mut input)?;
+        if bundles.len()!=1{return Err(E::InvalidData.into());}
+        Ok(bytes)
+    },serve)
+}
+
+fn blackchpok_serve_native_retained_idle(
+    role:BlackChpokRetainedRole<'_>,sync:&mut BlackChpokHistorySync,
+    retention:&mut BlackChpokHistoryRetention,control:BlackChpokServiceControl<'_>,
+)->io::Result<()>{
+    role.blackchpok_serve_managed(sync,retention,control,std::time::Duration::from_secs(1),1,
+        |_,_|Ok(None),|_,_|Err(io::ErrorKind::Unsupported.into()),|_,_,_|Ok(()))
+}
+
+/// Installed Light Node service path for a one-shot authenticated file
+/// resume followed by the existing retained-only managed service.
+pub fn blackchpok_native_resume_file_service(
+    args:&[OsString],proof_path:&Path,control:BlackChpokServiceControl<'_>,
+)->io::Result<()>{
+    blackchpok_native_resume_file_with(args,proof_path,control,
+        |role,sync,retention,_,control|
+            blackchpok_serve_native_retained_idle(role,sync,retention,control))
 }
 
 /// Explicit retained-only native service admission. No network endpoint
@@ -266,6 +378,5 @@ pub fn blackchpok_native_segmented_service(args:&[OsString],control:BlackChpokSe
 pub fn blackchpok_native_retained_service(args:&[OsString],control:BlackChpokServiceControl<'_>,
     check_only:bool)->io::Result<()>{
     blackchpok_native_retained_service_with(args,control,check_only,|role,sync,retention,_,control|
-        role.blackchpok_serve_managed(sync,retention,control,std::time::Duration::from_secs(1),1,
-            |_,_|Ok(None),|_,_|Err(io::ErrorKind::Unsupported.into()),|_,_,_|Ok(())))
+        blackchpok_serve_native_retained_idle(role,sync,retention,control))
 }
