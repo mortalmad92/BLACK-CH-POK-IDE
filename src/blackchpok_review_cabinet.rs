@@ -86,9 +86,9 @@ struct BlackChpokCacheJob{
     worker:JoinHandle<Result<crate::blackchpok_retained_cache::BlackChpokCacheObservation,E>>,
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum BlackChpokServiceAction{Check,Register,Start,Stop,StartupInspect,StartupEnable,StartupDisable,StartBoth,StopBoth}
+enum BlackChpokServiceAction{Check,Register,Start,Stop,StartupInspect,StartupEnable,StartupDisable,StartBoth,StopBoth,Inspect}
 impl BlackChpokServiceAction{
-    fn blackchpok_effect(self)->bool{!matches!(self,Self::Check|Self::StartupInspect)}
+    fn blackchpok_effect(self)->bool{!matches!(self,Self::Check|Self::StartupInspect|Self::Inspect)}
 }
 struct BlackChpokServiceCheckJob{
     action:BlackChpokServiceAction,
@@ -135,6 +135,15 @@ pub(crate) struct BlackChpokReviewCabinet {
     device:crate::blackchpok_device_cabinet::BlackChpokDeviceCabinet,
 }
 impl BlackChpokReviewCabinet {
+    pub(crate) fn blackchpok_restore_service_preferences(&mut self,
+        saved:&[Option<crate::blackchpok_preferences::BlackChpokServicePreference>;2]){
+        // Restore text only. Never inherit the previous confirmation,
+        // launch a process or query SCM while loading preferences.
+        if !self.service_check_draft.is_empty()||!self.service_other_draft.is_empty(){return;}
+        if let Some(profile)=&saved[0]{self.service_check_draft=profile.draft.clone();}
+        if let Some(profile)=&saved[1]{self.service_other_draft=profile.draft.clone();}
+        self.service_light_selected=false;self.service_check_confirmed=false;
+    }
     pub(crate) fn blackchpok_new(args: Option<Vec<OsString>>) -> Result<Self, E> {
         if let Some(args) = &args { blackchpok_validate_query(args)?; }
         let mut cabinet = Self::default();
@@ -217,6 +226,9 @@ impl BlackChpokReviewCabinet {
         let args=match blackchpok_service_check_draft(&self.service_check_draft){
             Ok(args)=>args,Err(e)=>{self.service_check_result=Some(Err(e));return;}
         };
+        if cfg!(windows)&&(args.len()==16)!=self.service_light_selected{
+            self.service_check_result=Some(Err(E::Arguments));return;
+        }
         let pair=if matches!(action,BlackChpokServiceAction::StartBoth|BlackChpokServiceAction::StopBoth){
             let other=match blackchpok_service_check_draft(&self.service_other_draft){
                 Ok(args)=>args,Err(e)=>{self.service_check_result=Some(Err(e));return;}
@@ -230,8 +242,9 @@ impl BlackChpokReviewCabinet {
             let result=match action{
                 BlackChpokServiceAction::Check=>client::blackchpok_service_check(&args,&flag),
                 BlackChpokServiceAction::Register=>crate::blackchpok_service_observation::blackchpok_register_offline_service(&args,&flag),
-                BlackChpokServiceAction::Start=>crate::blackchpok_service_observation::blackchpok_start_registered_service(&args,&flag),
-                BlackChpokServiceAction::Stop=>crate::blackchpok_service_observation::blackchpok_stop_registered_service(&args,&flag),
+                BlackChpokServiceAction::Start=>crate::blackchpok_service_observation::blackchpok_ensure_service(&args,true,&flag),
+                BlackChpokServiceAction::Stop=>crate::blackchpok_service_observation::blackchpok_ensure_service(&args,false,&flag),
+                BlackChpokServiceAction::Inspect=>crate::blackchpok_service_observation::blackchpok_inspect_registered_service(&args,&flag),
                 BlackChpokServiceAction::StartupInspect=>crate::blackchpok_service_observation::blackchpok_service_startup(&args,None,&flag),
                 BlackChpokServiceAction::StartupEnable=>crate::blackchpok_service_observation::blackchpok_service_startup(&args,Some(true),&flag),
                 BlackChpokServiceAction::StartupDisable=>crate::blackchpok_service_observation::blackchpok_service_startup(&args,Some(false),&flag),
@@ -249,7 +262,8 @@ impl BlackChpokReviewCabinet {
             Err(_)=>self.service_check_result=Some(Err(E::Launch)),
         }
     }
-    fn blackchpok_show_service_check(&mut self,ui:&mut egui::Ui,language:&BlackChpokLanguage){
+    fn blackchpok_show_service_check(&mut self,ui:&mut egui::Ui,language:&BlackChpokLanguage,
+        saved:&mut [Option<crate::blackchpok_preferences::BlackChpokServicePreference>;2]){
         let tr=|key:&str|language.blackchpok_text(key);
         ui.collapsing(tr("blackchpok_service_check_title"),|ui|{
             ui.label(tr("blackchpok_service_check_notice"));
@@ -275,11 +289,31 @@ impl BlackChpokReviewCabinet {
                 .char_limit(65536).desired_rows(5).desired_width(f32::INFINITY)).changed(){
                 self.service_check_confirmed=false;self.service_check_result=None;
             }
+            if cfg!(windows){
+                let index=usize::from(self.service_light_selected);
+                let candidate=crate::blackchpok_preferences::BlackChpokServicePreference::blackchpok_new(
+                    &self.service_check_draft,self.service_light_selected);
+                ui.horizontal_wrapped(|ui|{
+                    let can_save=candidate.is_some()&&candidate!=saved[index];
+                    if ui.add_enabled(idle&&can_save,egui::Button::new(tr("blackchpok_service_remember"))).clicked(){
+                        saved[index]=candidate;
+                    }
+                    if ui.add_enabled(idle&&saved[index].is_some(),egui::Button::new(tr("blackchpok_service_forget"))).clicked(){
+                        saved[index]=None;
+                    }
+                });
+                ui.weak(tr("blackchpok_service_remember_notice"));
+            }
             ui.add_enabled(idle,egui::Checkbox::new(&mut self.service_check_confirmed,tr("blackchpok_review_local_confirm")));
             if ui.add_enabled(idle&&self.job.is_none()&&self.cache_job.is_none()
                 &&!self.device.blackchpok_shutdown_busy()&&self.service_check_confirmed,
                 egui::Button::new(tr("blackchpok_service_check_run"))).clicked(){self.blackchpok_start_service_check(ui.ctx());}
             if cfg!(windows){
+                if ui.add_enabled(idle&&self.job.is_none()&&self.cache_job.is_none()
+                    &&!self.device.blackchpok_shutdown_busy()&&self.service_check_confirmed,
+                    egui::Button::new(tr("blackchpok_service_exact_status"))).clicked(){
+                    self.blackchpok_service_action(ui.ctx(),BlackChpokServiceAction::Inspect);
+                }
                 ui.weak(tr("blackchpok_service_start_notice"));
                 ui.weak(tr("blackchpok_service_register_notice"));
                 if ui.add_enabled(idle&&self.job.is_none()&&self.cache_job.is_none()
@@ -333,6 +367,8 @@ impl BlackChpokReviewCabinet {
                 Some(Ok(bytes))=>{
                     ui.label(tr(if bytes.starts_with(b"BLACKCHPOK_SERVICE_PAIR_V1\n"){
                         "blackchpok_service_pair_result"
+                    }else if bytes.starts_with(b"BLACKCHPOK_SERVICE_STATE_V1 "){
+                        "blackchpok_service_exact_status_result"
                     }else if bytes.starts_with(b"BLACKCHPOK_SERVICE_START_V1 "){
                         "blackchpok_service_start_requested"
                     }else if bytes.starts_with(b"BLACKCHPOK_SERVICE_STOP_V1 "){
@@ -424,11 +460,12 @@ impl BlackChpokReviewCabinet {
             }
         }
     }
-    pub(crate) fn blackchpok_show(&mut self, ui: &mut egui::Ui, language: &BlackChpokLanguage) {
+    pub(crate) fn blackchpok_show(&mut self, ui: &mut egui::Ui, language: &BlackChpokLanguage,
+        saved:&mut [Option<crate::blackchpok_preferences::BlackChpokServicePreference>;2]) {
         let tr = |key: &str| language.blackchpok_text(key);
         ui.label(tr("blackchpok_review_notice"));
         self.service_overview.blackchpok_show(ui,language);
-        self.blackchpok_show_service_check(ui,language);
+        self.blackchpok_show_service_check(ui,language,saved);
         // Do not launch another cabinet/maintenance operation while a
         // service check or lifecycle request owns the local admission path.
         if self.service_check_job.is_some(){return;}

@@ -26,6 +26,8 @@ Documentation consolidated without a product version increment; see the current 
 
 - Add explicit paired Chain/Light Node Start/Stop, independent exact SCM desired-state observations with bounded readiness wait and per-role results; no implicit registration or retry.
 
+- Remember/forget separate inert node configurations, restore without execution, inspect exact registered role and wait for verified single-node SCM state using the existing bounded desired-state controller.
+
 ## [0.1.0-dev.20] - 2026-12-31
 
 - Add cooperative Windows SCM Stop for the exact provisioned offline Chain/Light Node, with retained executable pin, exact registration, running state, STOP capability and stable PID observation. No process termination or automatic retry.

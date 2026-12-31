@@ -9,7 +9,8 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-const BLACKCHPOK_MAX_BYTES: usize = 4096;
+const BLACKCHPOK_MAX_BYTES: usize = 65536;
+const BLACKCHPOK_SERVICE_DRAFT_MAX:usize=8192;
 const BLACKCHPOK_FILENAME: &str = "blackchpok_preferences.txt";
 static BLACKCHPOK_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
@@ -41,6 +42,41 @@ impl BlackChpokHostPreference{
     }
 }
 
+/// Non-authoritative local draft. No passwords, private keys, grants,
+/// executable launch on restore, or saved confirmation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct BlackChpokServicePreference{
+    pub(crate) draft:String,
+}
+impl BlackChpokServicePreference{
+    pub(crate) fn blackchpok_new(draft:&str,light:bool)->Option<Self>{
+        if draft.len()>BLACKCHPOK_SERVICE_DRAFT_MAX
+            ||draft.chars().any(|c|c.is_control()&&c!='\n'){return None;}
+        let args:Vec<std::ffi::OsString>=draft.lines().map(std::ffi::OsString::from).collect();
+        if args.len()!=if light{16}else{14}{return None;}
+        crate::blackchpok_readonly_client::blackchpok_service_check_expected(&args).ok()?;
+        Some(Self{draft:draft.lines().collect::<Vec<_>>().join("\n")})
+    }
+    fn blackchpok_encode(&self)->String{
+        // Bounded reversible hex, not encryption. Newlines and equals
+        // inside local paths cannot inject additional preference keys.
+        const HEX:&[u8;16]=b"0123456789abcdef";
+        let mut out=String::with_capacity(self.draft.len()*2);
+        for b in self.draft.bytes(){out.push(HEX[(b>>4) as usize] as char);out.push(HEX[(b&15) as usize] as char);}
+        out
+    }
+    fn blackchpok_decode(encoded:&str,light:bool)->Option<Self>{
+        if encoded.len()>BLACKCHPOK_SERVICE_DRAFT_MAX*2||encoded.len()%2!=0{return None;}
+        fn blackchpok_nibble(b:u8)->Option<u8>{match b{b'0'..=b'9'=>Some(b-b'0'),b'a'..=b'f'=>Some(b-b'a'+10),_=>None}}
+        let mut bytes=Vec::with_capacity(encoded.len()/2);
+        for pair in encoded.as_bytes().chunks_exact(2){
+            bytes.push((blackchpok_nibble(pair[0])?<<4)|blackchpok_nibble(pair[1])?);
+        }
+        let text=std::str::from_utf8(&bytes).ok()?;
+        Self::blackchpok_new(text,light)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct BlackChpokPreferences {
     pub(crate) language: String,
@@ -50,6 +86,7 @@ pub(crate) struct BlackChpokPreferences {
     pub(crate) window_size: [u32; 2],
     pub(crate) maximized: bool,
     pub(crate) host_profile:Option<BlackChpokHostPreference>,
+    pub(crate) service_profiles:[Option<BlackChpokServicePreference>;2],
 }
 
 impl Default for BlackChpokPreferences {
@@ -62,6 +99,7 @@ impl Default for BlackChpokPreferences {
             window_size: [1390, 880],
             maximized: false,
             host_profile:None,
+            service_profiles:[None,None],
         }
     }
 }
@@ -77,6 +115,9 @@ impl BlackChpokPreferences {
             encoded.push_str(&format!("blackchpok_host_profile={}\nblackchpok_host_digest={}\n",
                 profile.path,crate::blackchpok_os_sha256::blackchpok_hex_sha256(profile.digest)));
         }
+        for (key,profile) in ["blackchpok_chain_service","blackchpok_light_service"].into_iter().zip(&self.service_profiles){
+            if let Some(profile)=profile{encoded.push_str(&format!("{key}={}\n",profile.blackchpok_encode()));}
+        }
         encoded
     }
 
@@ -87,7 +128,10 @@ impl BlackChpokPreferences {
             let (key, value) = line.split_once('=')?;
             if fields.insert(key, value).is_some() { return None; }
         }
-        if !matches!(fields.len(),7|9)||fields.get("blackchpok_version")!=Some(&"1"){return None;}
+        if fields.get("blackchpok_version")!=Some(&"1"){return None;}
+        let chain=fields.remove("blackchpok_chain_service").map(|text|BlackChpokServicePreference::blackchpok_decode(text,false));
+        let light=fields.remove("blackchpok_light_service").map(|text|BlackChpokServicePreference::blackchpok_decode(text,true));
+        let service_profiles=[match chain{Some(value)=>Some(value?),None=>None},match light{Some(value)=>Some(value?),None=>None}];
         let host_profile=match (fields.get("blackchpok_host_profile"),fields.get("blackchpok_host_digest")){
             (None,None) if fields.len()==7=>None,
             (Some(path),Some(digest)) if fields.len()==9=>Some(BlackChpokHostPreference::blackchpok_new(
@@ -105,7 +149,7 @@ impl BlackChpokPreferences {
             panel_sizes: blackchpok_parse_sizes(fields.get("blackchpok_panel_sizes")?, 44, 8192)?,
             window_size: blackchpok_parse_sizes(fields.get("blackchpok_window_size")?, 100, 16384)?,
             maximized: fields.get("blackchpok_maximized")?.parse().ok()?,
-            host_profile,
+            host_profile,service_profiles,
         })
     }
 }
@@ -296,6 +340,23 @@ mod blackchpok_tests {
         assert_eq!(BlackChpokPreferences::blackchpok_decode(&value.blackchpok_encode()), Some(value));
     }
 
+    #[test]
+    fn blackchpok_service_preferences_are_role_scoped_inert_and_backward_compatible(){
+        let root=std::env::temp_dir();
+        let exe=root.join(if cfg!(windows){"blackchpok_chain.exe"}else{"blackchpok_chain"});
+        let draft=format!("{}\n{}\nsegmented-offline\n{}\n{}\n{}\n{}\n100\n10\n0\n0\n{}\n{}\nconfirm-segmented-offline\n",
+            "11".repeat(32),exe.display(),root.join("config = data").display(),"22".repeat(48),
+            root.join("archive").display(),root.join("anchor").display(),"33".repeat(48),"44".repeat(48));
+        let mut prefs=BlackChpokPreferences::default();
+        assert!(BlackChpokServicePreference::blackchpok_new(&draft,true).is_none());
+        assert!(BlackChpokServicePreference::blackchpok_new(&(draft.clone()+"extra\n"),false).is_none());
+        let saved=BlackChpokServicePreference::blackchpok_new(&draft,false).unwrap();
+        prefs.service_profiles[0]=Some(saved);
+        let encoded=prefs.blackchpok_encode();
+        assert_eq!(BlackChpokPreferences::blackchpok_decode(&encoded),Some(prefs));
+        assert!(BlackChpokPreferences::blackchpok_decode(&encoded.replace("blackchpok_chain_service=","blackchpok_light_service=")).is_none());
+        assert!(BlackChpokPreferences::blackchpok_decode(&encoded.replace("blackchpok_chain_service=","blackchpok_chain_service=z")).is_none());
+    }
     #[test]
     fn blackchpok_remembered_host_is_optional_and_exact(){
         let mut value=BlackChpokPreferences::default();

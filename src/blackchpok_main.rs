@@ -424,7 +424,7 @@ impl eframe::App for BlackChpokVisualFoundation {
             let mut open = self.review_open;
             egui::Window::new(tr("blackchpok_review_title")).id(egui::Id::new("blackchpok_review_cabinet"))
                 .open(&mut open).default_width(460.).vscroll(true).show(ctx, |ui| {
-                    self.review_cabinet.blackchpok_show(ui, &locale);
+                    self.review_cabinet.blackchpok_show(ui, &locale,&mut self.preferences.service_profiles);
                 });
             self.review_open = open;
         }
@@ -588,6 +588,8 @@ fn blackchpok_run(review_cabinet: BlackChpokReviewCabinet, review_open: bool,
         let languages = BlackChpokLanguages::blackchpok_load();
         let mut model_hub=blackchpok_model_hub::BlackChpokModelHub::default();
         model_hub.blackchpok_set_standard_catalogs(path.as_deref().and_then(std::path::Path::parent),std::env::current_exe().ok().as_deref());
+        let mut review_cabinet=review_cabinet;
+        review_cabinet.blackchpok_restore_service_preferences(&preferences.service_profiles);
         let mut app = BlackChpokVisualFoundation {
             save_policy: BlackChpokSavePolicy::blackchpok_new(&preferences), preferences,
             languages, preference_path: path, save_failed: load_failed,

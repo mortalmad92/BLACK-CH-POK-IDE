@@ -543,6 +543,27 @@ pub(crate) fn blackchpok_ensure_service_pair(chain:&[OsString],light:&[OsString]
     }
     Ok(report)
 }
+pub(crate) fn blackchpok_inspect_registered_service(args:&[OsString],cancel:&AtomicBool)
+    ->Result<Vec<u8>,BlackChpokQueryError>{
+    #[cfg(windows)]{
+        use BlackChpokQueryError as E;
+        blackchpok_service_check_expected(args)?;
+        let expected=blackchpok_registered_command(args).ok_or(E::Arguments)?;
+        let exe=Path::new(&args[1]);
+        let pin=blackchpok_review_pin(args[0].to_str().ok_or(E::Arguments)?)?;
+        let held=BlackChpokPinnedReviewExecutable::blackchpok_open(exe,pin,cancel)?;
+        let chain=args.len()==14;
+        let state=blackchpok_scm::blackchpok_inspect_exact(chain,&expected)?;
+        held.blackchpok_verify(exe,cancel)?;
+        let name=if chain{"chain"}else{"light-node"};
+        Ok(format!("BLACKCHPOK_SERVICE_STATE_V1 {name} {} scm-observed\n",state.blackchpok_wire()).into_bytes())
+    }
+    #[cfg(not(windows))]{
+        let _=(args,cancel);
+        Err(BlackChpokQueryError::Launch)
+    }
+}
+
 pub(crate) fn blackchpok_observe_services()->[BlackChpokServiceObservation;2]{
     #[cfg(windows)]
     {blackchpok_scm::blackchpok_observe()}
