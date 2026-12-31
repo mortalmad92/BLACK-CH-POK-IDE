@@ -516,11 +516,12 @@ pub(crate) struct BlackChpokWindowsCompiler{
 }
 impl BlackChpokWindowsCompiler{
     /// SAFETY: host must independently review complete immutable toolchain,
-    /// OS DLL loading, LPAC profile and ACLs (read/execute toolchain, private
-    /// low-integrity scratch, deny user/project files), no loopback exemptions,
-    /// no unapproved broker/ambient handles and trusted local storage. The
-    /// preprovisioned LPAC must be dedicated to this compiler. No profile or
-    /// ACL creation, elevation or product call site is provided here.
+    /// OS DLL loading, LPAC profile and ACLs: FILE_TRAVERSE on every ancestor
+    /// of sysroot/scratch, read/execute only on pinned sysroot, and Modify
+    /// only on private low-integrity scratch. Deny user/project files, keep
+    /// loopback exemptions disabled, and reject unapproved broker/ambient
+    /// handles. The LPAC must be dedicated to this compiler. No profile or
+    /// ACL creation/elevation is performed here; host provisioning is required.
     pub(crate) unsafe fn blackchpok_open(root:&Path,workspace:&Path,sysroot:&Path,scratch:&Path,pin:[u8;32],profile:&str)->BlackChpokResult<Self>{
         if pin==[0;32]||!blackchpok_valid_compiler_profile(profile){return Err(BlackChpokCompilerError::Approval);}
         let root=blackchpok_directory(root)?;let workspace=blackchpok_directory(workspace)?;
@@ -879,7 +880,11 @@ impl BlackChpokHostedCompilerFixture{
         // AppContainer requires traverse permission on every ancestor,
         // while the fixture root grants the package read/execute and the
         // toolchain/scratch grant only their separate least-privilege ACLs.
-        acl(&temp,&["/grant:r".into(),format!("*{value}:X").into()]);
+        // The package SID needs traversal through the runner temp parent.
+        // RX is non-inheriting here: it lists/traverses this one directory,
+        // but grants no access to files beneath it. The fixture root and
+        // pinned sysroot/scratch receive their own narrower ACLs.
+        acl(&temp,&["/grant:r".into(),format!("*{value}:RX").into()]);
         acl(&fixture.base,&["/grant:r".into(),format!("*{value}:RX").into()]);
         acl(&sysroot,&["/grant:r".into(),format!("*{value}:(OI)(CI)RX").into(),"/T".into()]);
         acl(&scratch,&["/grant:r".into(),format!("*{value}:(OI)(CI)M").into()]);

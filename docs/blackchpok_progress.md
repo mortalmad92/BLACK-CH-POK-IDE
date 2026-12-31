@@ -91,3 +91,6 @@ Older exact verification, original S81 calibration and full historical workstrea
 - Product TLS advisory gate normalizes only the new direct blackchpok-crypto -> already reviewed rustls 0.23.49 edge. Third-party package versions, sources, checksums and notice bytes remain pinned.
 
 - Product 1B adapter candidate: add Chain `export-history` and Light Node `resume-target <height> <digest> <absolute-envelope-path>` for one authenticated successor. The Light Node reuses the same native recovery fence and starts the retained managed service only after exact request/predecessor/target validation. File import is offline; no external networking or peer-selected paths. Hosted acceptance pending.
+
+- LPAC: host-only rustc startup worked while AppContainer and LPAC failed identically. registryRead was experimentally ineffective and removed. Fixture now grants non-inheriting RX on the temp parent so the package SID can traverse; sysroot/scratch retain separate least-privilege ACLs. Host contract explicitly requires FILE_TRAVERSE on all ancestors. Pending actual Windows hosted rustc + Guardian worker proof.
+- TLS: Linux x64 and Windows ARM64/x64 review matrices pass at 043097c. Add a direct Windows DPAPI-backed ML-DSA-65 mutual-TLS integration test to the review crate because dependency unit tests are not run by the existing probe workflow.

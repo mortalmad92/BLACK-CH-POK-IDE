@@ -7651,3 +7651,64 @@ mod blackchpok_tests {
     }
 
 }
+
+#[cfg(all(test,windows))]
+mod blackchpok_product_vault_tls_tests{
+    use blackchpok_crypto::{
+        blackchpok_storage_lease::blackchpok_device_key_vault::blackchpok_create_device_key,
+        blackchpok_tls_channel::{blackchpok_client,blackchpok_server,BlackChpokHandshakeGate},
+        blackchpok_tls_identity::BlackChpokTlsIdentity,
+    };
+    use rustls::Connection;
+    use std::{path::PathBuf,net::{Ipv4Addr,TcpListener,TcpStream},time::{Duration,Instant}};
+
+    struct BlackChpokVaultTempRoot(PathBuf);
+    impl Drop for BlackChpokVaultTempRoot{
+        fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}
+    }
+    fn blackchpok_vault_root(label:&str)->BlackChpokVaultTempRoot{
+        let path=std::env::temp_dir().join(format!("blackchpok_product_vault_{}_{}_{}",
+            std::process::id(),label,
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir_all(&path).unwrap();
+        BlackChpokVaultTempRoot(path)
+    }
+
+    #[test]
+    fn blackchpok_product_dpapi_vault_mldsa65_mutual_tls(){
+        let a=blackchpok_vault_root("client");let b=blackchpok_vault_root("server");
+        blackchpok_create_device_key(&a.0,true).unwrap();
+        blackchpok_create_device_key(&b.0,true).unwrap();
+        assert!(BlackChpokTlsIdentity::blackchpok_open(&a.0,false).is_err(),
+            "opening a TLS identity must require explicit host consent");
+        let client=BlackChpokTlsIdentity::blackchpok_open(&a.0,true).unwrap();
+        let server=BlackChpokTlsIdentity::blackchpok_open(&b.0,true).unwrap();
+        assert_ne!(client.blackchpok_pin(),server.blackchpok_pin());
+        let listener=TcpListener::bind((Ipv4Addr::LOCALHOST,0)).unwrap();
+        let client_io=TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (server_io,_)=listener.accept().unwrap();
+        client_io.set_nonblocking(true).unwrap();
+        server_io.set_nonblocking(true).unwrap();
+        let mut client_gate=BlackChpokHandshakeGate::blackchpok_new(
+            Connection::Client(blackchpok_client(Some(client.blackchpok_certified_key()),
+                server.blackchpok_spki().to_vec(),false)),
+            client_io,server.blackchpok_spki().to_vec()).unwrap();
+        let mut server_gate=BlackChpokHandshakeGate::blackchpok_new(
+            Connection::Server(blackchpok_server(server.blackchpok_certified_key(),
+                client.blackchpok_spki().to_vec())),
+            server_io,client.blackchpok_spki().to_vec()).unwrap();
+        let deadline=Instant::now()+Duration::from_secs(10);
+        loop{
+            let client_ready=client_gate.blackchpok_step_ready(true,true).unwrap();
+            let server_ready=server_gate.blackchpok_step_ready(true,true).unwrap();
+            if client_ready&&server_ready{break;}
+            assert!(Instant::now()<deadline,"DPAPI-backed ML-DSA TLS handshake timeout");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let (client_conn,_)=client_gate.blackchpok_take_authenticated().unwrap();
+        let (server_conn,_)=server_gate.blackchpok_take_authenticated().unwrap();
+        assert_eq!(client_conn.peer_certificates().unwrap()[0].as_ref(),server.blackchpok_spki());
+        assert_eq!(server_conn.peer_certificates().unwrap()[0].as_ref(),client.blackchpok_spki());
+    }
+}
+
