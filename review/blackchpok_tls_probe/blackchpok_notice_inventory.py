@@ -312,23 +312,19 @@ def blackchpok_version_equivalent_lock(lock_data, version, baseline_digest):
     # Normalize only the added direct product edge to the already reviewed
     # rustls 0.23.49 package. The isolated probe already depended on rustls;
     # every package, version, source, checksum and notice remains pinned.
-    crypto = [package for package in packages if package["name"] == "blackchpok-crypto"]
-    probe = [package for package in packages if package["name"] == "blackchpok-tls-probe"]
     rustls = [package for package in packages if package["name"] == "rustls"]
-    if (len(crypto) != 1 or len(probe) != 1 or len(rustls) != 1
-            or "rustls" not in crypto[0].get("dependencies", [])
-            or "rustls" not in probe[0].get("dependencies", [])
-            or rustls[0]["version"] != "0.23.49"):
-        raise ValueError("Unexpected product TLS dependency edge")
-    start = normalized.index(b'name = "blackchpok-crypto"\n')
-    end = normalized.find(b"\n[[package]]", start)
-    if end < 0:
-        end = len(normalized)
-    block = normalized[start:end]
+    if len(rustls) != 1 or rustls[0]["version"] != "0.23.49":
+        raise ValueError("Unexpected reviewed rustls package identity")
     edge = b'\n "rustls",'
-    if block.count(edge) != 1:
+    def package_block(name):
+        start = normalized.index(f'name = "{name}"\n'.encode())
+        end = normalized.find(b"\n[[package]]", start)
+        return start, (len(normalized) if end < 0 else end), normalized[start:end if end >= 0 else len(normalized)]
+    crypto_start, crypto_end, crypto_block = package_block("blackchpok-crypto")
+    _, _, probe_block = package_block("blackchpok-tls-probe")
+    if crypto_block.count(edge) != 1 or probe_block.count(edge) != 1:
         raise ValueError("Unexpected product TLS dependency encoding")
-    normalized = normalized[:start] + block.replace(edge, b"", 1) + normalized[end:]
+    normalized = normalized[:crypto_start] + crypto_block.replace(edge, b"", 1) + normalized[crypto_end:]
     if blackchpok_digest(normalized) != baseline_digest:
         raise ValueError("Reviewed dependency lock changed beyond the approved product edge")
     return normalized
