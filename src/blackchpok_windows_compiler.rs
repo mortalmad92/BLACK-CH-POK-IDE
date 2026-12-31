@@ -106,6 +106,8 @@ extern "system"{
 #[link(name="userenv")]
 extern "system"{
     fn DeriveAppContainerSidFromAppContainerName(name:*const u16,sid:*mut *mut c_void)->i32;
+    fn DeriveCapabilitySidsFromName(name:*const u16,groups:*mut *mut *mut c_void,group_count:*mut u32,
+        capabilities:*mut *mut *mut c_void,capability_count:*mut u32)->i32;
     fn GetAppContainerFolderPath(sid:*const u16,path:*mut *mut u16)->i32;
 }
 #[link(name="ole32")]
@@ -159,6 +161,45 @@ fn blackchpok_sid()->BlackChpokResult<BlackChpokSid>{
 // matches the documented FirewallAPI.dll interface without a new crate.
 #[repr(C)]
 struct BlackChpokSidAndAttributes{sid:*mut c_void,attributes:u32}
+#[repr(C)]
+struct BlackChpokTokenGroups{count:u32,entries:[BlackChpokSidAndAttributes;1]}
+struct BlackChpokCapabilitySid(*mut c_void);
+impl Drop for BlackChpokCapabilitySid{
+    fn drop(&mut self){if !self.0.is_null(){unsafe{LocalFree(self.0);}}}
+}
+fn blackchpok_free_local_sid_array(values:*mut *mut c_void,count:u32){
+    if values.is_null(){return;}
+    unsafe{
+        for index in 0..count as usize{
+            let sid=*values.add(index);
+            if !sid.is_null(){LocalFree(sid);}
+        }
+        LocalFree(values.cast());
+    }
+}
+fn blackchpok_registry_read_sid()->BlackChpokResult<BlackChpokCapabilitySid>{
+    let name="registryRead".encode_utf16().chain(std::iter::once(0)).collect::<Vec<_>>();
+    let mut groups=null_mut();let mut group_count=0u32;
+    let mut capabilities=null_mut();let mut capability_count=0u32;
+    if unsafe{DeriveCapabilitySidsFromName(name.as_ptr(),&mut groups,&mut group_count,
+        &mut capabilities,&mut capability_count)}==0{
+        blackchpok_free_local_sid_array(groups,group_count);
+        blackchpok_free_local_sid_array(capabilities,capability_count);
+        return Err(blackchpok_approval_stage("registry-read-capability-derive"));
+    }
+    blackchpok_free_local_sid_array(groups,group_count);
+    if capability_count!=1||capabilities.is_null(){
+        blackchpok_free_local_sid_array(capabilities,capability_count);
+        return Err(blackchpok_approval_stage("registry-read-capability-count"));
+    }
+    let sid=unsafe{*capabilities};
+    unsafe{LocalFree(capabilities.cast());}
+    if sid.is_null()||unsafe{IsValidSid(sid)}==0{
+        if !sid.is_null(){unsafe{LocalFree(sid);}}
+        return Err(blackchpok_approval_stage("registry-read-capability-sid"));
+    }
+    Ok(BlackChpokCapabilitySid(sid))
+}
 struct BlackChpokFirewallLibrary(BlackChpokHandle);
 impl Drop for BlackChpokFirewallLibrary{
     fn drop(&mut self){unsafe{FreeLibrary(self.0);}}
@@ -408,7 +449,8 @@ fn blackchpok_require_lpac(token:BlackChpokHandle,sid:&BlackChpokSid)->BlackChpo
         _=>Err(blackchpok_approval_stage("lpac-access-differential")),
     }
 }
-fn blackchpok_validate_child(process:BlackChpokHandle,job:BlackChpokHandle,sid:&BlackChpokSid,lpac:bool)->BlackChpokResult<()>{
+fn blackchpok_validate_child(process:BlackChpokHandle,job:BlackChpokHandle,sid:&BlackChpokSid,
+    lpac:bool,registry_read:Option<&BlackChpokCapabilitySid>)->BlackChpokResult<()>{
     let mut member=0;
     if unsafe{IsProcessInJob(process,job,&mut member)}==0||member==0{
         return Err(blackchpok_approval_stage("child-job-membership"));
@@ -422,7 +464,20 @@ fn blackchpok_validate_child(process:BlackChpokHandle,job:BlackChpokHandle,sid:&
         return Err(blackchpok_approval_stage("child-not-appcontainer"));
     }
     let capabilities=blackchpok_token_buffer(token.as_raw_handle(),30)?;
-    if capabilities[0] as u32!=0{return Err(blackchpok_approval_stage("child-capabilities-present"));}
+    let count=capabilities[0] as u32;
+    match registry_read{
+        Some(expected)=>{
+            if count!=1{return Err(blackchpok_approval_stage("child-capability-count"));}
+            let groups=unsafe{&*capabilities.as_ptr().cast::<BlackChpokTokenGroups>()};
+            let actual=groups.entries[0].sid;
+            let attributes=groups.entries[0].attributes;
+            if groups.count!=1||actual.is_null()||unsafe{IsValidSid(actual)}==0
+                ||unsafe{EqualSid(actual,expected.0)}==0||(attributes&0x4)==0||(attributes&0x10)!=0{
+                return Err(blackchpok_approval_stage("child-capability-not-registry-read"));
+            }
+        }
+        None=>if count!=0{return Err(blackchpok_approval_stage("child-capabilities-present"));},
+    }
     let data=blackchpok_token_buffer(token.as_raw_handle(),31)?;
     let actual=data[0] as *const c_void;
     if actual.is_null()||unsafe{IsValidSid(actual)}==0||unsafe{EqualSid(actual,sid.0)}==0{
@@ -604,17 +659,22 @@ impl BlackChpokWindowsCompiler{
         result
     }
     fn blackchpok_spawn(&self,input:&File,stop:&AtomicBool)->BlackChpokResult<(i32,Vec<u8>,bool)>{
-        self.blackchpok_spawn_mode(input,stop,false,true)
+        self.blackchpok_spawn_mode(input,stop,false,true,true)
     }
     #[cfg(test)]
     fn blackchpok_probe_startup(&self,stop:&AtomicBool)->BlackChpokResult<(i32,Vec<u8>,bool)>{
         let input=self.blackchpok_pinned_file(None)?;
-        self.blackchpok_spawn_mode(&input,stop,true,true)
+        self.blackchpok_spawn_mode(&input,stop,true,true,false)
     }
     #[cfg(test)]
     fn blackchpok_probe_ordinary_startup(&self,stop:&AtomicBool)->BlackChpokResult<(i32,Vec<u8>,bool)>{
         let input=self.blackchpok_pinned_file(None)?;
-        self.blackchpok_spawn_mode(&input,stop,true,false)
+        self.blackchpok_spawn_mode(&input,stop,true,false,false)
+    }
+    #[cfg(test)]
+    fn blackchpok_probe_registry_startup(&self,stop:&AtomicBool,lpac:bool)->BlackChpokResult<(i32,Vec<u8>,bool)>{
+        let input=self.blackchpok_pinned_file(None)?;
+        self.blackchpok_spawn_mode(&input,stop,true,lpac,true)
     }
     #[cfg(test)]
     fn blackchpok_probe_host_startup(&self)->BlackChpokResult<(i32,Vec<u8>,bool)>{
@@ -635,7 +695,7 @@ impl BlackChpokWindowsCompiler{
         let started=exit==0&&raw.starts_with(b"rustc 1.88.0");
         Ok((exit,raw,started))
     }
-    fn blackchpok_spawn_mode(&self,input:&File,stop:&AtomicBool,startup_probe:bool,lpac:bool)->BlackChpokResult<(i32,Vec<u8>,bool)>{
+    fn blackchpok_spawn_mode(&self,input:&File,stop:&AtomicBool,startup_probe:bool,lpac:bool,registry_read:bool)->BlackChpokResult<(i32,Vec<u8>,bool)>{
         let job=blackchpok_job().map_err(|e|{
             #[cfg(test)]
             eprintln!("BLACKCHPOK_LPAC_STAGE job-creation {e:?}");
@@ -650,7 +710,11 @@ impl BlackChpokWindowsCompiler{
         let stdin=blackchpok_inherit_read(input)?;let (reader,writer)=blackchpok_pipe()?;
         let mut handles=[stdin.as_raw_handle(),writer.as_raw_handle()];
         let mut jobs=[job.as_raw_handle()];
-        let mut caps=BlackChpokSecurityCapabilities{sid:sid.0,capabilities:null_mut(),count:0,reserved:0};
+        let registry_sid=if registry_read{Some(blackchpok_registry_read_sid()?)}else{None};
+        let mut capability_entries=registry_sid.as_ref().map(|sid|vec![BlackChpokSidAndAttributes{sid:sid.0,attributes:0x4}]).unwrap_or_default();
+        let capability_ptr=if capability_entries.is_empty(){null_mut()}else{capability_entries.as_mut_ptr().cast()};
+        let mut caps=BlackChpokSecurityCapabilities{sid:sid.0,capabilities:capability_ptr,
+            count:capability_entries.len() as u32,reserved:0};
         let mut child_policy=1u32;let mut lpac_policy=1u32;
         let mut attrs=BlackChpokAttributes::blackchpok_new()?;
         // SAFETY: all attribute values outlive attrs; exact Windows ABI.
@@ -696,7 +760,7 @@ impl BlackChpokWindowsCompiler{
         let primary=blackchpok_handle(info.thread).map_err(|_|BlackChpokCompilerError::Uncertain)?;
         // Recheck after suspended creation. A trusted host must still
         // prevent concurrent policy changes during the compiler lifetime.
-        let confined=blackchpok_validate_child(process.as_raw_handle(),job.as_raw_handle(),&sid,lpac)
+        let confined=blackchpok_validate_child(process.as_raw_handle(),job.as_raw_handle(),&sid,lpac,registry_sid.as_ref())
             .and_then(|_|blackchpok_require_no_loopback(&sid).map_err(|e|{
                 #[cfg(test)]
                 eprintln!("BLACKCHPOK_LPAC_STAGE postlaunch-loopback {e:?}");
@@ -930,7 +994,8 @@ mod blackchpok_tests{
         let token=blackchpok_handle(raw).unwrap();
         assert_ne!(blackchpok_token_dword(token.as_raw_handle(),29).unwrap(),0);
         let observed=blackchpok_package_access(token.as_raw_handle(),&sid);
-        let rejected=blackchpok_validate_child(process.as_raw_handle(),job.as_raw_handle(),&sid,true);
+        let registry_sid=blackchpok_registry_read_sid().unwrap();
+        let rejected=blackchpok_validate_child(process.as_raw_handle(),job.as_raw_handle(),&sid,true,Some(&registry_sid));
         blackchpok_stop_child(process.as_raw_handle(),job.as_raw_handle()).unwrap();
         assert_eq!(observed.unwrap(),(true,true),"ordinary AppContainer must retain package-group access");
         assert!(matches!(rejected,Err(BlackChpokCompilerError::Approval)));
@@ -942,21 +1007,29 @@ mod blackchpok_tests{
         let (fixture,mut compiler,profile)=BlackChpokHostedCompilerFixture::blackchpok_create();
         blackchpok_reject_ordinary_container(&compiler);
         let stop=AtomicBool::new(false);
-        // Compare identical copied rustc + sanitized environment on the host,
-        // in a regular AppContainer, and in LPAC. Controls run only --version.
+        // The prior matrix isolated an AppContainer-only loader failure:
+        // host starts; ordinary AppContainer and LPAC without capabilities
+        // both exit STATUS_DLL_INIT_FAILED. Test the narrow read-only
+        // registryRead capability independently in both container modes.
         let host=compiler.blackchpok_probe_host_startup();
         let ordinary=compiler.blackchpok_probe_ordinary_startup(&stop);
-        let restricted=compiler.blackchpok_probe_startup(&stop);
+        let lpac_without_registry=compiler.blackchpok_probe_startup(&stop);
+        let ordinary_registry=compiler.blackchpok_probe_registry_startup(&stop,false);
+        let lpac_registry=compiler.blackchpok_probe_registry_startup(&stop,true);
         let report=|label:&str,result:&BlackChpokResult<(i32,Vec<u8>,bool)>|{
             match result{
                 Ok((exit,raw,started))=>println!("BLACKCHPOK_LPAC_STARTUP_{label} exit={:#010x} bytes={} started={started}",*exit as u32,raw.len()),
                 Err(error)=>println!("BLACKCHPOK_LPAC_STARTUP_{label} error={error:?}"),
             }
         };
-        report("HOST",&host);report("APPCONTAINER",&ordinary);report("LPAC",&restricted);
+        report("HOST",&host);report("APPCONTAINER",&ordinary);
+        report("LPAC_NO_CAP",&lpac_without_registry);
+        report("APPCONTAINER_REGISTRY_READ",&ordinary_registry);
+        report("LPAC_REGISTRY_READ",&lpac_registry);
         let host_ok=host.as_ref().is_ok_and(|(_,_,started)|*started);
-        let lpac_ok=restricted.as_ref().is_ok_and(|(_,_,started)|*started);
-        assert!(host_ok&&lpac_ok,"rustc startup matrix did not admit host and LPAC");
+        let lpac_ok=lpac_registry.as_ref().is_ok_and(|(_,_,started)|*started);
+        assert!(host_ok&&lpac_ok,"rustc startup matrix did not admit host and LPAC with only registryRead");
+        println!("BLACKCHPOK_LPAC_REGISTRY_READ_ONLY_OK");
         println!("BLACKCHPOK_LPAC_RUSTC_STARTUP_OK");
         use crate::blackchpok_verification_compiler::{blackchpok_verify_candidate,BlackChpokCompilerState};
         let secret=fixture.workspace.join("blackchpok_fixture_private.rs");
