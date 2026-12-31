@@ -279,24 +279,33 @@ try {
                 # diagnostics. Capture only safe Windows loader event fields;
                 # never include executable paths, user data or raw messages.
                 try {
-                    $events = Get-WinEvent -FilterHashtable @{
-                        LogName = 'Application'
-                        StartTime = (Get-Date).AddMinutes(-15)
-                    } -ErrorAction Stop | Where-Object {
-                        $_.ProviderName -in @('Application Error','Windows Error Reporting','SideBySide') -and
-                        $_.Message -match 'rustc\.exe'
-                    } | Select-Object -First 8
-                    foreach ($event in $events) {
-                        $xml = [xml]$event.ToXml()
-                        $fields = [ordered]@{}
-                        foreach ($item in $xml.Event.EventData.Data) {
-                            $name = [string]$item.Name
-                            if ($name -in @('AppName','ModuleName','ExceptionCode','FaultingOffset','ProcessId')) {
-                                $fields[$name] = [string]$item.'#text'
+                    $since = (Get-Date).AddMinutes(-15)
+                    $queries = @(
+                        @{ LogName = 'Application'; Id = @(1000,1001,33); StartTime = $since },
+                        @{ LogName = 'Microsoft-Windows-CodeIntegrity/Operational'; Id = @(3033,3077,3089); StartTime = $since },
+                        @{ LogName = 'Microsoft-Windows-SideBySide/Operational'; Id = @(33,59,35); StartTime = $since }
+                    )
+                    foreach ($query in $queries) {
+                        try {
+                            $events = Get-WinEvent -FilterHashtable $query -ErrorAction Stop
+                            foreach ($event in $events) {
+                                $xml = [xml]$event.ToXml()
+                                $data = @($xml.Event.EventData.Data)
+                                $values = @($data | ForEach-Object { [string]$_.InnerText })
+                                if (($values -join '|') -notmatch '(?i)rustc\.exe') { continue }
+                                $fields = [ordered]@{}
+                                foreach ($item in $data) {
+                                    $name = [string]$item.Name
+                                    if ($name -in @('AppName','ModuleName','FileName')) {
+                                        $fields[$name] = [System.IO.Path]::GetFileName([string]$item.InnerText)
+                                    } elseif ($name -in @('ExceptionCode','Status','ProcessId','PolicyName')) {
+                                        $fields[$name] = [string]$item.InnerText
+                                    }
+                                }
+                                [ordered]@{ EventId = $event.Id; Provider = $event.ProviderName; Fields = $fields } |
+                                    ConvertTo-Json -Compress -Depth 3 | Add-Content -LiteralPath $log
                             }
-                        }
-                        [ordered]@{ EventId = $event.Id; Provider = $event.ProviderName; Fields = $fields } |
-                            ConvertTo-Json -Compress -Depth 3 | Add-Content -LiteralPath $log
+                        } catch {}
                     }
                 } catch {}
             }

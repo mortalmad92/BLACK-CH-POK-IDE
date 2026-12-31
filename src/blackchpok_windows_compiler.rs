@@ -408,7 +408,7 @@ fn blackchpok_require_lpac(token:BlackChpokHandle,sid:&BlackChpokSid)->BlackChpo
         _=>Err(blackchpok_approval_stage("lpac-access-differential")),
     }
 }
-fn blackchpok_validate_child(process:BlackChpokHandle,job:BlackChpokHandle,sid:&BlackChpokSid)->BlackChpokResult<()>{
+fn blackchpok_validate_child(process:BlackChpokHandle,job:BlackChpokHandle,sid:&BlackChpokSid,lpac:bool)->BlackChpokResult<()>{
     let mut member=0;
     if unsafe{IsProcessInJob(process,job,&mut member)}==0||member==0{
         return Err(blackchpok_approval_stage("child-job-membership"));
@@ -418,19 +418,24 @@ fn blackchpok_validate_child(process:BlackChpokHandle,job:BlackChpokHandle,sid:&
         return Err(blackchpok_approval_stage("child-open-token"));
     }
     let token=blackchpok_handle(token)?;
-    // TokenIsAppContainer has a documented nonzero DWORD contract.
     if blackchpok_token_dword(token.as_raw_handle(),29)?==0{
         return Err(blackchpok_approval_stage("child-not-appcontainer"));
     }
     let capabilities=blackchpok_token_buffer(token.as_raw_handle(),30)?;
-    // TOKEN_GROUPS.GroupCount is first DWORD.
     if capabilities[0] as u32!=0{return Err(blackchpok_approval_stage("child-capabilities-present"));}
     let data=blackchpok_token_buffer(token.as_raw_handle(),31)?;
     let actual=data[0] as *const c_void;
     if actual.is_null()||unsafe{IsValidSid(actual)}==0||unsafe{EqualSid(actual,sid.0)}==0{
         return Err(blackchpok_approval_stage("child-sid-mismatch"));
     }
-    blackchpok_require_lpac(token.as_raw_handle(),sid)
+    if lpac{
+        blackchpok_require_lpac(token.as_raw_handle(),sid)
+    }else{
+        match blackchpok_package_access(token.as_raw_handle(),sid)?{
+            (true,true)=>Ok(()),
+            _=>Err(blackchpok_approval_stage("ordinary-appcontainer-access")),
+        }
+    }
 }
 // Microsoft documents LOCALAPPDATA as the AppContainer's own
 // local folder (GetAppContainerFolderPath), not the broker's directory.
@@ -599,14 +604,38 @@ impl BlackChpokWindowsCompiler{
         result
     }
     fn blackchpok_spawn(&self,input:&File,stop:&AtomicBool)->BlackChpokResult<(i32,Vec<u8>,bool)>{
-        self.blackchpok_spawn_mode(input,stop,false)
+        self.blackchpok_spawn_mode(input,stop,false,true)
     }
     #[cfg(test)]
     fn blackchpok_probe_startup(&self,stop:&AtomicBool)->BlackChpokResult<(i32,Vec<u8>,bool)>{
         let input=self.blackchpok_pinned_file(None)?;
-        self.blackchpok_spawn_mode(&input,stop,true)
+        self.blackchpok_spawn_mode(&input,stop,true,true)
     }
-    fn blackchpok_spawn_mode(&self,input:&File,stop:&AtomicBool,startup_probe:bool)->BlackChpokResult<(i32,Vec<u8>,bool)>{
+    #[cfg(test)]
+    fn blackchpok_probe_ordinary_startup(&self,stop:&AtomicBool)->BlackChpokResult<(i32,Vec<u8>,bool)>{
+        let input=self.blackchpok_pinned_file(None)?;
+        self.blackchpok_spawn_mode(&input,stop,true,false)
+    }
+    #[cfg(test)]
+    fn blackchpok_probe_host_startup(&self)->BlackChpokResult<(i32,Vec<u8>,bool)>{
+        let sid=blackchpok_sid()?;
+        let local=blackchpok_appcontainer_local(&sid)?;
+        let encoded=blackchpok_environment(&self.scratch,&local,&self.sysroot)?;
+        let decoded=String::from_utf16(&encoded).map_err(|_|BlackChpokCompilerError::Approval)?;
+        let mut command=std::process::Command::new(&self.rustc);
+        command.arg("--version").current_dir(&self.scratch).env_clear();
+        for entry in decoded.split('\0').filter(|entry|!entry.is_empty()){
+            let (key,value)=entry.split_once('=').ok_or(BlackChpokCompilerError::Approval)?;
+            command.env(key,value);
+        }
+        let output=command.output().map_err(blackchpok_unavailable)?;
+        let exit=output.status.code().unwrap_or(-1);
+        let mut raw=output.stdout;
+        raw.extend_from_slice(&output.stderr);
+        let started=exit==0&&raw.starts_with(b"rustc 1.88.0");
+        Ok((exit,raw,started))
+    }
+    fn blackchpok_spawn_mode(&self,input:&File,stop:&AtomicBool,startup_probe:bool,lpac:bool)->BlackChpokResult<(i32,Vec<u8>,bool)>{
         let job=blackchpok_job().map_err(|e|{
             #[cfg(test)]
             eprintln!("BLACKCHPOK_LPAC_STAGE job-creation {e:?}");
@@ -630,7 +659,7 @@ impl BlackChpokWindowsCompiler{
             attrs.blackchpok_add(BLACKCHPOK_ATTR_HANDLES,&mut handles)?;
             attrs.blackchpok_add(BLACKCHPOK_ATTR_JOB,&mut jobs)?;
             attrs.blackchpok_add(BLACKCHPOK_ATTR_CHILD,&mut child_policy)?;
-            attrs.blackchpok_add(BLACKCHPOK_ATTR_LPAC,&mut lpac_policy)?;
+            if lpac{attrs.blackchpok_add(BLACKCHPOK_ATTR_LPAC,&mut lpac_policy)?;}
         }
         let application=blackchpok_wide(self.rustc.as_os_str())?;
         let work=blackchpok_wide(self.scratch.as_os_str())?;
@@ -667,7 +696,7 @@ impl BlackChpokWindowsCompiler{
         let primary=blackchpok_handle(info.thread).map_err(|_|BlackChpokCompilerError::Uncertain)?;
         // Recheck after suspended creation. A trusted host must still
         // prevent concurrent policy changes during the compiler lifetime.
-        let confined=blackchpok_validate_child(process.as_raw_handle(),job.as_raw_handle(),&sid)
+        let confined=blackchpok_validate_child(process.as_raw_handle(),job.as_raw_handle(),&sid,lpac)
             .and_then(|_|blackchpok_require_no_loopback(&sid).map_err(|e|{
                 #[cfg(test)]
                 eprintln!("BLACKCHPOK_LPAC_STAGE postlaunch-loopback {e:?}");
@@ -901,7 +930,7 @@ mod blackchpok_tests{
         let token=blackchpok_handle(raw).unwrap();
         assert_ne!(blackchpok_token_dword(token.as_raw_handle(),29).unwrap(),0);
         let observed=blackchpok_package_access(token.as_raw_handle(),&sid);
-        let rejected=blackchpok_validate_child(process.as_raw_handle(),job.as_raw_handle(),&sid);
+        let rejected=blackchpok_validate_child(process.as_raw_handle(),job.as_raw_handle(),&sid,true);
         blackchpok_stop_child(process.as_raw_handle(),job.as_raw_handle()).unwrap();
         assert_eq!(observed.unwrap(),(true,true),"ordinary AppContainer must retain package-group access");
         assert!(matches!(rejected,Err(BlackChpokCompilerError::Approval)));
@@ -913,12 +942,21 @@ mod blackchpok_tests{
         let (fixture,mut compiler,profile)=BlackChpokHostedCompilerFixture::blackchpok_create();
         blackchpok_reject_ordinary_container(&compiler);
         let stop=AtomicBool::new(false);
-        // Isolate Windows loader startup from rustc's metadata pipeline.
-        // A successful version probe proves the pinned executable and its
-        // runtime DLL initialization work before any Guardian candidate.
-        let (exit,raw,started)=compiler.blackchpok_probe_startup(&stop).unwrap();
-        assert_eq!(exit,0,"restricted rustc startup exit {:#010x}",exit as u32);
-        assert!(started,"restricted rustc startup returned no version: {} bytes",raw.len());
+        // Compare identical copied rustc + sanitized environment on the host,
+        // in a regular AppContainer, and in LPAC. Controls run only --version.
+        let host=compiler.blackchpok_probe_host_startup();
+        let ordinary=compiler.blackchpok_probe_ordinary_startup(&stop);
+        let restricted=compiler.blackchpok_probe_startup(&stop);
+        let report=|label:&str,result:&BlackChpokResult<(i32,Vec<u8>,bool)>|{
+            match result{
+                Ok((exit,raw,started))=>println!("BLACKCHPOK_LPAC_STARTUP_{label} exit={:#010x} bytes={} started={started}",*exit as u32,raw.len()),
+                Err(error)=>println!("BLACKCHPOK_LPAC_STARTUP_{label} error={error:?}"),
+            }
+        };
+        report("HOST",&host);report("APPCONTAINER",&ordinary);report("LPAC",&restricted);
+        let host_ok=host.as_ref().is_ok_and(|(_,_,started)|*started);
+        let lpac_ok=restricted.as_ref().is_ok_and(|(_,_,started)|*started);
+        assert!(host_ok&&lpac_ok,"rustc startup matrix did not admit host and LPAC");
         println!("BLACKCHPOK_LPAC_RUSTC_STARTUP_OK");
         use crate::blackchpok_verification_compiler::{blackchpok_verify_candidate,BlackChpokCompilerState};
         let secret=fixture.workspace.join("blackchpok_fixture_private.rs");
@@ -937,17 +975,21 @@ mod blackchpok_tests{
     fn blackchpok_lpac_environment_contains_only_scoped_variables(){
         let local=Path::new(r"C:\fixture\AC");
         let scratch=Path::new(r"D:\fixture\scratch");
-        let sysroot=Path::new(r"E:\fixture\sysroot");
-        let encoded=blackchpok_environment(scratch,local,sysroot).unwrap();
+        let root=std::env::temp_dir().join(format!("blackchpok_lpac_env_{}_{}",
+            std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let sysroot=root.join("sysroot");
+        fs::create_dir_all(sysroot.join("bin")).unwrap();
+        let encoded=blackchpok_environment(scratch,local,&sysroot).unwrap();
         assert!(encoded.ends_with(&[0,0]));
         let decoded=String::from_utf16(&encoded[..encoded.len()-2]).unwrap();
         let entries=decoded.split('\0').collect::<Vec<_>>();
         assert_eq!(entries.len(),5);
         assert_eq!(entries[0],r"LOCALAPPDATA=C:\fixture\AC");
         let system_root=entries[2].strip_prefix("SystemRoot=").unwrap();
-        assert_eq!(entries[1],format!(r"PATH=E:\fixture\sysroot\bin;{system_root}\System32"));
+        assert_eq!(entries[1],format!("PATH={};{}\\System32",sysroot.join("bin").display(),system_root));
         assert_eq!(entries[3],r"TEMP=D:\fixture\scratch");
         assert_eq!(entries[4],r"TMP=D:\fixture\scratch");
+        fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn blackchpok_windows_x64_sdk_layout_and_job_limits(){

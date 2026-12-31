@@ -296,7 +296,9 @@ BLACKCHPOK_REVIEWED_NOTICE_SHA256 = "ad754b4d5c6dbf223b2274ce6fc2dd854b23a70ea9c
 def blackchpok_version_equivalent_lock(lock_data, version, baseline_digest):
     if not re.fullmatch(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-(?:dev|alpha|beta|rc)\.[1-9][0-9]*)?", version):
         raise ValueError("Unsupported coordinated version")
-    locked = blackchpok_unique(tomllib.loads(lock_data.decode("utf-8"))["package"])
+    document = tomllib.loads(lock_data.decode("utf-8"))
+    packages = document["package"]
+    locked = blackchpok_unique(packages)
     normalized = lock_data
     for name in ("blackchpok-chain-core", "blackchpok-crypto"):
         matches = [key for key in locked if key[0] == name]
@@ -307,8 +309,28 @@ def blackchpok_version_equivalent_lock(lock_data, version, baseline_digest):
         if normalized.count(old) != 1:
             raise ValueError("Unexpected local package encoding")
         normalized = normalized.replace(old, new, 1)
+    # Normalize only the added direct product edge to the already reviewed
+    # rustls 0.23.49 package. The isolated probe already depended on rustls;
+    # every package, version, source, checksum and notice remains pinned.
+    crypto = [package for package in packages if package["name"] == "blackchpok-crypto"]
+    probe = [package for package in packages if package["name"] == "blackchpok-tls-probe"]
+    rustls = [package for package in packages if package["name"] == "rustls"]
+    if (len(crypto) != 1 or len(probe) != 1 or len(rustls) != 1
+            or "rustls" not in crypto[0].get("dependencies", [])
+            or "rustls" not in probe[0].get("dependencies", [])
+            or rustls[0]["version"] != "0.23.49"):
+        raise ValueError("Unexpected product TLS dependency edge")
+    start = normalized.index(b'name = "blackchpok-crypto"\n')
+    end = normalized.find(b"\n[[package]]", start)
+    if end < 0:
+        end = len(normalized)
+    block = normalized[start:end]
+    edge = b'\n "rustls",'
+    if block.count(edge) != 1:
+        raise ValueError("Unexpected product TLS dependency encoding")
+    normalized = normalized[:start] + block.replace(edge, b"", 1) + normalized[end:]
     if blackchpok_digest(normalized) != baseline_digest:
-        raise ValueError("Reviewed dependency lock changed beyond local version metadata")
+        raise ValueError("Reviewed dependency lock changed beyond the approved product edge")
     return normalized
 
 
@@ -418,10 +440,20 @@ def blackchpok_self_test():
         baseline = (
             'version = 4\n[[package]]\nname = "blackchpok-chain-core"\nversion = "0.1.0"\n'
             '[[package]]\nname = "blackchpok-crypto"\nversion = "0.1.0"\n'
+            '[[package]]\nname = "blackchpok-tls-probe"\nversion = "0.1.0"\ndependencies = [\n "rustls",\n]\n'
+            '[[package]]\nname = "rustls"\nversion = "0.23.49"\n'
+            f'source = "{BLACKCHPOK_REGISTRY}"\nchecksum = "{"b" * 64}"\n'
             '[[package]]\nname = "fixture"\nversion = "1.0.0"\n'
             f'source = "{BLACKCHPOK_REGISTRY}"\nchecksum = "{"a" * 64}"\n'
         ).encode()
         current = baseline.replace(b'version = "0.1.0"', b'version = "0.1.0-dev.2"')
+        crypto_start = current.index(b'name = "blackchpok-crypto"\n')
+        crypto_end = current.find(b"\n[[package]]", crypto_start)
+        crypto_block = current[crypto_start:crypto_end]
+        crypto_block = crypto_block.replace(
+            b'version = "0.1.0-dev.2"\n',
+            b'version = "0.1.0-dev.2"\ndependencies = [\n "rustls",\n]\n')
+        current = current[:crypto_start] + crypto_block + current[crypto_end:]
         pin = blackchpok_digest(baseline)
         old_inventory = json.dumps({"lock_sha256": pin, "files": ["exact"]}).encode()
         inventory = old_inventory.replace(pin.encode(), blackchpok_digest(current).encode())
