@@ -3232,8 +3232,78 @@ mod blackchpok_tests {
         }
     }
 
+    // Real separate managed Chain process. Only public fixture authority
+    // crosses the supervisor boundary; its private TLS key remains local.
+    #[test]
+    #[ignore="isolated managed Chain process entrypoint"]
+    fn blackchpok_managed_chain_child_entry(){
+        use super::blackchpok_history_transport::blackchpok_serve_segmented_loopback;
+        use super::blackchpok_history_exchange::BlackChpokHistoryRequest;
+        use blackchpok_crypto::{
+            blackchpok_native_role_service::blackchpok_native_segmented_service_with,
+            blackchpok_service_control::BlackChpokServiceControl,
+            blackchpok_storage_lease::blackchpok_phase_block_store::BlackChpokPhaseArchiveFloor,
+        };
+        use std::{ffi::OsString,net::{TcpListener,Ipv4Addr},path::PathBuf,
+            sync::atomic::{AtomicBool,Ordering},time::{Duration,Instant}};
+        let root=PathBuf::from(std::env::var_os("BLACKCHPOK_MANAGED_CHAIN_ROOT").unwrap());
+        assert!(root.is_absolute()&&root.is_dir());
+        let args:Vec<OsString>=(0..12).map(|i|
+            std::env::var_os(format!("BLACKCHPOK_MANAGED_CHAIN_ARG_{i}")).unwrap()).collect();
+        let floor=|i:usize|{
+            let value=std::env::var(format!("BLACKCHPOK_MANAGED_CHAIN_FLOOR_{i}")).unwrap();
+            let (height,digest)=value.split_once(':').unwrap();
+            assert_eq!(digest.len(),96);
+            assert!(digest.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)));
+            let mut bytes=[0u8;48];
+            for (i,b) in bytes.iter_mut().enumerate(){*b=u8::from_str_radix(&digest[2*i..2*i+2],16).unwrap();}
+            BlackChpokPhaseArchiveFloor{height:height.parse().unwrap(),record_digest:bytes}
+        };
+        let [prior,middle,target]=[floor(0),floor(1),floor(2)];
+        assert_eq!(prior.height.checked_add(1),Some(middle.height));
+        assert_eq!(middle.height.checked_add(1),Some(target.height));
+        let (key,pin)=blackchpok_ephemeral_identity();
+        let listener=TcpListener::bind((Ipv4Addr::LOCALHOST,0)).unwrap();
+        std::fs::write(root.join("blackchpok_history_port"),listener.local_addr().unwrap().port().to_be_bytes()).unwrap();
+        let pending=root.join("blackchpok_history_pin_pending");
+        std::fs::write(&pending,&pin).unwrap();
+        std::fs::rename(pending,root.join("blackchpok_history_pin")).unwrap();
+        let peer_path=root.join("blackchpok_history_peer_pin");
+        let provision=Instant::now()+Duration::from_secs(20);
+        while !peer_path.is_file(){
+            assert!(Instant::now()<provision,"managed Chain public pin provisioning deadline");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let peer=blackchpok_review_pin(&peer_path);
+        assert_ne!(peer,pin);
+        let stop=AtomicBool::new(false);
+        let stop_path=root.join("blackchpok_managed_stop");
+        let deadline=Instant::now()+Duration::from_secs(60);
+        let mut ready=||std::fs::write(root.join("blackchpok_managed_ready"),b"ready");
+        let control=BlackChpokServiceControl::blackchpok_from_host(&stop,&mut ready);
+        blackchpok_native_segmented_service_with(&args,control,false,|source,hash,control|{
+            for expected in [prior,middle,target]{
+                let actual=source.blackchpok_identity_at(expected.height)
+                    .map_err(|_|std::io::ErrorKind::InvalidData)?;
+                if BlackChpokPhaseArchiveFloor::blackchpok_from_identity(actual)!=expected{
+                    return Err(std::io::ErrorKind::PermissionDenied.into());
+                }
+            }
+            let allowed=[
+                BlackChpokHistoryRequest::blackchpok_new(hash,prior,middle)?,
+                BlackChpokHistoryRequest::blackchpok_new(hash,middle,target)?,
+            ];
+            blackchpok_serve_segmented_loopback(listener,source,&allowed,key,peer,control,&||{
+                if stop_path.is_file(){stop.store(true,Ordering::Release);}
+                Instant::now()<deadline
+            })
+        }).unwrap();
+        assert!(stop.load(Ordering::Acquire),"managed Chain must stop cooperatively");
+    }
+
     fn blackchpok_mesh_history_catchup(roles: &BlackChpokMeshRolePair, hash: [u8;48],
         initial: blackchpok_crypto::blackchpok_storage_lease::blackchpok_phase_block_store::BlackChpokPhaseBlockIdentity,
+        checkpoint: blackchpok_crypto::blackchpok_storage_lease::blackchpok_phase_block_store::BlackChpokPhaseBlockIdentity,
         accepted: blackchpok_crypto::blackchpok_storage_lease::blackchpok_phase_block_store::BlackChpokPhaseBlockIdentity) {
         use super::blackchpok_history_exchange::BlackChpokHistoryRequest;
         use super::blackchpok_archive_child::{blackchpok_child_with_prefix, blackchpok_head, blackchpok_hex,
@@ -3346,12 +3416,12 @@ mod blackchpok_tests {
         {
             use blackchpok_crypto::{
                 blackchpok_storage_lease::blackchpok_recovery_anchor_store::{BlackChpokHistoryRetention,BlackChpokHistoryReceipt},
-                blackchpok_native_role_service::{blackchpok_native_segmented_service_with,blackchpok_native_retained_service_with},
+                blackchpok_native_role_service::blackchpok_native_retained_service_with,
                 blackchpok_service_control::BlackChpokServiceControl,
             };
-            use super::blackchpok_history_transport::{blackchpok_serve_segmented_loopback,blackchpok_serve_retained_loopback,
+            use super::blackchpok_history_transport::{blackchpok_serve_retained_loopback,
                 blackchpok_resume_retained_loopback,blackchpok_fetch_history};
-            use std::{net::{TcpListener,TcpStream,Ipv4Addr},sync::atomic::{AtomicBool,Ordering},time::{Instant,Duration}};
+            use std::{net::{TcpStream,Ipv4Addr,SocketAddr},process::{Command,Stdio},sync::atomic::{AtomicBool,Ordering},time::{Instant,Duration}};
             let mut chain_args=vec!["segmented-offline".into(),roles.config.clone().into_os_string(),roles.hash.clone().into(),
                 segment_root.0.clone().into_os_string(),segment_anchor.0.clone().into_os_string()];
             chain_args.extend(retained.iter().cloned());
@@ -3386,31 +3456,58 @@ mod blackchpok_tests {
             let interrupted_cache=BlackChpokPinTestDir::blackchpok_new();
             blackchpok_success(blackchpok_child_with_prefix(&roles.light,&["review"],"initialize",
                 &roles.config,&roles.hash,&interrupted.0,&interrupted_anchor.0,None,&[],None),&blackchpok_head(initial));
-            let (server_key,server_pin)=blackchpok_ephemeral_identity();
+            // The independent consensus observer, not the TLS source,
+            // supplies every identity including the intermediate checkpoint.
+            let plan=[initial,checkpoint,accepted];
+            let source_control=BlackChpokPinTestDir::blackchpok_new();
             let (client_key,client_pin)=blackchpok_ephemeral_identity();
-            let listener=TcpListener::bind((Ipv4Addr::LOCALHOST,0)).unwrap();
-            let endpoint=listener.local_addr().unwrap();
-            let stop=AtomicBool::new(false);
-            let service_ready=AtomicBool::new(false);
+            let mut command=Command::new(std::env::current_exe().unwrap());
+            command.args(["--exact","blackchpok_tests::blackchpok_managed_chain_child_entry","--ignored","--nocapture"])
+                .env("BLACKCHPOK_MANAGED_CHAIN_ROOT",&source_control.0)
+                .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::inherit());
+            assert_eq!(chain_args.len(),12);
+            for (i,arg) in chain_args.iter().enumerate(){
+                command.env(format!("BLACKCHPOK_MANAGED_CHAIN_ARG_{i}"),arg);
+            }
+            for (i,identity) in plan.iter().enumerate(){
+                let floor=BlackChpokPhaseArchiveFloor::blackchpok_from_identity(*identity);
+                command.env(format!("BLACKCHPOK_MANAGED_CHAIN_FLOOR_{i}"),
+                    format!("{}:{}",floor.height,blackchpok_hex(&floor.record_digest)));
+            }
+            let mut source=BlackChpokHistoryChild(command.spawn().unwrap());
             let deadline=Instant::now()+Duration::from_secs(60);
-            let (send,receive)=std::sync::mpsc::sync_channel::<[
-                blackchpok_crypto::blackchpok_storage_lease::blackchpok_phase_block_store::BlackChpokPhaseBlockIdentity;3]>(1);
-            let mut ready=||{service_ready.store(true,Ordering::Release);Ok(())};
-            let control=BlackChpokServiceControl::blackchpok_from_host(&stop,&mut ready);
-            std::thread::scope(|scope|{
-                let stop_ref=&stop;let ready_ref=&service_ready;
+            let pin_path=source_control.0.join("blackchpok_history_pin");
+            let ready_path=source_control.0.join("blackchpok_managed_ready");
+            let provision=Instant::now()+Duration::from_secs(15);
+            while !pin_path.is_file(){
+                assert!(source.0.try_wait().unwrap().is_none()&&Instant::now()<provision,
+                    "managed Chain pin deadline");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let server_pin=blackchpok_review_pin(&pin_path);
+            assert_ne!(client_pin,server_pin);
+            let port=u16::from_be_bytes(std::fs::read(source_control.0.join("blackchpok_history_port"))
+                .unwrap().try_into().unwrap());
+            assert_ne!(port,0);
+            let endpoint=SocketAddr::from((Ipv4Addr::LOCALHOST,port));
+            let pending=source_control.0.join("blackchpok_history_peer_pending");
+            std::fs::write(&pending,&client_pin).unwrap();
+            std::fs::rename(pending,source_control.0.join("blackchpok_history_peer_pin")).unwrap();
+            while !ready_path.is_file(){
+                assert!(source.0.try_wait().unwrap().is_none()&&Instant::now()<deadline,
+                    "managed Chain readiness deadline");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            // A second native Chain process cannot reopen the retained
+            // store while the managed listener owns the actual role lease.
+            blackchpok_failure(segment_call("segmented-head",&retained,None),6);
+            let stop=AtomicBool::new(false);
+            {
+                let stop_ref=&stop;
                 let interrupted_ref=&interrupted.0;let interrupted_anchor_ref=&interrupted_anchor.0;
                 let interrupted_native_ref=&interrupted_native.0;let interrupted_host_ref=&interrupted_host.0;
                 let interrupted_cache_ref=&interrupted_cache.0;
-                let worker=scope.spawn(move||{
-                    struct BlackChpokStopOnExit<'a>(&'a AtomicBool);
-                    impl Drop for BlackChpokStopOnExit<'_>{fn drop(&mut self){self.0.store(true,Ordering::Release);}}
-                    let _stop=BlackChpokStopOnExit(stop_ref);
-                    let plan=receive.recv_timeout(Duration::from_secs(20)).unwrap();
-                    while !ready_ref.load(Ordering::Acquire){
-                        assert!(Instant::now()<deadline,"source readiness deadline");
-                        std::thread::sleep(Duration::from_millis(5));
-                    }
+
                     let unknown=BlackChpokHistoryRequest::blackchpok_new(hash,prior,target).unwrap();
                     assert!(blackchpok_fetch_history(TcpStream::connect_timeout(&endpoint,Duration::from_secs(2)).unwrap(),
                         client_key.clone(),server_pin.clone(),&unknown,Instant::now()+Duration::from_secs(10),
@@ -3470,25 +3567,19 @@ mod blackchpok_tests {
                             Ok(())
                         }).unwrap();
                     assert_eq!(views.get(),3);
-                });
-                let outcome=blackchpok_native_segmented_service_with(&chain_args,control,false,
-                    |source,config,control|{
-                        assert_eq!(config,hash);
-                        let middle=source.blackchpok_identity_at(initial.head.height+1).unwrap();
-                        let middle_floor=BlackChpokPhaseArchiveFloor::blackchpok_from_identity(middle);
-                        let plan=[initial,middle,accepted];
-                        let allowed=[
-                            BlackChpokHistoryRequest::blackchpok_new(hash,prior,middle_floor).unwrap(),
-                            BlackChpokHistoryRequest::blackchpok_new(hash,middle_floor,target).unwrap(),
-                        ];
-                        send.send(plan).unwrap();
-                        blackchpok_serve_segmented_loopback(listener,source,&allowed,server_key,client_pin,
-                            control,&||Instant::now()<deadline)
-                    });
-                stop.store(true,Ordering::Release);
-                worker.join().unwrap();
-                outcome.unwrap();
-            });
+            }
+            // Normal cooperative stop is mandatory. The child guard
+            // terminates only a failed or abandoned isolated test process.
+            std::fs::write(source_control.0.join("blackchpok_managed_stop"),b"stop").unwrap();
+            let stopped=Instant::now()+Duration::from_secs(10);
+            loop{
+                if let Some(status)=source.0.try_wait().unwrap(){
+                    assert!(status.success(),"managed Chain child failed");
+                    break;
+                }
+                assert!(Instant::now()<stopped,"managed Chain cooperative stop deadline");
+                std::thread::sleep(Duration::from_millis(5));
+            }
             // Native binaries can reopen after both shared service leases
             // are released; a second writer never overlapped either role.
             blackchpok_success(segment_call("segmented-head",&retained,None),
@@ -3780,7 +3871,7 @@ mod blackchpok_tests {
         if let Some(roles) = roles {
             assert!(nodes.iter_mut().all(|node| node.child.try_wait().unwrap().is_some()));
             let (bytes, previous, accepted) = deferred.expect("Deferred final proof");
-            blackchpok_mesh_history_catchup(&roles, hash, initial_identity, accepted);
+            blackchpok_mesh_history_catchup(&roles, hash, initial_identity, previous, accepted);
             blackchpok_mesh_history_processes(&roles, initial_identity, previous, accepted);
             let prior = BlackChpokPhaseArchiveFloor::blackchpok_from_identity(previous);
             let current = BlackChpokPhaseArchiveFloor::blackchpok_from_identity(accepted);

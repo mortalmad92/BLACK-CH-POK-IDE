@@ -17,6 +17,8 @@
 
 ## Exact CI ledger
 
+- Separate managed Chain process candidate uses independent consensus checkpoints and tests exclusive native ownership, actual authenticated retained recovery, cooperative shutdown and reopen. Isolated TLS CI pending; no maturity change.
+
 - `dd88081fa416a356b2a0e1105402c7c57a487ecb`: Platform 52873331417 and isolated TLS 52873331468 PASS. `a8228025f7b68ec4a26258865528efafeee45166`: Platform 52873694105 PASS; native review 52873694023 real inference PASS, suspended LPAC class 46 query Win32 87, joint agent not reached. Behavioral access verification candidate pending positive/negative hosted and independent review. No maturity change.
 
 - `bb1c52ed4ac1281377ebf2ba8cbb2641924bd5c5` TLS 52872094749 PASS all 4 jobs. `fd3e51c587edcf2f49139df752da83e400bb14df` Platform 52872580634 executed jobs PASS; hosted 52872580639 inference PASS, LPAC Approval refusal, no joint run. `dd88081fa416a356b2a0e1105402c7c57a487ecb` native resume pending targeted Platform/TLS. No maturity change.
