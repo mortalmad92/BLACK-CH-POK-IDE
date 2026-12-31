@@ -1,6 +1,6 @@
 # BlackChpok — acceptance ledger
 
-2026-12-30. Last calibrated S81 weighted maturity **38.3/100**, remaining **61.7 points**. Not a measured percentage of tasks/hours, release probability or production approval. No change from documentation consolidation. Stage rubric: 0 not started; 10 design; 30 bounded implementation/authored tests; 50 representative implementation/test evidence; 75 integrated/adversarial and physical validation; 100 approved production acceptance. Chain's internal composite 47 retained. Keep original weights and evidence, no credit for repeated CI, authored-only changes or cancelled/ignored tests.
+2026-12-31. Weighted maturity **40.3/100**, remaining **59.7 points**. Original S81 baseline 38.3; Engine 30 -> 50 (+2.0 weighted points) based on real hosted CPU inference at exact f3b179e, not documentation, repeated CI or physical admission. Not a measured percentage of tasks/hours, release probability or production approval. Stage rubric: 0 not started; 10 design; 30 bounded implementation/authored tests; 50 representative implementation/test evidence; 75 integrated/adversarial and physical validation; 100 approved production acceptance. Chain's internal composite 47 retained. Keep original weights and evidence, no credit for repeated CI, authored-only changes or cancelled/ignored tests.
 
 | Workstream | Weight | Maturity | Contribution | Next unmet gate |
 | --- | ---: | ---: | ---: | --- |
@@ -8,14 +8,16 @@
 | Adaptive Swarm | 9 | 30 | 2.7 | Distributed operational acceptance and privacy/resource limits |
 | Light Node/Explorer | 9 | 50 | 4.5 | Real synchronized independent node and verified operational service |
 | Wallet/Secure API | 9 | 30 | 2.7 | Independent factors, real secure API, protected devices/keys |
-| Engine | 10 | 30 | 3.0 | Real V5/GGUF inference, independent provider and measured resources |
+| Engine | 10 | 50 | 5.0 | Hosted real CPU/GGUF inference PASS; integrated agent/Guardian, independently admitted runtime, GPU and physical resources outstanding |
 | Agent/Guardian | 10 | 50 | 5.0 | Integrated real model, isolated compiler/approval and physical acceptance |
 | IDE/Model Hub | 10 | 50 | 5.0 | Actual admitted runtime launch, final UI/display/hardware acceptance |
 | Mobile | 8 | 10 | 0.8 | Design only credited; native/device acceptance |
 | Release/physical | 5 | 10 | 0.5 | Full exact candidate, physical/security/operational acceptance |
-| Total | 100 | | 38.3 | Remaining 61.7 |
+| Total | 100 | | 40.3 | Remaining 59.7 |
 
 ## Exact CI ledger
+
+- `f3b179e49dc068e366fe5275e61de8b0a848d1be`: [native bridge review 52867707404](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/52867707404) PASS; exact hosted job 163665027707 emitted actual `BLACKCHPOK_V5_HOSTED_CPU_INFERENCE_REVIEW_OK tokens=7 bytes=27 elapsed_ms=74 embedding_dim=576` and 1 passed, 0 failed/ignored. [Platform 52867707394](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/52867707394) PASS. Representative Engine evidence only, not a benchmark on the owner's hardware or independent admission. Current product `ad7533813dc2b33c9dd0e9079c8b835c240fe299` Platform 52868423077 in progress at initial inspection. No other score change. See [execution roadmap](blackchpok_roadmap.md).
 
 - `55e84e3f76f5fee4d833e5cd571c04075d767c14`: [Platform 52866639470](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/52866639470) PASS. `f3b179e49dc068e366fe5275e61de8b0a848d1be`: BlackChpok native bridge review 52867707404: completed/success; BlackChpok platform verification 52867707394: completed/success. No additional maturity credit.
 
@@ -63,4 +65,4 @@ Older exact verification, original S81 calibration and full historical workstrea
 - Exact final candidate full Chain/Platform/TLS/portability native matrices and applicable native bridge review; Windows/Linux x64/ARM64, macOS Intel/Apple Silicon; preserve locked graph/licensing/advisory controls. Current marker [acceptance candidate](blackchpok_acceptance_candidate.md) is not updated by docs-only changes.
 - Independent real V5/provider, Guardian/compiler/LPAC and Rustls security/legal/ABI acceptance; no self-authorized pins, no ignored physical credit.
 - Real operational role and authenticated networking acceptance, signer/independent retention, wallet, storage/device/power-loss recovery, measured CPU/GPU/RAM, high-refresh UI and platform compatibility as applicable. Explicit human consent for activation or actual data/funds.
-- Update exact evidence and blockers when a gate changes. No approval or percentage increase for this documentation commit.
+- Update exact evidence and blockers when a gate changes. Documentation alone earns no maturity credit; the Engine recalibration above records already executed product evidence.
