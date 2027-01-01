@@ -949,7 +949,6 @@ mod blackchpok_tests{
     fn blackchpok_probe_minimal_startup(
         compiler:&BlackChpokWindowsCompiler,executable:&Path,arguments:&str,lpac:bool,
     )->BlackChpokResult<i32>{
-        use BlackChpokCompilerError as E;
         let sid=blackchpok_sid()?;
         blackchpok_require_no_loopback(&sid)?;
         let local=blackchpok_appcontainer_local(&sid)?;
@@ -1005,6 +1004,90 @@ mod blackchpok_tests{
         if result.is_err(){unsafe{TerminateProcess(process.as_raw_handle(),1);}}
         result
     }
+    fn blackchpok_probe_launch_variant(
+        compiler:&BlackChpokWindowsCompiler,lpac:bool,use_job:bool,use_handles:bool,use_child:bool,
+    )->BlackChpokResult<i32>{
+        let sid=blackchpok_sid()?;
+        blackchpok_require_no_loopback(&sid)?;
+        let input=if use_handles{Some(compiler.blackchpok_pinned_file(None)?)}else{None};
+        let stdin=match input.as_ref(){Some(file)=>Some(blackchpok_inherit_read(file)?),None=>None};
+        let (reader,writer)=if use_handles{let (read,write)=blackchpok_pipe()?;(Some(read),Some(write))}else{(None,None)};
+        let mut handles=match(stdin.as_ref(),writer.as_ref()){
+            (Some(input),Some(output))=>Some([input.as_raw_handle(),output.as_raw_handle()]),
+            _=>None,
+        };
+        let job=if use_job{Some(blackchpok_job()?)}else{None};
+        let mut jobs=job.as_ref().map(|job|[job.as_raw_handle()]);
+        let mut caps=BlackChpokSecurityCapabilities{sid:sid.0,capabilities:null_mut(),count:0,reserved:0};
+        let mut child_policy=1u32;let mut lpac_policy=1u32;
+        let mut attrs=BlackChpokAttributes::blackchpok_new()?;
+        unsafe{
+            attrs.blackchpok_add(BLACKCHPOK_ATTR_SECURITY,&mut caps)?;
+            if let Some(handles)=handles.as_mut(){attrs.blackchpok_add(BLACKCHPOK_ATTR_HANDLES,handles)?;}
+            if let Some(jobs)=jobs.as_mut(){attrs.blackchpok_add(BLACKCHPOK_ATTR_JOB,jobs)?;}
+            if use_child{attrs.blackchpok_add(BLACKCHPOK_ATTR_CHILD,&mut child_policy)?;}
+            if lpac{attrs.blackchpok_add(BLACKCHPOK_ATTR_LPAC,&mut lpac_policy)?;}
+        }
+        let application=blackchpok_wide(compiler.rustc.as_os_str())?;
+        let work=blackchpok_wide(compiler.scratch.as_os_str())?;
+        let mut command=blackchpok_wide(std::ffi::OsStr::new(&format!(
+            "\\"{}\\" --version",compiler.rustc.display())))?;
+        let local=blackchpok_appcontainer_local(&sid)?;
+        let env=blackchpok_environment(&compiler.scratch,&local,&compiler.sysroot)?;
+        let mut startup:BlackChpokStartupEx=unsafe{std::mem::zeroed()};
+        startup.startup.cb=std::mem::size_of::<BlackChpokStartupEx>() as u32;
+        if let Some(handles)=handles.as_ref(){
+            startup.startup.flags=0x100;
+            startup.startup.stdin=handles[0];startup.startup.stdout=handles[1];startup.startup.stderr=handles[1];
+        }
+        startup.attributes=attrs.storage.as_mut_ptr().cast();
+        let mut info:BlackChpokProcessInfo=unsafe{std::mem::zeroed()};
+        let flags=0x00080000|0x4|0x400|0x08000000;
+        let created=unsafe{CreateProcessW(application.as_ptr(),command.as_mut_ptr(),null(),null(),
+            if use_handles{1}else{0},flags,env.as_ptr().cast(),work.as_ptr(),&mut startup.startup,&mut info)};
+        if created==0{return Err(blackchpok_uncertain_io("variant-CreateProcessW",std::io::Error::last_os_error()));}
+        let process=blackchpok_handle(info.process)?;
+        let thread=blackchpok_handle(info.thread)?;
+        drop(attrs);drop(stdin);drop(writer);drop(input);
+        let result=(||{
+            let mut raw=null_mut();
+            if unsafe{OpenProcessToken(process.as_raw_handle(),8|2,&mut raw)}==0{
+                return Err(blackchpok_approval_stage("variant-token"));
+            }
+            let token=blackchpok_handle(raw)?;
+            if blackchpok_token_dword(token.as_raw_handle(),29)?==0{
+                return Err(blackchpok_approval_stage("variant-token-type"));
+            }
+            if lpac{blackchpok_require_lpac(token.as_raw_handle(),&sid)?;}
+            else if blackchpok_package_access(token.as_raw_handle(),&sid)?!=(true,true){
+                return Err(blackchpok_approval_stage("variant-package-access"));
+            }
+            if let Some(job)=job.as_ref(){
+                let mut assigned=0;
+                if unsafe{IsProcessInJob(process.as_raw_handle(),job.as_raw_handle(),&mut assigned)}==0||assigned==0{
+                    return Err(blackchpok_approval_stage("variant-job-membership"));
+                }
+            }
+            if unsafe{ResumeThread(thread.as_raw_handle())}!=1{
+                return Err(blackchpok_approval_stage("variant-resume"));
+            }
+            if unsafe{WaitForSingleObject(process.as_raw_handle(),10_000)}!=0{
+                return Err(blackchpok_approval_stage("variant-timeout"));
+            }
+            let mut exit=0u32;
+            if unsafe{GetExitCodeProcess(process.as_raw_handle(),&mut exit)}==0{
+                return Err(blackchpok_approval_stage("variant-exit"));
+            }
+            Ok(exit as i32)
+        })();
+        if result.is_err(){
+            if let Some(job)=job.as_ref(){unsafe{TerminateJobObject(job.as_raw_handle(),1);}}
+            else{unsafe{TerminateProcess(process.as_raw_handle(),1);}}
+            unsafe{WaitForSingleObject(process.as_raw_handle(),5_000);}
+        }
+        drop(reader);
+        result
+    }
     #[test]
     #[ignore="disposable hosted Windows x64 LPAC fixture only"]
     fn blackchpok_windows_lpac_hosted_rehearsal(){
@@ -1024,6 +1107,22 @@ mod blackchpok_tests{
             match blackchpok_probe_minimal_startup(&compiler,&executable,arguments,lpac){
                 Ok(exit)=>println!("BLACKCHPOK_LPAC_MINIMAL_{label} exit={:#010x}",exit as u32),
                 Err(error)=>println!("BLACKCHPOK_LPAC_MINIMAL_{label} error={error:?}"),
+            }
+        }
+        // Isolate each production-only process attribute without relaxing
+        // the real Guardian launcher. Each disposable probe remains LPAC.
+        for (label,use_job,use_handles,use_child) in [
+            ("JOB",true,false,false),
+            ("CHILD",false,false,true),
+            ("HANDLES",false,true,false),
+            ("JOB_CHILD",true,false,true),
+            ("JOB_HANDLES",true,true,false),
+            ("CHILD_HANDLES",false,true,true),
+            ("FULL",true,true,true),
+        ]{
+            match blackchpok_probe_launch_variant(&compiler,true,use_job,use_handles,use_child){
+                Ok(exit)=>println!("BLACKCHPOK_LPAC_VARIANT_{label} exit={:#010x}",exit as u32),
+                Err(error)=>println!("BLACKCHPOK_LPAC_VARIANT_{label} error={error:?}"),
             }
         }
         // Compare the complete production launch attributes separately.
