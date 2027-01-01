@@ -2263,7 +2263,7 @@ fn blackchpok_native_roles_scenario(protected: bool) {
     export_extra.push(file_prior.height.to_string().into());
     export_extra.push(blackchpok_hex(&file_prior.record_digest).into());
     export_extra.push(proof_path.clone().into_os_string());
-    let export=blackchpok_child_with_prefix(chain,&["review"],"export-history",
+    let export=blackchpok_child_with_prefix(chain,&[],"export-history",
         &config,&config_hash,&adaptive_root.0,&adaptive_anchor.0,None,&export_extra,None);
     assert!(export.status.success()&&export.stderr.is_empty(),
         "Chain export-history failed: {:?}",export);
@@ -2273,7 +2273,7 @@ fn blackchpok_native_roles_scenario(protected: bool) {
     let mut exported=std::fs::File::open(&proof_path).unwrap();
     let exported_bundles=request.blackchpok_read_local_response(&mut exported).unwrap();
     assert_eq!(exported_bundles.len(),1,"export must contain exactly one successor");
-    let duplicate_export=blackchpok_child_with_prefix(chain,&["review"],"export-history",
+    let duplicate_export=blackchpok_child_with_prefix(chain,&[],"export-history",
         &config,&config_hash,&adaptive_root.0,&adaptive_anchor.0,None,&export_extra,None);
     assert!(!duplicate_export.status.success(),"export must never overwrite an existing envelope");
 
@@ -2307,7 +2307,7 @@ fn blackchpok_native_roles_scenario(protected: bool) {
 
     let file_resume_command=|envelope:&std::path::Path|{
         let mut command=std::process::Command::new(&light);
-        command.args(["review","service","retained-offline"])
+        command.args(["service","retained-offline"])
             .arg(&config).arg(&config_hash)
             .arg(&file_light_archive.0).arg(&file_light_anchor.0)
             .arg(file_prior.height.to_string()).arg(blackchpok_hex(&file_prior.record_digest))
