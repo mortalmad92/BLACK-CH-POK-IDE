@@ -17,7 +17,8 @@
 
 ## Exact CI ledger
 
-- `32d6ad0d3e7e594df5f103f2c64e5d0a87cc88fe`: Platform 53155281212 SUCCESS; Native Bridge Review 53155281176 FAILURE on the pre-fix full launcher. The hosted LPAC attribute matrix isolated `PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY` as the sole failing attribute: Job, handles and Job+handles passed; all child-policy variants returned `0xC0000142`. Product fix is pending CI; maturity unchanged.
+- `32d6ad0d3e7e594df5f103f2c64e5d0a87cc88fe`: Platform 53155281212 SUCCESS; Native Bridge Review 53155281176 FAILURE on the pre-fix full launcher. The hosted LPAC attribute matrix isolated `PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY` as the sole failing attribute: Job, handles and Job+handles passed; all child-policy variants returned `0xC0000142`.
+- `561f49360d2348632c63f8212b9326b31cb267d3`: Platform 53156271937 SUCCESS; Native Bridge Review 53156271862 overall FAILURE. The LPAC hosted compiler/worker rehearsal passed; only the separate real-model Guardian integration failed with `Model(InvalidResponse)`. Bounded test-only response diagnostics are now added; maturity unchanged.
 
 - `606fd15719536ea0300faceb3dff7d06e004061b`: Platform 52877166646 all four executed jobs PASS; hosted 52877166552 inference, ordinary-container rejection and LPAC access differential PASS; first actual compiler call Unavailable. `3b169b9648e9a7aa87e0f7248a1b6e9dbb7c66fa`: targeted TLS 52877525388 Linux and advisory PASS. New exact partial-publication recovery and compiler exit observation pending CI; no maturity change.
 

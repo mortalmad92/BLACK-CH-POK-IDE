@@ -246,6 +246,9 @@ impl<S:BlackChpokNativeSession> BlackChpokLocalModel for BlackChpokNativeModel<S
                 // A single local format retry, only after a COMPLETE
                 // invalid response. Never repair or execute its contents.
                 // Preserve the exact measured observations and permissions.
+                #[cfg(test)]
+                eprintln!("BLACKCHPOK_MODEL_REJECTED_FIRST generated={} text={:?}",
+                    result.generated_tokens,result.text.chars().take(384).collect::<String>());
                 let remaining=max.saturating_sub(result.generated_tokens);
                 if remaining<64{return Err(BlackChpokModelError::InvalidResponse);}
                 if stop.load(Ordering::Acquire){return Err(BlackChpokModelError::Cancelled);}
@@ -254,6 +257,9 @@ impl<S:BlackChpokNativeSession> BlackChpokLocalModel for BlackChpokNativeModel<S
                 let cap=remaining.min(self.engine.blackchpok_window().saturating_sub(retry.len() as u32));
                 if cap<64{return Err(BlackChpokModelError::InvalidResponse);}
                 let result=self.blackchpok_complete(&retry,cap,stop)?;
+                #[cfg(test)]
+                eprintln!("BLACKCHPOK_MODEL_REJECTED_RETRY generated={} text={:?}",
+                    result.generated_tokens,result.text.chars().take(384).collect::<String>());
                 blackchpok_action(&result.text)
             }
             Err(error)=>Err(error),
