@@ -3,8 +3,8 @@
 //! PURPOSE: isolated Rustls dependency and post-quantum mutual TLS evaluation.
 //! INVARIANT: only TLS 1.3, X25519MLKEM768, AES-256-GCM and pinned ML-DSA-65
 //! transport identities in the positive test; no session resumption or early data.
-//! BOUNDARY: test-only ephemeral keys and in-memory ciphertext, no live endpoint,
-//! production trust provisioning, wallet/validator keys or transport attachment.
+//! BOUNDARY: test-only ephemeral keys; Windows tests use temporary DPAPI vault roots;
+//! no live endpoint, production trust provisioning, wallet/validator keys or transport attachment.
 //! HANDOFF: docs/blackchpok_handoff.md
 #![deny(unsafe_code)]
 
@@ -7656,10 +7656,10 @@ mod blackchpok_tests {
 mod blackchpok_product_vault_tls_tests{
     use blackchpok_crypto::{
         blackchpok_storage_lease::blackchpok_device_key_vault::blackchpok_create_device_key,
-        blackchpok_tls_channel::{blackchpok_client,blackchpok_server,BlackChpokHandshakeGate},
+        blackchpok_tls_channel::{blackchpok_client,blackchpok_server,BlackChpokHandshakeGate,BlackChpokPinnedPeer},
         blackchpok_tls_identity::BlackChpokTlsIdentity,
     };
-    use rustls::Connection;
+    use rustls::{Connection,pki_types::CertificateDer,ProtocolVersion};
     use std::{path::PathBuf,net::{Ipv4Addr,TcpListener,TcpStream},time::{Duration,Instant}};
 
     struct BlackChpokVaultTempRoot(PathBuf);
@@ -7677,13 +7677,25 @@ mod blackchpok_product_vault_tls_tests{
     #[test]
     fn blackchpok_product_dpapi_vault_mldsa65_mutual_tls(){
         let a=blackchpok_vault_root("client");let b=blackchpok_vault_root("server");
+        let denied_provision=blackchpok_create_device_key(&a.0,false).err()
+            .expect("device-key provisioning must require explicit consent");
+        assert_eq!(denied_provision.kind(),std::io::ErrorKind::PermissionDenied);
+        assert_eq!(std::fs::read_dir(&a.0).unwrap().count(),0,
+            "denied provisioning must leave the vault untouched");
         blackchpok_create_device_key(&a.0,true).unwrap();
         blackchpok_create_device_key(&b.0,true).unwrap();
-        assert!(BlackChpokTlsIdentity::blackchpok_open(&a.0,false).is_err(),
-            "opening a TLS identity must require explicit host consent");
+        let denied_open=BlackChpokTlsIdentity::blackchpok_open(&a.0,false).err()
+            .expect("opening a TLS identity must require explicit host consent");
+        assert_eq!(denied_open.kind(),std::io::ErrorKind::PermissionDenied);
         let client=BlackChpokTlsIdentity::blackchpok_open(&a.0,true).unwrap();
         let server=BlackChpokTlsIdentity::blackchpok_open(&b.0,true).unwrap();
         assert_ne!(client.blackchpok_pin(),server.blackchpok_pin());
+        let mut wrong_spki=server.blackchpok_spki().to_vec();
+        wrong_spki[0]^=1;
+        let wrong_pin=BlackChpokPinnedPeer::blackchpok_new(wrong_spki);
+        let actual_certificate=CertificateDer::from(server.blackchpok_spki().to_vec());
+        assert!(wrong_pin.blackchpok_pin(&actual_certificate,&[]).is_err(),
+            "a non-exact peer SPKI must be rejected");
         let listener=TcpListener::bind((Ipv4Addr::LOCALHOST,0)).unwrap();
         let client_io=TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let (server_io,_)=listener.accept().unwrap();
@@ -7707,6 +7719,8 @@ mod blackchpok_product_vault_tls_tests{
         }
         let (client_conn,_)=client_gate.blackchpok_take_authenticated().unwrap();
         let (server_conn,_)=server_gate.blackchpok_take_authenticated().unwrap();
+        assert_eq!(client_conn.protocol_version(),Some(ProtocolVersion::TLSv1_3));
+        assert_eq!(server_conn.protocol_version(),Some(ProtocolVersion::TLSv1_3));
         assert_eq!(client_conn.peer_certificates().unwrap()[0].as_ref(),server.blackchpok_spki());
         assert_eq!(server_conn.peer_certificates().unwrap()[0].as_ref(),client.blackchpok_spki());
     }
