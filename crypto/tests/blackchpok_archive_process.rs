@@ -2245,6 +2245,132 @@ fn blackchpok_native_roles_scenario(protected: bool) {
     blackchpok_failure(call_chain("adaptive-sync",Some(floor),&adaptive_args,None),4);
     blackchpok_success(call_chain("head",Some(floor),&[],None),&blackchpok_head(current));
     assert_eq!(call_chain("export",Some(floor),&[],None).stdout,proofs[1].0);
+
+    // Exercise the actual one-shot Chain export -> Light Node file resume path.
+    // The Light Node first commits the predecessor, then both independent
+    // retention journals record intent for exactly one successor.
+    let file_prior_identity=proofs[0].1;
+    let file_target_identity=proofs[1].1;
+    let file_prior=BlackChpokPhaseArchiveFloor::blackchpok_from_identity(file_prior_identity);
+    let file_target=BlackChpokPhaseArchiveFloor::blackchpok_from_identity(file_target_identity);
+    let file_envelope_root=BlackChpokProcessDir::blackchpok_new();
+    let proof_path=file_envelope_root.0.join("one-successor.bin");
+    let mut export_extra=adaptive_args[2..4].to_vec();
+    export_extra.extend(fields[1..5].iter().map(|value|OsString::from(*value)));
+    export_extra.push("confirm-segmented-offline".into());
+    export_extra.push(file_prior.height.to_string().into());
+    export_extra.push(blackchpok_hex(&file_prior.record_digest).into());
+    export_extra.push(proof_path.clone().into_os_string());
+    let export=blackchpok_child_with_prefix(chain,&["review"],"export-history",
+        &config,&config_hash,&adaptive_root.0,&adaptive_anchor.0,None,&export_extra,None);
+    assert!(export.status.success()&&export.stderr.is_empty(),
+        "Chain export-history failed: {:?}",export);
+    assert!(proof_path.is_file());
+    let request=blackchpok_crypto::blackchpok_history_exchange::BlackChpokHistoryRequest::blackchpok_new(
+        scope,file_prior,file_target).unwrap();
+    let mut exported=std::fs::File::open(&proof_path).unwrap();
+    let exported_bundles=request.blackchpok_read_local_response(&mut exported).unwrap();
+    assert_eq!(exported_bundles.len(),1,"export must contain exactly one successor");
+    let duplicate_export=blackchpok_child_with_prefix(chain,&["review"],"export-history",
+        &config,&config_hash,&adaptive_root.0,&adaptive_anchor.0,None,&export_extra,None);
+    assert!(!duplicate_export.status.success(),"export must never overwrite an existing envelope");
+
+    let file_light_archive=BlackChpokProcessDir::blackchpok_new();
+    let file_light_anchor=BlackChpokProcessDir::blackchpok_new();
+    let file_native_root=BlackChpokProcessDir::blackchpok_new();
+    let file_host_root=BlackChpokProcessDir::blackchpok_new();
+    let file_cache=BlackChpokProcessDir::blackchpok_new();
+    let file_call_light=|mode:&str,floor,extra:&[OsString],input:Option<&[u8]>|
+        blackchpok_child_with_prefix(light,&["review"],mode,&config,&config_hash,
+            &file_light_archive.0,&file_light_anchor.0,floor,extra,input);
+    blackchpok_success(file_call_light("initialize",None,&[],None),&blackchpok_head(first));
+    let mut file_native=blackchpok_crypto::blackchpok_storage_lease::blackchpok_recovery_anchor_store::
+        BlackChpokHistoryRetention::blackchpok_initialize(&file_native_root.0,&file_light_archive.0,
+            &file_light_anchor.0,scope,native_profile,initial_floor,true).unwrap();
+    let mut file_host=blackchpok_crypto::blackchpok_storage_lease::blackchpok_recovery_anchor_store::
+        BlackChpokHistoryRetention::blackchpok_initialize(&file_host_root.0,&file_light_archive.0,
+            &file_light_anchor.0,scope,host_profile,initial_floor,true).unwrap();
+    file_native.blackchpok_begin(scope,file_prior).unwrap();
+    file_host.blackchpok_begin(scope,file_prior).unwrap();
+    blackchpok_success(file_call_light("ingest-stdin",Some(initial_floor),&[],Some(&proofs[0].0)),
+        &blackchpok_head(file_prior_identity));
+    let prior_receipt=blackchpok_crypto::blackchpok_storage_lease::blackchpok_recovery_anchor_store::
+        BlackChpokHistoryReceipt{revision:2,floor:file_prior};
+    assert_eq!(file_native.blackchpok_complete(file_prior).unwrap(),prior_receipt);
+    assert_eq!(file_host.blackchpok_complete(file_prior).unwrap(),prior_receipt);
+    file_native.blackchpok_begin(scope,file_target).unwrap();
+    file_host.blackchpok_begin(scope,file_target).unwrap();
+    drop(file_native);
+    drop(file_host);
+
+    let file_resume_command=|envelope:&std::path::Path|{
+        let mut command=std::process::Command::new(&light);
+        command.args(["review","service","retained-offline"])
+            .arg(&config).arg(&config_hash)
+            .arg(&file_light_archive.0).arg(&file_light_anchor.0)
+            .arg(file_prior.height.to_string()).arg(blackchpok_hex(&file_prior.record_digest))
+            .arg(&file_native_root.0).arg(blackchpok_hex(&native_profile)).arg(prior_receipt.revision.to_string())
+            .arg(&file_host_root.0).arg(blackchpok_hex(&host_profile)).arg(&file_cache.0)
+            .arg("confirm-retained-offline").arg("resume-target")
+            .arg(file_target.height.to_string()).arg(blackchpok_hex(&file_target.record_digest))
+            .arg(envelope);
+        command
+    };
+
+    // Corrupt and symlink inputs must fail before either retained journal or
+    // the Light Node head is mutated; the valid envelope remains reusable.
+    let mut tampered=std::fs::read(&proof_path).unwrap();
+    assert!(tampered.len()>1);
+    let tamper_at=tampered.len()/2;
+    tampered[tamper_at]^=1;
+    let tampered_path=file_envelope_root.0.join("tampered.bin");
+    std::fs::write(&tampered_path,&tampered).unwrap();
+    let tampered_result=file_resume_command(&tampered_path).output().unwrap();
+    assert!(!tampered_result.status.success(),"tampered envelope must be rejected");
+    let symlink_path=file_envelope_root.0.join("linked.bin");
+    std::os::unix::fs::symlink(&proof_path,&symlink_path).unwrap();
+    let symlink_result=file_resume_command(&symlink_path).output().unwrap();
+    assert!(!symlink_result.status.success(),"symlink envelope must be rejected");
+    blackchpok_success(file_call_light("head",Some(file_prior),&[],None),&blackchpok_head(file_prior_identity));
+
+    // A valid file resumes the exact successor and then starts the retained
+    // service. Wait for its published snapshot before cooperative shutdown.
+    let mut file_service=file_resume_command(&proof_path)
+        .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null()).spawn().unwrap();
+    blackchpok_wait_service_ready(&mut file_service,"light-node");
+    let snapshot_path=file_cache.0.join(format!("blackchpok_review_{:016x}.bin",file_target.height+2));
+    let snapshot_deadline=std::time::Instant::now()+std::time::Duration::from_secs(10);
+    while !snapshot_path.is_file(){
+        assert!(file_service.try_wait().unwrap().is_none(),"file-resumed retained service exited early");
+        assert!(std::time::Instant::now()<snapshot_deadline,"file-resumed service did not publish Explorer snapshot");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let expected_snapshot=file_call_light("explorer-snapshot",Some(file_target),&[],None);
+    assert!(expected_snapshot.status.success()&&expected_snapshot.stderr.is_empty(),"{:?}",expected_snapshot);
+    assert_eq!(std::fs::read(&snapshot_path).unwrap(),expected_snapshot.stdout);
+    let file_service_pid=file_service.id().to_string();
+    let file_signal=std::process::Command::new("/bin/kill").args(["-TERM",file_service_pid.as_str()]).status().unwrap();
+    let file_service_status=file_service.wait().unwrap();
+    assert!(file_signal.success()&&file_service_status.success(),
+        "file-resumed retained service must stop cooperatively");
+
+    let final_receipt=blackchpok_crypto::blackchpok_storage_lease::blackchpok_recovery_anchor_store::
+        BlackChpokHistoryReceipt{revision:4,floor:file_target};
+    let verified_native=blackchpok_crypto::blackchpok_storage_lease::blackchpok_recovery_anchor_store::
+        BlackChpokHistoryRetention::blackchpok_claim(&file_native_root.0,&file_light_archive.0,
+            &file_light_anchor.0,scope,native_profile,initial_floor,final_receipt).unwrap();
+    drop(verified_native);
+    let verified_host=blackchpok_crypto::blackchpok_storage_lease::blackchpok_recovery_anchor_store::
+        BlackChpokHistoryRetention::blackchpok_claim(&file_host_root.0,&file_light_archive.0,
+            &file_light_anchor.0,scope,host_profile,initial_floor,final_receipt).unwrap();
+    drop(verified_host);
+    blackchpok_success(file_call_light("head",Some(file_target),&[],None),&blackchpok_head(file_target_identity));
+
+    let replay=file_resume_command(&proof_path).output().unwrap();
+    assert!(!replay.status.success(),"a completed file resume must not replay");
+    blackchpok_success(file_call_light("head",Some(file_target),&[],None),&blackchpok_head(file_target_identity));
+
     // Reconstruct a fresh canonical Chain store from the sealed archive
     // and its separate anchor, without opening the original Chain roots.
     let rebuilt_root=BlackChpokProcessDir::blackchpok_new();
