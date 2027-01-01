@@ -2348,14 +2348,15 @@ fn blackchpok_native_roles_scenario(protected: bool) {
         assert!(std::time::Instant::now()<snapshot_deadline,"file-resumed service did not publish Explorer snapshot");
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    let expected_snapshot=file_call_light("explorer-snapshot",Some(file_target),&[],None);
-    assert!(expected_snapshot.status.success()&&expected_snapshot.stderr.is_empty(),"{:?}",expected_snapshot);
-    assert_eq!(std::fs::read(&snapshot_path).unwrap(),expected_snapshot.stdout);
     let file_service_pid=file_service.id().to_string();
     let file_signal=std::process::Command::new("/bin/kill").args(["-TERM",file_service_pid.as_str()]).status().unwrap();
     let file_service_status=file_service.wait().unwrap();
     assert!(file_signal.success()&&file_service_status.success(),
         "file-resumed retained service must stop cooperatively");
+    // Query only after the service releases its exclusive archive/cache leases.
+    let expected_snapshot=file_call_light("explorer-snapshot",Some(file_target),&[],None);
+    assert!(expected_snapshot.status.success()&&expected_snapshot.stderr.is_empty(),"{:?}",expected_snapshot);
+    assert_eq!(std::fs::read(&snapshot_path).unwrap(),expected_snapshot.stdout);
 
     let final_receipt=blackchpok_crypto::blackchpok_storage_lease::blackchpok_recovery_anchor_store::
         BlackChpokHistoryReceipt{revision:4,floor:file_target};
