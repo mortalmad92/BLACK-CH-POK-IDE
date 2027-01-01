@@ -17,6 +17,8 @@
 
 ## Exact CI ledger
 
+- `32d6ad0d3e7e594df5f103f2c64e5d0a87cc88fe`: Platform 53155281212 SUCCESS; Native Bridge Review 53155281176 FAILURE on the pre-fix full launcher. The hosted LPAC attribute matrix isolated `PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY` as the sole failing attribute: Job, handles and Job+handles passed; all child-policy variants returned `0xC0000142`. Product fix is pending CI; maturity unchanged.
+
 - `606fd15719536ea0300faceb3dff7d06e004061b`: Platform 52877166646 all four executed jobs PASS; hosted 52877166552 inference, ordinary-container rejection and LPAC access differential PASS; first actual compiler call Unavailable. `3b169b9648e9a7aa87e0f7248a1b6e9dbb7c66fa`: targeted TLS 52877525388 Linux and advisory PASS. New exact partial-publication recovery and compiler exit observation pending CI; no maturity change.
 
 - Separate managed Chain process candidate uses independent consensus checkpoints and tests exclusive native ownership, actual authenticated retained recovery, cooperative shutdown and reopen. Isolated TLS CI pending; no maturity change.

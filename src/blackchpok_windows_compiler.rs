@@ -27,6 +27,7 @@ const BLACKCHPOK_JOB_FLAGS:u32=0x2000|0x8|0x2|0x100|0x200|0x400;
 const BLACKCHPOK_ATTR_SECURITY:usize=0x20009;
 const BLACKCHPOK_ATTR_HANDLES:usize=0x20002;
 const BLACKCHPOK_ATTR_JOB:usize=0x2000d;
+#[cfg(test)]
 const BLACKCHPOK_ATTR_CHILD:usize=0x2000e;
 const BLACKCHPOK_ATTR_LPAC:usize=0x2000f;
 #[repr(C)]
@@ -653,14 +654,15 @@ impl BlackChpokWindowsCompiler{
         let mut handles=[stdin.as_raw_handle(),writer.as_raw_handle()];
         let mut jobs=[job.as_raw_handle()];
         let mut caps=BlackChpokSecurityCapabilities{sid:sid.0,capabilities:null_mut(),count:0,reserved:0};
-        let mut child_policy=1u32;let mut lpac_policy=1u32;
+        let mut lpac_policy=1u32;
         let mut attrs=BlackChpokAttributes::blackchpok_new()?;
         // SAFETY: all attribute values outlive attrs; exact Windows ABI.
         unsafe{
             attrs.blackchpok_add(BLACKCHPOK_ATTR_SECURITY,&mut caps)?;
             attrs.blackchpok_add(BLACKCHPOK_ATTR_HANDLES,&mut handles)?;
             attrs.blackchpok_add(BLACKCHPOK_ATTR_JOB,&mut jobs)?;
-            attrs.blackchpok_add(BLACKCHPOK_ATTR_CHILD,&mut child_policy)?;
+            // The verified Job Object ACTIVE_PROCESS=1 limit blocks compiler children.
+            // CHILD_PROCESS_POLICY causes rustc STATUS_DLL_INIT_FAILED in both AppContainer modes.
             if lpac{attrs.blackchpok_add(BLACKCHPOK_ATTR_LPAC,&mut lpac_policy)?;}
         }
         let application=blackchpok_wide(self.rustc.as_os_str())?;
@@ -913,12 +915,11 @@ mod blackchpok_tests{
         let job=blackchpok_job().unwrap();
         let sid=blackchpok_sid().unwrap();
         let mut caps=BlackChpokSecurityCapabilities{sid:sid.0,capabilities:null_mut(),count:0,reserved:0};
-        let mut jobs=[job.as_raw_handle()];let mut child_policy=1u32;
+        let mut jobs=[job.as_raw_handle()];
         let mut attrs=BlackChpokAttributes::blackchpok_new().unwrap();
         unsafe{
             attrs.blackchpok_add(BLACKCHPOK_ATTR_SECURITY,&mut caps).unwrap();
             attrs.blackchpok_add(BLACKCHPOK_ATTR_JOB,&mut jobs).unwrap();
-            attrs.blackchpok_add(BLACKCHPOK_ATTR_CHILD,&mut child_policy).unwrap();
         }
         let application=blackchpok_wide(compiler.rustc.as_os_str()).unwrap();
         let work=blackchpok_wide(compiler.scratch.as_os_str()).unwrap();
@@ -1121,8 +1122,14 @@ mod blackchpok_tests{
             ("FULL",true,true,true),
         ]{
             match blackchpok_probe_launch_variant(&compiler,true,use_job,use_handles,use_child){
-                Ok(exit)=>println!("BLACKCHPOK_LPAC_VARIANT_{label} exit={:#010x}",exit as u32),
-                Err(error)=>println!("BLACKCHPOK_LPAC_VARIANT_{label} error={error:?}"),
+                Ok(exit)=>{
+                    println!("BLACKCHPOK_LPAC_VARIANT_{label} exit={:#010x}",exit as u32);
+                    if !use_child{assert_eq!(exit,0,"confined variant {label} must start rustc");}
+                },
+                Err(error)=>{
+                    println!("BLACKCHPOK_LPAC_VARIANT_{label} error={error:?}");
+                    assert!(use_child,"confined variant {label} failed before rustc startup");
+                },
             }
         }
         // Compare the complete production launch attributes separately.
