@@ -2318,6 +2318,24 @@ fn blackchpok_native_roles_scenario(protected: bool) {
             .arg(envelope);
         command
     };
+    let file_expect_quick_failure=|envelope:&std::path::Path|{
+        let mut child=file_resume_command(envelope)
+            .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(5);
+        loop{
+            if let Some(status)=child.try_wait().unwrap(){
+                assert!(!status.success(),"invalid or replayed envelope must fail closed");
+                break;
+            }
+            if std::time::Instant::now()>=deadline{
+                let pid=child.id().to_string();
+                let _=std::process::Command::new("/bin/kill").args(["-KILL",pid.as_str()]).status();
+                let _=child.wait();
+                panic!("invalid or replayed envelope started a retained service instead of rejecting");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    };
 
     // Corrupt and symlink inputs must fail before either retained journal or
     // the Light Node head is mutated; the valid envelope remains reusable.
@@ -2327,12 +2345,10 @@ fn blackchpok_native_roles_scenario(protected: bool) {
     tampered[tamper_at]^=1;
     let tampered_path=file_envelope_root.0.join("tampered.bin");
     std::fs::write(&tampered_path,&tampered).unwrap();
-    let tampered_result=file_resume_command(&tampered_path).output().unwrap();
-    assert!(!tampered_result.status.success(),"tampered envelope must be rejected");
+    file_expect_quick_failure(&tampered_path);
     let symlink_path=file_envelope_root.0.join("linked.bin");
     std::os::unix::fs::symlink(&proof_path,&symlink_path).unwrap();
-    let symlink_result=file_resume_command(&symlink_path).output().unwrap();
-    assert!(!symlink_result.status.success(),"symlink envelope must be rejected");
+    file_expect_quick_failure(&symlink_path);
     blackchpok_success(file_call_light("head",Some(file_prior),&[],None),&blackchpok_head(file_prior_identity));
 
     // A valid file resumes the exact successor and then starts the retained
@@ -2350,7 +2366,20 @@ fn blackchpok_native_roles_scenario(protected: bool) {
     }
     let file_service_pid=file_service.id().to_string();
     let file_signal=std::process::Command::new("/bin/kill").args(["-TERM",file_service_pid.as_str()]).status().unwrap();
-    let file_service_status=file_service.wait().unwrap();
+    let stop_deadline=std::time::Instant::now()+std::time::Duration::from_secs(40);
+    let mut file_service_status=None;
+    while std::time::Instant::now()<stop_deadline{
+        if let Some(status)=file_service.try_wait().unwrap(){file_service_status=Some(status);break;}
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let file_service_status=match file_service_status{
+        Some(status)=>status,
+        None=>{
+            let _=std::process::Command::new("/bin/kill").args(["-KILL",file_service_pid.as_str()]).status();
+            let _=file_service.wait();
+            panic!("file-resumed retained service did not stop within 40 seconds");
+        }
+    };
     assert!(file_signal.success()&&file_service_status.success(),
         "file-resumed retained service must stop cooperatively");
     // Query only after the service releases its exclusive archive/cache leases.
@@ -2370,8 +2399,7 @@ fn blackchpok_native_roles_scenario(protected: bool) {
     drop(verified_host);
     blackchpok_success(file_call_light("head",Some(file_target),&[],None),&blackchpok_head(file_target_identity));
 
-    let replay=file_resume_command(&proof_path).output().unwrap();
-    assert!(!replay.status.success(),"a completed file resume must not replay");
+    file_expect_quick_failure(&proof_path);
     blackchpok_success(file_call_light("head",Some(file_target),&[],None),&blackchpok_head(file_target_identity));
 
     }
