@@ -1031,7 +1031,7 @@ mod blackchpok_tests{
         let application=blackchpok_wide(compiler.rustc.as_os_str())?;
         let work=blackchpok_wide(compiler.scratch.as_os_str())?;
         let mut command=blackchpok_wide(std::ffi::OsStr::new(&format!(
-            "\\"{}\\" --version",compiler.rustc.display())))?;
+            r#""{}" --version"#,compiler.rustc.display())))?;
         let local=blackchpok_appcontainer_local(&sid)?;
         let env=blackchpok_environment(&compiler.scratch,&local,&compiler.sysroot)?;
         let mut startup:BlackChpokStartupEx=unsafe{std::mem::zeroed()};
