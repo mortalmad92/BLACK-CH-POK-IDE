@@ -243,10 +243,14 @@ Write-Output 'BLACKCHPOK_V5_CI_REVIEW_ONLY_OK'
 
 # Actual hosted inference (not product admission). Use one fixed public
 # Apache-2.0 fixture; never a private model or a mutable download source.
-$modelUri = 'https://huggingface.co/unsloth/SmolLM2-135M-Instruct-GGUF/resolve/8637628433dc3df4a2d363adc89e4c3917f299dc/SmolLM2-135M-Instruct-Q4_K_M.gguf'
-$modelPin = 'ed5fa30c487b282ec156c29062f1222e5c20875a944ac98289dbd242e947f747'
+# Qwen2.5-0.5B is a stronger structured-action fixture and matches the target
+# Qwen2.5 model family. Pin immutable revision, exact size and SHA-256.
+$modelUri = 'https://huggingface.co/bartowski/Qwen2.5-0.5B-Instruct-GGUF/resolve/41ba88dbac95fed2528c92514c131d73eb5a174b/Qwen2.5-0.5B-Instruct-Q4_K_M.gguf'
+$modelPin = '6eb923e7d26e9cea28811e1a8e852009b21242fb157b26149d3b188f3a8c8653'
+$modelBytes = 397808192
 $model = Join-Path $root 'blackchpok_review_model.gguf'
-& curl.exe --disable --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 180 --max-filesize 125829120 --retry 1 --output $model $modelUri
+& curl.exe --disable --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 600 --max-filesize 536870912 --retry 1 --output $model $modelUri
+if ((Get-Item -LiteralPath $model).Length -ne $modelBytes) { throw 'Public review model size mismatch' }
 if ((Get-FileHash -LiteralPath $model -Algorithm SHA256).Hash.ToLowerInvariant() -cne $modelPin) { throw 'Public review model digest mismatch' }
 $runtime = Join-Path $root 'runtime-bundle'
 New-Item -ItemType Directory -Path $runtime | Out-Null
