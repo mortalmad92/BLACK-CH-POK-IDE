@@ -597,7 +597,7 @@ mod blackchpok_acceptance_tests{
         // static/ABI review, actual isolated LPAC compiler; the private
         // checked loader is compiled here only for the hosted test.
         let factory=move|stop:&AtomicBool|{
-            let session=unsafe{blackchpok_open_checked_session(bundle,model,ram,2048,false,stop)}?;
+            let session=unsafe{blackchpok_open_checked_session(bundle,model,ram,4096,false,stop)}?;
             BlackChpokNativeModel::blackchpok_new(session)
         };
         let mut worker=BlackChpokAgentWorker::blackchpok_start_guardian(queue,fixture.workspace.clone(),
