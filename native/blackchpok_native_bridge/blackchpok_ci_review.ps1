@@ -252,6 +252,7 @@ $model = Join-Path $root 'blackchpok_review_model.gguf'
 & curl.exe --disable --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 600 --max-filesize 536870912 --retry 1 --output $model $modelUri
 if ((Get-Item -LiteralPath $model).Length -ne $modelBytes) { throw 'Public review model size mismatch' }
 if ((Get-FileHash -LiteralPath $model -Algorithm SHA256).Hash.ToLowerInvariant() -cne $modelPin) { throw 'Public review model digest mismatch' }
+$env:BLACKCHPOK_REVIEW_MODEL_SHA256 = $modelPin
 $runtime = Join-Path $root 'runtime-bundle'
 New-Item -ItemType Directory -Path $runtime | Out-Null
 Copy-Item -LiteralPath $dll -Destination $runtime

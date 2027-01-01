@@ -514,7 +514,7 @@ mod blackchpok_acceptance_tests{
         let bundle_path=root.join("runtime-bundle");
         let model_path=root.join("blackchpok_review_model.gguf");
         let manifest_pin=std::env::var("BLACKCHPOK_REVIEW_BUNDLE_SHA256").unwrap();
-        let model_pin="ed5fa30c487b282ec156c29062f1222e5c20875a944ac98289dbd242e947f747";
+        let model_pin=std::env::var("BLACKCHPOK_REVIEW_MODEL_SHA256").expect("pinned hosted model SHA-256");
         let bundle=blackchpok_verify_bundle(&bundle_path,&manifest_pin).unwrap();
         let model=blackchpok_verify_model(&model_path,model_pin).unwrap();
         let ram=crate::blackchpok_host_memory::BlackChpokHostMemory::blackchpok_detect()
@@ -582,8 +582,8 @@ mod blackchpok_acceptance_tests{
         let root=PathBuf::from(std::env::var_os("RUNNER_TEMP").unwrap()).canonicalize().unwrap().join("blackchpok_v5_review");
         let bundle=blackchpok_verify_bundle(&root.join("runtime-bundle"),
             &std::env::var("BLACKCHPOK_REVIEW_BUNDLE_SHA256").unwrap()).unwrap();
-        let model=blackchpok_verify_model(&root.join("blackchpok_review_model.gguf"),
-            "ed5fa30c487b282ec156c29062f1222e5c20875a944ac98289dbd242e947f747").unwrap();
+        let model_pin=std::env::var("BLACKCHPOK_REVIEW_MODEL_SHA256").expect("pinned hosted model SHA-256");
+        let model=blackchpok_verify_model(&root.join("blackchpok_review_model.gguf"),&model_pin).unwrap();
         let ram=crate::blackchpok_host_memory::BlackChpokHostMemory::blackchpok_detect().available_bytes.unwrap();
         let (fixture,compiler,profile)=BlackChpokHostedCompilerFixture::blackchpok_create();
         let compiler=BlackChpokWorkerCompiler::blackchpok_new(profile,compiler).unwrap();
