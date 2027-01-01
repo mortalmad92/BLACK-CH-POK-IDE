@@ -2246,6 +2246,8 @@ fn blackchpok_native_roles_scenario(protected: bool) {
     blackchpok_success(call_chain("head",Some(floor),&[],None),&blackchpok_head(current));
     assert_eq!(call_chain("export",Some(floor),&[],None).stdout,proofs[1].0);
 
+    #[cfg(unix)]
+    {
     // Exercise the actual one-shot Chain export -> Light Node file resume path.
     // The Light Node first commits the predecessor, then both independent
     // retention journals record intent for exactly one successor.
@@ -2371,6 +2373,7 @@ fn blackchpok_native_roles_scenario(protected: bool) {
     assert!(!replay.status.success(),"a completed file resume must not replay");
     blackchpok_success(file_call_light("head",Some(file_target),&[],None),&blackchpok_head(file_target_identity));
 
+    }
     // Reconstruct a fresh canonical Chain store from the sealed archive
     // and its separate anchor, without opening the original Chain roots.
     let rebuilt_root=BlackChpokProcessDir::blackchpok_new();
