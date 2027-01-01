@@ -516,7 +516,7 @@ mod blackchpok_acceptance_tests{
         let manifest_pin=std::env::var("BLACKCHPOK_REVIEW_BUNDLE_SHA256").unwrap();
         let model_pin=std::env::var("BLACKCHPOK_REVIEW_MODEL_SHA256").expect("pinned hosted model SHA-256");
         let bundle=blackchpok_verify_bundle(&bundle_path,&manifest_pin).unwrap();
-        let model=blackchpok_verify_model(&model_path,model_pin).unwrap();
+        let model=blackchpok_verify_model(&model_path,&model_pin).unwrap();
         let ram=crate::blackchpok_host_memory::BlackChpokHostMemory::blackchpok_detect()
             .available_bytes.expect("measured available memory");
         let stop=AtomicBool::new(false);
