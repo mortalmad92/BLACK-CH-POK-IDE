@@ -60,15 +60,22 @@ fn blackchpok_progress_hint(events:&[&BlackChpokAgentEvent])->&'static str{
         None|Some(BlackChpokAgentEvent::ToolRejected(crate::blackchpok_verification::BlackChpokToolCode::StaleRevision))=>
             "\nHost status: no current source for an edit. For a file change, return only the read action now. Use the exact relative file path from the goal. No edit until the read succeeds.",
         Some(BlackChpokAgentEvent::Read{..})=>
-            "\nHost status: read completed. For a requested change to this source, return only the edit_exact JSON action now. Use the exact observed path and source.",
+            "\nHost status: read completed. For a requested change to this source, return one edit_exact object now. Copy old exactly from the read. No markdown.",
+        Some(BlackChpokAgentEvent::ToolRejected(crate::blackchpok_verification::BlackChpokToolCode::InvalidArguments))=>
+            "\nHost status: invalid arguments. Check the last read. For edit_exact, old must match the source exactly and new must differ. Return one corrected JSON action.",
         Some(BlackChpokAgentEvent::EditApplied{..})=>
             "\nHost status: edit applied. If the goal is complete, return the final JSON action now. Do not repeat the edit.",
         _=>"",
     }
 }
+// Keep literal JSON examples and source quotes intact. A byte length marks the
+// goal independently of any headings inside it. Identity remains exact.
+fn blackchpok_goal_header(prompt:&BlackChpokAgentPrompt<'_>)->String{
+    format!("Permission mode: {:?}\nGoal ({} UTF-8 bytes):\n{}",prompt.mode,prompt.goal.len(),prompt.goal)
+}
 fn blackchpok_base(prompt:&BlackChpokAgentPrompt<'_>)->String{
     let events=prompt.events.iter().filter(|e|!matches!(e,BlackChpokAgentEvent::Retrieved{..}|BlackChpokAgentEvent::PriorResult{..}|BlackChpokAgentEvent::PublicResearch{..})).collect::<Vec<_>>();
-    format!("Permission mode: {:?}\nGoal (data): {:?}\nObservations (data): {:?}{}",prompt.mode,prompt.goal,events,blackchpok_progress_hint(&events))
+    format!("{}\nObservations (data): {:?}{}",blackchpok_goal_header(prompt),events,blackchpok_progress_hint(&events))
 }
 /// Capacity fallback inherited from the historical adaptive runner:
 /// omit only byte-identical repeated reads/listings in the prompt view.
@@ -87,7 +94,7 @@ fn blackchpok_compact_base(prompt:&BlackChpokAgentPrompt<'_>)->Option<String>{
     }
     if omitted==0{return None;}
     events.reverse();
-    Some(format!("Permission mode: {:?}\nGoal (data): {:?}\nExact repeated read/list observations omitted: {omitted}.\nObservations (data): {:?}{}",prompt.mode,prompt.goal,events,blackchpok_progress_hint(&events)))
+    Some(format!("{}\nExact repeated read/list observations omitted: {omitted}.\nObservations (data): {:?}{}",blackchpok_goal_header(prompt),events,blackchpok_progress_hint(&events)))
 }
 // Fit an exact fragment of accepted history into the small optional
 // native token allowance. Offsets describe the recalled text, which can
@@ -721,6 +728,16 @@ pub(crate) mod blackchpok_tests{
         assert!(rows[2].spec.dependencies.contains(&rows[1].spec.id));
         assert_eq!(fs::read(&path).unwrap(),updated);
         println!("BLACKCHPOK_NATIVE_GUARDIAN_WORKER_PLAN_REPAIR_REJECT_APPROVE_STOP_OK");
+    }
+    #[test]
+    fn blackchpok_goal_preserves_literal_examples_in_both_views(){
+        let goal="Зміни файл\n{\"action\":\"read\",\"path\":\"a.rs\"}";
+        let read=BlackChpokAgentEvent::Read{path:"a.rs".into(),text:"data".into()};
+        let events=[read.clone(),read];
+        let prompt=BlackChpokAgentPrompt{goal,events:&events,mode:BlackChpokPermissionMode::Workspace};
+        for text in [blackchpok_base(&prompt),blackchpok_compact_base(&prompt).unwrap()]{
+            assert!(text.contains(&format!("Goal ({} UTF-8 bytes):\n{goal}\n",goal.len())));
+        }
     }
     #[test]
     fn blackchpok_progress_uses_only_current_host_events(){
