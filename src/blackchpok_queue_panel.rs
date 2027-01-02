@@ -377,6 +377,7 @@ impl BlackChpokQueuePanel{
             task.spec.id==ticket.id&&task.spec.chat_id==ticket.chat_id
                 &&task.spec.workspace==ticket.workspace&&task.attempt==ticket.attempt
         }));
+        let present=present||self.conversations.blackchpok_search_contains(ticket);
         if !present||!Path::new(&ticket.workspace).is_absolute()||ticket.chat_id.trim().is_empty(){
             return false;
         }
@@ -642,7 +643,7 @@ impl BlackChpokQueuePanel{
         match started{
             Ok(worker)=>{
                 self.inspection=None;self.history_view=None;self.display_rows=None;self.error=false;self.agent_status=None;
-                self.agent_limit=None;self.agent_goal_notice=None;self.agent_worker=Some(worker);Ok(())
+                self.agent_limit=None;self.agent_goal_notice=None;self.conversations.blackchpok_invalidate_search();self.agent_worker=Some(worker);Ok(())
             }
             Err(e)=>{self.error=true;Err(e)}
         }
@@ -692,6 +693,7 @@ impl BlackChpokQueuePanel{
         self.display_rows=None;
         self.staged=None;
         self.stage_confirmed=false;
+        self.conversations.blackchpok_invalidate_search();
         self.worker=Some(rx);
     }
     fn blackchpok_launch(&mut self,ctx:&egui::Context,work:impl FnOnce()->BlackChpokQueueReply+Send+'static){
@@ -757,11 +759,13 @@ impl BlackChpokQueuePanel{
             Ok((queue,result,inspection,staged,history,rows))=>{
                 let committed=result.is_ok()&&queue.is_some();
                 self.queue=queue;self.error=result.is_err();self.inspection=inspection;self.staged=staged;
-                self.history_view=history;self.display_rows=rows;self.stage_confirmed=false;self.worker=None;
+                self.history_view=history;
+                self.display_rows=self.conversations.blackchpok_finish_search(rows,committed);
+                self.stage_confirmed=false;self.worker=None;
                 self.blackchpok_ack_draft(committed);
             }
             Err(mpsc::TryRecvError::Disconnected)=>{
-                self.worker=None;self.error=true;self.blackchpok_ack_draft(false);
+                self.worker=None;self.error=true;self.conversations.blackchpok_abort_search();self.blackchpok_ack_draft(false);
             }
             Err(mpsc::TryRecvError::Empty)=>(),
         }
@@ -1081,7 +1085,7 @@ impl BlackChpokQueuePanel{
             close=ui.add_enabled(self.agent_goal.trim().is_empty()&&self.goal.trim().is_empty(),
                 egui::Button::new(tr("blackchpok_queue_close"))).clicked();
         });
-        if close{self.queue=None;self.agent_status=None;self.agent_limit=None;self.agent_resume=None;self.agent_goal.clear();self.agent_goal_notice=None;self.goal_notice=None;self.inspection=None;self.history_view=None;self.inspection_pages.clear();self.display_rows=None;self.task_page=0;self.history_id.clear();self.history_exact=None;self.goal.clear();self.workspace.clear();self.workspace_scope=None;self.chat.clear();return;}
+        if close{self.conversations=Default::default();self.queue=None;self.agent_status=None;self.agent_limit=None;self.agent_resume=None;self.agent_goal.clear();self.agent_goal_notice=None;self.goal_notice=None;self.inspection=None;self.history_view=None;self.inspection_pages.clear();self.display_rows=None;self.task_page=0;self.history_id.clear();self.history_exact=None;self.goal.clear();self.workspace.clear();self.workspace_scope=None;self.chat.clear();return;}
         if pause{
             self.blackchpok_launch_queue(ui.ctx(),move|mut queue,_,_|{let result=queue.blackchpok_set_paused(!paused);(Some(queue),result,None,None,None,None)});
             return;

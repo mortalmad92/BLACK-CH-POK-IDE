@@ -11,7 +11,73 @@ pub(super) struct BlackChpokConversations {
     archived: bool,
     pending_new: Option<std::sync::Arc<BlackChpokWorkspaceTools>>,
     expanded: Option<String>,
+    search_window: usize,
+    search_changed: Option<std::time::Instant>,
+    search_cache: Option<BlackChpokChatSearch>,
+    search_pending: Option<BlackChpokChatSearchPending>,
 }
+
+struct BlackChpokChatSearch {
+    query: String,
+    window: usize,
+    rows: Option<Vec<BlackChpokDisplayRow>>,
+}
+
+struct BlackChpokChatSearchPending {
+    query: String,
+    window: usize,
+    previous_rows: Option<Vec<BlackChpokDisplayRow>>,
+}
+
+impl BlackChpokConversations {
+    fn blackchpok_search_query(&self) -> String {
+        self.filter.trim().to_lowercase()
+    }
+
+    fn blackchpok_search_cache(&self) -> Option<&BlackChpokChatSearch> {
+        self.search_cache.as_ref().filter(|cache| {
+            cache.window == self.search_window && cache.query == self.blackchpok_search_query()
+        })
+    }
+
+    pub(super) fn blackchpok_search_contains(&self, ticket: &BlackChpokTicket) -> bool {
+        self.blackchpok_search_cache()
+            .and_then(|cache| cache.rows.as_ref())
+            .is_some_and(|rows| rows.iter().any(|row| blackchpok_ticket(row) == *ticket))
+    }
+
+    pub(super) fn blackchpok_invalidate_search(&mut self) {
+        self.search_cache = None;
+    }
+
+    pub(super) fn blackchpok_abort_search(&mut self) {
+        self.search_pending = None;
+        self.search_cache = None;
+    }
+
+    pub(super) fn blackchpok_finish_search(
+        &mut self,
+        rows: Option<Vec<BlackChpokDisplayRow>>,
+        committed: bool,
+    ) -> Option<Vec<BlackChpokDisplayRow>> {
+        let Some(pending) = self.search_pending.take() else {
+            return rows;
+        };
+        self.search_cache = Some(BlackChpokChatSearch {
+            query: pending.query,
+            window: pending.window,
+            rows: if committed { rows } else { None },
+        });
+        pending.previous_rows
+    }
+
+    fn blackchpok_changed_search(&mut self) {
+        self.search_window = 0;
+        self.search_cache = None;
+        self.search_changed = Some(std::time::Instant::now());
+    }
+}
+
 fn blackchpok_ticket(row: &BlackChpokDisplayRow) -> BlackChpokTicket {
     let t = &row.task;
     BlackChpokTicket {
@@ -125,6 +191,80 @@ impl BlackChpokQueuePanel {
             self.display_rows = Some(Vec::new());
         }
     }
+    fn blackchpok_start_chat_search(&mut self, ctx: &egui::Context) {
+        if self.worker.is_some()
+            || self.queue.is_none()
+            || self.staged.is_some()
+            || self.prepared_agent.is_some()
+            || self.blackchpok_host_busy()
+        {
+            return;
+        }
+        let query = self.conversations.blackchpok_search_query();
+        if query.is_empty() {
+            return;
+        }
+        let window = self.conversations.search_window;
+        let search = self.conversations.filter.clone();
+        let previous_rows = self.display_rows.take();
+        self.blackchpok_launch_queue(ctx, move |queue, history, _| {
+            match queue.blackchpok_search_display_window(&search, window) {
+                Ok(rows) => (Some(queue), Ok(()), None, None, history, Some(rows)),
+                Err(e) => (Some(queue), Err(e), None, None, history, None),
+            }
+        });
+        if self.worker.is_some() {
+            self.conversations.search_pending = Some(BlackChpokChatSearchPending {
+                query,
+                window,
+                previous_rows,
+            });
+        } else {
+            self.display_rows = previous_rows;
+            self.conversations.search_cache = Some(BlackChpokChatSearch {
+                query,
+                window,
+                rows: None,
+            });
+        }
+    }
+
+    // Selecting a found transcript is an explicit read, never dispatch.
+    fn blackchpok_open_search_result(&mut self, ctx: &egui::Context, ticket: BlackChpokTicket) {
+        self.history_exact = Some(ticket.id.clone());
+        self.blackchpok_launch_queue(ctx, move |queue, _, _| {
+            let result = (|| -> io::Result<_> {
+                let rows = queue.blackchpok_display_exact(&ticket.id)?;
+                let row = rows.iter().find(|row| blackchpok_ticket(row) == ticket)
+                    .ok_or(io::ErrorKind::NotFound)?;
+                let goal = queue.blackchpok_read_display_spec(&ticket)?.goal;
+                let result = if row.task.status == BlackChpokTaskStatus::Done
+                    && !row.task.recovery_required
+                {
+                    Some(queue.blackchpok_read_display_result(&ticket)?)
+                } else {
+                    None
+                };
+                let view = BlackChpokHistoryView {
+                    ticket,
+                    goal: Some(goal),
+                    result,
+                    receipts: None,
+                    dependencies: None,
+                };
+                Ok((rows, view))
+            })();
+            match result {
+                Ok((rows, view)) => (Some(queue), Ok(()), None, None, Some(view), Some(rows)),
+                Err(e) => (Some(queue), Err(e), None, None, None, Some(Vec::new())),
+            }
+        });
+        if self.worker.is_none() {
+            self.display_rows = None;
+            self.history_view = None;
+        }
+    }
+
     pub(super) fn blackchpok_new_conversation(
         &mut self,
         scope: std::sync::Arc<BlackChpokWorkspaceTools>,
@@ -213,12 +353,29 @@ impl BlackChpokQueuePanel {
             }
         }
         ui.add_space(8.);
-        ui.add(
-            egui::TextEdit::singleline(&mut self.conversations.filter)
-                .hint_text(tr("blackchpok_chat_find"))
-                .char_limit(128)
-                .desired_width(f32::INFINITY),
-        );
+        ui.horizontal(|ui| {
+            let width = (ui.available_width() - 32.).max(1.);
+            let input = ui.add(
+                egui::TextEdit::singleline(&mut self.conversations.filter)
+                    .hint_text(tr("blackchpok_chat_find"))
+                    .char_limit(128)
+                    .desired_width(width),
+            );
+            let clear = ui
+                .add_enabled(!self.conversations.filter.is_empty(), Button::new("×"))
+                .on_hover_text(tr("blackchpok_chat_clear_search"))
+                .clicked()
+                || (input.has_focus() && ui.input_mut(|i| {
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
+                }));
+            if clear {
+                self.conversations.filter.clear();
+                input.request_focus();
+            }
+            if clear || input.changed() {
+                self.conversations.blackchpok_changed_search();
+            }
+        });
         ui.add_space(7.);
         ui.horizontal(|ui| {
             ui.strong(tr("blackchpok_chat_history"));
@@ -258,18 +415,46 @@ impl BlackChpokQueuePanel {
             return action;
         }
         let can_select = self.blackchpok_can_select_history_scope();
+        let pages = self.queue.as_ref().unwrap().blackchpok_task_count().div_ceil(32).max(1);
+        let searching = !self.conversations.blackchpok_search_query().is_empty();
+        let windows = pages.div_ceil(crate::blackchpok_queue::BLACKCHPOK_CHAT_SEARCH_PAGES);
+        self.conversations.search_window = self.conversations.search_window.min(windows - 1);
+        if searching && self.conversations.blackchpok_search_cache().is_none() {
+            if let Some(changed) = self.conversations.search_changed {
+                let debounce = std::time::Duration::from_millis(140);
+                if let Some(remaining) = debounce.checked_sub(changed.elapsed()) {
+                    ui.ctx().request_repaint_after(remaining);
+                    ui.spinner();
+                    return action;
+                }
+            }
+            if can_select {
+                self.blackchpok_start_chat_search(ui.ctx());
+                ui.spinner();
+            } else {
+                ui.weak(tr("blackchpok_queue_busy"));
+            }
+            return action;
+        }
         let queue = self.queue.as_ref().unwrap();
-        let pages = queue.blackchpok_task_count().div_ceil(32).max(1);
         let mut selected = None;
-        let filter = self.conversations.filter.trim().to_lowercase();
         let mut seen = BTreeSet::new();
         let height = (ui.available_height() - 102.).max(62.);
+        let rows = if searching {
+            self.conversations.blackchpok_search_cache()
+                .and_then(|cache| cache.rows.as_deref())
+                .unwrap_or_default()
+        } else {
+            self.display_rows.as_deref().unwrap_or_default()
+        };
+        let search_failed = searching && self.conversations.blackchpok_search_cache()
+            .is_some_and(|cache| cache.rows.is_none());
         egui::ScrollArea::vertical()
             .id_salt("blackchpok_chats")
             .auto_shrink([false, false])
             .max_height(height)
             .show(ui, |ui| {
-                for row in self.display_rows.as_deref().unwrap_or_default() {
+                for row in rows {
                     let spec = &row.task.spec;
                     let id = blackchpok_archive_key(
                         queue.blackchpok_evidence_root(),
@@ -277,12 +462,6 @@ impl BlackChpokQueuePanel {
                         &spec.chat_id,
                     );
                     if archive.contains(&id) != self.conversations.archived {
-                        continue;
-                    }
-                    if !filter.is_empty()
-                        && !spec.chat_id.to_lowercase().contains(&filter)
-                        && !spec.goal.to_lowercase().contains(&filter)
-                    {
                         continue;
                     }
                     if !seen.insert((&spec.workspace, &spec.chat_id)) {
@@ -349,13 +528,23 @@ impl BlackChpokQueuePanel {
                     });
                     ui.add_space(4.);
                 }
-                if seen.is_empty() {
-                    ui.weak(tr("blackchpok_chat_empty"));
+                if search_failed {
+                    ui.colored_label(ui.visuals().error_fg_color, tr("blackchpok_queue_error"));
+                } else if seen.is_empty() {
+                    ui.weak(tr(if searching {
+                        "blackchpok_chat_search_empty"
+                    } else {
+                        "blackchpok_chat_empty"
+                    }));
                 }
             });
         if let Some(ticket) = selected {
             if self.blackchpok_select_history_scope(&ticket) {
                 action = Some(8);
+                if searching {
+                    self.blackchpok_open_search_result(ui.ctx(), ticket);
+                    return action;
+                }
             }
         }
         ui.horizontal_wrapped(|ui| {
@@ -370,7 +559,29 @@ impl BlackChpokQueuePanel {
                 tr("blackchpok_chat_archived"),
             );
         });
-        if self.history_exact.is_some() {
+        if searching {
+            ui.horizontal_wrapped(|ui| {
+                let previous = self.conversations.search_window;
+                if ui.add_enabled(previous > 0, Button::new("◀")).clicked() {
+                    self.conversations.search_window -= 1;
+                }
+                ui.label(format!("{} {}/{}", tr("blackchpok_chat_search_range"), previous + 1, windows));
+                if ui.add_enabled(previous + 1 < windows, Button::new("▶")).clicked() {
+                    self.conversations.search_window += 1;
+                }
+                if previous != self.conversations.search_window
+                    || (search_failed && ui.button(tr("blackchpok_chat_retry_search")).clicked())
+                {
+                    self.conversations.blackchpok_invalidate_search();
+                }
+            });
+            if self.history_exact.is_some()
+                && ui.button(tr("blackchpok_queue_history_all")).clicked()
+            {
+                self.history_exact = None;
+                self.display_rows = None;
+            }
+        } else if self.history_exact.is_some() {
             if ui.button(tr("blackchpok_queue_history_all")).clicked() {
                 self.history_exact = None;
                 self.display_rows = None;
@@ -686,7 +897,22 @@ mod blackchpok_tests {
         );
         assert!(panel.blackchpok_select_history_scope(&t));
         panel.workbench_draft = "unsent".into();
+        let q = panel.queue.as_ref().unwrap();
+        let count = q.blackchpok_task_count();
+        for query in ["пЕРЕВІР", "гОТОВО"] {
+            let rows = q.blackchpok_search_display_window(query, 0).unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(blackchpok_ticket(&rows[0]), t);
+            assert!(rows[0].task.result.is_empty());
+        }
+        assert!(q.blackchpok_search_display_window("unmatched", 0).unwrap().is_empty());
+        assert!(q.blackchpok_search_display_window("Готово", 1).unwrap().is_empty());
+        assert_eq!(q.blackchpok_task_count(), count);
         panel.conversations.filter = "Перевір".into();
+        panel.blackchpok_start_chat_search(&ctx);
+        wait(&mut panel);
+        assert!(panel.conversations.blackchpok_search_contains(&t));
+        assert_eq!(blackchpok_ticket(&panel.display_rows.as_ref().unwrap()[0]), t);
         for archived in [false, true, false] {
             if archived {
                 archive.insert(key);
@@ -713,5 +939,12 @@ mod blackchpok_tests {
         assert_eq!(panel.queue.as_ref().unwrap().blackchpok_task_count(), 1);
         assert!(panel.blackchpok_shutdown_has_draft());
         assert_eq!(panel.workbench_draft, "unsent");
+        panel.blackchpok_open_search_result(&ctx, t.clone());
+        wait(&mut panel);
+        let view = panel.history_view.as_ref().unwrap();
+        assert_eq!(view.ticket, t);
+        assert_eq!(view.result.as_deref(), Some("Готово"));
+        assert_eq!(panel.workbench_draft, "unsent");
+        assert_eq!(panel.queue.as_ref().unwrap().blackchpok_task_count(), 1);
     }
 }

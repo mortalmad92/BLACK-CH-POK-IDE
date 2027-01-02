@@ -98,6 +98,9 @@ pub struct BlackChpokTicket {
     pub attempt: u64,
 }
 
+// One bounded search window; every retained history page remains addressable.
+pub(crate) const BLACKCHPOK_CHAT_SEARCH_PAGES:usize=4;
+
 pub(crate) struct BlackChpokDisplayRow{
     pub(crate) task:BlackChpokTask,
     pub(crate) cold:bool,
@@ -2350,6 +2353,51 @@ impl BlackChpokNativeQueue {
         Ok(rows)
     }
 
+    // Read-only transcript search, including nonresident history. Match
+    // goals and accepted results, never unaccepted worker output. Keep
+    // only one bounded window of presentation rows and discard result
+    // bodies after matching. No new persistent index or authority.
+    pub(crate) fn blackchpok_search_display_window(&self,query:&str,window:usize)->io::Result<Vec<BlackChpokDisplayRow>>{
+        let needle=query.trim().to_lowercase();
+        if needle.is_empty()||query.chars().count()>128{
+            return Err(blackchpok_invalid("Chat search query"));
+        }
+        if self.fault||!self.blackchpok_matches_disk()?{return Err(blackchpok_denied("Display revision changed"));}
+        let start=window.checked_mul(BLACKCHPOK_CHAT_SEARCH_PAGES)
+            .ok_or_else(||blackchpok_invalid("Chat search window"))?;
+        let end=start.checked_add(BLACKCHPOK_CHAT_SEARCH_PAGES)
+            .ok_or_else(||blackchpok_invalid("Chat search window"))?
+            .min(self.blackchpok_task_count().div_ceil(32));
+        let mut matches=Vec::new();
+        for page in start..end{
+            for mut row in self.blackchpok_display_page(page)?{
+                let task=&mut row.task;
+                let ticket=task.blackchpok_ticket();
+                if task.spec.goal.is_empty(){
+                    task.spec.goal=self.blackchpok_read_display_spec(&ticket)?.goal;
+                }
+                let mut found=task.spec.chat_id.to_lowercase().contains(&needle)
+                    ||task.spec.goal.to_lowercase().contains(&needle);
+                if !found&&task.status==BlackChpokTaskStatus::Done&&!task.recovery_required&&row.result_len>0{
+                    found=if task.result.is_empty(){
+                        self.blackchpok_read_display_result(&ticket)?.to_lowercase().contains(&needle)
+                    }else{
+                        task.result.to_lowercase().contains(&needle)
+                    };
+                }
+                if found{
+                    // The sidebar needs a title preview, not the entire transcript.
+                    // Exact opening always rereads the canonical ticket.
+                    task.spec.goal=task.spec.goal.chars().take(160).collect();
+                    task.result=String::new();
+                    matches.push(row);
+                }
+            }
+        }
+        if !self.blackchpok_matches_disk()?{return Err(blackchpok_denied("Display revision changed"));}
+        Ok(matches)
+    }
+
     // Exact read-only history lookup through the existing identity index.
     // A missing ID is distinct from a damaged index or revision. Keep
     // cold goals/results/journals off the UI until explicitly requested.
@@ -4359,6 +4407,49 @@ mod blackchpok_tests {
         // references; root validation must still reject them.
         let raw=blackchpok_encode_paged_tail(&tail,&cold,&[p]).unwrap();
         assert!(blackchpok_decode_root(&root.0,&raw).is_err());
+    }
+
+    #[test]
+    fn blackchpok_transcript_search_reads_old_frozen_window_without_writes(){
+        let root=BlackChpokTemp::blackchpok_new();
+        let count=BLACKCHPOK_CHAT_SEARCH_PAGES*32+2;
+        let mut state=BlackChpokQueueState{generation:count as u64,paused:false,tasks:Vec::new()};
+        for i in 0..count{
+            let mut spec=blackchpok_spec(&format!("search_{i}"),true,&[]);
+            if i==0{spec.goal="Старий запит".into();}
+            state.tasks.push(BlackChpokTask{spec,
+                status:if i==1{BlackChpokTaskStatus::Failed}else{BlackChpokTaskStatus::Done},
+                recovery_required:false,attempt:i as u64+1,
+                result:match i{0=>"Прийнята відповідь",1=>"Неприйнятий текст",_=>"ok"}.into(),
+                archived_journal:None,journal:Some(Vec::new())});
+        }
+        let cold=BlackChpokColdCatalog::new();
+        let mut pages=Vec::new();
+        for start in (0..count).step_by(BLACKCHPOK_METADATA_PAGE_ROWS){
+            pages.push(blackchpok_publish_metadata_page(&root.0,&state,&cold,start,
+                (start+BLACKCHPOK_METADATA_PAGE_ROWS).min(count)).unwrap());
+        }
+        let raw=blackchpok_encode_paged(&state,&cold,&pages).unwrap();
+        let path=root.0.join(BLACKCHPOK_SNAPSHOT);
+        fs::write(&path,&raw).unwrap();
+        let q=BlackChpokNativeQueue::blackchpok_open_paged(&root.0).unwrap();
+        assert_eq!(q.archived_count,count);
+        assert!(q.blackchpok_active_tasks().is_empty());
+        let oldest_page=q.blackchpok_display_page(4).unwrap();
+        assert!(oldest_page.iter().all(|r|r.task.spec.goal.is_empty()));
+        for query in ["СТАРИЙ ЗАПИТ","ПРИЙНЯТА ВІДПОВІДЬ"]{
+            let found=q.blackchpok_search_display_window(query,1).unwrap();
+            assert_eq!(found.len(),1);
+            assert_eq!(found[0].task.spec.id,"search_0");
+            assert_eq!(found[0].task.spec.goal,"Старий запит");
+            assert!(found[0].task.result.is_empty());
+            assert_eq!(q.blackchpok_read_display_result(&found[0].task.blackchpok_ticket()).unwrap(),
+                "Прийнята відповідь");
+        }
+        assert!(q.blackchpok_search_display_window("Неприйнятий текст",1).unwrap().is_empty());
+        assert!(q.blackchpok_search_display_window("ok",2).unwrap().is_empty());
+        assert!(q.blackchpok_search_display_window("",0).is_err());
+        assert_eq!(fs::read(&path).unwrap(),raw);
     }
 
     #[test]
