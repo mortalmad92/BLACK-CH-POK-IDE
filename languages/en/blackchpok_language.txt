@@ -159,6 +159,9 @@ blackchpok_editor_after=Proposed result — not saved
 blackchpok_editor_clear=Clear preview
 
 blackchpok_queue_notice=Local queue only. Select an existing private folder. Tasks are stored as local text; do not enter secrets. Automatic AI dispatch is not enabled.
+blackchpok_queue_step_limit=The agent reached the step limit. Review recent actions and narrow the task.
+blackchpok_queue_edit_limit=The agent reached the edit limit. Review the changes already applied.
+blackchpok_queue_context_limit=The context limit was reached. Reduce the task or input size.
 blackchpok_queue_error=Queue operation refused or unavailable. No automatic retry.
 blackchpok_queue_busy=Processing local queue…
 blackchpok_queue_parent=Existing private parent folder (absolute)

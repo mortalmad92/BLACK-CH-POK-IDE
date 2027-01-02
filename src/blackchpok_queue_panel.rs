@@ -252,6 +252,7 @@ pub(crate) struct BlackChpokQueuePanel{
     worker:Option<Receiver<BlackChpokQueueReply>>,
     agent_worker:Option<BlackChpokAgentWorker>,
     agent_status:Option<BlackChpokWorkerStatus>,
+    agent_limit:Option<&'static str>,
     agent_resume:Option<BlackChpokResumeScope>,
     agent_goal:String,
     agent_goal_notice:Option<bool>,
@@ -588,7 +589,7 @@ impl BlackChpokQueuePanel{
         match started{
             Ok(worker)=>{
                 self.inspection=None;self.history_view=None;self.display_rows=None;self.error=false;self.agent_status=None;
-                self.agent_goal_notice=None;self.agent_worker=Some(worker);Ok(())
+                self.agent_limit=None;self.agent_goal_notice=None;self.agent_worker=Some(worker);Ok(())
             }
             Err(e)=>{self.error=true;Err(e)}
         }
@@ -602,6 +603,13 @@ impl BlackChpokQueuePanel{
         if let Some(exit)=exit{self.blackchpok_accept_agent_exit(exit);}
     }
     fn blackchpok_accept_agent_exit(&mut self,exit:crate::blackchpok_agent_worker::BlackChpokWorkerExit){
+            use crate::blackchpok_agent::BlackChpokAgentError as E;
+            self.agent_limit=match exit.result{
+                Err(E::StepLimit)=>Some("blackchpok_queue_step_limit"),
+                Err(E::EditLimit)=>Some("blackchpok_queue_edit_limit"),
+                Err(E::ContextFull)=>Some("blackchpok_queue_context_limit"),
+                _=>None,
+            };
             self.agent_worker=None;self.queue=exit.queue;
             self.agent_resume=exit.resume;
             if let Some(scope)=&self.agent_resume{
@@ -611,7 +619,7 @@ impl BlackChpokQueuePanel{
             }
             match exit.result{
                 Ok(status)=>{self.agent_status=Some(status);self.error=false;}
-                Err(_)=>{self.agent_status=None;self.error=true;}
+                Err(_)=>{self.agent_status=None;self.error=self.agent_limit.is_none();}
             }
     }
     #[cfg(all(test,windows))]
@@ -720,12 +728,12 @@ impl BlackChpokQueuePanel{
             return ui.button(tr("blackchpok_queue_show")).clicked();
         }
         let Some(worker)=&mut self.agent_worker else{
-            let status=self.agent_status.map(blackchpok_worker_status_key);
+            let status=self.agent_status.map(blackchpok_worker_status_key).or(self.agent_limit);
             let draft=!self.agent_goal.trim().is_empty()||!self.goal.trim().is_empty();
             if let Some(key)=status{ui.label(tr(key));}
             if self.error{ui.label(tr("blackchpok_queue_error"));}
             if draft{ui.label(tr("blackchpok_queue_draft_unsaved"));}
-            if self.agent_resume.is_some()&&status.is_none(){ui.label(tr("blackchpok_queue_resume_scope_notice"));}
+            if self.agent_resume.is_some()&&self.agent_status.is_none(){ui.label(tr("blackchpok_queue_resume_scope_notice"));}
             if self.worker.is_some(){ui.label(tr("blackchpok_queue_busy"));}
             return (status.is_some()||self.error||draft||self.agent_resume.is_some()||self.worker.is_some())
                 &&ui.button(tr("blackchpok_queue_show")).clicked();
@@ -939,7 +947,7 @@ impl BlackChpokQueuePanel{
         }
         let busy=self.worker.is_some();
         ui.label(tr("blackchpok_queue_notice"));
-        if self.error{ui.label(tr("blackchpok_queue_error"));}
+        if let Some(key)=self.agent_limit{ui.label(tr(key));} if self.error{ui.label(tr("blackchpok_queue_error"));}
         if busy{ui.label(tr("blackchpok_queue_busy"));return;}
         if self.queue.is_none(){
             if let Some(review)=&self.staged{
@@ -1014,7 +1022,7 @@ impl BlackChpokQueuePanel{
             close=ui.add_enabled(self.agent_goal.trim().is_empty()&&self.goal.trim().is_empty(),
                 egui::Button::new(tr("blackchpok_queue_close"))).clicked();
         });
-        if close{self.queue=None;self.agent_status=None;self.agent_resume=None;self.agent_goal.clear();self.agent_goal_notice=None;self.goal_notice=None;self.inspection=None;self.history_view=None;self.inspection_pages.clear();self.display_rows=None;self.task_page=0;self.history_id.clear();self.history_exact=None;self.goal.clear();self.workspace.clear();self.workspace_scope=None;self.chat.clear();return;}
+        if close{self.queue=None;self.agent_status=None;self.agent_limit=None;self.agent_resume=None;self.agent_goal.clear();self.agent_goal_notice=None;self.goal_notice=None;self.inspection=None;self.history_view=None;self.inspection_pages.clear();self.display_rows=None;self.task_page=0;self.history_id.clear();self.history_exact=None;self.goal.clear();self.workspace.clear();self.workspace_scope=None;self.chat.clear();return;}
         if pause{
             self.blackchpok_launch_queue(ui.ctx(),move|mut queue,_,_|{let result=queue.blackchpok_set_paused(!paused);(Some(queue),result,None,None,None,None)});
             return;
@@ -1035,7 +1043,7 @@ impl BlackChpokQueuePanel{
             }
             if ui.add_enabled(self.goal.trim().is_empty()&&self.agent_goal.trim().is_empty(),
                 egui::Button::new(tr("blackchpok_queue_resume_scope_discard"))).clicked(){
-                self.agent_resume=None;self.agent_status=None;
+                self.agent_resume=None;self.agent_status=None;self.agent_limit=None;
             }
         }
         let scope_locked=self.agent_resume.is_some()||!self.goal.trim().is_empty()||!self.agent_goal.trim().is_empty();
@@ -1726,6 +1734,19 @@ mod blackchpok_tests{
         assert_eq!(queue.blackchpok_tasks()[0].result,"finished");
         assert_eq!(queue.blackchpok_tasks()[1].result,"resumed guardian");
         assert_eq!(fs::read(&path).unwrap(),b"pub fn f()->u32{2}");
+    }
+    #[test]
+    fn blackchpok_agent_limit_feedback_distinguishes_budget_and_context(){
+        use crate::blackchpok_agent::BlackChpokAgentError as E;
+        let mut panel=BlackChpokQueuePanel::default();
+        for (error,key) in [(E::StepLimit,Some("blackchpok_queue_step_limit")),
+            (E::EditLimit,Some("blackchpok_queue_edit_limit")),
+            (E::ContextFull,Some("blackchpok_queue_context_limit")),(E::Storage,None)]{
+            panel.blackchpok_accept_agent_exit(crate::blackchpok_agent_worker::BlackChpokWorkerExit{
+                queue:None,resume:None,result:Err(error)});
+            assert_eq!(panel.error,key.is_none());
+            assert_eq!(panel.agent_limit,key);
+        }
     }
     #[test]
     fn blackchpok_retained_draft_requires_explicit_resolution_before_fresh_start(){
