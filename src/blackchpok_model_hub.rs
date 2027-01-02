@@ -22,10 +22,13 @@ struct BlackChpokCatalogListing{
 }
 #[derive(Default)]
 pub(crate) struct BlackChpokModelHub{
+    tab:u8,
+    hardware:Option<(BlackChpokHostMemory,BlackChpokHostCpu)>,
     path:String,
     catalog_root:String,
     catalog_query:String,
     standard_catalog_roots:Vec<PathBuf>,
+    sibling_catalog:Option<PathBuf>,
     catalog_worker:Option<Receiver<Result<BlackChpokCatalogListing,BlackChpokToolCode>>>,
     catalog_result:Option<Result<BlackChpokCatalogListing,BlackChpokToolCode>>,
     catalog_cancelled:bool,
@@ -125,6 +128,8 @@ fn blackchpok_inspection_result<T>(result:io::Result<T>,stop:Option<&AtomicBool>
 impl BlackChpokModelHub{
     pub(crate) fn blackchpok_set_standard_catalogs(&mut self,config:Option<&Path>,executable:Option<&Path>){
         self.standard_catalog_roots=blackchpok_standard_catalog_roots(config,executable);
+        self.sibling_catalog=executable.filter(|p|p.is_absolute()).and_then(Path::parent)
+            .map(|p|p.join("models")).filter(|p|!self.standard_catalog_roots.contains(p));
     }
     fn blackchpok_begin_catalog_scan(&mut self,root:PathBuf,ctx:&egui::Context)->bool{
         self.blackchpok_begin_catalogs(vec![root],ctx)
@@ -270,7 +275,25 @@ impl BlackChpokModelHub{
     pub(crate) fn blackchpok_show(&mut self,ui:&mut egui::Ui,language:&BlackChpokLanguage){
         self.blackchpok_tick();
         let tr=|key:&str|language.blackchpok_text(key);
+        let (memory,cpu)=self.hardware.get_or_insert_with(||(BlackChpokHostMemory::blackchpok_detect(),BlackChpokHostCpu::blackchpok_detect()));
+        ui.horizontal_wrapped(|ui|{
+            let gib=|v:Option<u64>|v.map_or_else(||"?".to_owned(),|n|format!("{:.1}",n as f64/1073741824.));
+            ui.strong(format!("{}  {}",tr("blackchpok_model_cpu_threads"),cpu.threads.map_or_else(||"?".to_owned(),|n|n.to_string())));
+            ui.separator();
+            ui.label(format!("RAM   {} / {} GiB",gib(memory.available_bytes),gib(memory.total_bytes))).on_hover_text(tr("blackchpok_model_ram_observed"));
+            if ui.button("↻").on_hover_text(tr("blackchpok_hub_refresh")).clicked(){
+                *memory=BlackChpokHostMemory::blackchpok_detect();*cpu=BlackChpokHostCpu::blackchpok_detect();
+            }
+        });
+        ui.add_space(10.);
+        ui.horizontal_wrapped(|ui|{
+            for (n,key) in ["blackchpok_hub_local","blackchpok_hub_engine","blackchpok_model_pair_title"].into_iter().enumerate(){
+                ui.selectable_value(&mut self.tab,n as u8,tr(key));
+            }
+        });
         ui.separator();
+        let busy=self.blackchpok_shutdown_busy();
+        if self.tab==1{
         ui.heading(tr("blackchpok_model_bundle"));
         ui.label(tr("blackchpok_model_bundle_notice"));
         let busy=self.worker.is_some()||self.bundle_worker.is_some()||self.pair_worker.is_some()||self.catalog_worker.is_some();
@@ -302,7 +325,8 @@ impl BlackChpokModelHub{
                 Err(e)=>{ui.label(tr(if e.kind()==io::ErrorKind::Interrupted{"blackchpok_model_cancelled"}else{"blackchpok_model_bundle_denied"}));}
             }
         }
-        ui.separator();
+        }
+        if self.tab==0{
         ui.heading(tr("blackchpok_model_local"));
         ui.label(tr("blackchpok_model_local_notice"));
         let busy=self.worker.is_some()||self.bundle_worker.is_some()||self.pair_worker.is_some()||self.catalog_worker.is_some();
@@ -315,7 +339,7 @@ impl BlackChpokModelHub{
                 }
                 let busy=busy||self.catalog_worker.is_some();
                 let mut selected=None;
-                for root in &self.standard_catalog_roots{
+                for root in self.standard_catalog_roots.iter().chain(self.sibling_catalog.iter()){
                     ui.push_id(root,|ui|{
                         if ui.add_enabled(!busy,egui::Button::new(root.display().to_string())).clicked(){selected=Some(root.clone());}
                     });
@@ -349,7 +373,7 @@ impl BlackChpokModelHub{
                             if let Some(name)=path.file_name().and_then(|n|n.to_str()){
                                 ui.push_id(path,|ui|{
                                     let chosen=path.to_str()==Some(self.path.as_str());
-                                    if ui.add_enabled(!busy,egui::Button::new(format!("{name:?}")).selected(chosen)).clicked(){
+                                    if ui.add_enabled(!busy,egui::Button::new(name).selected(chosen)).clicked(){
                                         selected=path.to_str().map(str::to_owned);
                                     }
                                     if let Some(parent)=path.parent(){ui.weak(parent.display().to_string());}
@@ -398,7 +422,8 @@ impl BlackChpokModelHub{
                 Err(e)=>{self.result=Some(Err(e));self.inspection_stop=None;},
             }
         }
-        ui.separator();
+        }
+        if self.tab==2{
         ui.heading(tr("blackchpok_model_pair_title"));
         ui.label(tr("blackchpok_model_pair_notice"));
         let pair_busy=self.worker.is_some()||self.bundle_worker.is_some()||self.pair_worker.is_some()||self.catalog_worker.is_some();
@@ -433,6 +458,7 @@ impl BlackChpokModelHub{
                 Err(e)=>{ui.label(tr(if e.kind()==io::ErrorKind::Interrupted{"blackchpok_model_cancelled"}else{"blackchpok_model_pair_rejected"}));}
             }
         }
+        }
         if let Some(stop)=&self.inspection_stop{
             let stopping=stop.load(Ordering::Acquire);
             if ui.add_enabled(!stopping,egui::Button::new(tr("blackchpok_model_cancel_inspection"))).clicked(){
@@ -441,6 +467,7 @@ impl BlackChpokModelHub{
             if stopping{ui.label(tr("blackchpok_model_cancelling"));}
         }
         if busy{ui.label(tr("blackchpok_model_inspecting"));}
+        if self.tab!=0{return;}
         if let Some(result)=&self.result{
             match result{
                 Err(e)=>{ui.label(tr(if e.kind()==io::ErrorKind::Interrupted{"blackchpok_model_cancelled"}else{"blackchpok_model_invalid"}));}
@@ -573,6 +600,7 @@ mod blackchpok_tests{
         hub.blackchpok_set_standard_catalogs(Some(&config),Some(&executable));
         assert_eq!(hub.standard_catalog_roots,[root.0.join("userdata/models"),config.join("models")]);
         assert!(std::fs::read_dir(&root.0).unwrap().next().is_none());
+        assert_eq!(hub.sibling_catalog,Some(root.0.join("models")));
         let portable=hub.standard_catalog_roots[0].clone();
         let ctx=egui::Context::default();
         assert!(hub.blackchpok_begin_catalog_scan(portable.clone(),&ctx));

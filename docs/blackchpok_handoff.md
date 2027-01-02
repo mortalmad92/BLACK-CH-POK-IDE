@@ -3,6 +3,8 @@
 RUST 0.1.0-dev.21 · tested product revision 2214d9ee8bcb283ae45d6b710720900fa1711e43 · development only.
 Check newer runs before acting. Follow [AGENTS](../AGENTS.md) and the [delivery order](blackchpok_roadmap.md).
 
+Use the [Python/Tk design references and porting instructions](blackchpok_design_restore_uk.md) for every IDE screen. The Rust workbench now has chat search within the current queue page, archive preferences, highlighted read-only file tabs and Model Hub navigation. Full history search, editing parity and visual acceptance across sizes remain open.
+
 ## Desktop workbench
 
 STABLE 40d1559 rust/native_menu/src/blackchpok_workspace.rs and docs/tk-reference/main-explorer.png guide the native split layout, platform fonts, cards and command palette. Preserve the independent agent draft until explicit transfer or accepted live submission. The current editor remains a guarded preview. Local Windows IDE tests passed 259 with 9 ignored. Visual review covered the Ukrainian desktop at normal and maximized sizes. The earlier hosted results below apply only to the recorded revisions.

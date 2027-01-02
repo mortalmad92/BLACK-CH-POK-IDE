@@ -212,6 +212,7 @@ fn blackchpok_browser_parent(folder:&str)->&str{
 
 #[derive(Default)]
 pub(crate) struct BlackChpokEditor{
+    tabs:Vec<String>,
     root:String,path:String,old:String,new:String,
     worker:Option<Receiver<Result<BlackChpokEditorResult,BlackChpokToolCode>>>,
     view:Option<BlackChpokEditorResult>,
@@ -247,6 +248,7 @@ impl BlackChpokEditor {
         if let Some(view)=&mut self.view{view.proposed=None;view.delta=None;}
     }
     fn blackchpok_reset_root(&mut self){
+        self.tabs.clear();
         self.path.clear();self.view=None;self.error=None;self.old.clear();self.new.clear();
         self.search_target=None;self.search_result=None;self.search_error=None;
         self.browser=None;self.browser_error=None;self.scope=None;
@@ -457,7 +459,13 @@ impl BlackChpokEditor {
             Ok(result)=>{
                 self.worker=None;
                 match result{
-                    Ok(view)=>{self.scope=Some(view.snapshot.tools.clone());self.view=Some(view);}
+                    Ok(view)=>{
+                        if !self.tabs.contains(&view.snapshot.path){
+                            if self.tabs.len()>=16{self.tabs.remove(0);}
+                            self.tabs.push(view.snapshot.path.clone());
+                        }
+                        self.scope=Some(view.snapshot.tools.clone());self.view=Some(view);
+                    }
                     Err(error)=>self.error=Some(error)
                 }
             }
@@ -470,6 +478,59 @@ impl BlackChpokEditor {
     pub(crate) fn blackchpok_show(&mut self,ui:&mut egui::Ui,language:&BlackChpokLanguage){
         self.blackchpok_tick();
         let tr=|key:&str|language.blackchpok_text(key);
+        let mut switch=None;
+        let mut close=None;
+        let navigate=self.blackchpok_can_navigate();
+        ui.horizontal_wrapped(|ui|{
+            for (i,path) in self.tabs.iter().enumerate(){
+                ui.push_id(path,|ui|{
+                    let name=path.rsplit('/').next().unwrap_or(path);
+                    if ui.add_enabled(navigate,egui::Button::selectable(self.path==*path,name)).on_hover_text(path).clicked(){
+                        switch=Some(path.clone());
+                    }
+                    if ui.add_enabled(navigate,egui::Button::new("×").frame(false)).clicked(){close=Some(i);}
+                });
+            }
+        });
+        if let Some(i)=close{
+            if self.tabs.remove(i)==self.path{
+                self.path.clear();self.view=None;self.search_target=None;self.error=None;
+                switch=self.tabs.last().cloned();
+            }
+        }
+        if let Some(path)=switch{
+            if let Some(tools)=self.blackchpok_retained_scope(){
+                self.path=path.clone();self.view=None;self.search_target=None;self.error=None;
+                self.blackchpok_start(ui.ctx(),move||Ok(BlackChpokEditorResult{
+                    snapshot:Arc::new(BlackChpokEditorSnapshot::blackchpok_read_scoped(tools,path)?),proposed:None,delta:None}));
+            }
+        }
+        if let Some(view)=&self.view{
+            let snapshot=&view.snapshot;
+            let lang=snapshot.path.rsplit_once('.').map_or("",|(_,ext)|ext);
+            ui.horizontal_wrapped(|ui|{
+                ui.strong(&snapshot.path);
+                ui.weak(format!("{} · {} B",tr("blackchpok_editor_before"),snapshot.before.len()));
+            });
+            let h=(ui.available_height()*0.63).clamp(240.,720.);
+            egui::ScrollArea::both().id_salt(("blackchpok_editor_before",&snapshot.path)).max_height(h).auto_shrink([false,false]).show(ui,|ui|{
+                let mut text=snapshot.before.as_str();
+                let mut layout=|ui:&egui::Ui,text:&dyn egui::TextBuffer,_:f32|
+                    crate::blackchpok_syntax::blackchpok_highlight(ui,text,f32::INFINITY,15.,lang);
+                let output=egui::TextEdit::multiline(&mut text).id_salt(&snapshot.path).code_editor()
+                    .frame(false).margin(egui::Margin{left:62,right:8,top:4,bottom:4})
+                    .desired_width(f32::INFINITY).layouter(&mut layout).show(ui);
+                let clip=ui.clip_rect();
+                for (i,row) in output.galley.rows.iter().enumerate(){
+                    let pos=output.galley_pos+row.pos.to_vec2();
+                    if pos.y>clip.bottom(){break;}
+                    if pos.y+row.size.y>=clip.top(){
+                        ui.painter().text(pos-egui::vec2(14.,0.),egui::Align2::RIGHT_TOP,(i+1).to_string(),
+                            egui::FontId::monospace(15.),ui.visuals().weak_text_color());
+                    }
+                }
+            });
+        }
         ui.separator();
         ui.heading(tr("blackchpok_editor_preview_title"));
         ui.label(tr("blackchpok_editor_readonly_notice"));
@@ -549,11 +610,6 @@ impl BlackChpokEditor {
                     });
                 });
             }
-            ui.label(format!("{} — {} B",tr("blackchpok_editor_before"),view.snapshot.before.len()));
-            egui::ScrollArea::both().id_salt("blackchpok_editor_before").max_height(240.).show(ui,|ui|{
-                let mut text=view.snapshot.before.as_str();
-                ui.add(egui::TextEdit::multiline(&mut text).font(egui::TextStyle::Monospace).desired_width(f32::INFINITY));
-            });
             if let Some(proposed)=&view.proposed{
                 ui.label(format!("{} — {} B",tr("blackchpok_editor_after"),proposed.len()));
                 egui::ScrollArea::both().id_salt("blackchpok_editor_after").max_height(240.).show(ui,|ui|{

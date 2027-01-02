@@ -62,6 +62,7 @@ mod blackchpok_native_bridge;
 use blackchpok_review_cabinet::BlackChpokReviewCabinet;
 use eframe::egui;
 mod blackchpok_visual;
+mod blackchpok_syntax;
 mod blackchpok_workbench;
 mod blackchpok_language;
 mod blackchpok_preferences;
@@ -298,6 +299,15 @@ impl eframe::App for BlackChpokVisualFoundation {
         self.review_cabinet.blackchpok_poll(ctx);
         self.editor.blackchpok_tick();self.queue_panel.blackchpok_tick(ctx);self.model_hub.blackchpok_tick();
         if self.blackchpok_show_shutdown(ctx){return;}
+        if self.workbench.opening_chat&&!self.editor.blackchpok_busy(){
+            self.workbench.opening_chat=false;
+            if let Some(scope)=self.editor.blackchpok_workspace_draft(){
+                self.workbench.files=false;
+                self.preferences.visible[1]=true;
+                self.preferences.visible[3]=true;
+                self.queue_panel.blackchpok_request_new_chat(ctx,scope);
+            }
+        }
         let review_was_open = self.review_open;
         self.blackchpok_capture_window(ctx);
         let pointer_down = ctx.input(|input| input.pointer.primary_down());
@@ -425,10 +435,10 @@ impl eframe::App for BlackChpokVisualFoundation {
         }
         if self.preferences.visible[0] && width>=850.{
             egui::SidePanel::left("wb_rail").exact_width(114.).resizable(false).frame(egui::Frame::new().fill(surface.panel_fill).inner_margin(4.)).show(ctx,|ui|{
-                for (idx,kind,key) in [(8,3,"blackchpok_panel_agent"),(0,1,"blackchpok_panel_files"),(5,4,"blackchpok_wb_tasks"),(7,6,"blackchpok_wb_search"),(4,0,"blackchpok_wb_models"),(2,7,"blackchpok_wb_tools")]{
-                    let active=match idx{0=>self.preferences.visible[1],5=>self.preferences.visible[4],7=>self.workbench.search,4=>self.workbench.models,2=>self.workbench.commands,_=>false};
+                for (idx,kind,key) in [(8,3,"blackchpok_chats"),(0,1,"blackchpok_panel_files"),(5,4,"blackchpok_wb_tasks"),(7,6,"blackchpok_wb_search"),(4,0,"blackchpok_wb_models"),(2,7,"blackchpok_wb_tools")]{
+                    let active=match idx{8=>self.preferences.visible[1]&&!self.workbench.files,0=>self.preferences.visible[1]&&self.workbench.files,5=>self.preferences.visible[4],7=>self.workbench.search,4=>self.workbench.models,2=>self.workbench.commands,_=>false};
                     if blackchpok_nav(ui,kind,tr(key),active,accent,true){
-                        match idx{0=>self.blackchpok_toggle(1),8=>self.blackchpok_toggle(3),5=>self.blackchpok_toggle(4),_=>self.blackchpok_workbench_action(idx)}
+                        match idx{0|8=>{self.workbench.files=idx==0;self.preferences.visible[1]=true;if idx==8{self.preferences.visible[3]=true;}},5=>self.blackchpok_toggle(4),_=>self.blackchpok_workbench_action(idx)}
                     }
                 }
             });
@@ -436,6 +446,18 @@ impl eframe::App for BlackChpokVisualFoundation {
         if self.preferences.visible[1] && (width>=730.||!self.preferences.visible[3]){
             let response=egui::SidePanel::left("files").resizable(true).width_range(176. ..=width.max(730.)*0.33)
                 .default_width(self.preferences.panel_sizes[1] as f32).frame(egui::Frame::new().fill(surface.extreme_bg_color).inner_margin(9.)).show(ctx,|ui|{
+                if width<850.{
+                    ui.horizontal(|ui|{
+                        ui.selectable_value(&mut self.workbench.files,false,tr("blackchpok_chats"));
+                        ui.selectable_value(&mut self.workbench.files,true,labels[1]);
+                    });
+                }
+                if !self.workbench.files{
+                    if let Some(action)=self.queue_panel.blackchpok_chat_sidebar(ui,&locale,accent,self.editor.blackchpok_workspace_draft(),&mut self.preferences.archived_chats){
+                        self.blackchpok_workbench_action(action);
+                    }
+                    return;
+                }
                 ui.horizontal(|ui|{
                     ui.strong(tr("blackchpok_wb_explorer"));
                     if ui.button("+").on_hover_text(tr("blackchpok_wb_project")).clicked(){self.blackchpok_workbench_action(0);}
@@ -457,7 +479,8 @@ impl eframe::App for BlackChpokVisualFoundation {
                     blackchpok_visual::blackchpok_draw_icon(ui.painter(),r.center(),8,accent);
                     ui.vertical(|ui|{
                         ui.label(egui::RichText::new(wb("blackchpok_wb_agent")).family(egui::FontFamily::Name("heading".into())).strong().size(19.));
-                        ui.weak(wb("blackchpok_wb_local"));
+                        let title=self.queue_panel.blackchpok_conversation_title();
+                        ui.weak(if title.is_empty(){wb("blackchpok_wb_local").to_owned()}else{title.chars().take(28).collect()});
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
                         let status=self.queue_panel.blackchpok_workbench_status(&locale);
@@ -465,16 +488,14 @@ impl eframe::App for BlackChpokVisualFoundation {
                     });
                 });
                 ui.add_space(12.);
-                egui::Frame::group(ui.style()).fill(surface.widgets.inactive.bg_fill).inner_margin(12.).show(ui,|ui|{
-                    ui.set_width(ui.available_width());
-                    ui.label(egui::RichText::new(tr("blackchpok_wb_tip")).family(egui::FontFamily::Name("heading".into())).size(15.).strong());
-                    ui.add_space(4.);
-                    ui.label(tr("blackchpok_wb_help"));
-                });
-                ui.add_space((ui.available_height()-188.).max(6.));
-                let tabs=if ui.available_width()>530.{4}else{3};
+                let feed_height=(ui.available_height()-193.).max(64.);
+                egui::ScrollArea::vertical().id_salt("blackchpok_chat_feed").stick_to_bottom(true)
+                    .auto_shrink([false,false]).max_height(feed_height).show(ui,|ui|{
+                        self.queue_panel.blackchpok_conversation(ui,&locale,accent);
+                    });
+                let tabs=if ui.available_width()>560.{5}else{3};
                 ui.columns(tabs,|cols|{
-                    for (col,(idx,key)) in cols.iter_mut().zip([(5,"blackchpok_wb_tasks"),(0,"blackchpok_panel_files"),(4,"blackchpok_wb_models"),(2,"blackchpok_wb_palette")]){
+                    for (col,(idx,key)) in cols.iter_mut().zip([(5,"blackchpok_chat_progress"),(9,"blackchpok_panel_files"),(2,"blackchpok_wb_palette"),(4,"blackchpok_wb_models"),(10,"blackchpok_chat_history")]){
                         if col.add_sized([col.available_width(),30.],egui::Button::new(tr(key))).clicked(){self.blackchpok_workbench_action(idx);}
                     }
                 });

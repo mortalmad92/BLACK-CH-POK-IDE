@@ -4,6 +4,8 @@
 //! HANDOFF: docs/blackchpok_handoff.md
 //! Provenance: STABLE 40d155931fb66121775cc0b65c0cdcb255c8cdd8, rust/blackchpok_queue.rs.
 #![forbid(unsafe_code)]
+#[path="blackchpok_conversations.rs"]
+mod blackchpok_conversations;
 use crate::{blackchpok_autonomous_policy::BlackChpokTaskStatus,
     blackchpok_language::BlackChpokLanguage,
     blackchpok_agent::{BlackChpokLocalModel,BlackChpokModelError,BlackChpokResumeScope},
@@ -256,6 +258,8 @@ pub(crate) struct BlackChpokQueuePanel{
     agent_resume:Option<BlackChpokResumeScope>,
     agent_goal:String,
     workbench_draft:String,
+    workbench_submission:bool,
+    conversations:blackchpok_conversations::BlackChpokConversations,
     agent_goal_notice:Option<bool>,
     inspection:Option<BlackChpokQueueInspection>,
     staged:Option<BlackChpokStagedReview>,
@@ -400,17 +404,22 @@ impl BlackChpokQueuePanel{
         let tr=|k|lang.blackchpok_text(k);
         let live=self.agent_worker.as_ref().is_some_and(|w|w.blackchpok_continuous()&&!w.blackchpok_stopping()&&!w.blackchpok_goal_pending());
         let can_send=live&&self.agent_goal.is_empty();
+        let can_queue=self.blackchpok_can_select_history_scope()&&self.goal.is_empty()&&!self.chat.trim().is_empty()
+            &&Path::new(&self.workspace).is_absolute()&&self.queue.as_ref().is_some_and(|q|!q.blackchpok_active_tasks().iter().any(|t|t.recovery_required));
         let mut open=false;
         egui::Frame::group(ui.style()).fill(ui.visuals().widgets.inactive.bg_fill).inner_margin(12.).show(ui,|ui|{
             ui.set_width(ui.available_width());
-            ui.add(egui::TextEdit::multiline(&mut self.workbench_draft).frame(false).char_limit(8192)
+            let input_id=ui.id().with("blackchpok_chat_draft");
+            let send_key=(can_send||can_queue)&&ui.memory(|m|m.has_focus(input_id))&&ui.input_mut(|i|!i.modifiers.shift&&i.consume_key(egui::Modifiers::NONE,egui::Key::Enter));
+            ui.add(egui::TextEdit::multiline(&mut self.workbench_draft).id(input_id).frame(false).char_limit(8192)
                 .font(egui::FontId::proportional(16.)).hint_text(tr("blackchpok_wb_message")).desired_width(f32::INFINITY).desired_rows(3));
             ui.horizontal_wrapped(|ui|{
-                ui.weak(tr(if can_send{"blackchpok_wb_live"}else{"blackchpok_wb_draft"}));
+                ui.weak(tr(if can_send{"blackchpok_wb_live"}else if can_queue{"blackchpok_chat_enter"}else{"blackchpok_wb_draft"}));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
-                    let text=tr(if can_send{"blackchpok_wb_send"}else{"blackchpok_panel_queue"});
+                    let text=tr(if can_send{"blackchpok_wb_send"}else if can_queue{"blackchpok_chat_enqueue"}else{"blackchpok_panel_queue"});
                     let valid=!self.workbench_draft.trim().is_empty()&&self.workbench_draft.len()<=8192;
-                    if ui.add_enabled(!can_send||valid,egui::Button::new(egui::RichText::new(text).color(egui::Color32::BLACK)).fill(accent)).clicked(){
+                    let fg=if ui.visuals().dark_mode{egui::Color32::BLACK}else{egui::Color32::WHITE};
+                    if ui.add_enabled(!(can_send||can_queue)||valid,egui::Button::new(egui::RichText::new(text).color(fg)).fill(accent)).clicked()||(send_key&&valid){
                         if can_send{
                             if let Some(worker)=&mut self.agent_worker{
                                 if worker.blackchpok_submit_goal(&self.workbench_draft){
@@ -419,7 +428,13 @@ impl BlackChpokQueuePanel{
                                 }
                             }
                         }
-                        open=true;
+                        if can_queue {
+                            self.goal=std::mem::take(&mut self.workbench_draft);
+                            if !self.blackchpok_submit_draft(ui.ctx()){
+                                self.workbench_draft=std::mem::take(&mut self.goal);
+                                open=true;
+                            }else{ self.workbench_submission=true;self.task_page=0;self.history_exact=None; }
+                        }else{open=true;}
                     }
                 });
             });
@@ -700,7 +715,13 @@ impl BlackChpokQueuePanel{
     fn blackchpok_ack_draft(&mut self,committed:bool){
         if let Some(submitted)=self.pending_goal.take(){
             self.goal_notice=Some(committed);
-            if committed&&self.goal==submitted{self.goal.clear();}
+            if self.goal==submitted{
+                if committed{self.goal.clear();}
+                else if self.workbench_submission&&self.workbench_draft.is_empty(){
+                    self.workbench_draft=std::mem::take(&mut self.goal);
+                }
+            }
+            self.workbench_submission=false;
         }
     }
     fn blackchpok_submit_draft(&mut self,ctx:&egui::Context)->bool{
@@ -1145,19 +1166,7 @@ impl BlackChpokQueuePanel{
             self.history_view=None;self.display_rows=None;self.inspection_pages.clear();self.inspection=None;
         }
         if self.display_rows.is_none(){
-            let page=self.task_page;let exact=self.history_exact.clone();
-            self.blackchpok_launch_queue(ui.ctx(),move|queue,_,_|{
-                let result=match exact{
-                    Some(id)=>queue.blackchpok_display_exact(&id),
-                    None=>queue.blackchpok_display_page(page),
-                };
-                match result{
-                    Ok(rows)=>(Some(queue),Ok(()),None,None,None,Some(rows)),
-                    Err(e)=>(Some(queue),Err(e),None,None,None,Some(Vec::new())),
-                }
-            });
-            // A failed thread creation must not spin on every repaint.
-            if self.worker.is_none(){self.display_rows=Some(Vec::new());}
+            self.blackchpok_load_page(ui.ctx());
             return;
         }
         if self.history_exact.is_some()&&!self.error&&self.display_rows.as_ref().is_some_and(Vec::is_empty){

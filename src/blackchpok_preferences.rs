@@ -89,6 +89,7 @@ impl BlackChpokServicePreference{
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct BlackChpokPreferences {
+    pub(crate) archived_chats: std::collections::BTreeSet<u64>,
     pub(crate) language: String,
     pub(crate) theme: BlackChpokTheme,
     pub(crate) visible: [bool; 6],
@@ -103,6 +104,7 @@ impl Default for BlackChpokPreferences {
     fn default() -> Self {
         Self {
             language: "en".to_owned(),
+            archived_chats:Default::default(),
             theme: BlackChpokTheme::Dark,
             visible: [true, true, false, true, false, true],
             panel_sizes: [118, 244, 194, 376, 120, 85],
@@ -121,6 +123,10 @@ impl BlackChpokPreferences {
         let window = self.window_size.map(|n| n.to_string()).join(",");
         let mut encoded=format!("blackchpok_version=1\nblackchpok_language={}\nblackchpok_theme={}\nblackchpok_visible={}\nblackchpok_panel_sizes={}\nblackchpok_window_size={}\nblackchpok_maximized={}\n",
             self.language, self.theme.blackchpok_encode(), visible, sizes, window, self.maximized);
+        if !self.archived_chats.is_empty(){
+            let ids=self.archived_chats.iter().map(|id|format!("{id:016x}")).collect::<Vec<_>>();
+            encoded.push_str(&format!("blackchpok_archived_chats={}\n",ids.join(",")));
+        }
         if let Some(profile)=&self.host_profile{
             encoded.push_str(&format!("blackchpok_host_profile={}\nblackchpok_host_digest={}\n",
                 profile.path,crate::blackchpok_os_sha256::blackchpok_hex_sha256(profile.digest)));
@@ -143,6 +149,13 @@ impl BlackChpokPreferences {
             if fields.insert(key, value).is_some() { return None; }
         }
         if fields.get("blackchpok_version")!=Some(&"1"){return None;}
+        let mut archived_chats=std::collections::BTreeSet::new();
+        if let Some(ids)=fields.remove("blackchpok_archived_chats"){
+            for id in ids.split(','){
+                if id.len()!=16||!id.bytes().all(|c|c.is_ascii_hexdigit())||archived_chats.len()>=512
+                    ||!archived_chats.insert(u64::from_str_radix(id,16).ok()?){return None;}
+            }
+        }
         let chain=fields.remove("blackchpok_chain_service").map(|text|BlackChpokServicePreference::blackchpok_decode(text,false));
         let light=fields.remove("blackchpok_light_service").map(|text|BlackChpokServicePreference::blackchpok_decode(text,true));
         let service_profiles=[match chain{Some(value)=>Some(value?),None=>None},match light{Some(value)=>Some(value?),None=>None}];
@@ -167,6 +180,7 @@ impl BlackChpokPreferences {
         if visible.len() != 6 || !visible.contains('1') || !visible.bytes().all(|b| matches!(b, b'0' | b'1')) { return None; }
         Some(Self {
             language: language.to_owned(),
+            archived_chats,
             theme: BlackChpokTheme::blackchpok_decode(fields.get("blackchpok_theme")?)?,
             visible: std::array::from_fn(|i| visible.as_bytes()[i] == b'1'),
             panel_sizes: blackchpok_parse_sizes(fields.get("blackchpok_panel_sizes")?, 44, 8192)?,
@@ -350,6 +364,18 @@ pub(crate) fn blackchpok_save_preferences(path: &Path, value: &BlackChpokPrefere
 mod blackchpok_tests {
     use super::*;
 
+    #[test]
+    fn blackchpok_chat_archive_round_trip_and_legacy_defaults(){
+        let mut prefs=BlackChpokPreferences::default();
+        let legacy=prefs.blackchpok_encode();
+        assert!(!legacy.contains("archived_chats"));
+        assert!(BlackChpokPreferences::blackchpok_decode(&legacy).unwrap().archived_chats.is_empty());
+        prefs.archived_chats.extend([1,42,u64::MAX]);
+        assert_eq!(BlackChpokPreferences::blackchpok_decode(&prefs.blackchpok_encode()),Some(prefs.clone()));
+        assert!(BlackChpokPreferences::blackchpok_decode(&format!("{legacy}blackchpok_archived_chats=0000000000000001,0000000000000001\n")).is_none());
+        prefs.archived_chats.clear();
+        assert_eq!(prefs.blackchpok_encode(),legacy);
+    }
     #[test]
     fn blackchpok_defaults_and_round_trip() {
         let mut value = BlackChpokPreferences::default();

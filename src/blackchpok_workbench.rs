@@ -4,6 +4,9 @@ use super::*;
 use egui::{vec2, Align2, Color32, FontId, RichText, Stroke};
 #[derive(Default)]
 pub(super) struct BlackChpokWorkbench {
+    pub files: bool,
+    pub new_chat: bool,
+    pub opening_chat: bool,
     pub models: bool,
     pub editor: bool,
     pub commands: bool,
@@ -199,7 +202,8 @@ pub(super) fn blackchpok_welcome(
 impl BlackChpokVisualFoundation {
     pub(super) fn blackchpok_workbench_action(&mut self, action: usize) {
         match action {
-            0 => {
+            0 | 11 => {
+                self.workbench.new_chat = action == 11;
                 self.workbench.project_path = self.editor.blackchpok_root().to_owned();
                 self.workbench.project = true;
             }
@@ -229,6 +233,10 @@ impl BlackChpokVisualFoundation {
                 self.workbench.editor = true;
             }
             8 => self.preferences.visible[3] = true,
+            9 | 10 => {
+                self.workbench.files = action == 9;
+                self.preferences.visible[1] = true;
+            }
             _ => {}
         }
     }
@@ -328,6 +336,8 @@ impl BlackChpokVisualFoundation {
             if accept {
                 self.editor
                     .blackchpok_project(ctx, self.workbench.project_path.clone());
+                self.workbench.files = true;
+                self.workbench.opening_chat = self.workbench.new_chat;
                 self.preferences.visible[1] = true;
             }
             self.workbench.project =

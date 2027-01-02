@@ -4,6 +4,8 @@ All notable product changes in BlackChpok IDE, BlackChpok Chain and BlackChpok L
 
 ## [Unreleased]
 
+- Restore the Python/Tk workbench design in native Rust with scoped chat history, local archive preferences, file tabs, syntax highlighting and Model Hub tabs. Recover failed queue submissions without overwriting newer drafts.
+
 - Restore the split workbench, project explorer, agent composer, command palette and workspace cards from STABLE in native Rust. Model Hub opens separately. Local drafts require an explicit handoff to a selected workspace and chat.
 
 - Light Node refuses to start a file-resume service when recovery skipped the proof. Negative process checks identify each input separately.
