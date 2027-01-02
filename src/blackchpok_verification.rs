@@ -262,6 +262,27 @@ impl BlackChpokWorkspaceTools {
         Ok(bytes)
     }
 
+    /// Host-only metadata observation for the Model Hub. Open the same
+    /// verified regular file as bounded reads, but read no payload bytes.
+    /// This is not model identity, admission or a new agent capability.
+    pub(crate) fn blackchpok_observed_file_size(&self,path:&str)->Result<u64,BlackChpokToolCode>{
+        let (target,before)=self.blackchpok_resolve(path,false)?;
+        if !before.is_file(){return Err(BlackChpokToolCode::PermissionDenied);}
+        let file=blackchpok_open_read(&target).map_err(blackchpok_unavailable)?;
+        let opened=file.metadata().map_err(blackchpok_unavailable)?;
+        if !opened.is_file()||blackchpok_linked(&opened)||!blackchpok_single_link(&file).map_err(blackchpok_unavailable)?
+            ||!blackchpok_same_revision(&before,&opened){
+            return Err(BlackChpokToolCode::StaleRevision);
+        }
+        let after=file.metadata().map_err(blackchpok_unavailable)?;
+        let (again,current)=self.blackchpok_resolve(path,false)?;
+        if again!=target||!blackchpok_single_link(&file).map_err(blackchpok_unavailable)?
+            ||!blackchpok_same_revision(&opened,&after)||!blackchpok_same_revision(&after,&current){
+            return Err(BlackChpokToolCode::StaleRevision);
+        }
+        Ok(after.len())
+    }
+
     fn blackchpok_list(&self, path: &str) -> Result<Vec<BlackChpokEntry>, BlackChpokToolCode> {
         let (target, before) = self.blackchpok_resolve(path, true)?;
         if !before.is_dir() { return Err(BlackChpokToolCode::PermissionDenied); }
