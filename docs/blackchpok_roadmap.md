@@ -1,6 +1,6 @@
 # BlackChpok — execution roadmap to STABLE
 
-2026-12-31. Baseline product SHA `ad7533813dc2b33c9dd0e9079c8b835c240fe299`, version 0.1.0-dev.21. This is the execution order under AGENTS.md, not an additional approval contract. The owner asked to stop incremental uncoordinated development and organize delivery by complete product outcomes. No new feature scope or scope removal is implied. The current ledger and domain contracts remain authoritative for acceptance.
+Original roadmap baseline (2026-12-31), product SHA `ad7533813dc2b33c9dd0e9079c8b835c240fe299`, version 0.1.0-dev.21. This is the execution order under AGENTS.md, not an additional approval contract. The owner asked to stop incremental uncoordinated development and organize delivery by complete product outcomes. No new feature scope or scope removal is implied. The current ledger and domain contracts remain authoritative for acceptance.
 
 ## Operating method
 
@@ -16,7 +16,7 @@
 
 | Stage | Outcome | Exit criteria |
 | --- | --- | --- |
-| 1A — Engine + Guardian + agent | **Current, P0**. Complete one real IDE agent session. | Exact hosted V5 inference already demonstrated. Next: real isolated compiler/Guardian positive and negative rehearsal, real model-to-queue-to-Guardian-to-exact-edit integration on a disposable fixture; operational runtime distribution/provenance and independent trust provisioning path; native Model Hub selection, measured CPU/GPU/RAM and cancellation; no self-granted admission. |
+| 1A — Engine + Guardian + agent | **Current, P0**. Complete one real IDE agent session. | Exact hosted V5 inference already demonstrated. Preserve the passing hosted LPAC compiler rehearsal. Complete real model-to-queue-to-Guardian-to-exact-edit integration on a disposable fixture; operational runtime distribution/provenance and independent trust provisioning path; native Model Hub selection, measured CPU/GPU/RAM and cancellation; no self-granted admission. |
 | 1B — Chain + Light Node + Explorer | **Parallel, P0**. Complete a real native testnet vertical slice. | Shared authenticated loopback code already verified; integrate transport with installed role entry points, independently provisioned peer identities and trust, bounded public-network candidate, durable external retention and actual consensus/signing/transaction paths; run separate role processes on disposable testnet, produce a finalized block, verify Light Node catch-up and Explorer, recover after interruption. Real external activation only after independent admission. No fake finality or old ledger migration. |
 | 2 — Integrated desktop | Depends on usable 1A/1B candidates; independent parts can start earlier. | Three native binaries and protected installation; one instance per role, separate autostart choices and default eligible companions; normal GUI starts actual admitted runtime and node roles, no developer arguments for ordinary operation; complete agent continuity, long-term memory, Model Hub downloads/resource adaptation, Exact Edit, EN/UK/accessibility, high-refresh and recovery. Windows first, retain Linux/macOS and old-CPU headless compatibility. |
 | 3 — Remaining approved product scope | Start unblocked slices alongside stages 1–2; finish before full-project STABLE. | Wallet/secure API and independent factors, native assets and governed treasury/cap, protocol governance, Discovery and Adaptive Shield, distributed compute/CodeMesh/GPU/NeuralMesh, Compact Transport/Chunk Fabric, Adaptive Storage/device/reconnect, mobile/Web Node/Explorer obligations according to existing domain contracts. No actual unapproved funds, irreversible storage action or private-data egress. |
@@ -25,10 +25,12 @@
 
 ## Immediate implementation queue
 
-1. Lane A: implement executable isolated Guardian rehearsal and connect the proven V5 loader to a genuine continuous-agent/Guardian fixture using the same product boundaries. Use existing native bridge review, LPAC or appropriate independently provisioned sandbox and queue; no test-only shortcut that becomes a production grant. Prepare a legitimate host admission path that does not require recompiling the program for every ordinary model choice; preserve independent trust and exact artifact verification. Finish the actual execution path before further profile UI refinements. GPU lane must use verified backend and measured placement, not CPU speed extrapolation.
-2. Lane B: connect the verified history listener/consumer to native role process ownership, endpoint/peer credential policy and recovery; then run the real three-role testnet path. Reuse existing phase transport, segmented archive, independently retained receipt and native service controls. Keep test credentials disposable and isolate external networking until admitted.
-3. Integration lane: combine both outcomes into normal installation and launch, not another isolated demonstration. Then advance stage 2 and the ready stage 3 modules in coherent vertical packages. Preserve the final exact release gate.
-4. If either P0 lane cannot proceed due to real external authority, make the legitimate review/installation pathway usable, record precisely what cannot be done, and work the other lane or the first ready stage 2/3 package. No repeated admission-shell work for an empty trust list.
+Use the [handoff](blackchpok_handoff.md) for current failures and exact checks. Work in this order when only one lane is available.
+
+1. Restore Chain and Light Node recovery. Prove that invalid input leaves both stores unchanged, a valid successor advances once, and restart preserves the verified head. Then connect the installed processes with admitted peer identities and exercise interrupted catch-up.
+2. Restore the real hosted Guardian session. Carry a user goal through Start, queue, model, isolated compilation, authorized edit and reopen. Verify cancellation and rejection preserve unrelated files. Reuse the proven LPAC setup.
+3. Produce the first runnable three-role build from one revision. From a clean Windows installation, start the IDE, attach the eligible Chain and CPU-only Light Node, finalize a disposable testnet block, compare its height and digest across Chain, Light Node and IDE Explorer. Stop the node, advance Chain, reconnect and compare again. Restart all three and verify persistence and no duplicate processes. Repeat with the independent old PC for physical acceptance.
+4. Publish the verified preview through the authorized build channel with the three binaries, checksums, launch steps, tested platform and known limits. Track the remaining stages above separately. Keep STABLE promotion tied to stage 5.
 
 ## Acceptance accounting
 

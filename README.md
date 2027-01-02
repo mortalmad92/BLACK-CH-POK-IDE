@@ -2,6 +2,8 @@
 
 **Development version: 0.1.0-dev.21. Not STABLE or production.**
 
+**Continue development** on RUST using [AGENTS.md](AGENTS.md), the [current blockers](docs/blackchpok_handoff.md) and the [three-role build and release checks](docs/blackchpok_roadmap.md). Use historical Python for behavior only and reuse reviewed Rust with regression tests.
+
 BlackChpok is a native Rust ecosystem combining a post-quantum blockchain, a lightweight node and an AI-powered IDE. The development branch is RUST; main and STABLE are historical references for this development scope.
 
 | Product | Current development capability | Not yet accepted |
