@@ -61,7 +61,7 @@ fn blackchpok_open_profile(parent:&Path)->io::Result<BlackChpokNativeQueue>{
 // Default setup is an explicit GUI action, never an automatic write on
 // application startup. Derive only the existing app's local config
 // hierarchy, not a model-provided directory or a workspace path.
-fn blackchpok_default_profile_parent(path:&Path)->io::Result<PathBuf>{
+pub(crate) fn blackchpok_default_profile_parent(path:&Path)->io::Result<PathBuf>{
     if !path.is_absolute()||path.file_name()!=Some(std::ffi::OsStr::new("RUST")){
         return Err(io::ErrorKind::InvalidInput.into());
     }
@@ -88,7 +88,7 @@ fn blackchpok_default_profile_parent(path:&Path)->io::Result<PathBuf>{
     let product=blackchpok_config_child(&base,std::ffi::OsStr::new("BlackChpokIDE"))?;
     blackchpok_config_child(&product,std::ffi::OsStr::new("RUST"))
 }
-fn blackchpok_config_child(parent:&Path,name:&std::ffi::OsStr)->io::Result<PathBuf>{
+pub(crate) fn blackchpok_config_child(parent:&Path,name:&std::ffi::OsStr)->io::Result<PathBuf>{
     // Only one normal component; reject links, aliases, and foreign
     // group/world-writable app directories before opening the queue.
     if !parent.is_absolute()||parent.canonicalize()?!=parent

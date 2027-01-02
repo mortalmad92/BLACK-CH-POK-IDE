@@ -19,7 +19,7 @@ const BLACKCHPOK_PROTECTED: &[&str] = &[
     ".npmrc", ".pypirc", ".git-credentials", "id_rsa", "id_dsa", "id_ecdsa",
     "id_ed25519", "login data", "local state", "cookies.sqlite", "logins.json",
     "key4.db", "wallet.dat", "chpok_wallet.json", "blackchpokide_vault",
-    "credentials.json", "secrets.json", "skills", "task-operations-v1",
+    "credentials.json", "secrets.json", "skills", "task-operations-v1", "blackchpok_editor_recovery",
 ];
 const BLACKCHPOK_SECRET_SUFFIXES: &[&str] = &[".pem", ".pfx", ".p12", ".key", ".kdbx", ".keystore"];
 
@@ -612,6 +612,205 @@ fn blackchpok_read_private(path: &Path) -> Result<Vec<u8>, BlackChpokToolCode> {
     Ok(bytes)
 }
 
+// Direct human editor saves are not agent operations. Never expose these
+// host-only functions in BlackChpokRequest or grant the model write mode.
+// Cooperating filesystem writers only: no hostile-process CAS claim.
+const BLACKCHPOK_MANUAL_LIMIT:usize=64*1024;
+const BLACKCHPOK_MANUAL_MAGIC:&[u8]=b"BCEDITOR1";
+fn blackchpok_manual_digest(bytes:&[u8])->Result<[u8;32],BlackChpokToolCode>{
+    crate::blackchpok_os_sha256::blackchpok_sha256_bytes(bytes).map_err(blackchpok_unavailable)
+}
+fn blackchpok_manual_hex(bytes:&[u8])->String{
+    bytes.iter().map(|b|format!("{b:02x}")).collect()
+}
+fn blackchpok_manual_validate(before:&[u8],after:&[u8])->Result<(),BlackChpokToolCode>{
+    if before.len()>BLACKCHPOK_MANUAL_LIMIT||after.len()>BLACKCHPOK_MANUAL_LIMIT{
+        return Err(BlackChpokToolCode::LimitExceeded);
+    }
+    if before==after||before.contains(&0)||after.contains(&0)
+        ||std::str::from_utf8(before).is_err()||std::str::from_utf8(after).is_err()
+        ||before.starts_with(b"\xef\xbb\xbf")!=after.starts_with(b"\xef\xbb\xbf"){
+        return Err(BlackChpokToolCode::InvalidArguments);
+    }
+    Ok(())
+}
+struct BlackChpokManualLocation{
+    directory:PathBuf, pending:PathBuf, target:PathBuf, key:[u8;32],
+}
+impl BlackChpokManualLocation{
+    fn blackchpok_backup(&self,digest:&[u8;32])->PathBuf{
+        self.directory.join(format!("{}.{}.backup",blackchpok_manual_hex(&self.key),blackchpok_manual_hex(digest)))
+    }
+    fn blackchpok_stage(&self,digest:&[u8;32])->Result<PathBuf,BlackChpokToolCode>{
+        Ok(self.target.parent().ok_or(BlackChpokToolCode::PermissionDenied)?
+            .join(format!(".blackchpok-edit-manual-{}",blackchpok_manual_hex(digest))))
+    }
+}
+fn blackchpok_manual_record(key:&[u8;32],before:&[u8],after:&[u8])->Result<Vec<u8>,BlackChpokToolCode>{
+    blackchpok_manual_validate(before,after)?;
+    let mut record=BLACKCHPOK_MANUAL_MAGIC.to_vec();
+    record.extend_from_slice(key);
+    record.extend_from_slice(&(before.len() as u32).to_le_bytes());
+    record.extend_from_slice(&(after.len() as u32).to_le_bytes());
+    record.extend_from_slice(before);
+    record.extend_from_slice(after);
+    Ok(record)
+}
+fn blackchpok_manual_decode<'a>(record:&'a [u8],key:&[u8;32])->Result<(&'a [u8],&'a [u8]),BlackChpokToolCode>{
+    let n=BLACKCHPOK_MANUAL_MAGIC.len();
+    if record.len()<n+40||!record.starts_with(BLACKCHPOK_MANUAL_MAGIC)||&record[n..n+32]!=key{
+        return Err(BlackChpokToolCode::UncertainEffect);
+    }
+    let a=u32::from_le_bytes(record[n+32..n+36].try_into().unwrap()) as usize;
+    let b=u32::from_le_bytes(record[n+36..n+40].try_into().unwrap()) as usize;
+    if a>BLACKCHPOK_MANUAL_LIMIT||b>BLACKCHPOK_MANUAL_LIMIT||record.len()!=n+40+a+b{
+        return Err(BlackChpokToolCode::UncertainEffect);
+    }
+    let before=&record[n+40..n+40+a];
+    let after=&record[n+40+a..];
+    blackchpok_manual_validate(before,after).map_err(|_|BlackChpokToolCode::UncertainEffect)?;
+    Ok((before,after))
+}
+impl BlackChpokWorkspaceTools{
+    fn blackchpok_manual_location(&self,path:&str,profile:&Path)->Result<BlackChpokManualLocation,BlackChpokToolCode>{
+        let (target,meta)=self.blackchpok_resolve(path,false)?;
+        if !meta.is_file()||!profile.is_absolute()||profile.starts_with(&self.root)||self.root.starts_with(profile){
+            return Err(BlackChpokToolCode::PermissionDenied);
+        }
+        // Check the nearest existing ancestor before creating anything.
+        // Reject an aliased config hierarchy rather than writing into a workspace.
+        let mut ancestor=profile;
+        while !ancestor.exists(){ancestor=ancestor.parent().ok_or(BlackChpokToolCode::PermissionDenied)?;}
+        let canonical=ancestor.canonicalize().map_err(blackchpok_unavailable)?;
+        let suffix=profile.strip_prefix(ancestor).map_err(|_|BlackChpokToolCode::PermissionDenied)?;
+        let projected=canonical.join(suffix);
+        if projected.starts_with(&self.root)||self.root.starts_with(&projected){
+            return Err(BlackChpokToolCode::PermissionDenied);
+        }
+        let profile=crate::blackchpok_queue_panel::blackchpok_default_profile_parent(profile).map_err(blackchpok_unavailable)?;
+        if profile.starts_with(&self.root)||self.root.starts_with(&profile){
+            return Err(BlackChpokToolCode::PermissionDenied);
+        }
+        let directory=crate::blackchpok_queue_panel::blackchpok_config_child(&profile,std::ffi::OsStr::new("blackchpok_editor_recovery"))
+            .map_err(blackchpok_unavailable)?;
+        self.blackchpok_verify_root()?;
+        let key=blackchpok_manual_digest(target.to_str().ok_or(BlackChpokToolCode::PermissionDenied)?.as_bytes())?;
+        let pending=directory.join(format!("{}.pending",blackchpok_manual_hex(&key)));
+        Ok(BlackChpokManualLocation{directory,pending,target,key})
+    }
+    fn blackchpok_manual_check(&self,path:&str,location:&BlackChpokManualLocation,revision:&Metadata,before:&[u8])
+        ->Result<(),BlackChpokToolCode>{
+        let (target,current)=self.blackchpok_resolve(path,false)?;
+        if target!=location.target||!blackchpok_same_revision(&current,revision)
+            ||self.blackchpok_read_bounded(path,BLACKCHPOK_MANUAL_LIMIT)?!=before{
+            return Err(BlackChpokToolCode::StaleRevision);
+        }
+        let dir=fs::symlink_metadata(&location.directory).map_err(blackchpok_unavailable)?;
+        if !dir.is_dir()||blackchpok_linked(&dir)||location.directory.canonicalize().map_err(blackchpok_unavailable)?!=location.directory{
+            return Err(BlackChpokToolCode::PermissionDenied);
+        }
+        Ok(())
+    }
+
+    /// Explicit human Save after exact review. Retain an immutable private
+    /// preimage/after-image before publishing; an unresolved marker fences
+    /// further saves of the same path, including after an application restart.
+    pub(crate) fn blackchpok_manual_save(&self,path:&str,profile:&Path,before:&[u8],after:&[u8])
+        ->Result<(),BlackChpokToolCode>{
+        blackchpok_manual_validate(before,after)?;
+        let (target,revision)=self.blackchpok_resolve(path,false)?;
+        if !revision.is_file()||revision.permissions().readonly(){return Err(BlackChpokToolCode::PermissionDenied);}
+        #[cfg(unix)]{
+            use std::os::unix::fs::PermissionsExt;
+            if revision.permissions().mode()&0o7000!=0{return Err(BlackChpokToolCode::PermissionDenied);}
+        }
+        if self.blackchpok_read_bounded(path,BLACKCHPOK_MANUAL_LIMIT)?!=before{return Err(BlackChpokToolCode::StaleRevision);}
+        let location=self.blackchpok_manual_location(path,profile)?;
+        if target!=location.target{return Err(BlackChpokToolCode::StaleRevision);}
+        self.blackchpok_manual_check(path,&location,&revision,before)?;
+        match fs::symlink_metadata(&location.pending){
+            Ok(_)=>return Err(BlackChpokToolCode::UncertainEffect),
+            Err(error) if error.kind()==io::ErrorKind::NotFound=>(),
+            Err(error)=>return Err(blackchpok_unavailable(error)),
+        }
+        let record=blackchpok_manual_record(&location.key,before,after)?;
+        let digest=blackchpok_manual_digest(&record)?;
+        let backup=location.blackchpok_backup(&digest);
+        match blackchpok_write_new(&backup,&record,None){
+            Ok(())=>(),
+            Err(error) if error.kind()==io::ErrorKind::AlreadyExists=>(),
+            Err(error)=>return Err(blackchpok_unavailable(error)),
+        }
+        if blackchpok_read_private(&backup)?!=record{return Err(BlackChpokToolCode::UncertainEffect);}
+        blackchpok_sync_directory(&location.directory).map_err(blackchpok_unavailable)?;
+        let stage=location.blackchpok_stage(&digest)?;
+        self.blackchpok_manual_check(path,&location,&revision,before)?;
+        // A partial marker also fails closed; do not retry uncertain writes.
+        blackchpok_write_new(&location.pending,&digest,None).map_err(|_|BlackChpokToolCode::UncertainEffect)?;
+        let result=(||{
+            blackchpok_sync_directory(&location.directory).map_err(blackchpok_unavailable)?;
+            self.blackchpok_manual_check(path,&location,&revision,before)?;
+            blackchpok_write_new(&stage,after,Some(revision.permissions())).map_err(blackchpok_unavailable)?;
+            if blackchpok_read_private(&stage)?!=after||blackchpok_read_private(&backup)?!=record
+                ||blackchpok_read_private(&location.pending)?!=digest{return Err(BlackChpokToolCode::UncertainEffect);}
+            self.blackchpok_manual_check(path,&location,&revision,before)?;
+            blackchpok_publish_existing_edit(&stage,&target).map_err(blackchpok_unavailable)?;
+            blackchpok_sync_directory(target.parent().ok_or(BlackChpokToolCode::PermissionDenied)?).map_err(blackchpok_unavailable)?;
+            if self.blackchpok_read_bounded(path,BLACKCHPOK_MANUAL_LIMIT)?!=after
+                ||blackchpok_read_private(&backup)?!=record||blackchpok_read_private(&location.pending)?!=digest{
+                return Err(BlackChpokToolCode::UncertainEffect);
+            }
+            fs::remove_file(&location.pending).map_err(blackchpok_unavailable)?;
+            blackchpok_sync_directory(&location.directory).map_err(blackchpok_unavailable)?;
+            Ok(())
+        })();
+        result.map_err(|_|BlackChpokToolCode::UncertainEffect)
+    }
+
+    /// Explicit reconciliation, never replay. A matching preimage restores
+    /// the intended draft in memory; a matching after-image acknowledges
+    /// the save. Divergent bytes or mismatched drafts retain the fence.
+    pub(crate) fn blackchpok_manual_reconcile(&self,path:&str,profile:&Path,observed:&[u8],draft:Option<&[u8]>)
+        ->Result<(Vec<u8>,Option<Vec<u8>>),BlackChpokToolCode>{
+        let location=self.blackchpok_manual_location(path,profile)?;
+        let digest:[u8;32]=blackchpok_read_private(&location.pending)?.try_into()
+            .map_err(|_|BlackChpokToolCode::UncertainEffect)?;
+        let backup=location.blackchpok_backup(&digest);
+        let record=blackchpok_read_private(&backup)?;
+        if blackchpok_manual_digest(&record)?!=digest{return Err(BlackChpokToolCode::UncertainEffect);}
+        let (before,after)=blackchpok_manual_decode(&record,&location.key)?;
+        let live=self.blackchpok_read_bounded(path,BLACKCHPOK_MANUAL_LIMIT)?;
+        if live!=before&&live!=after{return Err(BlackChpokToolCode::UncertainEffect);}
+        // An interrupted publication may have succeeded even while the
+        // editor still holds its original preimage and reviewed draft.
+        if (observed!=before&&observed!=after)
+            ||draft.is_some_and(|d|d!=after&&d!=observed){
+            return Err(BlackChpokToolCode::StaleRevision);
+        }
+        let stage=location.blackchpok_stage(&digest)?;
+        match fs::symlink_metadata(&stage){
+            Ok(_)=>{
+                if blackchpok_read_private(&stage)?!=after{return Err(BlackChpokToolCode::UncertainEffect);}
+                if self.blackchpok_read_bounded(path,BLACKCHPOK_MANUAL_LIMIT)?!=live
+                    ||blackchpok_read_private(&location.pending)?!=digest{return Err(BlackChpokToolCode::UncertainEffect);}
+                fs::remove_file(&stage).map_err(|_|BlackChpokToolCode::UncertainEffect)?;
+                blackchpok_sync_directory(location.target.parent().ok_or(BlackChpokToolCode::PermissionDenied)?)
+                    .map_err(|_|BlackChpokToolCode::UncertainEffect)?;
+            }
+            Err(error) if error.kind()==io::ErrorKind::NotFound=>(),
+            Err(error)=>return Err(blackchpok_unavailable(error)),
+        }
+        if self.blackchpok_read_bounded(path,BLACKCHPOK_MANUAL_LIMIT)?!=live
+            ||blackchpok_read_private(&location.pending)?!=digest||blackchpok_read_private(&backup)?!=record{
+            return Err(BlackChpokToolCode::UncertainEffect);
+        }
+        fs::remove_file(&location.pending).map_err(|_|BlackChpokToolCode::UncertainEffect)?;
+        blackchpok_sync_directory(&location.directory).map_err(|_|BlackChpokToolCode::UncertainEffect)?;
+        let restored=(live==before).then(||after.to_vec());
+        Ok((live,restored))
+    }
+}
+
 // Private, bounded local evidence. Before/after source bytes and scope are
 // retained intentionally for rollback; this is NOT an encrypted vault or
 // a cryptographic signature. Host must use its private profile/ACL.
@@ -731,6 +930,49 @@ mod blackchpok_tests {
         fs::remove_dir_all(&workspace).unwrap();
         fs::rename(&original,&workspace).unwrap();
         retained.blackchpok_verify_root().unwrap();
+    }
+    #[test]
+    fn blackchpok_manual_save_and_recovery_are_exact_and_host_only(){
+        let tmp=BlackChpokTemp::blackchpok_new();
+        let root=tmp.0.join("workspace");fs::create_dir(&root).unwrap();
+        let profile=tmp.0.join("BlackChpokIDE").join("RUST");
+        let path=root.join("main.rs");
+        let before=b"\xef\xbb\xbfone\r\ntwo\r\n";
+        let after=b"\xef\xbb\xbfone\r\nthree\r\n";
+        fs::write(&path,before).unwrap();
+        let tools=BlackChpokWorkspaceTools::blackchpok_new(&root).unwrap();
+        assert_eq!(tools.blackchpok_mode(),BlackChpokPermissionMode::ReadOnly);
+        assert!(tools.blackchpok_manual_save("main.rs",&profile,before,b"no BOM").is_err());
+        assert!(tools.blackchpok_manual_save("main.rs",&root.join("BlackChpokIDE/RUST"),before,after).is_err());
+        assert_eq!(tools.blackchpok_manual_save("main.rs",&profile,b"\xef\xbb\xbfstale",after),Err(BlackChpokToolCode::StaleRevision));
+        assert_eq!(fs::read(&path).unwrap(),before);
+        tools.blackchpok_manual_save("main.rs",&profile,before,after).unwrap();
+        assert_eq!(fs::read(&path).unwrap(),after);
+        let loc=tools.blackchpok_manual_location("main.rs",&profile).unwrap();
+        let record=blackchpok_manual_record(&loc.key,before,after).unwrap();
+        let digest=blackchpok_manual_digest(&record).unwrap();
+        assert_eq!(blackchpok_read_private(&loc.blackchpok_backup(&digest)).unwrap(),record);
+        assert!(!loc.pending.exists());
+        // Simulate an interrupted save with the original bytes retained.
+        fs::write(&path,before).unwrap();
+        blackchpok_write_new(&loc.pending,&digest,None).unwrap();
+        blackchpok_write_new(&loc.blackchpok_stage(&digest).unwrap(),after,None).unwrap();
+        assert_eq!(tools.blackchpok_manual_save("main.rs",&profile,before,after),Err(BlackChpokToolCode::UncertainEffect));
+        assert!(tools.blackchpok_manual_reconcile("main.rs",&profile,before,Some(b"unrelated draft")).is_err());
+        assert!(loc.pending.exists());
+        assert_eq!(tools.blackchpok_manual_reconcile("main.rs",&profile,before,None).unwrap(),(before.to_vec(),Some(after.to_vec())));
+        assert_eq!(fs::read(&path).unwrap(),before);
+        assert!(!loc.pending.exists());
+        // An after-image is acknowledged without repeating the effect.
+        fs::write(&path,after).unwrap();
+        blackchpok_write_new(&loc.pending,&digest,None).unwrap();
+        assert_eq!(tools.blackchpok_manual_reconcile("main.rs",&profile,before,Some(after)).unwrap(),(after.to_vec(),None));
+        assert_eq!(fs::read(&path).unwrap(),after);
+        blackchpok_write_new(&loc.pending,&digest,None).unwrap();
+        fs::write(&path,b"foreign").unwrap();
+        assert_eq!(tools.blackchpok_manual_reconcile("main.rs",&profile,b"foreign",None),Err(BlackChpokToolCode::UncertainEffect));
+        assert!(loc.pending.exists());
+        assert_eq!(fs::read(&path).unwrap(),b"foreign");
     }
     #[test]
     fn blackchpok_read_preview_and_stale_revision() {

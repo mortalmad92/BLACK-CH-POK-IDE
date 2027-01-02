@@ -7,7 +7,7 @@
 use crate::{blackchpok_language::BlackChpokLanguage,blackchpok_verification::{
     BlackChpokWorkspaceTools,BlackChpokRequest,BlackChpokObservation,BlackChpokEdit,BlackChpokToolCode,BlackChpokEntryKind,BlackChpokEntry}};
 use eframe::egui;
-use std::{path::PathBuf,sync::{Arc,mpsc::{self,Receiver}}};
+use std::{path::{Path,PathBuf},sync::{Arc,mpsc::{self,Receiver}}};
 
 const BLACKCHPOK_EDITOR_MAX_BYTES:usize=64*1024;
 // Historical STABLE native workspace search: retain bounded traversal, literal
@@ -321,6 +321,8 @@ pub(crate) struct BlackChpokEditor{
     tabs:Vec<String>,
     root:String,path:String,old:String,new:String,
     manual_draft:Option<String>,
+    manual_io:Option<Receiver<Result<(Arc<BlackChpokEditorSnapshot>,Option<String>,bool),BlackChpokToolCode>>>,
+    manual_notice:Option<&'static str>,
     find_open:bool,
     find_query:String,
     find_replacement:String,
@@ -360,10 +362,10 @@ impl BlackChpokEditor {
         if let Some(view)=&mut self.view{view.proposed=None;view.delta=None;}
     }
     fn blackchpok_reset_manual(&mut self){
-        self.manual_draft=None;self.find_open=false;self.find_selected=0;
+        self.manual_draft=None;self.find_open=false;self.find_selected=0;self.manual_notice=None;
     }
     pub(crate) fn blackchpok_busy(&self)->bool{
-        self.worker.is_some()||self.search_worker.is_some()||self.browser_worker.is_some()||self.quick_worker.is_some()
+        self.worker.is_some()||self.search_worker.is_some()||self.browser_worker.is_some()||self.quick_worker.is_some()||self.manual_io.is_some()
     }
     pub(crate) fn blackchpok_root(&self)->&str{&self.root}
     pub(crate) fn blackchpok_project(&mut self,ctx:&egui::Context,root:String){
@@ -434,7 +436,7 @@ impl BlackChpokEditor {
         }
     }
     pub(crate) fn blackchpok_tick(&mut self){
-        self.blackchpok_poll();self.blackchpok_poll_search();self.blackchpok_poll_browser();self.blackchpok_poll_quick();
+        self.blackchpok_poll();self.blackchpok_poll_search();self.blackchpok_poll_browser();self.blackchpok_poll_quick();self.blackchpok_poll_manual_io();
     }
     pub(crate) fn blackchpok_begin_quick_open(&mut self){
         self.quick_open=true;self.quick_focus=true;self.quick_query.clear();self.quick_selection=0;
@@ -744,7 +746,61 @@ impl BlackChpokEditor {
             }
         }
     }
-    pub(crate) fn blackchpok_show(&mut self,ui:&mut egui::Ui,language:&BlackChpokLanguage){
+    pub(crate) fn blackchpok_manual_io_busy(&self)->bool{self.manual_io.is_some()}
+    fn blackchpok_start_manual_io(&mut self,ctx:&egui::Context,profile:PathBuf,recover:bool){
+        if self.blackchpok_busy()||!self.old.is_empty()||!self.new.is_empty(){return;}
+        let Some(view)=&self.view else{return;};
+        let snapshot=view.snapshot.clone();
+        let draft=self.manual_draft.clone();
+        if !recover&&(draft.as_ref()==Some(&snapshot.before)||draft.is_none()||view.proposed.as_ref()!=draft.as_ref()){return;}
+        let (send,receive)=mpsc::sync_channel(1);
+        let ctx=ctx.clone();
+        self.manual_notice=None;
+        self.error=None;
+        match std::thread::Builder::new().name("blackchpok_editor_save".into()).spawn(move||{
+            let result=(||{
+                if recover{
+                    let (live,restored)=snapshot.tools.blackchpok_manual_reconcile(&snapshot.path,&profile,
+                        snapshot.before.as_bytes(),draft.as_deref().map(str::as_bytes))?;
+                    let restored=restored.map(blackchpok_editor_text).transpose()?;
+                    let updated=Arc::new(BlackChpokEditorSnapshot{tools:snapshot.tools.clone(),path:snapshot.path.clone(),before:blackchpok_editor_text(live)?});
+                    Ok((updated,restored,true))
+                }else{
+                    let after=draft.ok_or(BlackChpokToolCode::InvalidArguments)?;
+                    snapshot.tools.blackchpok_manual_save(&snapshot.path,&profile,snapshot.before.as_bytes(),after.as_bytes())?;
+                    let updated=Arc::new(BlackChpokEditorSnapshot{tools:snapshot.tools.clone(),path:snapshot.path.clone(),before:after});
+                    Ok((updated,None,false))
+                }
+            })();
+            let _=send.send(result);ctx.request_repaint();
+        }){
+            Ok(_)=>self.manual_io=Some(receive),
+            Err(_)=>self.error=Some(BlackChpokToolCode::Unavailable),
+        }
+    }
+    fn blackchpok_poll_manual_io(&mut self){
+        let Some(worker)=&self.manual_io else{return;};
+        match worker.try_recv(){
+            Ok(result)=>{
+                self.manual_io=None;
+                match result{
+                    Ok((snapshot,draft,recovered))=>{
+                        self.manual_notice=Some(if recovered&&draft.is_some(){"blackchpok_editor_recovered_draft"}
+                            else if recovered{"blackchpok_editor_recovered_save"}else{"blackchpok_editor_saved"});
+                        self.manual_draft=Some(draft.unwrap_or_else(||snapshot.before.clone()));
+                        self.view=Some(BlackChpokEditorResult{snapshot,proposed:None,delta:None});
+                        self.error=None;
+                    }
+                    Err(error)=>self.error=Some(error),
+                }
+            }
+            Err(mpsc::TryRecvError::Empty)=>(),
+            Err(mpsc::TryRecvError::Disconnected)=>{
+                self.manual_io=None;self.error=Some(BlackChpokToolCode::UncertainEffect);
+            }
+        }
+    }
+    pub(crate) fn blackchpok_show(&mut self,ui:&mut egui::Ui,language:&BlackChpokLanguage,profile:Option<&Path>,write_allowed:bool){
         self.blackchpok_tick();
         let tr=|key:&str|language.blackchpok_text(key);
         let mut switch=None;
@@ -883,7 +939,7 @@ impl BlackChpokEditor {
                 }
             }
         }
-        if draft_changed{self.blackchpok_clear_draft_review();self.error=None;}
+        if draft_changed{self.blackchpok_clear_draft_review();self.error=None;self.manual_notice=None;}
         if invalid_draft{self.error=Some(BlackChpokToolCode::InvalidArguments);}
         if review_manual&&!draft_changed&&!invalid_draft{
             if let (Some(view),Some(draft))=(&self.view,&self.manual_draft){
@@ -921,13 +977,15 @@ impl BlackChpokEditor {
                 snapshot:Arc::new(BlackChpokEditorSnapshot::blackchpok_read_scoped(blackchpok_editor_scope(root,retained)?,path)?),
                 proposed:None,delta:None}));
         }
-        if self.worker.is_some(){ui.label(tr("blackchpok_editor_busy"));}
+        if self.worker.is_some()||self.manual_io.is_some(){ui.label(tr("blackchpok_editor_busy"));}
+        if let Some(notice)=self.manual_notice{ui.label(tr(notice));}
         if let Some(error)=self.error{
             ui.label(tr(match error{
                 BlackChpokToolCode::PermissionDenied=>"blackchpok_editor_denied",
                 BlackChpokToolCode::StaleRevision=>"blackchpok_editor_stale",
                 BlackChpokToolCode::LimitExceeded=>"blackchpok_editor_limit",
                 BlackChpokToolCode::InvalidArguments=>"blackchpok_editor_invalid",
+                BlackChpokToolCode::UncertainEffect=>"blackchpok_editor_save_uncertain",
                 _=>"blackchpok_editor_unavailable",
             }));
         }
@@ -982,6 +1040,20 @@ impl BlackChpokEditor {
                     ui.add(egui::TextEdit::multiline(&mut text).font(egui::TextStyle::Monospace).desired_width(f32::INFINITY));
                 });
             }
+        }
+        let writable=write_allowed&&profile.is_some()&&!self.blackchpok_busy()&&self.old.is_empty()&&self.new.is_empty();
+        let reviewed=self.blackchpok_manual_dirty()&&self.view.as_ref().is_some_and(|view|view.proposed.as_ref()==self.manual_draft.as_ref());
+        if self.view.is_some(){
+            ui.horizontal_wrapped(|ui|{
+                if ui.add_enabled(writable&&reviewed,egui::Button::new(tr("blackchpok_editor_save_reviewed"))).clicked(){
+                    if let Some(profile)=profile{self.blackchpok_start_manual_io(ui.ctx(),profile.to_path_buf(),false);}
+                }
+                if ui.add_enabled(writable,egui::Button::new(tr("blackchpok_editor_reconcile")))
+                    .on_hover_text(tr("blackchpok_editor_reconcile_hint")).clicked(){
+                    if let Some(profile)=profile{self.blackchpok_start_manual_io(ui.ctx(),profile.to_path_buf(),true);}
+                }
+            });
+            if !write_allowed{ui.weak(tr("blackchpok_editor_save_reserved"));}
         }
         if ui.add_enabled(self.blackchpok_can_navigate()&&(self.view.is_some()||self.error.is_some()),egui::Button::new(tr("blackchpok_editor_clear"))).clicked(){
             self.view=None;self.error=None;self.old.clear();self.new.clear();self.search_target=None;self.blackchpok_reset_manual();

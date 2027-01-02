@@ -428,7 +428,7 @@ impl eframe::App for BlackChpokVisualFoundation {
             }); egui::ScrollArea::vertical().id_salt("blackchpok_queue_panel").show(ui,|ui|{
                 self.queue_panel.blackchpok_offer_workspace(ui,&locale,self.editor.blackchpok_workspace_draft());
                 self.queue_panel.blackchpok_show_model_review(ui,&locale,self.model_hub.blackchpok_review_observation());
-                self.queue_panel.blackchpok_show(ui,&locale,self.model_hub.blackchpok_shutdown_busy(),&mut self.preferences.host_profile,
+                self.queue_panel.blackchpok_show(ui,&locale,self.model_hub.blackchpok_shutdown_busy()||self.editor.blackchpok_manual_io_busy(),&mut self.preferences.host_profile,
                     self.model_hub.blackchpok_selected_model());
             }); });
             self.blackchpok_record_panel(4, response.response.rect.height());
@@ -519,7 +519,7 @@ impl eframe::App for BlackChpokVisualFoundation {
                     if self.workbench.search{
                         self.editor.blackchpok_search_panel(ui,&locale);
                         if ui.button(labels[5]).clicked(){self.workbench.search=false;}
-                    }else if self.workbench.editor{self.editor.blackchpok_show(ui,&locale);}
+                    }else if self.workbench.editor{self.editor.blackchpok_show(ui,&locale,self.preference_path.as_deref().and_then(std::path::Path::parent),!self.queue_panel.blackchpok_shutdown_busy()&&!self.queue_panel.blackchpok_model_controls_reserved());}
                     else if let Some(idx)=blackchpok_workbench::blackchpok_welcome(ui,&locale,accent){self.blackchpok_workbench_action(if idx==1{12}else{idx});}
                 });
             }
