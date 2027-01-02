@@ -383,6 +383,9 @@ impl BlackChpokQueuePanel{
         }
         // Selection is an inert draft, not admission. Enqueue and Start
         // still revalidate the current filesystem and exact queue scope.
+        if self.workspace!=ticket.workspace||self.chat!=ticket.chat_id{
+            self.conversations.blackchpok_reset_transcript();
+        }
         self.workspace=ticket.workspace.clone();self.chat=ticket.chat_id.clone();self.workspace_scope=None;
         self.goal_notice=None;self.error=false;true
     }
@@ -758,10 +761,13 @@ impl BlackChpokQueuePanel{
         match worker.try_recv(){
             Ok((queue,result,inspection,staged,history,rows))=>{
                 let committed=result.is_ok()&&queue.is_some();
-                self.queue=queue;self.error=result.is_err();self.inspection=inspection;self.staged=staged;
+                let chat_read=self.conversations.blackchpok_read_pending();
+                self.queue=queue;self.error=result.is_err();
+                if !chat_read{self.inspection=inspection;self.staged=staged;}
                 self.history_view=history;
                 self.display_rows=self.conversations.blackchpok_finish_search(rows,committed);
-                self.stage_confirmed=false;self.worker=None;
+                if !chat_read{self.stage_confirmed=false;}
+                self.worker=None;
                 self.blackchpok_ack_draft(committed);
             }
             Err(mpsc::TryRecvError::Disconnected)=>{

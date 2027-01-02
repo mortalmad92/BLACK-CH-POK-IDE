@@ -100,6 +100,7 @@ pub struct BlackChpokTicket {
 
 // One bounded search window; every retained history page remains addressable.
 pub(crate) const BLACKCHPOK_CHAT_SEARCH_PAGES:usize=4;
+pub(crate) const BLACKCHPOK_CHAT_PAGE_SIZE:usize=32;
 
 pub(crate) struct BlackChpokDisplayRow{
     pub(crate) task:BlackChpokTask,
@@ -2398,6 +2399,116 @@ impl BlackChpokNativeQueue {
         Ok(matches)
     }
 
+    // Read verified metadata once per immutable page. The callback never
+    // receives a mutable queue or a dispatch capability.
+    fn blackchpok_visit_chat_rows(&self,chat:Option<&str>,
+        mut visit:impl FnMut(&BlackChpokTask,Option<&BlackChpokColdResult>,bool)->io::Result<()>)->io::Result<()>{
+        if self.fault||!self.blackchpok_matches_disk()?{return Err(blackchpok_denied("Display revision changed"));}
+        self.blackchpok_visit_pages(
+            |summary,_,_,_,_|chat.is_none_or(|id|blackchpok_route_contains(&summary.chats,id)),
+            |_,_,pin,route|{
+                let (page,pins)=blackchpok_read_routed_page(&self.root,pin,route,self.state.generation)?;
+                for task in &page.tasks{
+                    if chat.is_none_or(|id|task.spec.chat_id==id){
+                        visit(task,pins.get(&task.spec.id),true)?;
+                    }
+                }
+                Ok(())
+            })?;
+        for task in self.blackchpok_active_tasks(){
+            if chat.is_none_or(|id|task.spec.chat_id==id){
+                visit(task,self.cold.get(&task.spec.id),false)?;
+            }
+        }
+        if !self.blackchpok_matches_disk()?{return Err(blackchpok_denied("Display revision changed"));}
+        Ok(())
+    }
+
+    fn blackchpok_chat_projection(task:&BlackChpokTask,cold:Option<&BlackChpokColdResult>,
+        archived:bool,preview:bool)->BlackChpokDisplayRow{
+        let result_len=cold.map_or(task.result.len(),|pin|pin.len);
+        let dependency_count=task.spec.dependencies.len();
+        // Presentation-only row: never clone journals, dependencies or
+        // the full answer into the global result list.
+        let spec=BlackChpokNewTask{
+            id:task.spec.id.clone(),chat_id:task.spec.chat_id.clone(),
+            workspace:task.spec.workspace.clone(),from_user:task.spec.from_user,
+            goal:if preview{task.spec.goal.chars().take(160).collect()}else{task.spec.goal.clone()},
+            dependencies:Vec::new(),
+        };
+        let task=BlackChpokTask{spec,status:task.status,recovery_required:task.recovery_required,
+            attempt:task.attempt,result:String::new(),journal:None,archived_journal:None};
+        BlackChpokDisplayRow{task,cold:archived||cold.is_some(),result_len,dependency_count}
+    }
+
+    // Globally unique chat results with a deterministic exclusive chat-ID
+    // cursor. No unbounded in-memory set, no fixed history-depth ceiling.
+    // Return a single extra row as the next-page sentinel.
+    pub(crate) fn blackchpok_global_chat_page(&self,query:&str,before:Option<&str>,
+        include:impl Fn(&BlackChpokTask)->bool)->io::Result<Vec<BlackChpokDisplayRow>>{
+        if query.chars().count()>128||before.is_some_and(|id|!blackchpok_valid_id(id)){
+            return Err(blackchpok_invalid("Chat search cursor or query"));
+        }
+        let needle=query.trim().to_lowercase();
+        let mut rows=std::collections::BTreeMap::<String,BlackChpokDisplayRow>::new();
+        self.blackchpok_visit_chat_rows(None,|task,cold,archived|{
+            let id=task.spec.chat_id.as_str();
+            if before.is_some_and(|cursor|id>=cursor)||!include(task){return Ok(());}
+            if rows.len()>BLACKCHPOK_CHAT_PAGE_SIZE
+                &&rows.first_key_value().is_some_and(|(smallest,_)|id<smallest.as_str()){
+                return Ok(());
+            }
+            let mut found=needle.is_empty()||id.to_lowercase().contains(&needle)
+                ||task.spec.goal.to_lowercase().contains(&needle);
+            if !found&&task.status==BlackChpokTaskStatus::Done&&!task.recovery_required{
+                found=if let Some(pin)=cold{
+                    let result=if archived||self.segmented{
+                        blackchpok_load_checkpoint(&self.root,task,pin)?.result
+                    }else{
+                        self.blackchpok_read_display_result(&task.blackchpok_ticket())?
+                    };
+                    result.to_lowercase().contains(&needle)
+                }else{task.result.to_lowercase().contains(&needle)};
+            }
+            if found{
+                rows.insert(id.to_owned(),Self::blackchpok_chat_projection(task,cold,archived,true));
+                if rows.len()>BLACKCHPOK_CHAT_PAGE_SIZE+1{rows.pop_first();}
+            }
+            Ok(())
+        })?;
+        Ok(rows.into_values().rev().collect())
+    }
+
+    // Scope-exact transcript, newest first, using an exclusive task ID
+    // cursor in durable queue order. The bounded ring keeps the newest
+    // page only; result bodies are hydrated only for that page.
+    pub(crate) fn blackchpok_chat_transcript_page(&self,chat:&str,workspace:&str,before:Option<&str>)
+        ->io::Result<Vec<BlackChpokDisplayRow>>{
+        if !blackchpok_valid_id(chat)||workspace.trim().is_empty()
+            ||before.is_some_and(|id|!blackchpok_valid_id(id)){
+            return Err(blackchpok_invalid("Transcript scope or cursor"));
+        }
+        let mut reached=false;
+        let mut rows=std::collections::VecDeque::new();
+        self.blackchpok_visit_chat_rows(Some(chat),|task,cold,archived|{
+            if task.spec.workspace!=workspace{return Ok(());}
+            if before==Some(task.spec.id.as_str()){reached=true;}
+            if reached{return Ok(());}
+            if rows.len()==BLACKCHPOK_CHAT_PAGE_SIZE+1{rows.pop_front();}
+            rows.push_back(Self::blackchpok_chat_projection(task,cold,archived,false));
+            Ok(())
+        })?;
+        if before.is_some()&&!reached{return Err(blackchpok_denied("Transcript cursor missing"));}
+        let mut rows:Vec<_>=rows.into_iter().rev().collect();
+        for row in rows.iter_mut().take(BLACKCHPOK_CHAT_PAGE_SIZE){
+            if row.task.status==BlackChpokTaskStatus::Done&&!row.task.recovery_required&&row.result_len>0{
+                row.task.result=self.blackchpok_read_display_result(&row.task.blackchpok_ticket())?;
+            }
+        }
+        if !self.blackchpok_matches_disk()?{return Err(blackchpok_denied("Display revision changed"));}
+        Ok(rows)
+    }
+
     // Exact read-only history lookup through the existing identity index.
     // A missing ID is distinct from a damaged index or revision. Keep
     // cold goals/results/journals off the UI until explicitly requested.
@@ -4417,6 +4528,7 @@ mod blackchpok_tests {
         for i in 0..count{
             let mut spec=blackchpok_spec(&format!("search_{i}"),true,&[]);
             if i==0{spec.goal="Старий запит".into();}
+            if i>=40{spec.chat_id=format!("chat-{i:03}");}
             state.tasks.push(BlackChpokTask{spec,
                 status:if i==1{BlackChpokTaskStatus::Failed}else{BlackChpokTaskStatus::Done},
                 recovery_required:false,attempt:i as u64+1,
@@ -4449,6 +4561,25 @@ mod blackchpok_tests {
         assert!(q.blackchpok_search_display_window("Неприйнятий текст",1).unwrap().is_empty());
         assert!(q.blackchpok_search_display_window("ok",2).unwrap().is_empty());
         assert!(q.blackchpok_search_display_window("",0).is_err());
+        let first=q.blackchpok_global_chat_page("ok",None,|_|true).unwrap();
+        assert_eq!(first.len(),BLACKCHPOK_CHAT_PAGE_SIZE+1);
+        let cursor=first[BLACKCHPOK_CHAT_PAGE_SIZE-1].task.spec.chat_id.as_str();
+        let second=q.blackchpok_global_chat_page("ok",Some(cursor),|_|true).unwrap();
+        assert!(!second.is_empty());
+        assert!(second.iter().all(|r|r.task.spec.chat_id.as_str()<cursor));
+        let old=q.blackchpok_global_chat_page("ПРИЙНЯТА ВІДПОВІДЬ",None,|_|true).unwrap();
+        assert_eq!(old.len(),1);
+        assert_eq!(old[0].task.spec.id,"search_0");
+        assert!(q.blackchpok_global_chat_page("ok",None,|_|false).unwrap().is_empty());
+        let recent=q.blackchpok_chat_transcript_page("chat","trusted-root",None).unwrap();
+        assert_eq!(recent.len(),BLACKCHPOK_CHAT_PAGE_SIZE+1);
+        assert_eq!(recent[0].task.spec.id,"search_39");
+        let cursor=recent[BLACKCHPOK_CHAT_PAGE_SIZE-1].task.spec.id.as_str();
+        let older=q.blackchpok_chat_transcript_page("chat","trusted-root",Some(cursor)).unwrap();
+        assert_eq!(older.len(),8);
+        assert_eq!(older.last().unwrap().task.result,"Прийнята відповідь");
+        assert!(older.iter().find(|r|r.task.spec.id=="search_1").unwrap().task.result.is_empty());
+        assert!(q.blackchpok_chat_transcript_page("chat","foreign",Some(cursor)).is_err());
         assert_eq!(fs::read(&path).unwrap(),raw);
     }
 
