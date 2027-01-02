@@ -8,7 +8,7 @@ use rustls::{Connection,sign::CertifiedKey,SignatureScheme};
 use crate::{
     blackchpok_history_exchange::{BlackChpokHistoryRequest,BlackChpokRetainedRole,BlackChpokHistorySync},
     blackchpok_service_control::BlackChpokServiceControl,
-    blackchpok_native_role_service::blackchpok_native_resume_service_with,
+    blackchpok_native_role_service::{blackchpok_native_resume_service_with,blackchpok_native_retained_service_with},
     blackchpok_storage_lease::{
         blackchpok_adaptive_archive::BlackChpokVerifiedSegmentSource,
         blackchpok_phase_block_store::BlackChpokPhaseBlockIdentity,
@@ -274,6 +274,18 @@ pub fn blackchpok_serve_segmented_loopback(
     check_source()
 }
 
+// Validate transport admission before opening any native role store.
+// Keep the same limits for clean startup and interrupted recovery.
+fn blackchpok_retained_transport_admission(endpoint:SocketAddr,key:&CertifiedKey,peer:&[u8],
+    poll:Duration,max_steps:usize,authorized:&dyn Fn()->bool)->io::Result<()>{
+    if !blackchpok_loopback(endpoint){return Err(K::PermissionDenied.into());}
+    if !(Duration::from_millis(250)..=Duration::from_secs(60)).contains(&poll)
+        ||!(1..=64).contains(&max_steps){return Err(K::InvalidInput.into());}
+    blackchpok_key_check(key,peer)?;
+    if !authorized(){return Err(K::PermissionDenied.into());}
+    Ok(())
+}
+
 /// Native service-managed retained Light Node over one preprovisioned
 /// loopback endpoint. No remote head is accepted as a plan; the trusted
 /// selector supplies independently verified identities. Reuse the
@@ -285,16 +297,24 @@ pub fn blackchpok_serve_retained_loopback(
     poll:Duration,max_steps:usize,authorized:&dyn Fn()->bool,
     mut select:impl FnMut(BlackChpokHistoryReceipt,BlackChpokPhaseBlockIdentity)
         ->io::Result<Option<Vec<BlackChpokPhaseBlockIdentity>>>,
-    publish:impl FnMut(BlackChpokHistoryReceipt,BlackChpokPhaseBlockIdentity,&[u8])->io::Result<()>
+    mut publish:impl FnMut(BlackChpokHistoryReceipt,BlackChpokPhaseBlockIdentity,&[u8])->io::Result<()>
     )->io::Result<()>{
-    if !blackchpok_loopback(endpoint){return Err(K::PermissionDenied.into());}
-    blackchpok_key_check(&key,&peer)?;
-    if !authorized(){return Err(K::PermissionDenied.into());}
+    blackchpok_retained_transport_admission(endpoint,&key,&peer,poll,max_steps,authorized)?;
     let stop=control.blackchpok_stop_flag();
-    role.blackchpok_serve_managed(sync,retention,control,poll,max_steps,
+    // Recheck the trusted host grant at the readiness and publication
+    // boundaries as well as on the wire. A completed canonical commit is
+    // never rolled back or replayed if publication authority is revoked.
+    let mut ready=||{
+        if !authorized(){return Err(K::PermissionDenied.into());}
+        (control.ready)()
+    };
+    let guarded=BlackChpokServiceControl::blackchpok_from_host(stop,&mut ready);
+    role.blackchpok_serve_managed(sync,retention,guarded,poll,max_steps,
         |receipt,identity|{
             if !authorized(){return Err(K::PermissionDenied.into());}
-            select(receipt,identity)
+            let plan=select(receipt,identity)?;
+            if !authorized(){return Err(K::PermissionDenied.into());}
+            Ok(plan)
         },
         |request,_|{
             let deadline=Instant::now()+Duration::from_secs(15);
@@ -303,9 +323,31 @@ pub fn blackchpok_serve_retained_loopback(
             let envelope=blackchpok_fetch_history(socket,key.clone(),peer.clone(),request,deadline,stop,authorized)?;
             blackchpok_check(deadline,stop,authorized)?;
             Ok(envelope)
-        },publish)
+        },|receipt,identity,snapshot|{
+            if !authorized(){return Err(K::PermissionDenied.into());}
+            publish(receipt,identity,snapshot)
+        })
 }
 
+/// Clean retained startup through the exact native Light Node admission
+/// path, followed by the same authenticated managed loop used after
+/// recovery. A recovery request cannot be smuggled into this entrypoint.
+/// The host already owns the key, peer pin, plan and publication grants.
+pub fn blackchpok_start_retained_loopback(
+    args:&[std::ffi::OsString],endpoint:SocketAddr,
+    key:Arc<CertifiedKey>,peer:Vec<u8>,control:BlackChpokServiceControl<'_>,
+    poll:Duration,max_steps:usize,authorized:&dyn Fn()->bool,
+    select:impl FnMut(BlackChpokHistoryReceipt,BlackChpokPhaseBlockIdentity)
+        ->io::Result<Option<Vec<BlackChpokPhaseBlockIdentity>>>,
+    publish:impl FnMut(BlackChpokHistoryReceipt,BlackChpokPhaseBlockIdentity,&[u8])->io::Result<()>
+    )->io::Result<()>{
+    if args.len()!=14{return Err(K::InvalidInput.into());}
+    blackchpok_retained_transport_admission(endpoint,&key,&peer,poll,max_steps,authorized)?;
+    blackchpok_native_retained_service_with(args,control,false,move|role,sync,retention,_,control|{
+        blackchpok_serve_retained_loopback(role,sync,retention,endpoint,key,peer,control,poll,max_steps,
+            authorized,select,publish)
+    })
+}
 
 /// Reopen the native Light Node's existing interrupted receipt, fetch
 /// only the independently provisioned successor if still pending, and
@@ -320,12 +362,8 @@ pub fn blackchpok_resume_retained_loopback(
         ->io::Result<Option<Vec<BlackChpokPhaseBlockIdentity>>>,
     publish:impl FnMut(BlackChpokHistoryReceipt,BlackChpokPhaseBlockIdentity,&[u8])->io::Result<()>
     )->io::Result<()>{
-    if !blackchpok_loopback(endpoint){return Err(K::PermissionDenied.into());}
-    if !(Duration::from_millis(250)..=Duration::from_secs(60)).contains(&poll)
-        ||!(1..=64).contains(&max_steps){return Err(K::InvalidInput.into());}
-    blackchpok_key_check(&key,&peer)?;
+    blackchpok_retained_transport_admission(endpoint,&key,&peer,poll,max_steps,authorized)?;
     let stop=control.blackchpok_stop_flag();
-    if !authorized(){return Err(K::PermissionDenied.into());}
     let deadline=Instant::now()+Duration::from_secs(60);
     let recovery_key=key.clone();let recovery_peer=peer.clone();
     blackchpok_native_resume_service_with(args,control,

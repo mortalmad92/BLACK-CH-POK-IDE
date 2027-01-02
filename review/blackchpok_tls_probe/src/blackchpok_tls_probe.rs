@@ -3416,10 +3416,9 @@ mod blackchpok_tests {
         {
             use blackchpok_crypto::{
                 blackchpok_storage_lease::blackchpok_recovery_anchor_store::{BlackChpokHistoryRetention,BlackChpokHistoryReceipt},
-                blackchpok_native_role_service::blackchpok_native_retained_service_with,
                 blackchpok_service_control::BlackChpokServiceControl,
             };
-            use super::blackchpok_history_transport::{blackchpok_serve_retained_loopback,
+            use super::blackchpok_history_transport::{blackchpok_start_retained_loopback,
                 blackchpok_resume_retained_loopback,blackchpok_fetch_history};
             use std::{net::{TcpStream,Ipv4Addr,SocketAddr},process::{Command,Stdio},sync::atomic::{AtomicBool,Ordering},time::{Instant,Duration}};
             let mut chain_args=vec!["segmented-offline".into(),roles.config.clone().into_os_string(),roles.hash.clone().into(),
@@ -3698,29 +3697,62 @@ mod blackchpok_tests {
                             Ok(())
                         }).unwrap();
                     assert_eq!(recovered_views.get(),2);
+                    // Fail closed before opening stores when host admission
+                    // or bounds are invalid. No read plan, publication or
+                    // readiness callback may run on those paths.
+                    for (poll,steps,admitted,expected) in [
+                        (Duration::from_millis(249),2,true,std::io::ErrorKind::InvalidInput),
+                        (Duration::from_millis(250),0,true,std::io::ErrorKind::InvalidInput),
+                        (Duration::from_millis(250),2,false,std::io::ErrorKind::PermissionDenied),
+                    ]{
+                        let mut forbidden_ready=||panic!("invalid transport must not announce ready");
+                        let error=blackchpok_start_retained_loopback(&light_args,endpoint,
+                            client_key.clone(),server_pin.clone(),
+                            BlackChpokServiceControl::blackchpok_from_host(stop_ref,&mut forbidden_ready),
+                            poll,steps,&||admitted,|_,_|panic!("invalid transport must not select"),
+                            |_,_,_|panic!("invalid transport must not publish")).unwrap_err();
+                        assert_eq!(error.kind(),expected);
+                    }
+                    // Revocation during initial publication must not allow
+                    // readiness or another fetch. The retained head remains
+                    // unchanged and a subsequent independently admitted start
+                    // can acquire the same role lease.
+                    let admitted=std::cell::Cell::new(true);
+                    let mut forbidden_ready=||panic!("revoked transport must not announce ready");
+                    let revoked=blackchpok_start_retained_loopback(&light_args,endpoint,
+                        client_key.clone(),server_pin.clone(),
+                        BlackChpokServiceControl::blackchpok_from_host(stop_ref,&mut forbidden_ready),
+                        Duration::from_millis(250),2,&||admitted.get(),
+                        |_,_|panic!("revoked transport must not select"),
+                        |receipt,identity,_|{
+                            assert_eq!(receipt.floor,prior);
+                            assert_eq!(identity,initial);
+                            admitted.set(false);
+                            Ok(())
+                        }).unwrap_err();
+                    assert_eq!(revoked.kind(),std::io::ErrorKind::PermissionDenied);
                     let views=std::cell::Cell::new(0);
                     let mut ready=||{assert_eq!(views.get(),1);Ok(())};
-                    blackchpok_native_retained_service_with(&light_args,
-                        BlackChpokServiceControl::blackchpok_from_host(stop_ref,&mut ready),false,
-                        |role,sync,retention,config,control|{
-                            assert_eq!(config,hash);
-                            blackchpok_serve_retained_loopback(role,sync,retention,endpoint,client_key,server_pin,
-                                control,Duration::from_millis(250),2,&||Instant::now()<deadline,
-                                |_,_|Ok(Some(plan.to_vec())),
-                                |receipt,identity,snapshot|{
-                                    assert!(std::str::from_utf8(snapshot).unwrap().contains("\"freshness\":\"retained-only\""));
-                                    let index=views.get();
-                                    assert_eq!(identity,plan[index]);
-                                    assert_eq!(receipt.floor,BlackChpokPhaseArchiveFloor::blackchpok_from_identity(identity));
-                                    views.set(index+1);
-                                    if identity==accepted{stop_ref.store(true,Ordering::Release);}
-                                    Ok(())
-                                })?;
-                            assert_eq!(sync.blackchpok_retained(),Some(target));
-                            assert_eq!(retention.blackchpok_receipt(hash).unwrap(),BlackChpokHistoryReceipt{revision:revision+4,floor:target});
+                    blackchpok_start_retained_loopback(&light_args,endpoint,client_key,server_pin,
+                        BlackChpokServiceControl::blackchpok_from_host(stop_ref,&mut ready),
+                        Duration::from_millis(250),2,&||Instant::now()<deadline,
+                        |_,_|Ok(Some(plan.to_vec())),
+                        |receipt,identity,snapshot|{
+                            assert!(std::str::from_utf8(snapshot).unwrap().contains("\"freshness\":\"retained-only\""));
+                            let index=views.get();
+                            assert_eq!(identity,plan[index]);
+                            assert_eq!(receipt.revision,revision+2*index as u64);
+                            assert_eq!(receipt.floor,BlackChpokPhaseArchiveFloor::blackchpok_from_identity(identity));
+                            views.set(index+1);
+                            if identity==accepted{stop_ref.store(true,Ordering::Release);}
                             Ok(())
                         }).unwrap();
                     assert_eq!(views.get(),3);
+                    let retained=BlackChpokHistoryRetention::blackchpok_claim(
+                        &host.0,&consumer.0,&consumer_anchor.0,hash,host_profile,prior,
+                        BlackChpokHistoryReceipt{revision:revision+4,floor:target}).unwrap();
+                    assert_eq!(retained.blackchpok_receipt(hash).unwrap(),BlackChpokHistoryReceipt{revision:revision+4,floor:target});
+                    drop(retained);
             }
             // Normal cooperative stop is mandatory. The child guard
             // terminates only a failed or abandoned isolated test process.
