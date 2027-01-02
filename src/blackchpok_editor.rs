@@ -145,6 +145,18 @@ impl BlackChpokEditorSnapshot {
         let before=blackchpok_editor_text(tools.blackchpok_read_bounded(&path,BLACKCHPOK_EDITOR_MAX_BYTES)?)?;
         Ok(Self{tools,path,before})
     }
+    // Direct human-authored draft, not a model tool or a write grant.
+    // Preserve exact bytes (including BOM and mixed line endings); only
+    // the explicit changed range is presented for review.
+    fn blackchpok_preview_draft(&self,draft:&str)->Result<String,BlackChpokToolCode>{
+        let proposed=blackchpok_editor_text(draft.as_bytes().to_vec())?;
+        if self.before.starts_with('\u{feff}')!=proposed.starts_with('\u{feff}'){
+            return Err(BlackChpokToolCode::InvalidArguments);
+        }
+        let current=self.tools.blackchpok_read_bounded(&self.path,BLACKCHPOK_EDITOR_MAX_BYTES)?;
+        if current!=self.before.as_bytes(){return Err(BlackChpokToolCode::StaleRevision);}
+        Ok(proposed)
+    }
     fn blackchpok_preview(&self,old:&str,new:&str)->Result<String,BlackChpokToolCode>{
         let BlackChpokObservation::Preview{proposed}=self.tools.blackchpok_execute(
             BlackChpokRequest::PreviewEdit{path:&self.path,expected:self.before.as_bytes(),
@@ -169,6 +181,50 @@ fn blackchpok_changed_range<'a>(old: &'a str, new: &'a str) -> (usize, Vec<&'a s
         .take_while(|(x,y)| x == y).count();
     (prefix+1, a[prefix..a.len()-suffix].to_vec(), b[prefix..b.len()-suffix].to_vec())
 }
+// Match Unicode characters without confusing folded byte offsets with
+// the original draft. Whole-character boundaries remain exact.
+fn blackchpok_draft_matches(text:&str,needle:&str,case:bool)->Vec<std::ops::Range<usize>>{
+    if needle.is_empty()||needle.len()>1024{return Vec::new();}
+    if case{return text.match_indices(needle).map(|(i,s)|i..i+s.len()).collect();}
+    let mut folded=String::new();
+    let mut boundaries=std::collections::BTreeMap::new();
+    for (offset,ch) in text.char_indices(){
+        boundaries.insert(folded.len(),offset);
+        folded.extend(ch.to_lowercase());
+    }
+    boundaries.insert(folded.len(),text.len());
+    let needle=needle.to_lowercase();
+    folded.match_indices(&needle).filter_map(|(i,s)|{
+        Some(*boundaries.get(&i)?..*boundaries.get(&(i+s.len()))?)
+    }).collect()
+}
+
+fn blackchpok_replace_draft(text:&str,needle:&str,replacement:&str,case:bool,one:Option<usize>)
+    ->Result<String,BlackChpokToolCode>{
+    if replacement.contains('\0')||replacement.len()>BLACKCHPOK_EDITOR_MAX_BYTES{
+        return Err(BlackChpokToolCode::InvalidArguments);
+    }
+    let ranges=blackchpok_draft_matches(text,needle,case);
+    let mut out=String::with_capacity(text.len());
+    let mut end=0;
+    for (index,range) in ranges.into_iter().enumerate(){
+        if one.is_some_and(|selected|selected!=index){continue;}
+        let size=out.len().saturating_add(range.start-end).saturating_add(replacement.len());
+        if size>BLACKCHPOK_EDITOR_MAX_BYTES{return Err(BlackChpokToolCode::LimitExceeded);}
+        out.push_str(&text[end..range.start]);
+        out.push_str(replacement);
+        end=range.end;
+    }
+    if out.len().saturating_add(text.len()-end)>BLACKCHPOK_EDITOR_MAX_BYTES{
+        return Err(BlackChpokToolCode::LimitExceeded);
+    }
+    out.push_str(&text[end..]);
+    if text.starts_with('\u{feff}')!=out.starts_with('\u{feff}'){
+        return Err(BlackChpokToolCode::InvalidArguments);
+    }
+    Ok(out)
+}
+
 struct BlackChpokEditorDelta{
     line:usize,removed:usize,added:usize,before:String,after:String,
 }
@@ -264,6 +320,13 @@ fn blackchpok_quick_matches(path:&str,query:&str)->bool{
 pub(crate) struct BlackChpokEditor{
     tabs:Vec<String>,
     root:String,path:String,old:String,new:String,
+    manual_draft:Option<String>,
+    find_open:bool,
+    find_query:String,
+    find_replacement:String,
+    find_case:bool,
+    find_selected:usize,
+    find_focus:bool,
     worker:Option<Receiver<Result<BlackChpokEditorResult,BlackChpokToolCode>>>,
     view:Option<BlackChpokEditorResult>,
     error:Option<BlackChpokToolCode>,
@@ -287,7 +350,17 @@ pub(crate) struct BlackChpokEditor{
 }
 impl BlackChpokEditor {
     pub(crate) fn blackchpok_shutdown_has_draft(&self)->bool{
-        !self.old.is_empty()||!self.new.is_empty()
+        !self.old.is_empty()||!self.new.is_empty()||self.blackchpok_manual_dirty()
+    }
+    fn blackchpok_manual_dirty(&self)->bool{
+        self.manual_draft.as_ref().is_some_and(|draft|
+            self.view.as_ref().is_none_or(|view|draft!=&view.snapshot.before))
+    }
+    fn blackchpok_clear_draft_review(&mut self){
+        if let Some(view)=&mut self.view{view.proposed=None;view.delta=None;}
+    }
+    fn blackchpok_reset_manual(&mut self){
+        self.manual_draft=None;self.find_open=false;self.find_selected=0;
     }
     pub(crate) fn blackchpok_busy(&self)->bool{
         self.worker.is_some()||self.search_worker.is_some()||self.browser_worker.is_some()||self.quick_worker.is_some()
@@ -301,11 +374,11 @@ impl BlackChpokEditor {
         !self.blackchpok_busy()&&!self.blackchpok_shutdown_has_draft()
     }
     fn blackchpok_discard_preview_draft(&mut self){
-        self.old.clear();self.new.clear();
-        if let Some(view)=&mut self.view{view.proposed=None;view.delta=None;}
+        self.old.clear();self.new.clear();self.blackchpok_reset_manual();
+        self.blackchpok_clear_draft_review();
     }
     fn blackchpok_reset_root(&mut self){
-        self.tabs.clear();
+        self.tabs.clear();self.blackchpok_reset_manual();
         self.path.clear();self.view=None;self.error=None;self.old.clear();self.new.clear();
         self.search_target=None;self.search_result=None;self.search_error=None;
         self.browser=None;self.browser_error=None;self.scope=None;
@@ -657,6 +730,9 @@ impl BlackChpokEditor {
                             if self.tabs.len()>=16{self.tabs.remove(0);}
                             self.tabs.push(view.snapshot.path.clone());
                         }
+                        if self.view.as_ref().is_none_or(|previous|!Arc::ptr_eq(&previous.snapshot,&view.snapshot)){
+                            self.blackchpok_reset_manual();
+                        }
                         self.scope=Some(view.snapshot.tools.clone());self.view=Some(view);
                     }
                     Err(error)=>self.error=Some(error)
@@ -673,11 +749,15 @@ impl BlackChpokEditor {
         let tr=|key:&str|language.blackchpok_text(key);
         let mut switch=None;
         let mut close=None;
+        let mut review_manual=false;
+        let mut draft_changed=false;
+        let mut invalid_draft=false;
         let navigate=self.blackchpok_can_navigate();
         ui.horizontal_wrapped(|ui|{
             for (i,path) in self.tabs.iter().enumerate(){
                 ui.push_id(path,|ui|{
                     let name=path.rsplit('/').next().unwrap_or(path);
+                    let name=if self.path==*path&&self.blackchpok_manual_dirty(){format!("{name} *")}else{name.to_owned()};
                     if ui.add_enabled(navigate,egui::Button::selectable(self.path==*path,name)).on_hover_text(path).clicked(){
                         switch=Some(path.clone());
                     }
@@ -688,31 +768,57 @@ impl BlackChpokEditor {
         if let Some(i)=close{
             if self.tabs.remove(i)==self.path{
                 self.path.clear();self.view=None;self.search_target=None;self.error=None;
+                self.blackchpok_reset_manual();
                 switch=self.tabs.last().cloned();
             }
         }
         if let Some(path)=switch{
             if let Some(tools)=self.blackchpok_retained_scope(){
                 self.path=path.clone();self.view=None;self.search_target=None;self.error=None;
+                self.blackchpok_reset_manual();
                 self.blackchpok_start(ui.ctx(),move||Ok(BlackChpokEditorResult{
                     snapshot:Arc::new(BlackChpokEditorSnapshot::blackchpok_read_scoped(tools,path)?),proposed:None,delta:None}));
             }
         }
-        if let Some(view)=&self.view{
-            let snapshot=&view.snapshot;
+        let busy=self.blackchpok_busy();
+        if let Some(snapshot)=self.view.as_ref().map(|view|view.snapshot.clone()){
             let lang=snapshot.path.rsplit_once('.').map_or("",|(_,ext)|ext);
             ui.horizontal_wrapped(|ui|{
                 ui.strong(&snapshot.path);
-                ui.weak(format!("{} · {} B",tr("blackchpok_editor_before"),snapshot.before.len()));
+                ui.weak(format!("{} B",self.manual_draft.as_ref().map_or(snapshot.before.len(),String::len)));
+                if self.manual_draft.is_none()&&ui.add_enabled(!busy&&self.old.is_empty()&&self.new.is_empty(),
+                    egui::Button::new(tr("blackchpok_editor_edit_text"))).clicked(){
+                    self.manual_draft=Some(snapshot.before.clone());
+                    self.blackchpok_clear_draft_review();
+                }
+                if ui.button(tr("blackchpok_editor_find_file")).clicked(){
+                    self.find_open=!self.find_open;self.find_focus=self.find_open;
+                }
+                if self.manual_draft.is_some(){
+                    if self.blackchpok_manual_dirty(){ui.weak(tr("blackchpok_editor_unsaved_text"));}
+                    review_manual=ui.add_enabled(!busy&&self.blackchpok_manual_dirty(),
+                        egui::Button::new(tr("blackchpok_editor_review_text"))).clicked();
+                }
             });
             let h=(ui.available_height()*0.63).clamp(240.,720.);
             egui::ScrollArea::both().id_salt(("blackchpok_editor_before",&snapshot.path)).max_height(h).auto_shrink([false,false]).show(ui,|ui|{
-                let mut text=snapshot.before.as_str();
                 let mut layout=|ui:&egui::Ui,text:&dyn egui::TextBuffer,_:f32|
                     crate::blackchpok_syntax::blackchpok_highlight(ui,text,f32::INFINITY,15.,lang);
-                let output=egui::TextEdit::multiline(&mut text).id_salt(&snapshot.path).code_editor()
+                let mut readonly=snapshot.before.as_str();
+                let previous=self.manual_draft.clone();
+                let text:&mut dyn egui::TextBuffer=match &mut self.manual_draft{
+                    Some(draft) if !busy=>draft,
+                    Some(draft)=>{readonly=draft.as_str();&mut readonly},
+                    None=>&mut readonly,
+                };
+                let output=egui::TextEdit::multiline(text).id_salt(&snapshot.path).code_editor()
+                    .char_limit(BLACKCHPOK_EDITOR_MAX_BYTES)
                     .frame(false).margin(egui::Margin{left:62,right:8,top:4,bottom:4})
                     .desired_width(f32::INFINITY).layouter(&mut layout).show(ui);
+                draft_changed|=output.response.changed();
+                if output.response.has_focus()&&ui.input_mut(|i|i.consume_key(egui::Modifiers::COMMAND,egui::Key::F)){
+                    self.find_open=true;self.find_focus=true;
+                }
                 let clip=ui.clip_rect();
                 for (i,row) in output.galley.rows.iter().enumerate(){
                     let pos=output.galley_pos+row.pos.to_vec2();
@@ -722,11 +828,77 @@ impl BlackChpokEditor {
                             egui::FontId::monospace(15.),ui.visuals().weak_text_color());
                     }
                 }
+                if draft_changed&&self.manual_draft.as_ref().is_some_and(|draft|
+                    draft.len()>BLACKCHPOK_EDITOR_MAX_BYTES||draft.contains('\0')
+                    ||draft.starts_with('\u{feff}')!=snapshot.before.starts_with('\u{feff}')){
+                    self.manual_draft=previous;
+                    invalid_draft=true;
+                    draft_changed=false;
+                }
             });
+            if self.find_open{
+                let mut open=true;
+                let mut replace=None;
+                egui::Window::new(tr("blackchpok_editor_find_file"))
+                    .id(egui::Id::new("blackchpok_editor_find_dialog"))
+                    .default_width(480.).collapsible(false).open(&mut open).show(ui.ctx(),|ui|{
+                        ui.label(tr("blackchpok_editor_find_text"));
+                        let input=ui.add(egui::TextEdit::singleline(&mut self.find_query).char_limit(256).desired_width(f32::INFINITY));
+                        if self.find_focus{input.request_focus();self.find_focus=false;}
+                        let case_changed=ui.checkbox(&mut self.find_case,tr("blackchpok_editor_find_case")).changed();
+                        if input.changed()||case_changed{self.find_selected=0;}
+                        let current=self.manual_draft.as_deref().unwrap_or(&snapshot.before);
+                        let ranges=blackchpok_draft_matches(current,&self.find_query,self.find_case);
+                        self.find_selected=self.find_selected.min(ranges.len().saturating_sub(1));
+                        ui.horizontal(|ui|{
+                            if ui.add_enabled(!ranges.is_empty(),egui::Button::new("◀")).clicked(){
+                                self.find_selected=(self.find_selected+ranges.len()-1)%ranges.len();
+                            }
+                            ui.label(format!("{}: {} / {}",tr("blackchpok_wb_results"),
+                                if ranges.is_empty(){0}else{self.find_selected+1},ranges.len()));
+                            if ui.add_enabled(!ranges.is_empty(),egui::Button::new("▶")).clicked(){
+                                self.find_selected=(self.find_selected+1)%ranges.len();
+                            }
+                        });
+                        if let Some(range)=ranges.get(self.find_selected){
+                            let line=current[..range.start].bytes().filter(|&b|b==b'\n').count()+1;
+                            ui.weak(format!("{}: {line}",tr("blackchpok_editor_search_line")));
+                            ui.add(egui::Label::new(&current[range.clone()]).selectable(true));
+                        }
+                        ui.label(tr("blackchpok_editor_replace_text"));
+                        ui.add(egui::TextEdit::singleline(&mut self.find_replacement).char_limit(8192).desired_width(f32::INFINITY));
+                        let can_replace=!busy&&self.manual_draft.is_some()&&!ranges.is_empty();
+                        ui.horizontal_wrapped(|ui|{
+                            if ui.add_enabled(can_replace,egui::Button::new(tr("blackchpok_editor_replace_one"))).clicked(){replace=Some(Some(self.find_selected));}
+                            if ui.add_enabled(can_replace,egui::Button::new(tr("blackchpok_editor_replace_all"))).clicked(){replace=Some(None);}
+                            if ui.button(tr("blackchpok_review_cancel")).clicked(){self.find_open=false;}
+                        });
+                    });
+                self.find_open&=open;
+                if let (Some(which),Some(draft))=(replace,self.manual_draft.as_ref()){
+                    match blackchpok_replace_draft(draft,&self.find_query,&self.find_replacement,self.find_case,which){
+                        Ok(updated)=>{self.manual_draft=Some(updated);draft_changed=true;}
+                        Err(error)=>self.error=Some(error),
+                    }
+                }
+            }
+        }
+        if draft_changed{self.blackchpok_clear_draft_review();self.error=None;}
+        if invalid_draft{self.error=Some(BlackChpokToolCode::InvalidArguments);}
+        if review_manual&&!draft_changed&&!invalid_draft{
+            if let (Some(view),Some(draft))=(&self.view,&self.manual_draft){
+                let snapshot=view.snapshot.clone();let draft=draft.clone();
+                self.blackchpok_clear_draft_review();
+                self.blackchpok_start(ui.ctx(),move||{
+                    let proposed=snapshot.blackchpok_preview_draft(&draft)?;
+                    let delta=BlackChpokEditorDelta::blackchpok_new(&snapshot.before,&proposed);
+                    Ok(BlackChpokEditorResult{snapshot,proposed:Some(proposed),delta:Some(delta)})
+                });
+            }
         }
         ui.separator();
         ui.heading(tr("blackchpok_editor_preview_title"));
-        ui.label(tr("blackchpok_editor_readonly_notice"));
+        ui.label(tr(if self.manual_draft.is_some(){"blackchpok_editor_draft_notice"}else{"blackchpok_editor_readonly_notice"}));
         let busy=self.blackchpok_busy();
         if self.blackchpok_shutdown_has_draft(){
             ui.weak(tr("blackchpok_editor_draft_navigation"));
@@ -740,7 +912,7 @@ impl BlackChpokEditor {
         let path_changed=ui.add_enabled(navigate,egui::TextEdit::singleline(&mut self.path)
             .hint_text(tr("blackchpok_editor_path")).char_limit(4096).desired_width(f32::INFINITY)).changed();
         if root_changed{self.blackchpok_reset_root();}
-        else if path_changed{self.view=None;self.error=None;self.old.clear();self.new.clear();self.search_target=None;}
+        else if path_changed{self.view=None;self.error=None;self.old.clear();self.new.clear();self.search_target=None;self.blackchpok_reset_manual();}
         let root=PathBuf::from(&self.root);
         if ui.add_enabled(navigate&&root.is_absolute()&&!self.path.is_empty(),egui::Button::new(tr("blackchpok_editor_read"))).clicked(){
             let path=self.path.clone();let root=root.clone();let retained=self.blackchpok_retained_scope();
@@ -759,7 +931,7 @@ impl BlackChpokEditor {
                 _=>"blackchpok_editor_unavailable",
             }));
         }
-        if self.view.is_some(){
+        if self.view.is_some()&&self.manual_draft.is_none(){
             ui.label(tr("blackchpok_editor_old"));
             let changed_old=ui.add_enabled(!busy,egui::TextEdit::multiline(&mut self.old).char_limit(8192)
                 .desired_rows(3).desired_width(f32::INFINITY)).changed();
@@ -812,7 +984,7 @@ impl BlackChpokEditor {
             }
         }
         if ui.add_enabled(self.blackchpok_can_navigate()&&(self.view.is_some()||self.error.is_some()),egui::Button::new(tr("blackchpok_editor_clear"))).clicked(){
-            self.view=None;self.error=None;self.old.clear();self.new.clear();self.search_target=None;
+            self.view=None;self.error=None;self.old.clear();self.new.clear();self.search_target=None;self.blackchpok_reset_manual();
         }
         self.blackchpok_show_search(ui,language,&root);
     }
@@ -958,6 +1130,19 @@ mod blackchpok_tests{
         }
     }
     #[test]
+    fn blackchpok_draft_find_replace_preserves_utf8_and_exact_bytes(){
+        let original="\u{feff}Привіт\r\nПРИВІТ\r\n";
+        let ranges=blackchpok_draft_matches(original,"привіт",false);
+        assert_eq!(ranges.len(),2);
+        assert_eq!(&original[ranges[1].clone()],"ПРИВІТ");
+        assert_eq!(blackchpok_replace_draft(original,"привіт","Hello",false,Some(1)).unwrap(),
+            "\u{feff}Привіт\r\nHello\r\n");
+        assert_eq!(blackchpok_replace_draft(original,"привіт","",false,None).unwrap(),"\u{feff}\r\n\r\n");
+        assert!(blackchpok_replace_draft(original,"\u{feff}","",true,None).is_err());
+        assert!(blackchpok_replace_draft(original,"Привіт","\0",true,None).is_err());
+        assert!(blackchpok_replace_draft("aa","a",&"x".repeat(BLACKCHPOK_EDITOR_MAX_BYTES),true,None).is_err());
+    }
+    #[test]
     fn blackchpok_editor_uses_guardian_without_writing(){
         let root=std::env::temp_dir().canonicalize().unwrap().join(format!("blackchpok_editor_{}_{}",
             std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
@@ -970,9 +1155,19 @@ mod blackchpok_tests{
         std::fs::write(&path,bytes).unwrap();
         let snapshot=BlackChpokEditorSnapshot::blackchpok_read(tmp.0.clone(),"source.rs".into()).unwrap();
         assert_eq!(snapshot.blackchpok_preview("two","three").unwrap(),"one\r\nthree\r\n");
+        assert_eq!(snapshot.blackchpok_preview_draft("one\r\nmanual\r\n").unwrap(),"one\r\nmanual\r\n");
+        assert!(snapshot.blackchpok_preview_draft("\0").is_err());
+        let mut editor=BlackChpokEditor{view:Some(BlackChpokEditorResult{
+            snapshot:Arc::new(BlackChpokEditorSnapshot::blackchpok_read(tmp.0.clone(),"source.rs".into()).unwrap()),
+            proposed:None,delta:None}),manual_draft:Some("edited".into()),..Default::default()};
+        assert!(editor.blackchpok_shutdown_has_draft());
+        assert!(!editor.blackchpok_can_navigate());
+        editor.blackchpok_discard_preview_draft();
+        assert!(editor.blackchpok_can_navigate());
         assert_eq!(std::fs::read(&path).unwrap(),bytes);
         assert!(snapshot.blackchpok_preview("absent","three").is_err());
         std::fs::write(&path,b"changed").unwrap();
         assert_eq!(snapshot.blackchpok_preview("two","three"),Err(BlackChpokToolCode::StaleRevision));
+        assert_eq!(snapshot.blackchpok_preview_draft("manual"),Err(BlackChpokToolCode::StaleRevision));
     }
 }

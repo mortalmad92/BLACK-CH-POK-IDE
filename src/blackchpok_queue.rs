@@ -2441,42 +2441,65 @@ impl BlackChpokNativeQueue {
         BlackChpokDisplayRow{task,cold:archived||cold.is_some(),result_len,dependency_count}
     }
 
-    // Globally unique chat results with a deterministic exclusive chat-ID
-    // cursor. No unbounded in-memory set, no fixed history-depth ceiling.
-    // Return a single extra row as the next-page sentinel.
+    // Match the whole conversation, not only the last turn. The current
+    // format has no persisted wall-clock activity field: use the newest
+    // task in durable queue order. Neither task IDs nor attempt numbers
+    // encode the order of pending and settled turns reliably.
     pub(crate) fn blackchpok_global_chat_page(&self,query:&str,before:Option<&str>,
         include:impl Fn(&BlackChpokTask)->bool)->io::Result<Vec<BlackChpokDisplayRow>>{
         if query.chars().count()>128||before.is_some_and(|id|!blackchpok_valid_id(id)){
             return Err(blackchpok_invalid("Chat search cursor or query"));
         }
         let needle=query.trim().to_lowercase();
-        let mut rows=std::collections::BTreeMap::<String,BlackChpokDisplayRow>::new();
-        self.blackchpok_visit_chat_rows(None,|task,cold,archived|{
-            let id=task.spec.chat_id.as_str();
-            if before.is_some_and(|cursor|id>=cursor)||!include(task){return Ok(());}
-            if rows.len()>BLACKCHPOK_CHAT_PAGE_SIZE
-                &&rows.first_key_value().is_some_and(|(smallest,_)|id<smallest.as_str()){
-                return Ok(());
+        let mut rows=Vec::new();
+        let mut passed=before.is_none();
+        // Bounded recent-scope cache only; correctness does not depend on
+        // its retention. Older duplicate scopes are rechecked on disk.
+        let mut checked=std::collections::VecDeque::<String>::new();
+        for page in 0..self.blackchpok_task_count().div_ceil(32){
+            for row in self.blackchpok_display_page(page)?{
+                let task=&row.task;
+                if !passed{
+                    if before==Some(task.spec.id.as_str()){passed=true;}
+                    continue;
+                }
+                if !include(task)||checked.contains(&task.spec.chat_id){continue;}
+                let mut latest=None;
+                let mut matched=needle.is_empty();
+                self.blackchpok_visit_chat_rows(Some(&task.spec.chat_id),|turn,cold,archived|{
+                    if turn.spec.workspace!=task.spec.workspace{
+                        return Err(blackchpok_denied("Conflicting transcript scope"));
+                    }
+                    latest=Some(Self::blackchpok_chat_projection(turn,cold,archived,true));
+                    if !matched{
+                        matched=turn.spec.chat_id.to_lowercase().contains(&needle)
+                            ||turn.spec.goal.to_lowercase().contains(&needle);
+                        if !matched&&turn.status==BlackChpokTaskStatus::Done&&!turn.recovery_required{
+                            matched=if let Some(pin)=cold{
+                                let result=if archived||self.segmented{
+                                    blackchpok_load_checkpoint(&self.root,turn,pin)?.result
+                                }else{
+                                    self.blackchpok_read_display_result(&turn.blackchpok_ticket())?
+                                };
+                                result.to_lowercase().contains(&needle)
+                            }else{turn.result.to_lowercase().contains(&needle)};
+                        }
+                    }
+                    Ok(())
+                })?;
+                if checked.len()==128{checked.pop_front();}
+                checked.push_back(task.spec.chat_id.clone());
+                let latest=latest.ok_or_else(||blackchpok_denied("Chat scope missing"))?;
+                // An older turn of a previously displayed chat cannot
+                // reappear after the exclusive newest-task cursor.
+                if latest.task.spec.id==task.spec.id&&matched{
+                    rows.push(latest);
+                    if rows.len()>BLACKCHPOK_CHAT_PAGE_SIZE{return Ok(rows);}
+                }
             }
-            let mut found=needle.is_empty()||id.to_lowercase().contains(&needle)
-                ||task.spec.goal.to_lowercase().contains(&needle);
-            if !found&&task.status==BlackChpokTaskStatus::Done&&!task.recovery_required{
-                found=if let Some(pin)=cold{
-                    let result=if archived||self.segmented{
-                        blackchpok_load_checkpoint(&self.root,task,pin)?.result
-                    }else{
-                        self.blackchpok_read_display_result(&task.blackchpok_ticket())?
-                    };
-                    result.to_lowercase().contains(&needle)
-                }else{task.result.to_lowercase().contains(&needle)};
-            }
-            if found{
-                rows.insert(id.to_owned(),Self::blackchpok_chat_projection(task,cold,archived,true));
-                if rows.len()>BLACKCHPOK_CHAT_PAGE_SIZE+1{rows.pop_first();}
-            }
-            Ok(())
-        })?;
-        Ok(rows.into_values().rev().collect())
+        }
+        if !passed{return Err(blackchpok_denied("Chat cursor missing"));}
+        Ok(rows)
     }
 
     // Scope-exact transcript, newest first, using an exclusive task ID
@@ -4563,13 +4586,17 @@ mod blackchpok_tests {
         assert!(q.blackchpok_search_display_window("",0).is_err());
         let first=q.blackchpok_global_chat_page("ok",None,|_|true).unwrap();
         assert_eq!(first.len(),BLACKCHPOK_CHAT_PAGE_SIZE+1);
-        let cursor=first[BLACKCHPOK_CHAT_PAGE_SIZE-1].task.spec.chat_id.as_str();
+        let cursor=first[BLACKCHPOK_CHAT_PAGE_SIZE-1].task.spec.id.as_str();
         let second=q.blackchpok_global_chat_page("ok",Some(cursor),|_|true).unwrap();
         assert!(!second.is_empty());
-        assert!(second.iter().all(|r|r.task.spec.chat_id.as_str()<cursor));
+        assert!(first.iter().take(BLACKCHPOK_CHAT_PAGE_SIZE).all(|r|
+            second.iter().all(|s|s.task.spec.chat_id!=r.task.spec.chat_id)));
+        assert!(q.blackchpok_global_chat_page("ok",Some("missing"),|_|true).is_err());
         let old=q.blackchpok_global_chat_page("ПРИЙНЯТА ВІДПОВІДЬ",None,|_|true).unwrap();
         assert_eq!(old.len(),1);
-        assert_eq!(old[0].task.spec.id,"search_0");
+        // Match an early answer, but represent the most recent turn of
+        // that same conversation rather than the matching historic row.
+        assert_eq!(old[0].task.spec.id,"search_39");
         assert!(q.blackchpok_global_chat_page("ok",None,|_|false).unwrap().is_empty());
         let recent=q.blackchpok_chat_transcript_page("chat","trusted-root",None).unwrap();
         assert_eq!(recent.len(),BLACKCHPOK_CHAT_PAGE_SIZE+1);
@@ -4581,6 +4608,24 @@ mod blackchpok_tests {
         assert!(older.iter().find(|r|r.task.spec.id=="search_1").unwrap().task.result.is_empty());
         assert!(q.blackchpok_chat_transcript_page("chat","foreign",Some(cursor)).is_err());
         assert_eq!(fs::read(&path).unwrap(),raw);
+    }
+
+    #[test]
+    fn blackchpok_chat_listing_orders_by_latest_turn_and_not_chat_id(){
+        let tmp=BlackChpokTemp::blackchpok_new();
+        let mut q=BlackChpokNativeQueue::blackchpok_open(&tmp.0).unwrap();
+        for (id,chat,goal) in [("first","a","Needle"),("second","z","needle"),("third","a","follow up")]{
+            let mut spec=blackchpok_spec(id,true,&[]);
+            spec.chat_id=chat.into();spec.goal=goal.into();
+            q.blackchpok_enqueue(spec).unwrap();
+        }
+        let all=q.blackchpok_global_chat_page("needle",None,|_|true).unwrap();
+        assert_eq!(all.iter().map(|r|r.task.spec.id.as_str()).collect::<Vec<_>>(),["third","second"]);
+        let older=q.blackchpok_global_chat_page("needle",Some("third"),|_|true).unwrap();
+        assert_eq!(older.iter().map(|r|r.task.spec.id.as_str()).collect::<Vec<_>>(),["second"]);
+        let none=q.blackchpok_global_chat_page("",Some("second"),|_|true).unwrap();
+        assert!(none.is_empty());
+        assert_eq!(q.blackchpok_task_count(),3);
     }
 
     #[test]

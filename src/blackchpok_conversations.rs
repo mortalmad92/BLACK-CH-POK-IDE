@@ -479,7 +479,7 @@ impl BlackChpokQueuePanel {
         let rows = self.conversations.blackchpok_search_cache()
             .and_then(|cache| cache.rows.as_deref()).unwrap_or_default();
         let next_cursor = (rows.len() > BLACKCHPOK_CHAT_PAGE_SIZE)
-            .then(|| rows[BLACKCHPOK_CHAT_PAGE_SIZE - 1].task.spec.chat_id.clone());
+            .then(|| rows[BLACKCHPOK_CHAT_PAGE_SIZE - 1].task.spec.id.clone());
         let search_failed = self.conversations.blackchpok_search_cache()
             .is_some_and(|cache| cache.rows.is_none());
         egui::ScrollArea::vertical()
