@@ -205,7 +205,7 @@ pub(super) fn blackchpok_welcome(
 // match every search token against the label and shortcut; clamp selection.
 const BLACKCHPOK_PALETTE_COMMANDS: &[(usize, &str, &str)] = &[
     (0, "blackchpok_wb_project", "Ctrl+O"),
-    (1, "blackchpok_wb_file", "Ctrl+P"),
+    (12, "blackchpok_wb_file", "Ctrl+P"),
     (3, "blackchpok_wb_side", "Ctrl+B"),
     (4, "blackchpok_model_catalog_title", ""),
     (5, "blackchpok_panel_queue", ""),
@@ -233,6 +233,7 @@ impl BlackChpokVisualFoundation {
     pub(super) fn blackchpok_workbench_action(&mut self, action: usize) {
         match action {
             0 | 11 => {
+                self.editor.blackchpok_close_quick_open();
                 self.workbench.new_chat = action == 11;
                 self.workbench.project_path = self.editor.blackchpok_root().to_owned();
                 self.workbench.project = true;
@@ -243,6 +244,7 @@ impl BlackChpokVisualFoundation {
                 self.workbench.search = false;
             }
             2 => {
+                self.editor.blackchpok_close_quick_open();
                 self.workbench.filter.clear();
                 self.workbench.palette_selection = 0;
                 self.workbench.palette_focus = true;
@@ -255,6 +257,10 @@ impl BlackChpokVisualFoundation {
                 if !show {
                     self.preferences.visible[5] = true;
                 }
+            }
+            12 => {
+                self.workbench.commands = false;
+                self.editor.blackchpok_begin_quick_open();
             }
             4 => self.workbench.models = true,
             5 => self.preferences.visible[4] = true,
@@ -392,6 +398,11 @@ impl BlackChpokVisualFoundation {
         }
         if let Some(action) = chosen {
             self.blackchpok_workbench_action(action);
+        }
+        if !self.workbench.project && !self.workbench.commands && !self.review_open {
+            if let Some(action) = self.editor.blackchpok_quick_open_dialog(ctx, lang) {
+                self.blackchpok_workbench_action(action);
+            }
         }
         if self.workbench.project {
             let mut open = true;

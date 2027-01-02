@@ -7,6 +7,8 @@ Use the [Python/Tk design references and porting instructions](blackchpok_design
 
 ## Desktop workbench
 
+Restored compact Ctrl+P quick-open dialog from the shared Python workspace.py blob e51ed5c, palette.py and 02-quick-open.png. Uses bounded background Guardian indexing, EN/UK token filter, arrow selection, Enter/double-click/Open, Cancel/Esc, and fresh revision-checked file reading. The current security policy limits it to supported text files inside the selected project; no fallback home scan or unrestricted disk dialog. Added index/exclusion tests; current CI and visual comparison are pending.
+
 STABLE 40d1559 rust/native_menu/src/blackchpok_workspace.rs and docs/tk-reference/main-explorer.png guide the native split layout, platform fonts, cards and command palette. Preserve the independent agent draft until explicit transfer or accepted live submission. The current editor remains a guarded preview. Local Windows IDE tests passed 259 with 9 ignored. Visual review covered the Ukrainian desktop at normal and maximized sizes. The earlier hosted results below apply only to the recorded revisions.
 
 ## Verified paths

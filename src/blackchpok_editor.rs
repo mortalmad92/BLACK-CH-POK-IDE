@@ -210,6 +210,56 @@ fn blackchpok_browser_parent(folder:&str)->&str{
     folder.rsplit_once('/').map_or(".",|(parent,_)|parent)
 }
 
+// main/STABLE workspace.py quick_open_index and palette.py compact picker.
+// All traversal uses the existing Guardian workspace boundary.
+struct BlackChpokQuickIndex{
+    tools:Arc<BlackChpokWorkspaceTools>,
+    files:Vec<String>,
+    limited:bool,
+    skipped:usize,
+}
+fn blackchpok_quick_index(tools:Arc<BlackChpokWorkspaceTools>)->Result<BlackChpokQuickIndex,BlackChpokToolCode>{
+    let mut index=BlackChpokQuickIndex{tools:tools.clone(),files:Vec::new(),limited:false,skipped:0};
+    let mut pending=vec![(".".to_owned(),0usize)];
+    let(mut entries,mut dirs)=(0usize,0usize);
+    'scan: while let Some((folder,depth))=pending.pop(){
+        dirs+=1;
+        let listing=match blackchpok_browser_listing(tools.clone(),folder.clone()){
+            Ok(listing)=>listing,
+            Err(error) if folder=="."=>return Err(error),
+            Err(error)=>{
+                index.skipped+=1;
+                index.limited|=error==BlackChpokToolCode::LimitExceeded;
+                continue;
+            }
+        };
+        let mut children=Vec::new();
+        for entry in listing.entries{
+            if entries==BLACKCHPOK_SEARCH_ENTRIES{index.limited=true;break 'scan;}
+            entries+=1;
+            let Some(path)=blackchpok_browser_child(&folder,&entry.name)else{
+                index.skipped+=1;index.limited=true;continue;
+            };
+            if entry.kind==BlackChpokEntryKind::Directory{
+                if depth<BLACKCHPOK_SEARCH_DEPTH&&dirs+pending.len()+children.len()<BLACKCHPOK_SEARCH_DIRS{
+                    children.push(path);
+                }else{index.limited=true;}
+            }else if blackchpok_searchable(&entry.name){
+                if index.files.len()==5000{index.limited=true;break 'scan;}
+                index.files.push(path);
+            }
+        }
+        pending.extend(children.into_iter().rev().map(|path|(path,depth+1)));
+    }
+    tools.blackchpok_verify_root()?;
+    index.files.sort();
+    Ok(index)
+}
+fn blackchpok_quick_matches(path:&str,query:&str)->bool{
+    let path=path.to_lowercase();
+    query.to_lowercase().split_whitespace().all(|term|path.contains(term))
+}
+
 #[derive(Default)]
 pub(crate) struct BlackChpokEditor{
     tabs:Vec<String>,
@@ -227,13 +277,20 @@ pub(crate) struct BlackChpokEditor{
     browser:Option<BlackChpokBrowserListing>,
     browser_worker:Option<Receiver<Result<BlackChpokBrowserListing,BlackChpokToolCode>>>,
     browser_error:Option<BlackChpokToolCode>,
+    quick_open:bool,
+    quick_focus:bool,
+    quick_query:String,
+    quick_selection:usize,
+    quick_index:Option<BlackChpokQuickIndex>,
+    quick_worker:Option<Receiver<Result<BlackChpokQuickIndex,BlackChpokToolCode>>>,
+    quick_error:Option<BlackChpokToolCode>,
 }
 impl BlackChpokEditor {
     pub(crate) fn blackchpok_shutdown_has_draft(&self)->bool{
         !self.old.is_empty()||!self.new.is_empty()
     }
     pub(crate) fn blackchpok_busy(&self)->bool{
-        self.worker.is_some()||self.search_worker.is_some()||self.browser_worker.is_some()
+        self.worker.is_some()||self.search_worker.is_some()||self.browser_worker.is_some()||self.quick_worker.is_some()
     }
     pub(crate) fn blackchpok_root(&self)->&str{&self.root}
     pub(crate) fn blackchpok_project(&mut self,ctx:&egui::Context,root:String){
@@ -252,6 +309,7 @@ impl BlackChpokEditor {
         self.path.clear();self.view=None;self.error=None;self.old.clear();self.new.clear();
         self.search_target=None;self.search_result=None;self.search_error=None;
         self.browser=None;self.browser_error=None;self.scope=None;
+        self.quick_index=None;self.quick_error=None;self.quick_open=false;self.quick_query.clear();
     }
     fn blackchpok_retained_scope(&self)->Option<Arc<BlackChpokWorkspaceTools>>{
         self.scope.clone().or_else(||self.browser.as_ref().map(|v|v.tools.clone()))
@@ -303,7 +361,142 @@ impl BlackChpokEditor {
         }
     }
     pub(crate) fn blackchpok_tick(&mut self){
-        self.blackchpok_poll();self.blackchpok_poll_search();self.blackchpok_poll_browser();
+        self.blackchpok_poll();self.blackchpok_poll_search();self.blackchpok_poll_browser();self.blackchpok_poll_quick();
+    }
+    pub(crate) fn blackchpok_begin_quick_open(&mut self){
+        self.quick_open=true;self.quick_focus=true;self.quick_query.clear();self.quick_selection=0;
+        self.quick_index=None;self.quick_error=None;
+    }
+    pub(crate) fn blackchpok_close_quick_open(&mut self){self.quick_open=false;}
+    fn blackchpok_start_quick_index(&mut self,ctx:&egui::Context){
+        if !self.blackchpok_can_navigate(){return;}
+        let root=PathBuf::from(&self.root);
+        let retained=self.blackchpok_retained_scope();
+        let (send,receive)=mpsc::sync_channel(1);
+        let ctx=ctx.clone();
+        match std::thread::Builder::new().name("blackchpok_quick_open".into()).spawn(move||{
+            let result=blackchpok_editor_scope(root,retained).and_then(blackchpok_quick_index);
+            let _=send.send(result);ctx.request_repaint();
+        }){
+            Ok(_)=>self.quick_worker=Some(receive),
+            Err(_)=>self.quick_error=Some(BlackChpokToolCode::Unavailable),
+        }
+    }
+    fn blackchpok_poll_quick(&mut self){
+        let Some(worker)=&self.quick_worker else{return;};
+        match worker.try_recv(){
+            Ok(result)=>{
+                self.quick_worker=None;
+                match result{
+                    Ok(index)=>{self.scope=Some(index.tools.clone());self.quick_index=Some(index);}
+                    Err(error)=>self.quick_error=Some(error),
+                }
+            }
+            Err(mpsc::TryRecvError::Empty)=>{}
+            Err(mpsc::TryRecvError::Disconnected)=>{
+                self.quick_worker=None;self.quick_error=Some(BlackChpokToolCode::Unavailable);
+            }
+        }
+    }
+    // Compact Tk picker. Never index an unbound home directory.
+    pub(crate) fn blackchpok_quick_open_dialog(&mut self,ctx:&egui::Context,lang:&BlackChpokLanguage)->Option<usize>{
+        if !self.quick_open{return None;}
+        let tr=|key:&str|lang.blackchpok_text(key);
+        let has_project=PathBuf::from(&self.root).is_absolute();
+        if has_project&&self.quick_index.is_none()&&self.quick_error.is_none()&&self.blackchpok_can_navigate(){
+            self.blackchpok_start_quick_index(ctx);
+        }
+        let mut open=true;let mut cancel=false;let mut project=false;let mut selected=None;
+        let ready=self.blackchpok_can_navigate();
+        let field=egui::Id::new("blackchpok_quick_open_filter");
+        egui::Window::new(tr("blackchpok_quick_title"))
+            .id(egui::Id::new("blackchpok_quick_open"))
+            .default_width(460.).collapsible(false)
+            .anchor(egui::Align2::CENTER_CENTER,[0.,0.]).open(&mut open)
+            .show(ctx,|ui|{
+                let focused=self.quick_focus||ctx.memory(|m|m.has_focus(field));
+                let (up,down,enter)=if focused{
+                    ui.input_mut(|i|{
+                        cancel|=i.consume_key(egui::Modifiers::NONE,egui::Key::Escape);
+                        (i.consume_key(egui::Modifiers::NONE,egui::Key::ArrowUp),
+                         i.consume_key(egui::Modifiers::NONE,egui::Key::ArrowDown),
+                         i.consume_key(egui::Modifiers::NONE,egui::Key::Enter))
+                    })
+                }else{(false,false,false)};
+                ui.label(tr("blackchpok_quick_hint"));
+                let input=ui.add(egui::TextEdit::singleline(&mut self.quick_query)
+                    .id(field).char_limit(256).desired_width(f32::INFINITY));
+                if self.quick_focus{input.request_focus();self.quick_focus=false;}
+                if input.changed(){self.quick_selection=0;}
+                if !has_project{
+                    ui.weak(tr("blackchpok_quick_project"));
+                    project=ui.add_enabled(ready,egui::Button::new(tr("blackchpok_wb_project"))).clicked();
+                }
+                if self.blackchpok_shutdown_has_draft(){ui.weak(tr("blackchpok_editor_draft_navigation"));}
+                if self.quick_worker.is_some(){ui.spinner();ui.label(tr("blackchpok_files_busy"));}
+                if let Some(error)=self.quick_error{
+                    ui.label(tr(match error{
+                        BlackChpokToolCode::LimitExceeded=>"blackchpok_editor_limit",
+                        BlackChpokToolCode::StaleRevision=>"blackchpok_editor_stale",
+                        BlackChpokToolCode::PermissionDenied=>"blackchpok_editor_denied",
+                        _=>"blackchpok_editor_unavailable",
+                    }));
+                    if ui.button(tr("blackchpok_files_refresh")).clicked(){self.quick_error=None;}
+                }
+                if let Some(index)=&self.quick_index{
+                    let matches:Vec<_>=index.files.iter().filter(|path|blackchpok_quick_matches(path,&self.quick_query)).collect();
+                    let count=matches.len();
+                    let visible=count.min(200);
+                    let step=i32::from(down)-i32::from(up);
+                    self.quick_selection=self.quick_selection.min(visible.saturating_sub(1))
+                        .saturating_add_signed(step as isize).min(visible.saturating_sub(1));
+                    egui::Frame::group(ui.style()).inner_margin(6.).show(ui,|ui|{
+                        egui::ScrollArea::vertical().id_salt("blackchpok_quick_results").max_height(170.).show(ui,|ui|{
+                            ui.set_min_height(150.);
+                            if matches.is_empty(){ui.weak(tr("blackchpok_quick_empty"));}
+                            for (number,path) in matches.iter().take(visible).enumerate(){
+                                let row=ui.add_sized([ui.available_width(),26.],
+                                    egui::Button::new(path.as_str()).selected(number==self.quick_selection));
+                                if number==self.quick_selection&&(step!=0||input.changed()){
+                                    row.scroll_to_me(Some(egui::Align::Center));
+                                }
+                                if row.clicked(){self.quick_selection=number;input.request_focus();}
+                                if ready&&row.double_clicked(){selected=Some((index.tools.clone(),(*path).to_string()));}
+                            }
+                        });
+                    });
+                    if index.limited||index.skipped>0{
+                        ui.weak(format!("{} · {}: {}",tr("blackchpok_editor_search_limited"),
+                            tr("blackchpok_editor_search_skipped"),index.skipped));
+                    }
+                    ui.horizontal_wrapped(|ui|{
+                        ui.weak(format!("{}: {} / {}",tr("blackchpok_wb_results"),visible,count));
+                        let choose=ui.add_enabled(ready&&visible>0,egui::Button::new(tr("blackchpok_quick_open"))
+                            .fill(ui.visuals().selection.bg_fill));
+                        if choose.clicked()||(enter&&ready){
+                            if let Some(path)=matches.get(self.quick_selection){
+                                selected=Some((index.tools.clone(),(*path).to_string()));
+                            }
+                        }
+                        cancel|=ui.button(tr("blackchpok_review_cancel")).clicked();
+                    });
+                }else{cancel|=ui.button(tr("blackchpok_review_cancel")).clicked();}
+            });
+        if !open||cancel{self.quick_open=false;return None;}
+        if project{self.quick_open=false;return Some(0);}
+        if let Some((tools,path))=selected{
+            if !self.blackchpok_can_navigate(){return None;}
+            let root=PathBuf::from(&self.root);
+            self.path=path.clone();self.view=None;self.error=None;self.search_target=None;
+            self.blackchpok_start(ctx,move||{
+                let tools=blackchpok_editor_scope(root,Some(tools))?;
+                Ok(BlackChpokEditorResult{snapshot:Arc::new(BlackChpokEditorSnapshot::blackchpok_read_scoped(tools,path)?),
+                    proposed:None,delta:None})
+            });
+            self.quick_open=false;
+            return Some(1);
+        }
+        None
     }
     pub(crate) fn blackchpok_show_files(&mut self,ui:&mut egui::Ui,language:&BlackChpokLanguage)->bool{
         let tr=|key:&str|language.blackchpok_text(key);
@@ -665,6 +858,10 @@ mod blackchpok_tests{
         assert!(blackchpok_browser_child(".","../secret").is_none());
         assert!(blackchpok_browser_child(".","a\\\\b").is_none());
         assert!(blackchpok_browser_listing(Arc::clone(&tools),"../".into()).is_err());
+        let index=blackchpok_quick_index(tools.clone()).unwrap();
+        assert_eq!(index.files,["a.rs","src/b.rs"]);
+        assert!(blackchpok_quick_matches("src/Привіт.rs","SRC ПРИВІТ"));
+        assert!(!blackchpok_quick_matches("src/Привіт.rs","secret"));
         let snapshot=BlackChpokEditorSnapshot::blackchpok_read_scoped(tools,path).unwrap();
         assert_eq!(snapshot.before,"Привіт");
         let mut editor=BlackChpokEditor{browser:Some(listing),..Default::default()};

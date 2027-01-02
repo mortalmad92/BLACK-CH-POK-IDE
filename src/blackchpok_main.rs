@@ -328,7 +328,7 @@ impl eframe::App for BlackChpokVisualFoundation {
         if !self.workbench.project && !self.review_open{
             ctx.input_mut(|i|{
                 for (mods,key,n) in [(egui::Modifiers::COMMAND|egui::Modifiers::SHIFT,egui::Key::P,2),
-                    (egui::Modifiers::COMMAND,egui::Key::P,1),(egui::Modifiers::COMMAND,egui::Key::O,0),
+                    (egui::Modifiers::COMMAND,egui::Key::P,12),(egui::Modifiers::COMMAND,egui::Key::O,0),
                     (egui::Modifiers::COMMAND,egui::Key::B,3),(egui::Modifiers::COMMAND|egui::Modifiers::SHIFT,egui::Key::F,7)]{
                     if i.consume_key(mods,key){action=Some(n);break;}
                 }
@@ -343,7 +343,7 @@ impl eframe::App for BlackChpokVisualFoundation {
                 let name=std::path::Path::new(self.editor.blackchpok_root()).file_name().and_then(|n|n.to_str()).unwrap_or(tr("blackchpok_wb_none"));
                 if ui.add(egui::Button::new(format!("{}  ▾",name.chars().take(26).collect::<String>())).frame(false)).clicked(){action=Some(0);}
                 ui.menu_button(tr("blackchpok_wb_menu"),|ui|{
-                    for (idx,k) in [(0,"blackchpok_wb_project"),(1,"blackchpok_wb_file"),(7,"blackchpok_editor_search_title")]{
+                    for (idx,k) in [(0,"blackchpok_wb_project"),(12,"blackchpok_wb_file"),(7,"blackchpok_editor_search_title")]{
                         if ui.button(tr(k)).clicked(){action=Some(idx);ui.close();}
                     }
                 });
@@ -512,7 +512,7 @@ impl eframe::App for BlackChpokVisualFoundation {
                         ui.strong(if self.workbench.search{tr("blackchpok_editor_search_title")}else{labels[5]});
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
-                        if ui.button("+").on_hover_text(tr("blackchpok_wb_file")).clicked(){self.blackchpok_workbench_action(1);}
+                        if ui.button("+").on_hover_text(tr("blackchpok_wb_file")).clicked(){self.blackchpok_workbench_action(12);}
                     });
                 });
                 egui::ScrollArea::vertical().id_salt("blackchpok_editor_panel").show(ui,|ui|{
@@ -520,7 +520,7 @@ impl eframe::App for BlackChpokVisualFoundation {
                         self.editor.blackchpok_search_panel(ui,&locale);
                         if ui.button(labels[5]).clicked(){self.workbench.search=false;}
                     }else if self.workbench.editor{self.editor.blackchpok_show(ui,&locale);}
-                    else if let Some(idx)=blackchpok_workbench::blackchpok_welcome(ui,&locale,accent){self.blackchpok_workbench_action(idx);}
+                    else if let Some(idx)=blackchpok_workbench::blackchpok_welcome(ui,&locale,accent){self.blackchpok_workbench_action(if idx==1{12}else{idx});}
                 });
             }
         });
