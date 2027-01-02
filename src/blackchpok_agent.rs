@@ -111,7 +111,7 @@ pub enum BlackChpokAgentPhase { Idle, Running, AwaitingEditReview, AwaitingResul
 pub enum BlackChpokAgentStep { Idle, BlackChpokObservation, EditReview, ResultReview, Stopped }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BlackChpokAgentError {
-    InvalidState, Storage, Tool(BlackChpokToolCode), Model(BlackChpokModelError), ContextFull, Cancelled,
+    InvalidState, Storage, Tool(BlackChpokToolCode), Model(BlackChpokModelError), ContextFull, StepLimit, EditLimit, Cancelled,
 }
 
 struct BlackChpokAgentActive {
@@ -343,6 +343,10 @@ impl BlackChpokAgent {
     }
 
     fn blackchpok_event(&mut self, event: BlackChpokAgentEvent) {
+        #[cfg(test)]
+        if let BlackChpokAgentEvent::ToolRejected(code)=&event{
+            eprintln!("BLACKCHPOK_TOOL_REJECTED {code:?}");
+        }
         if let Some(a) = self.active.as_mut() { a.events.push(event); }
     }
 
@@ -577,7 +581,7 @@ impl BlackChpokAgent {
             }
         }
         if stop.load(Ordering::Acquire){self.blackchpok_stop()?;return Ok(BlackChpokAgentStep::Stopped);}
-        self.blackchpok_fence_run_error(BlackChpokAgentError::ContextFull)
+        self.blackchpok_fence_run_error(BlackChpokAgentError::StepLimit)
     }
 
     /// Explicit host approval must not publish an outstanding result if
@@ -1502,7 +1506,7 @@ mod blackchpok_tests {
                 _=>vec![BlackChpokAgentAction::Final{text:"not approved".into()}],
             });
             match scenario{
-                0=>assert_eq!(agent.blackchpok_run_to_review(&mut model,100,1,&stop),Err(BlackChpokAgentError::ContextFull)),
+                0=>assert_eq!(agent.blackchpok_run_to_review(&mut model,100,1,&stop),Err(BlackChpokAgentError::StepLimit)),
                 1=>assert_eq!(agent.blackchpok_run_to_review(&mut model,100,8,&stop),Err(BlackChpokAgentError::Model(BlackChpokModelError::Unavailable))),
                 2=>{
                     assert_eq!(agent.blackchpok_run_to_review(&mut model,100,8,&stop),Ok(BlackChpokAgentStep::ResultReview));
@@ -1704,7 +1708,7 @@ mod blackchpok_tests {
             let result=agent.blackchpok_run_guardian_to_review(&mut model,&mut backend,100,2,&stop);
             match scenario{
                 0=>{
-                    assert_eq!(result,Err(BlackChpokAgentError::ContextFull));
+                    assert_eq!(result,Err(BlackChpokAgentError::StepLimit));
                     assert_eq!(backend.calls,1);
                     assert_eq!(model.calls,2);
                     assert!(matches!(agent.blackchpok_events().last(),Some(BlackChpokAgentEvent::CompilerDiagnostic{..})));

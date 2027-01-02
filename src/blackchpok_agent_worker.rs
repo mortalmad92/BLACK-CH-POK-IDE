@@ -191,7 +191,7 @@ fn blackchpok_execute_guardian_review(agent:&mut BlackChpokAgent,model:&mut impl
         match boundary?{
             BlackChpokAgentStep::Stopped=>return Ok(BlackChpokWorkerStatus::Stopped),
             BlackChpokAgentStep::EditReview=>{
-                if edits>=8{agent.blackchpok_stop()?;return Err(E::ContextFull);}
+                if edits>=8{agent.blackchpok_stop()?;return Err(E::EditLimit);}
                 if stop.load(Ordering::Acquire){agent.blackchpok_stop()?;return Ok(BlackChpokWorkerStatus::Stopped);}
                 let edit=agent.blackchpok_edit_review().ok_or(E::InvalidState)?;
                 let before=std::str::from_utf8(edit.blackchpok_before()).map_err(|_|E::InvalidState)?;

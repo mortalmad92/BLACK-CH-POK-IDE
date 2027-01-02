@@ -57,8 +57,10 @@ fn blackchpok_identity(prompt:&BlackChpokAgentPrompt<'_>)->String{
 // Derive progress only from typed host observations, never from model text.
 fn blackchpok_progress_hint(events:&[&BlackChpokAgentEvent])->&'static str{
     match events.last().copied(){
+        None|Some(BlackChpokAgentEvent::ToolRejected(crate::blackchpok_verification::BlackChpokToolCode::StaleRevision))=>
+            "\nHost status: no current source for an edit. For a file change, return only the read action now. Use the exact relative file path from the goal. No edit until the read succeeds.",
         Some(BlackChpokAgentEvent::Read{..})=>
-            "\nHost status: read completed. Use the observed source for the next action. Do not repeat the same read unless the source changed.",
+            "\nHost status: read completed. For a requested change to this source, return only the edit_exact JSON action now. Use the exact observed path and source.",
         Some(BlackChpokAgentEvent::EditApplied{..})=>
             "\nHost status: edit applied. If the goal is complete, return the final JSON action now. Do not repeat the edit.",
         _=>"",
@@ -254,7 +256,15 @@ impl<S:BlackChpokNativeSession> BlackChpokLocalModel for BlackChpokNativeModel<S
         eprintln!("BLACKCHPOK_STEP events={} prompt={} output_limit={} generated={}",
             prompt.events.len(),ids.len(),max,result.generated_tokens);
         match blackchpok_action(&result.text){
-            Ok(action)=>Ok(action),
+            Ok(action)=>{
+                #[cfg(test)]
+                eprintln!("BLACKCHPOK_ACTION {}",match &action{
+                    BlackChpokAgentAction::Read{..}=>"read",BlackChpokAgentAction::List{..}=>"list",
+                    BlackChpokAgentAction::EditExact{..}=>"edit_exact",BlackChpokAgentAction::EditLines{..}=>"edit_lines",
+                    BlackChpokAgentAction::Plan{..}=>"plan",BlackChpokAgentAction::Final{..}=>"final",
+                });
+                Ok(action)
+            },
             Err(BlackChpokModelError::InvalidResponse)=>{
                 // A single local format retry, only after a COMPLETE
                 // invalid response. Never repair or execute its contents.
@@ -719,7 +729,9 @@ pub(crate) mod blackchpok_tests{
         let rejected=BlackChpokAgentEvent::EditRejected{path:"a.rs".into()};
         let events=[read.clone(),read,applied,rejected];
         let prompt=|n|BlackChpokAgentPrompt{goal:"edit applied",events:&events[..n],mode:BlackChpokPermissionMode::Workspace};
-        assert!(!blackchpok_base(&prompt(0)).contains("Host status"));
+        assert!(blackchpok_base(&prompt(0)).contains("no current source"));
+        let stale=BlackChpokAgentEvent::ToolRejected(crate::blackchpok_verification::BlackChpokToolCode::StaleRevision);
+        assert_eq!(blackchpok_progress_hint(&[&events[0],&stale]),blackchpok_progress_hint(&[]));
         for n in 2..=4{
             let hint=match n{2=>"read completed",3=>"edit applied",_=>""};
             for text in [blackchpok_base(&prompt(n)),blackchpok_compact_base(&prompt(n)).unwrap()]{
