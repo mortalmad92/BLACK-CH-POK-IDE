@@ -62,12 +62,13 @@ mod blackchpok_native_bridge;
 use blackchpok_review_cabinet::BlackChpokReviewCabinet;
 use eframe::egui;
 mod blackchpok_visual;
+mod blackchpok_workbench;
 mod blackchpok_language;
 mod blackchpok_preferences;
 use blackchpok_preferences::{BlackChpokPreferences, BlackChpokSavePolicy, BlackChpokTheme, blackchpok_preferences_path, blackchpok_load_preferences, blackchpok_save_preferences};
 use std::{path::PathBuf, time::Instant};
 use blackchpok_language::{BlackChpokLanguage, BlackChpokLanguages};
-use blackchpok_visual::{blackchpok_atom_icon, blackchpok_emblem, blackchpok_language_button, blackchpok_panel_icon, blackchpok_quick_action};
+use blackchpok_visual::{blackchpok_atom_icon, blackchpok_emblem, blackchpok_language_button, blackchpok_panel_icon};
 
 impl BlackChpokTheme {
     fn blackchpok_visuals(self) -> egui::Visuals {
@@ -149,6 +150,7 @@ struct BlackChpokVisualFoundation {
     model_hub: blackchpok_model_hub::BlackChpokModelHub,
     editor: blackchpok_editor::BlackChpokEditor,
     queue_panel: blackchpok_queue_panel::BlackChpokQueuePanel,
+    workbench:blackchpok_workbench::BlackChpokWorkbench,
     review_open: bool,
     close_state:BlackChpokCloseState,
 }
@@ -160,7 +162,7 @@ impl Default for BlackChpokVisualFoundation {
             languages: BlackChpokLanguages::blackchpok_bundled(), preference_path: None,
             save_failed: false, window_observed: None, panel_gesture: false, panel_observed: [None; 6],
             review_cabinet: BlackChpokReviewCabinet::default(), review_open: false,
-            close_state:BlackChpokCloseState::Open,
+            workbench:Default::default(),close_state:BlackChpokCloseState::Open,
             model_hub:Default::default(),editor:Default::default(),queue_panel:Default::default(),
         }
     }
@@ -307,16 +309,34 @@ impl eframe::App for BlackChpokVisualFoundation {
         let labels = [tr("blackchpok_panel_activity"), tr("blackchpok_panel_files"), tr("blackchpok_panel_terminal"), tr("blackchpok_panel_agent"), tr("blackchpok_panel_queue"), tr("blackchpok_panel_editor")];
         let accent = if self.preferences.theme == BlackChpokTheme::Light { egui::Color32::from_rgb(180, 83, 43) }
             else { egui::Color32::from_rgb(101, 231, 172) };
-        egui::TopBottomPanel::top("header").show(ctx, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.set_min_height(38.);
-                blackchpok_emblem(ui, 32., 1.);
-                ui.label(egui::RichText::new("BLACK CH·POK").strong().size(16.));
-                ui.separator();
-                for kind in [0, 1, 3, 5, 2, 4] {
-                    if blackchpok_panel_icon(ui, kind, labels[kind], self.preferences.visible[kind], accent) { self.blackchpok_toggle(kind); }
+        use blackchpok_workbench::blackchpok_nav;
+        let wb=|key|locale.blackchpok_text(key);
+        let width=ctx.content_rect().width();
+        let surface=self.preferences.theme.blackchpok_visuals();
+        let bar=if self.preferences.theme==BlackChpokTheme::Dark{egui::Color32::from_rgb(29,34,44)}else{surface.panel_fill};
+        let mut action=None;
+        if !self.workbench.project && !self.review_open{
+            ctx.input_mut(|i|{
+                for (mods,key,n) in [(egui::Modifiers::COMMAND|egui::Modifiers::SHIFT,egui::Key::P,2),
+                    (egui::Modifiers::COMMAND,egui::Key::P,1),(egui::Modifiers::COMMAND,egui::Key::O,0),
+                    (egui::Modifiers::COMMAND,egui::Key::B,3),(egui::Modifiers::COMMAND|egui::Modifiers::SHIFT,egui::Key::F,7)]{
+                    if i.consume_key(mods,key){action=Some(n);break;}
                 }
-                if ui.button(tr("blackchpok_review_title")).clicked() { self.review_open = !self.review_open; }
+            });
+        }
+        egui::TopBottomPanel::top("header").frame(egui::Frame::new().fill(bar).inner_margin(8.)).show(ctx, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.set_min_height(34.);
+                blackchpok_emblem(ui,32.,1.);
+                ui.label(egui::RichText::new("BLACKCHPOK").family(egui::FontFamily::Name("heading".into())).strong().size(15.));
+                ui.label(egui::RichText::new("IDE").color(accent).family(egui::FontFamily::Name("heading".into())).strong().size(15.));
+                let name=std::path::Path::new(self.editor.blackchpok_root()).file_name().and_then(|n|n.to_str()).unwrap_or(tr("blackchpok_wb_none"));
+                if ui.add(egui::Button::new(format!("{}  ▾",name.chars().take(26).collect::<String>())).frame(false)).clicked(){action=Some(0);}
+                ui.menu_button(tr("blackchpok_wb_menu"),|ui|{
+                    for (idx,k) in [(0,"blackchpok_wb_project"),(1,"blackchpok_wb_file"),(7,"blackchpok_editor_search_title")]{
+                        if ui.button(tr(k)).clicked(){action=Some(idx);ui.close();}
+                    }
+                });
                 ui.menu_button(tr("blackchpok_layout"), |ui| {
                     if ui.button(tr("blackchpok_restore_layout")).clicked() {
                         self.preferences.visible = BlackChpokPreferences::default().visible;
@@ -326,6 +346,14 @@ impl eframe::App for BlackChpokVisualFoundation {
                         if ui.selectable_label(self.preferences.visible[kind], *label).clicked() { self.blackchpok_toggle(kind); }
                     }
                 });
+                ui.menu_button(tr("blackchpok_wb_agent"),|ui|{
+                    for (n,k) in [(8,"blackchpok_panel_agent"),(4,"blackchpok_model_catalog_title"),(5,"blackchpok_panel_queue")]{
+                        if ui.button(tr(k)).clicked(){action=Some(n);ui.close();}
+                    }
+                });
+                if width>1350.{ui.add_space((ui.max_rect().right()-ui.next_widget_position().x-640.).max(0.));}
+                if ui.button(tr("blackchpok_wb_palette")).clicked(){action=Some(2);}
+                if ui.button("BlackChpok Chain").on_hover_text(tr("blackchpok_review_title")).clicked(){self.review_open=!self.review_open;}
                 for code in ["uk", "en"] {
                     let pack = self.languages.blackchpok_current(code);
                     let name = pack.blackchpok_text("blackchpok_meta_name");
@@ -352,12 +380,27 @@ impl eframe::App for BlackChpokVisualFoundation {
                     });
                 if previous != self.preferences.theme { ctx.set_visuals(self.preferences.theme.blackchpok_visuals()); }
             });
+            ui.add_space(5.);
+            ui.separator();
+            ui.horizontal_wrapped(|ui|{
+                if blackchpok_panel_icon(ui,0,labels[0],self.preferences.visible[0],accent){self.blackchpok_toggle(0);}
+                for (idx,key,kind) in [(1,"blackchpok_wb_code",5),(8,"blackchpok_wb_agent",3),(4,"blackchpok_wb_models",0),(5,"blackchpok_wb_tasks",4),(7,"blackchpok_wb_search",6)]{
+                    let selected=match idx{1=>self.workbench.editor&&!self.workbench.search&&self.preferences.visible[5],8=>self.preferences.visible[3],4=>self.workbench.models,5=>self.preferences.visible[4],_=>self.workbench.search};
+                    if blackchpok_nav(ui,kind,tr(key),selected,accent,false){
+                        match idx{8=>self.blackchpok_toggle(3),5=>self.blackchpok_toggle(4),4=>self.workbench.models=!self.workbench.models,_=>action=Some(idx)}
+                    }
+                }
+                if width>880.{ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
+                    for k in [5,4,3,1]{if blackchpok_panel_icon(ui,k,labels[k],self.preferences.visible[k],accent){self.blackchpok_toggle(k);}}
+                });}
+            });
         });
+        if let Some(idx)=action{self.blackchpok_workbench_action(idx);}
         egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
             ui.horizontal_wrapped(|ui|{
-                ui.label(tr("blackchpok_status_foundation"));
+                ui.weak(concat!("BlackChpok IDE   ·   Rust   ·   v",env!("CARGO_PKG_VERSION")));
                 if self.queue_panel.blackchpok_show_global_status(ui,&locale){self.preferences.visible[4]=true;}
-                if self.model_hub.blackchpok_show_global_status(ui,&locale){self.preferences.visible[3]=true;}
+                if self.model_hub.blackchpok_show_global_status(ui,&locale){self.workbench.models=true;}
             });
             if self.save_failed { ui.label(tr("blackchpok_preferences_error")); }
             if self.languages.blackchpok_rejected() > 0 {
@@ -369,7 +412,10 @@ impl eframe::App for BlackChpokVisualFoundation {
             self.blackchpok_record_panel(2, response.response.rect.height());
         }
         if self.preferences.visible[4] {
-            let response = egui::TopBottomPanel::bottom("queue").resizable(true).default_height(self.preferences.panel_sizes[4] as f32).show(ctx, |ui| { ui.heading(labels[4]); egui::ScrollArea::vertical().id_salt("blackchpok_queue_panel").show(ui,|ui|{
+            let response = egui::TopBottomPanel::bottom("queue").resizable(true).default_height(if self.preferences.panel_sizes[4]==120{(ctx.content_rect().height()*0.4).min(420.)}else{self.preferences.panel_sizes[4] as f32}).show(ctx, |ui| { ui.horizontal(|ui|{
+                ui.heading(labels[4]);
+                if ui.button("×").clicked(){self.blackchpok_toggle(4);}
+            }); egui::ScrollArea::vertical().id_salt("blackchpok_queue_panel").show(ui,|ui|{
                 self.queue_panel.blackchpok_offer_workspace(ui,&locale,self.editor.blackchpok_workspace_draft());
                 self.queue_panel.blackchpok_show_model_review(ui,&locale,self.model_hub.blackchpok_review_observation());
                 self.queue_panel.blackchpok_show(ui,&locale,self.model_hub.blackchpok_shutdown_busy(),&mut self.preferences.host_profile,
@@ -377,21 +423,89 @@ impl eframe::App for BlackChpokVisualFoundation {
             }); });
             self.blackchpok_record_panel(4, response.response.rect.height());
         }
-        if self.preferences.visible[0] {
-            let response = egui::SidePanel::left("activity").resizable(true).default_width(self.preferences.panel_sizes[0] as f32).show(ctx, |ui| { ui.heading(labels[0]); });
-            self.blackchpok_record_panel(0, response.response.rect.width());
-        }
-        if self.preferences.visible[1] {
-            let response = egui::SidePanel::left("files").resizable(true).default_width(self.preferences.panel_sizes[1] as f32).show(ctx, |ui| {
-                ui.heading(labels[1]);
-                if self.editor.blackchpok_show_files(ui,&locale){self.preferences.visible[5]=true;}
+        if self.preferences.visible[0] && width>=850.{
+            egui::SidePanel::left("wb_rail").exact_width(114.).resizable(false).frame(egui::Frame::new().fill(surface.panel_fill).inner_margin(4.)).show(ctx,|ui|{
+                for (idx,kind,key) in [(8,3,"blackchpok_panel_agent"),(0,1,"blackchpok_panel_files"),(5,4,"blackchpok_wb_tasks"),(7,6,"blackchpok_wb_search"),(4,0,"blackchpok_wb_models"),(2,7,"blackchpok_wb_tools")]{
+                    let active=match idx{0=>self.preferences.visible[1],5=>self.preferences.visible[4],7=>self.workbench.search,4=>self.workbench.models,2=>self.workbench.commands,_=>false};
+                    if blackchpok_nav(ui,kind,tr(key),active,accent,true){
+                        match idx{0=>self.blackchpok_toggle(1),8=>self.blackchpok_toggle(3),5=>self.blackchpok_toggle(4),_=>self.blackchpok_workbench_action(idx)}
+                    }
+                }
             });
-            self.blackchpok_record_panel(1, response.response.rect.width());
         }
-        if self.preferences.visible[3] {
-            let response = egui::SidePanel::right("agent").resizable(true).default_width(self.preferences.panel_sizes[3] as f32).show(ctx, |ui| {
-                ui.heading(labels[3]);
-                egui::ScrollArea::vertical().show(ui,|ui|{
+        if self.preferences.visible[1] && (width>=730.||!self.preferences.visible[3]){
+            let response=egui::SidePanel::left("files").resizable(true).width_range(176. ..=width.max(730.)*0.33)
+                .default_width(self.preferences.panel_sizes[1] as f32).frame(egui::Frame::new().fill(surface.extreme_bg_color).inner_margin(9.)).show(ctx,|ui|{
+                ui.horizontal(|ui|{
+                    ui.strong(tr("blackchpok_wb_explorer"));
+                    if ui.button("+").on_hover_text(tr("blackchpok_wb_project")).clicked(){self.blackchpok_workbench_action(0);}
+                });
+                ui.separator();
+                if self.editor.blackchpok_show_files(ui,&locale){self.blackchpok_workbench_action(1);}
+            });
+            self.blackchpok_record_panel(1,response.response.rect.width());
+        }
+        let free=ctx.available_rect().width();
+        if self.preferences.visible[3] && (free>=560.||!self.preferences.visible[5]||!self.workbench.editor){
+            let preferred=if self.preferences.panel_sizes[3]==376{free*0.445}else{self.preferences.panel_sizes[3] as f32};
+            let agent_width=if free<560.||!self.preferences.visible[5]{free-2.}else{preferred};
+            let response=egui::SidePanel::left(egui::Id::new(("wb_agent",width>=1800.,width>=2500.))).resizable(free>=560.).default_width(agent_width)
+                .width_range(240_f32.min(free)..=if free>=560.&&self.preferences.visible[5]{free-285.}else{free})
+                .frame(egui::Frame::new().fill(surface.panel_fill).inner_margin(12.)).show(ctx,|ui|{
+                ui.horizontal(|ui|{
+                    let (r,_)=ui.allocate_exact_size(egui::vec2(24.,26.),egui::Sense::hover());
+                    blackchpok_visual::blackchpok_draw_icon(ui.painter(),r.center(),8,accent);
+                    ui.vertical(|ui|{
+                        ui.label(egui::RichText::new(wb("blackchpok_wb_agent")).family(egui::FontFamily::Name("heading".into())).strong().size(19.));
+                        ui.weak(wb("blackchpok_wb_local"));
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
+                        let status=self.queue_panel.blackchpok_workbench_status(&locale);
+                        if ui.add(egui::Button::new(egui::RichText::new(status).strong()).fill(surface.widgets.active.bg_fill)).on_hover_text(labels[4]).clicked(){self.preferences.visible[4]=true;}
+                    });
+                });
+                ui.add_space(12.);
+                egui::Frame::group(ui.style()).fill(surface.widgets.inactive.bg_fill).inner_margin(12.).show(ui,|ui|{
+                    ui.set_width(ui.available_width());
+                    ui.label(egui::RichText::new(tr("blackchpok_wb_tip")).family(egui::FontFamily::Name("heading".into())).size(15.).strong());
+                    ui.add_space(4.);
+                    ui.label(tr("blackchpok_wb_help"));
+                });
+                ui.add_space((ui.available_height()-188.).max(6.));
+                let tabs=if ui.available_width()>530.{4}else{3};
+                ui.columns(tabs,|cols|{
+                    for (col,(idx,key)) in cols.iter_mut().zip([(5,"blackchpok_wb_tasks"),(0,"blackchpok_panel_files"),(4,"blackchpok_wb_models"),(2,"blackchpok_wb_palette")]){
+                        if col.add_sized([col.available_width(),30.],egui::Button::new(tr(key))).clicked(){self.blackchpok_workbench_action(idx);}
+                    }
+                });
+                ui.separator();
+                if self.queue_panel.blackchpok_workbench_composer(ui,&locale,accent){self.preferences.visible[4]=true;}
+            });
+            if free>=560.&&self.preferences.visible[5]{self.blackchpok_record_panel(3,response.response.rect.width());}
+        }
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(surface.extreme_bg_color).inner_margin(12.)).show(ctx,|ui|{
+            if self.preferences.visible[5]&&ui.available_width()>90.{
+                ui.horizontal(|ui|{
+                    if self.workbench.editor{
+                        if ui.button("‹").on_hover_text(tr("blackchpok_wb_workspace")).clicked(){self.workbench.editor=false;self.workbench.search=false;}
+                        ui.strong(if self.workbench.search{tr("blackchpok_editor_search_title")}else{labels[5]});
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
+                        if ui.button("+").on_hover_text(tr("blackchpok_wb_file")).clicked(){self.blackchpok_workbench_action(1);}
+                    });
+                });
+                egui::ScrollArea::vertical().id_salt("blackchpok_editor_panel").show(ui,|ui|{
+                    if self.workbench.search{
+                        self.editor.blackchpok_search_panel(ui,&locale);
+                        if ui.button(labels[5]).clicked(){self.workbench.search=false;}
+                    }else if self.workbench.editor{self.editor.blackchpok_show(ui,&locale);}
+                    else if let Some(idx)=blackchpok_workbench::blackchpok_welcome(ui,&locale,accent){self.blackchpok_workbench_action(idx);}
+                });
+            }
+        });
+        if self.workbench.models{
+            egui::Window::new(tr("blackchpok_model_catalog_title")).id(egui::Id::new("blackchpok_models"))
+                .default_width(660.).vscroll(true).open(&mut self.workbench.models).show(ctx,|ui|{
                     let reserved=self.queue_panel.blackchpok_model_controls_reserved();
                     if reserved{ui.label(tr("blackchpok_model_session_reserved"));}
                     ui.add_enabled_ui(!reserved,|ui|{
@@ -399,28 +513,8 @@ impl eframe::App for BlackChpokVisualFoundation {
                         self.model_hub.blackchpok_show(ui,&locale);
                     });
                 });
-            });
-            self.blackchpok_record_panel(3, response.response.rect.width());
         }
-        egui::CentralPanel::default().show(ctx, |ui| {
-            if self.preferences.visible[5] {
-                ui.heading(labels[5]);
-                egui::ScrollArea::vertical().id_salt("blackchpok_editor_panel").show(ui,|ui|{
-                ui.vertical_centered(|ui| {
-                    ui.add_space(12.);
-                    blackchpok_emblem(ui, 96., 1.);
-                    ui.heading("BlackChpok IDE");
-                    ui.weak(concat!("v",env!("CARGO_PKG_VERSION")));
-                    ui.label(tr("blackchpok_foundation"));
-                    ui.add_space(12.);
-                    if blackchpok_quick_action(ui, tr("blackchpok_action_files"), "", 1, accent) { self.blackchpok_toggle(1); }
-                    if blackchpok_quick_action(ui, tr("blackchpok_action_agent"), "", 2, accent) { self.blackchpok_toggle(3); }
-                    if blackchpok_quick_action(ui, tr("blackchpok_panel_queue"), "", 4, accent) { self.preferences.visible[4]=true; }
-                });
-                self.editor.blackchpok_show(ui,&locale);
-                });
-            }
-        });
+        self.blackchpok_workbench_dialogs(ctx,&locale);
         if self.review_open {
             let mut open = self.review_open;
             egui::Window::new(tr("blackchpok_review_title")).id(egui::Id::new("blackchpok_review_cabinet"))
@@ -596,13 +690,14 @@ fn blackchpok_run(review_cabinet: BlackChpokReviewCabinet, review_open: bool,
             languages, preference_path: path, save_failed: load_failed,
             window_observed: None, panel_gesture: false, panel_observed: [None; 6],
             review_cabinet, review_open,model_hub,editor:Default::default(),queue_panel,
-            close_state:BlackChpokCloseState::Open,
+            workbench:Default::default(),close_state:BlackChpokCloseState::Open,
         };
         if app.queue_panel.blackchpok_has_prepared_agent()||app.queue_panel.blackchpok_has_host_profile(){
             app.preferences.visible[4]=true;
             // Startup layout is a baseline, not a user preference edit.
             app.save_policy=BlackChpokSavePolicy::blackchpok_new(&app.preferences);
         }
+        blackchpok_workbench::blackchpok_fonts(&cc.egui_ctx);
         cc.egui_ctx.set_visuals(app.preferences.theme.blackchpok_visuals());
         Ok(Box::new(app))
     }))

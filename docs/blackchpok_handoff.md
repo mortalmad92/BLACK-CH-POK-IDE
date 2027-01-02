@@ -3,6 +3,10 @@
 RUST 0.1.0-dev.21 · tested product revision 2214d9ee8bcb283ae45d6b710720900fa1711e43 · development only.
 Check newer runs before acting. Follow [AGENTS](../AGENTS.md) and the [delivery order](blackchpok_roadmap.md).
 
+## Desktop workbench
+
+STABLE 40d1559 rust/native_menu/src/blackchpok_workspace.rs and docs/tk-reference/main-explorer.png guide the native split layout, platform fonts, cards and command palette. Preserve the independent agent draft until explicit transfer or accepted live submission. The current editor remains a guarded preview. Local Windows IDE tests passed 259 with 9 ignored. Visual review covered the Ukrainian desktop at normal and maximized sizes. The earlier hosted results below apply only to the recorded revisions.
+
 ## Verified paths
 
 - The Linux file-resume process test and IDE comparison against the independently ingested Light Node passed. Keep the isolated host provisioning and explicit --ignored test invocation in [Platform Verification](../.github/workflows/blackchpok_platform_verification.yml).

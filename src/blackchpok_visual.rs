@@ -157,20 +157,19 @@ pub(crate) fn blackchpok_panel_icon(
     shown: bool,
     accent: egui::Color32,
 ) -> bool {
-    use egui::{vec2, Rect, Shape, Stroke};
     let response = ui
         .add_sized([31., 29.], egui::Button::selectable(shown, ""))
         .on_hover_text(name);
     response
         .widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, shown, name));
     let p = ui.painter();
-    let center = response.rect.center();
-    let xy = |x, y| center + vec2(x, y);
-    let color = if shown || response.hovered() {
-        accent
-    } else {
-        ui.visuals().text_color()
-    };
+    let color = if shown || response.hovered() { accent } else { ui.visuals().text_color() };
+    blackchpok_draw_icon(p,response.rect.center(),kind,color);
+    response.clicked()
+}
+pub(crate) fn blackchpok_draw_icon(p:&egui::Painter,center:egui::Pos2,kind:usize,color:egui::Color32){
+    use egui::{vec2,Rect,Shape,Stroke};
+    let xy=|x,y|center+vec2(x,y);
     let stroke = Stroke::new(1.4_f32, color);
     let outline = |w, h| {
         p.rect_stroke(
@@ -184,6 +183,23 @@ pub(crate) fn blackchpok_panel_icon(
         p.line_segment([a, b], stroke);
     };
     match kind {
+        6 => {
+            p.circle_stroke(xy(-2.,-2.),5.8,stroke);
+            line(xy(2.,2.),xy(8.,8.));
+        }
+        7 => {
+            for (x,y) in [(-6.,-6.),(6.,-6.),(-6.,6.),(6.,6.)] {
+                p.circle_stroke(xy(x,y),2.4,stroke);
+            }
+            line(xy(-3.,-6.),xy(3.,-6.));
+            line(xy(-6.,-3.),xy(-6.,3.));
+        }
+        8 => {
+            outline(18.,14.);
+            line(xy(0.,-7.),xy(0.,-11.));
+            for x in [-4.,4.]{p.circle_filled(xy(x,-1.),1.2,color);}
+            line(xy(-3.,4.),xy(3.,4.));
+        }
         0 => {
             outline(17., 15.);
             line(xy(-3., -7.), xy(-3., 7.));
@@ -238,7 +254,6 @@ pub(crate) fn blackchpok_panel_icon(
             line(xy(-2., 7.), xy(2., -7.));
         }
     }
-    response.clicked()
 }
 
 pub(crate) fn blackchpok_language_button(ui: &mut egui::Ui, code: &str, name: &str, active: bool) -> egui::Response {

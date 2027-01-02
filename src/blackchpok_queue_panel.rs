@@ -255,6 +255,7 @@ pub(crate) struct BlackChpokQueuePanel{
     agent_limit:Option<&'static str>,
     agent_resume:Option<BlackChpokResumeScope>,
     agent_goal:String,
+    workbench_draft:String,
     agent_goal_notice:Option<bool>,
     inspection:Option<BlackChpokQueueInspection>,
     staged:Option<BlackChpokStagedReview>,
@@ -386,7 +387,44 @@ impl BlackChpokQueuePanel{
         self.worker.is_some()||self.agent_worker.is_some()||self.blackchpok_host_busy()
     }
     pub(crate) fn blackchpok_shutdown_has_draft(&self)->bool{
-        !self.goal.trim().is_empty()||!self.agent_goal.trim().is_empty()||self.pending_goal.is_some()
+        !self.workbench_draft.trim().is_empty()||!self.goal.trim().is_empty()||!self.agent_goal.trim().is_empty()||self.pending_goal.is_some()
+    }
+    pub(crate) fn blackchpok_workbench_status<'a>(&self,lang:&'a BlackChpokLanguage)->&'a str{
+        lang.blackchpok_text(match &self.agent_worker{
+            Some(w) if w.blackchpok_stopping()=>"blackchpok_queue_agent_stopping",
+            Some(w) if !w.blackchpok_idle()=>"blackchpok_wb_running",
+            _=>"blackchpok_wb_waiting",
+        })
+    }
+    pub(crate) fn blackchpok_workbench_composer(&mut self,ui:&mut egui::Ui,lang:&BlackChpokLanguage,accent:egui::Color32)->bool{
+        let tr=|k|lang.blackchpok_text(k);
+        let live=self.agent_worker.as_ref().is_some_and(|w|w.blackchpok_continuous()&&!w.blackchpok_stopping()&&!w.blackchpok_goal_pending());
+        let can_send=live&&self.agent_goal.is_empty();
+        let mut open=false;
+        egui::Frame::group(ui.style()).fill(ui.visuals().widgets.inactive.bg_fill).inner_margin(12.).show(ui,|ui|{
+            ui.set_width(ui.available_width());
+            ui.add(egui::TextEdit::multiline(&mut self.workbench_draft).frame(false).char_limit(8192)
+                .font(egui::FontId::proportional(16.)).hint_text(tr("blackchpok_wb_message")).desired_width(f32::INFINITY).desired_rows(3));
+            ui.horizontal_wrapped(|ui|{
+                ui.weak(tr(if can_send{"blackchpok_wb_live"}else{"blackchpok_wb_draft"}));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
+                    let text=tr(if can_send{"blackchpok_wb_send"}else{"blackchpok_panel_queue"});
+                    let valid=!self.workbench_draft.trim().is_empty()&&self.workbench_draft.len()<=8192;
+                    if ui.add_enabled(!can_send||valid,egui::Button::new(egui::RichText::new(text).color(egui::Color32::BLACK)).fill(accent)).clicked(){
+                        if can_send{
+                            if let Some(worker)=&mut self.agent_worker{
+                                if worker.blackchpok_submit_goal(&self.workbench_draft){
+                                    self.agent_goal=std::mem::take(&mut self.workbench_draft);
+                                    self.agent_goal_notice=None;
+                                }
+                            }
+                        }
+                        open=true;
+                    }
+                });
+            });
+        });
+        open
     }
     pub(crate) fn blackchpok_begin_shutdown(&mut self){
         #[cfg(all(windows,target_arch="x86_64"))]{
@@ -1052,6 +1090,11 @@ impl BlackChpokQueuePanel{
             .hint_text(tr("blackchpok_queue_workspace")).desired_width(f32::INFINITY)).changed(){self.workspace_scope=None;}
         ui.add_enabled(!scope_locked,egui::TextEdit::singleline(&mut self.chat).char_limit(64).hint_text(tr("blackchpok_queue_chat")).desired_width(f32::INFINITY));
         let ready=Path::new(&self.workspace).is_absolute()&&!self.chat.trim().is_empty();
+        if ready&&!self.workbench_draft.trim().is_empty()&&self.goal.is_empty()&&self.pending_goal.is_none()
+            &&ui.button(tr("blackchpok_wb_transfer")).clicked(){
+            self.goal=std::mem::take(&mut self.workbench_draft);
+            self.goal_notice=None;
+        }
         if ui.add_enabled(ready||!self.goal.is_empty(),egui::TextEdit::multiline(&mut self.goal).char_limit(8192).desired_rows(2)
             .hint_text(tr("blackchpok_queue_goal")).desired_width(f32::INFINITY)).changed(){
             self.goal_notice=None;

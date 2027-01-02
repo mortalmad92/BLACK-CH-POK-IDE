@@ -234,7 +234,12 @@ impl BlackChpokEditor {
     pub(crate) fn blackchpok_busy(&self)->bool{
         self.worker.is_some()||self.search_worker.is_some()||self.browser_worker.is_some()
     }
-    fn blackchpok_can_navigate(&self)->bool{
+    pub(crate) fn blackchpok_root(&self)->&str{&self.root}
+    pub(crate) fn blackchpok_project(&mut self,ctx:&egui::Context,root:String){
+        if self.blackchpok_can_navigate()&&PathBuf::from(&root).is_absolute(){self.blackchpok_reset_root();self.root=root;self.blackchpok_start_browser(ctx,".".into());}
+    }
+    pub(crate) fn blackchpok_search_panel(&mut self,ui:&mut egui::Ui,lang:&BlackChpokLanguage){self.blackchpok_show_search(ui,lang,&PathBuf::from(&self.root));}
+    pub(crate) fn blackchpok_can_navigate(&self)->bool{
         !self.blackchpok_busy()&&!self.blackchpok_shutdown_has_draft()
     }
     fn blackchpok_discard_preview_draft(&mut self){
@@ -302,7 +307,6 @@ impl BlackChpokEditor {
         let tr=|key:&str|language.blackchpok_text(key);
         let busy=self.blackchpok_busy();
         let navigate=self.blackchpok_can_navigate();
-        ui.weak(tr("blackchpok_files_notice"));
         if !navigate&&!busy{ui.weak(tr("blackchpok_editor_draft_navigation"));}
         if ui.add_enabled(navigate,egui::TextEdit::singleline(&mut self.root)
             .hint_text(tr("blackchpok_editor_root")).char_limit(4096).desired_width(f32::INFINITY)).changed(){
@@ -310,7 +314,7 @@ impl BlackChpokEditor {
         }
         let mut folder=None;let mut selected=None;
         if ui.add_enabled(!busy&&std::path::Path::new(&self.root).is_absolute(),
-            egui::Button::new(tr("blackchpok_files_refresh"))).clicked(){
+            egui::Button::new(tr("blackchpok_files_refresh"))).on_hover_text(tr("blackchpok_files_notice")).clicked(){
             folder=Some(self.browser.as_ref().map_or(".".to_owned(),|b|b.folder.clone()));
         }
         if self.browser_worker.is_some(){ui.label(tr("blackchpok_files_busy"));}
@@ -332,7 +336,7 @@ impl BlackChpokEditor {
                     let is_dir=entry.kind==BlackChpokEntryKind::Directory;
                     let label=format!("{} {:?}",if is_dir{"▸"}else{"·"},entry.name);
                     let allowed=is_dir||blackchpok_searchable(&entry.name);
-                    if ui.add_enabled(!busy&&allowed&&(is_dir||navigate),egui::Button::new(label)).clicked(){
+                    if ui.add_enabled(!busy&&allowed&&(is_dir||navigate),egui::Button::new(label).frame(false)).clicked(){
                         if let Some(path)=blackchpok_browser_child(&listing.folder,&entry.name){
                             if is_dir{folder=Some(path);}
                             else{selected=Some((Arc::clone(&listing.tools),path));}
@@ -389,7 +393,7 @@ impl BlackChpokEditor {
     fn blackchpok_show_search(&mut self,ui:&mut egui::Ui,language:&BlackChpokLanguage,root:&std::path::Path){
         let tr=|key:&str|language.blackchpok_text(key);
         let busy=self.blackchpok_busy();
-        ui.collapsing(tr("blackchpok_editor_search_title"),|ui|{
+        egui::CollapsingHeader::new(tr("blackchpok_editor_search_title")).default_open(true).show(ui,|ui|{
             ui.weak(tr("blackchpok_editor_search_notice"));
             let changed=ui.add_enabled(!busy,egui::TextEdit::singleline(&mut self.search_query)
                 .hint_text(tr("blackchpok_editor_search_query")).char_limit(BLACKCHPOK_SEARCH_QUERY)
