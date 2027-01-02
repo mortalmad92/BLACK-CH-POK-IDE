@@ -7,9 +7,9 @@ Check newer runs before acting. Follow [AGENTS](../AGENTS.md) and the [delivery 
 
 [Platform 53163677088](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/53163677088) failed on Linux x64 at b9fe88a. The child exceeded the rejection deadline at crypto/tests/blackchpok_archive_process.rs:2334. The shared assertion cannot identify which input timed out or prove that a service started.
 
-Run on Linux from the repository root.
+Run from the repository root on an isolated Linux host with role leases provisioned as in [Platform Verification](../.github/workflows/blackchpok_platform_verification.yml). The test is ignored by default. Require one pass and zero ignored tests.
 
-    cargo test --locked --manifest-path crypto/Cargo.toml --features chain-admission --test blackchpok_archive_process blackchpok_native_roles_export_and_independently_verify_two_blocks -- --exact --nocapture
+    cargo test --locked --manifest-path crypto/Cargo.toml --features chain-admission --test blackchpok_archive_process blackchpok_native_roles_export_and_independently_verify_two_blocks -- --exact --ignored --nocapture
 
 Label the tampered, symlink and replay calls separately. Trace the failing child through validation, lease acquisition and service startup. Fix the cause and require prompt rejection, unchanged head and journals, valid resume once and correct restart. Confirm the named test actually ran. Compare the historical STABLE recovery hints with current Rust receipts only for behavior. Never treat a hint as a checkpoint.
 
