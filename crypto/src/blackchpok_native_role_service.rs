@@ -353,6 +353,29 @@ pub fn blackchpok_native_segmented_tls_service_with(
             listener,source,allowed,identity.blackchpok_certified_key(),peer,control,authorized))
 }
 
+/// Clean installed Light Node host adapter. Unlike the explicit resume
+/// path this cannot initiate recovery. The trusted service host supplies
+/// an already independently admitted OS-vault identity and exact plan.
+/// Native role admission, exclusive leases and canonical replay are shared.
+pub fn blackchpok_native_retained_tls_service_with(
+    args:&[OsString],
+    endpoint:std::net::SocketAddr,
+    identity:&crate::blackchpok_tls_identity::BlackChpokTlsIdentity,
+    peer:Vec<u8>,
+    control:BlackChpokServiceControl<'_>,
+    poll:std::time::Duration,
+    max_steps:usize,
+    authorized:&dyn Fn()->bool,
+    select:impl FnMut(crate::blackchpok_storage_lease::blackchpok_recovery_anchor_store::BlackChpokHistoryReceipt,
+        crate::blackchpok_storage_lease::blackchpok_phase_block_store::BlackChpokPhaseBlockIdentity)
+        ->io::Result<Option<Vec<crate::blackchpok_storage_lease::blackchpok_phase_block_store::BlackChpokPhaseBlockIdentity>>>,
+    publish:impl FnMut(crate::blackchpok_storage_lease::blackchpok_recovery_anchor_store::BlackChpokHistoryReceipt,
+        crate::blackchpok_storage_lease::blackchpok_phase_block_store::BlackChpokPhaseBlockIdentity,&[u8])->io::Result<()>,
+)->io::Result<()>{
+    crate::blackchpok_history_transport::blackchpok_start_retained_loopback(
+        args,endpoint,identity.blackchpok_certified_key(),peer,control,poll,max_steps,authorized,select,publish)
+}
+
 /// Installed Light Node host adapter: exact native resume/replay followed
 /// by the existing managed retained service, with the same OS-vault TLS
 /// identity and explicit loopback endpoint. No network/head authority is
