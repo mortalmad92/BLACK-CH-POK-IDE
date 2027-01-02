@@ -2318,20 +2318,20 @@ fn blackchpok_native_roles_scenario(protected: bool) {
             .arg(envelope);
         command
     };
-    let file_expect_quick_failure=|envelope:&std::path::Path|{
+    let file_expect_quick_failure=|case:&str,envelope:&std::path::Path|{
         let mut child=file_resume_command(envelope)
             .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
         let deadline=std::time::Instant::now()+std::time::Duration::from_secs(5);
         loop{
             if let Some(status)=child.try_wait().unwrap(){
-                assert!(!status.success(),"invalid or replayed envelope must fail closed");
+                assert!(!status.success(),"{case} envelope must fail closed");
                 break;
             }
             if std::time::Instant::now()>=deadline{
                 let pid=child.id().to_string();
                 let _=std::process::Command::new("/bin/kill").args(["-KILL",pid.as_str()]).status();
                 let _=child.wait();
-                panic!("invalid or replayed envelope started a retained service instead of rejecting");
+                panic!("{case} envelope did not exit within the rejection deadline");
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
@@ -2345,10 +2345,10 @@ fn blackchpok_native_roles_scenario(protected: bool) {
     tampered[tamper_at]^=1;
     let tampered_path=file_envelope_root.0.join("tampered.bin");
     std::fs::write(&tampered_path,&tampered).unwrap();
-    file_expect_quick_failure(&tampered_path);
+    file_expect_quick_failure("tampered",&tampered_path);
     let symlink_path=file_envelope_root.0.join("linked.bin");
     std::os::unix::fs::symlink(&proof_path,&symlink_path).unwrap();
-    file_expect_quick_failure(&symlink_path);
+    file_expect_quick_failure("symlink",&symlink_path);
     blackchpok_success(file_call_light("head",Some(file_prior),&[],None),&blackchpok_head(file_prior_identity));
 
     // A valid file resumes the exact successor and then starts the retained
@@ -2399,7 +2399,7 @@ fn blackchpok_native_roles_scenario(protected: bool) {
     drop(verified_host);
     blackchpok_success(file_call_light("head",Some(file_target),&[],None),&blackchpok_head(file_target_identity));
 
-    file_expect_quick_failure(&proof_path);
+    file_expect_quick_failure("replayed",&proof_path);
     blackchpok_success(file_call_light("head",Some(file_target),&[],None),&blackchpok_head(file_target_identity));
 
     }

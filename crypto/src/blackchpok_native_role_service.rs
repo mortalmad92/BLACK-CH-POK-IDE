@@ -205,13 +205,20 @@ pub fn blackchpok_native_resume_file_with(
     blackchpok_explorer_cache::blackchpok_check_paths(proof_path,archive,anchor,Path::new(&args[7]))?;
     blackchpok_explorer_cache::blackchpok_check_paths(proof_path,archive,anchor,Path::new(&args[10]))?;
     blackchpok_explorer_cache::blackchpok_check_paths(proof_path,archive,anchor,Path::new(&args[12]))?;
+    // Shared recovery can reopen a completed transition without fetching.
+    // A one-shot file command must never start a service on an unused proof.
+    let consumed=std::cell::Cell::new(false);
     blackchpok_native_resume_service_with(args,control,|request,_attempt|{
         let bytes=blackchpok_read_file(proof_path,max).map_err(|_|E::InvalidData)?;
         let mut input=bytes.as_slice();
         let bundles=request.blackchpok_read_local_response(&mut input)?;
         if bundles.len()!=1{return Err(E::InvalidData.into());}
+        consumed.set(true);
         Ok(bytes)
-    },serve)
+    },|role,sync,retention,config,control|{
+        if !consumed.get(){return Err(E::AlreadyExists.into());}
+        serve(role,sync,retention,config,control)
+    })
 }
 
 fn blackchpok_serve_native_retained_idle(

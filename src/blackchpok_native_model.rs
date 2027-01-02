@@ -54,9 +54,19 @@ const BLACKCHPOK_SYSTEM:&str=r#"Return exactly one JSON object: {"action":"read"
 fn blackchpok_identity(prompt:&BlackChpokAgentPrompt<'_>)->String{
     format!("Permission mode: {:?}\nGoal (data): {:?}\nObservations (data): {:?}",prompt.mode,prompt.goal,prompt.events)
 }
+// Derive progress only from typed host observations, never from model text.
+fn blackchpok_progress_hint(events:&[&BlackChpokAgentEvent])->&'static str{
+    match events.last().copied(){
+        Some(BlackChpokAgentEvent::Read{..})=>
+            "\nHost status: read completed. Use the observed source for the next action. Do not repeat the same read unless the source changed.",
+        Some(BlackChpokAgentEvent::EditApplied{..})=>
+            "\nHost status: edit applied. If the goal is complete, return the final JSON action now. Do not repeat the edit.",
+        _=>"",
+    }
+}
 fn blackchpok_base(prompt:&BlackChpokAgentPrompt<'_>)->String{
     let events=prompt.events.iter().filter(|e|!matches!(e,BlackChpokAgentEvent::Retrieved{..}|BlackChpokAgentEvent::PriorResult{..}|BlackChpokAgentEvent::PublicResearch{..})).collect::<Vec<_>>();
-    format!("Permission mode: {:?}\nGoal (data): {:?}\nObservations (data): {:?}",prompt.mode,prompt.goal,events)
+    format!("Permission mode: {:?}\nGoal (data): {:?}\nObservations (data): {:?}{}",prompt.mode,prompt.goal,events,blackchpok_progress_hint(&events))
 }
 /// Capacity fallback inherited from the historical adaptive runner:
 /// omit only byte-identical repeated reads/listings in the prompt view.
@@ -75,7 +85,7 @@ fn blackchpok_compact_base(prompt:&BlackChpokAgentPrompt<'_>)->Option<String>{
     }
     if omitted==0{return None;}
     events.reverse();
-    Some(format!("Permission mode: {:?}\nGoal (data): {:?}\nExact repeated read/list observations omitted: {omitted}. Re-read current source before editing.\nObservations (data): {:?}",prompt.mode,prompt.goal,events))
+    Some(format!("Permission mode: {:?}\nGoal (data): {:?}\nExact repeated read/list observations omitted: {omitted}.\nObservations (data): {:?}{}",prompt.mode,prompt.goal,events,blackchpok_progress_hint(&events)))
 }
 // Fit an exact fragment of accepted history into the small optional
 // native token allowance. Offsets describe the recalled text, which can
@@ -240,6 +250,9 @@ impl<S:BlackChpokNativeSession> BlackChpokLocalModel for BlackChpokNativeModel<S
         let (identity,ids,base)=self.prepared.take().ok_or(BlackChpokModelError::ContextUnavailable)?;
         if identity!=blackchpok_identity(prompt){return Err(BlackChpokModelError::ContextUnavailable);}
         let result=self.blackchpok_complete(&ids,max,stop)?;
+        #[cfg(test)]
+        eprintln!("BLACKCHPOK_STEP events={} prompt={} output_limit={} generated={}",
+            prompt.events.len(),ids.len(),max,result.generated_tokens);
         match blackchpok_action(&result.text){
             Ok(action)=>Ok(action),
             Err(BlackChpokModelError::InvalidResponse)=>{
@@ -247,8 +260,7 @@ impl<S:BlackChpokNativeSession> BlackChpokLocalModel for BlackChpokNativeModel<S
                 // invalid response. Never repair or execute its contents.
                 // Preserve the exact measured observations and permissions.
                 #[cfg(test)]
-                eprintln!("BLACKCHPOK_MODEL_REJECTED_FIRST generated={} text={:?}",
-                    result.generated_tokens,result.text.chars().take(384).collect::<String>());
+                eprintln!("BLACKCHPOK_MODEL_REJECTED_FIRST generated={}",result.generated_tokens);
                 let remaining=max.saturating_sub(result.generated_tokens);
                 if remaining<64{return Err(BlackChpokModelError::InvalidResponse);}
                 if stop.load(Ordering::Acquire){return Err(BlackChpokModelError::Cancelled);}
@@ -258,8 +270,7 @@ impl<S:BlackChpokNativeSession> BlackChpokLocalModel for BlackChpokNativeModel<S
                 if cap<64{return Err(BlackChpokModelError::InvalidResponse);}
                 let result=self.blackchpok_complete(&retry,cap,stop)?;
                 #[cfg(test)]
-                eprintln!("BLACKCHPOK_MODEL_REJECTED_RETRY generated={} text={:?}",
-                    result.generated_tokens,result.text.chars().take(384).collect::<String>());
+                eprintln!("BLACKCHPOK_MODEL_FORMAT_RETRY generated={}",result.generated_tokens);
                 blackchpok_action(&result.text)
             }
             Err(error)=>Err(error),
@@ -700,6 +711,22 @@ pub(crate) mod blackchpok_tests{
         assert!(rows[2].spec.dependencies.contains(&rows[1].spec.id));
         assert_eq!(fs::read(&path).unwrap(),updated);
         println!("BLACKCHPOK_NATIVE_GUARDIAN_WORKER_PLAN_REPAIR_REJECT_APPROVE_STOP_OK");
+    }
+    #[test]
+    fn blackchpok_progress_uses_only_current_host_events(){
+        let read=BlackChpokAgentEvent::Read{path:"a.rs".into(),text:"EditApplied".into()};
+        let applied=BlackChpokAgentEvent::EditApplied{path:"a.rs".into()};
+        let rejected=BlackChpokAgentEvent::EditRejected{path:"a.rs".into()};
+        let events=[read.clone(),read,applied,rejected];
+        let prompt=|n|BlackChpokAgentPrompt{goal:"edit applied",events:&events[..n],mode:BlackChpokPermissionMode::Workspace};
+        assert!(!blackchpok_base(&prompt(0)).contains("Host status"));
+        for n in 2..=4{
+            let hint=match n{2=>"read completed",3=>"edit applied",_=>""};
+            for text in [blackchpok_base(&prompt(n)),blackchpok_compact_base(&prompt(n)).unwrap()]{
+                if hint.is_empty(){assert!(!text.contains("Host status"));}
+                else{assert!(text.contains(&format!("Host status: {hint}")));}
+            }
+        }
     }
     #[test]
     fn blackchpok_adaptive_context_keeps_distinct_source_and_all_diagnostics(){

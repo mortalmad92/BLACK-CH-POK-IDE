@@ -4,7 +4,8 @@ All notable product changes in BlackChpok IDE, BlackChpok Chain and BlackChpok L
 
 ## [Unreleased]
 
-Documentation consolidated without a product version increment; see the current handoff and immutable reference archive.
+- Light Node refuses to start a file-resume service when recovery skipped the proof. Negative process checks identify each input separately.
+- Native agent prompts distinguish completed reads and applied edits. Test diagnostics report token counts without model output.
 
 ## [0.1.0-dev.21] - 2026-12-31
 
