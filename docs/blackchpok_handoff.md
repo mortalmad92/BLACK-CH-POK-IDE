@@ -3,7 +3,7 @@
 RUST 0.1.0-dev.21 · tested product revision 2214d9ee8bcb283ae45d6b710720900fa1711e43 · development only.
 Check newer runs before acting. Follow [AGENTS](../AGENTS.md) and the [delivery order](blackchpok_roadmap.md).
 
-Use the [Python/Tk design references and porting instructions](blackchpok_design_restore_uk.md) for every IDE screen. The Rust workbench now has chat search within the current queue page, archive preferences, highlighted read-only file tabs and Model Hub navigation. Full history search, editing parity and visual acceptance across sizes remain open.
+Use the [Python/Tk design references and porting instructions](blackchpok_design_restore_uk.md) for every IDE screen. The Rust workbench now has chat search within the current queue page, archive preferences, highlighted read-only file tabs and Model Hub navigation. The command palette restores the shared main/STABLE 0c9e3c4 palette.py token/shortcut filtering, first-result selection, bounded arrow navigation, double-click/Enter/Execute and Cancel, with EN/UK result counts and empty state. Historical Tk palette.png and STABLE native workspace picker were reviewed. A Rust regression test was added; build, tests and matched running-window comparison for this change are pending. Full history search, editing parity and visual acceptance across sizes remain open.
 
 ## Desktop workbench
 

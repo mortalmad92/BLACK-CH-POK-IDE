@@ -12,6 +12,8 @@ pub(super) struct BlackChpokWorkbench {
     pub commands: bool,
     pub search: bool,
     pub filter: String,
+    palette_selection: usize,
+    palette_focus: bool,
     pub project: bool,
     pub project_path: String,
 }
@@ -199,6 +201,34 @@ pub(super) fn blackchpok_welcome(
     });
     action
 }
+// main 143591b / STABLE 40d1559, blackchpok_ide/palette.py:
+// match every search token against the label and shortcut; clamp selection.
+const BLACKCHPOK_PALETTE_COMMANDS: &[(usize, &str, &str)] = &[
+    (0, "blackchpok_wb_project", "Ctrl+O"),
+    (1, "blackchpok_wb_file", "Ctrl+P"),
+    (3, "blackchpok_wb_side", "Ctrl+B"),
+    (4, "blackchpok_model_catalog_title", ""),
+    (5, "blackchpok_panel_queue", ""),
+    (6, "blackchpok_review_title", ""),
+    (7, "blackchpok_editor_search_title", "Ctrl+Shift+F"),
+    (8, "blackchpok_panel_agent", ""),
+];
+
+fn blackchpok_palette_matches(label: &str, hint: &str, query: &str) -> bool {
+    let searchable = format!("{label} {hint}").to_lowercase();
+    query
+        .to_lowercase()
+        .split_whitespace()
+        .all(|token| searchable.contains(token))
+}
+
+fn blackchpok_palette_selection(index: usize, count: usize, step: i32) -> usize {
+    index
+        .min(count.saturating_sub(1))
+        .saturating_add_signed(step as isize)
+        .min(count.saturating_sub(1))
+}
+
 impl BlackChpokVisualFoundation {
     pub(super) fn blackchpok_workbench_action(&mut self, action: usize) {
         match action {
@@ -214,6 +244,8 @@ impl BlackChpokVisualFoundation {
             }
             2 => {
                 self.workbench.filter.clear();
+                self.workbench.palette_selection = 0;
+                self.workbench.palette_focus = true;
                 self.workbench.commands = true;
             }
             3 => {
@@ -249,46 +281,114 @@ impl BlackChpokVisualFoundation {
         let mut chosen = None;
         if self.workbench.commands {
             let mut open = true;
+            let mut cancelled = false;
+            let mut escape = false;
+            let field_id = egui::Id::new("blackchpok_palette_filter");
             egui::Window::new(tr("blackchpok_wb_palette"))
                 .id(egui::Id::new("blackchpok_palette"))
-                .default_width(420.)
+                .default_width(640.)
                 .collapsible(false)
                 .anchor(Align2::CENTER_TOP, [0., 90.])
                 .open(&mut open)
                 .show(ctx, |ui| {
-                    ui.add(
+                    // Only consume navigation when this palette owns keyboard focus.
+                    let focused = self.workbench.palette_focus
+                        || ctx.memory(|m| m.has_focus(field_id));
+                    let (up, down, enter) = if focused {
+                        ui.input_mut(|i| {
+                            escape = i.consume_key(egui::Modifiers::NONE, egui::Key::Escape);
+                            (
+                                i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
+                                i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
+                                i.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
+                            )
+                        })
+                    } else {
+                        (false, false, false)
+                    };
+                    ui.label(tr("blackchpok_wb_filter"));
+                    let input = ui.add(
                         egui::TextEdit::singleline(&mut self.workbench.filter)
-                            .desired_width(f32::INFINITY)
-                            .hint_text(tr("blackchpok_wb_filter")),
-                    )
-                    .request_focus();
-                    let needle = self.workbench.filter.trim().to_lowercase();
-                    let mut enter = ctx.input(|i| i.key_pressed(egui::Key::Enter));
-                    for (idx, key) in [
-                        "blackchpok_wb_project",
-                        "blackchpok_wb_file",
-                        "blackchpok_wb_palette",
-                        "blackchpok_wb_side",
-                        "blackchpok_model_catalog_title",
-                        "blackchpok_panel_queue",
-                        "blackchpok_review_title",
-                        "blackchpok_editor_search_title",
-                        "blackchpok_panel_agent",
-                    ]
-                    .iter()
-                    .enumerate()
-                    {
-                        if idx == 2 || !tr(key).to_lowercase().contains(&needle) {
-                            continue;
-                        }
-                        if ui.selectable_label(false, tr(key)).clicked() || enter {
-                            chosen = Some(idx);
-                            enter = false;
-                        }
+                            .id(field_id)
+                            .char_limit(128)
+                            .desired_width(f32::INFINITY),
+                    );
+                    if self.workbench.palette_focus {
+                        input.request_focus();
+                        self.workbench.palette_focus = false;
                     }
+                    if input.changed() {
+                        self.workbench.palette_selection = 0;
+                    }
+                    let matches: Vec<_> = BLACKCHPOK_PALETTE_COMMANDS
+                        .iter()
+                        .copied()
+                        .filter(|(_, key, hint)| {
+                            blackchpok_palette_matches(tr(key), hint, &self.workbench.filter)
+                        })
+                        .collect();
+                    let step = i32::from(down) - i32::from(up);
+                    self.workbench.palette_selection = blackchpok_palette_selection(
+                        self.workbench.palette_selection,
+                        matches.len(),
+                        step,
+                    );
+                    ui.add_space(8.);
+                    egui::Frame::group(ui.style()).inner_margin(8.).show(ui, |ui| {
+                        egui::ScrollArea::vertical()
+                            .id_salt("blackchpok_palette_results")
+                            .max_height(290.)
+                            .show(ui, |ui| {
+                                ui.set_min_height(260.);
+                                if matches.is_empty() {
+                                    ui.weak(tr("blackchpok_wb_no_commands"));
+                                }
+                                for (index, &(action, key, hint)) in matches.iter().enumerate() {
+                                    let selected = index == self.workbench.palette_selection;
+                                    let label = if hint.is_empty() {
+                                        tr(key).to_owned()
+                                    } else {
+                                        format!("{}    {hint}", tr(key))
+                                    };
+                                    let row = ui.add_sized(
+                                        [ui.available_width(), 28.],
+                                        egui::Button::new(label).selected(selected),
+                                    );
+                                    if selected && (step != 0 || input.changed()) {
+                                        row.scroll_to_me(Some(egui::Align::Center));
+                                    }
+                                    if row.clicked() {
+                                        self.workbench.palette_selection = index;
+                                        input.request_focus();
+                                    }
+                                    if row.double_clicked() {
+                                        chosen = Some(action);
+                                    }
+                                }
+                            });
+                    });
+                    ui.add_space(6.);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.weak(format!("{}: {}", tr("blackchpok_wb_results"), matches.len()));
+                        if ui.button(tr("blackchpok_review_cancel")).clicked() {
+                            cancelled = true;
+                        }
+                        let execute = ui.add_enabled(
+                            !matches.is_empty(),
+                            egui::Button::new(tr("blackchpok_wb_execute"))
+                                .fill(ui.visuals().selection.bg_fill),
+                        );
+                        if execute.clicked() || enter {
+                            chosen = matches
+                                .get(self.workbench.palette_selection)
+                                .map(|(action, _, _)| *action);
+                        }
+                    });
                 });
-            self.workbench.commands =
-                open && chosen.is_none() && !ctx.input(|i| i.key_pressed(egui::Key::Escape));
+            if !open || cancelled || escape {
+                chosen = None;
+            }
+            self.workbench.commands = open && !cancelled && !escape && chosen.is_none();
         }
         if let Some(action) = chosen {
             self.blackchpok_workbench_action(action);
@@ -402,6 +502,27 @@ pub(super) fn blackchpok_fonts(ctx: &egui::Context) {
 #[cfg(test)]
 mod blackchpok_tests {
     use super::*;
+    #[test]
+    fn blackchpok_palette_filters_tokens_and_shortcuts_in_both_languages() {
+        let languages = BlackChpokLanguages::blackchpok_bundled();
+        for code in ["uk", "en"] {
+            let lang = languages.blackchpok_current(code);
+            let label = lang.blackchpok_text("blackchpok_wb_project");
+            let first = label.split_whitespace().next().unwrap();
+            assert!(blackchpok_palette_matches(
+                label,
+                "Ctrl+O",
+                &format!("CTRL+O {first}")
+            ));
+            assert!(!blackchpok_palette_matches(label, "Ctrl+O", "ctrl+p"));
+            assert!(blackchpok_palette_matches(label, "Ctrl+O", "  "));
+        }
+        assert_eq!(blackchpok_palette_selection(0, 0, 1), 0);
+        assert_eq!(blackchpok_palette_selection(0, 3, -1), 0);
+        assert_eq!(blackchpok_palette_selection(0, 3, 1), 1);
+        assert_eq!(blackchpok_palette_selection(2, 3, 1), 2);
+        assert_eq!(blackchpok_palette_selection(7, 2, 0), 1);
+    }
     #[test]
     fn blackchpok_workspace_cards_fit_desktop_widths() {
         let ctx = egui::Context::default();
